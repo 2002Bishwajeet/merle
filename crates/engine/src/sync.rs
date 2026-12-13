@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
-    MessageId, MessageSummary, Pacing, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity, WantedBody,
-    replay,
+    MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
+    WantedBody, replay,
 };
 
 #[cfg(any(test, feature = "testing"))]
@@ -107,10 +107,19 @@ pub trait LocalStore {
     /// off the next attempt until `retry_at`.
     fn body_failed(&mut self, message: MessageId, failures: u32, retry_at: SystemTime) -> Result<()>;
 
-    /// The oldest action queued for `account`, with its queue id.
-    fn next_action(&self, account: AccountId) -> Result<Option<(u64, Action)>>;
+    /// The oldest action queued for `account`, leaving out draft saves kept as failed.
+    fn next_action(&self, account: AccountId) -> Result<Option<Queued>>;
 
     fn dequeue(&mut self, id: u64) -> Result<()>;
+
+    /// Records that the server turned `id` away for now `deferrals` times, and holds it back
+    /// until `retry_at`.
+    fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()>;
+
+    /// Takes `id`, which the server refused for `error`, off the queue. A draft save stays, kept
+    /// as failed with its message and `error` so the draft isn't lost. A move's messages return
+    /// from its target to their mailbox and UIDs.
+    fn give_up(&mut self, id: u64, error: &Error) -> Result<()>;
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
     /// them as the versions the next save of `draft` replaces. If `draft` was cancelled
@@ -142,8 +151,13 @@ pub enum SyncEvent {
     },
     /// `mailbox` could not be synced and was skipped.
     Failed { mailbox: String, error: Error },
-    /// The server refused a queued action, which is dropped.
-    Refused { action: Action, error: Error },
+    /// The server refused a queued action, or turned it away for now too often, and it was given
+    /// up ([`LocalStore::give_up`]). `summary` says so for the user ([`Action::refusal`]).
+    Refused {
+        action: Action,
+        error: Error,
+        summary: String,
+    },
     /// The Inbox watcher is in step with the server, history included, and waits for news.
     Watching,
     /// The Inbox watcher lost its connection, or could not open one, and tries again `after`.
@@ -495,7 +509,8 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 /// replays the queued actions, syncs the mailboxes, and waits on the Inbox with IDLE (RFC 2177),
 /// or for 5 min on a server without IDLE, until it changes or the future from `wake` completes
 /// with what it asks for. Queue an action, then wake the watcher with [`Wake::Replay`], e.g. from
-/// a channel.
+/// a channel. An action the server turned away for now cuts the wait short, so that it is tried
+/// again when due.
 ///
 /// After each (re)connect it syncs every mailbox as [`sync_account`] does. It lists and opens
 /// every mailbox again on every 5th pass after that, 15 minutes after it last did at the latest,
@@ -580,7 +595,7 @@ where
     let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
     let (mut history, mut backfilling, mut woke) = (Vec::new(), false, None);
     loop {
-        let refused = replay_reporting(imap, store, account, on_event).await?;
+        let (refused, retry_at) = replay_reporting(imap, store, account, on_event).await?;
         let opened = match &woke {
             Some(Wake::Mailbox(name)) => Some(name.as_str()),
             _ => None,
@@ -617,8 +632,11 @@ where
             continue;
         }
         on_event(SyncEvent::Watching);
-        let until_sweep = sweep_at.saturating_duration_since(Clock::now());
-        (inbox_changed, woke) = wait(imap, sleep, wake, until_sweep).await?;
+        let mut timeout = sweep_at.saturating_duration_since(Clock::now());
+        if let Some(at) = retry_at {
+            timeout = timeout.min(at.duration_since(SystemTime::now()).unwrap_or_default());
+        }
+        (inbox_changed, woke) = wait(imap, sleep, wake, timeout).await?;
         pacing.succeeded();
         pass = pass.wrapping_add(1);
     }
@@ -730,22 +748,28 @@ async fn update_if_status_changed(
     update(imap, store, account, id, mailbox, Compare::IfChanged, on_event).await
 }
 
-/// Replays the queue, reporting refused actions, and returns the mailboxes of those actions.
+/// Replays the queue, reporting refused actions, and returns the mailboxes of those actions and
+/// when the action holding back the queue is due again.
 async fn replay_reporting(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
     account: AccountId,
     on_event: &mut impl FnMut(SyncEvent),
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<SystemTime>)> {
     let replayed = replay(imap, store, account).await;
     let mut mailboxes = Vec::new();
     for (action, error) in replayed.refused {
         mailboxes.extend(action.messages().map(|m| m.mailbox.clone()));
-        on_event(SyncEvent::Refused { action, error });
+        let summary = action.refusal(&error);
+        on_event(SyncEvent::Refused {
+            action,
+            error,
+            summary,
+        });
     }
     match replayed.stopped {
         Some(error) => Err(error),
-        None => Ok(mailboxes),
+        None => Ok((mailboxes, replayed.retry_at)),
     }
 }
 

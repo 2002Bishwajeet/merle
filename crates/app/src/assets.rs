@@ -12,12 +12,19 @@ icon_assets!(
         Trash,
         FileText,
         Reply,
+        ReplyAll,
+        Forward,
+        Paperclip,
+        SquarePen,
         Lock,
         LockOpen,
         ShieldCheck,
         ShieldAlert,
         ShieldQuestionMark,
-        ImageOff
+        ImageOff,
+        Flag,
+        MailOpen,
+        OctagonAlert
     ]
 );
 

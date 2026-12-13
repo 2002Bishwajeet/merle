@@ -243,20 +243,32 @@ pub async fn fetch_body(
     if let Some(body) = store.body(message)? {
         return Ok(body);
     }
-    from_server(imap, store, message, async |imap, store, uid| {
-        match text_parts(imap, uid).await {
-            Ok(Some(readable)) => {
-                store.save_text_parts(message, &readable)?;
-                return Ok(readable);
-            }
-            Ok(None) | Err(Error::Protocol(_)) => {}
-            Err(error) => return Err(error),
+    loop {
+        let copy = select_copy(imap, store, message).await?;
+        let fetched = stored_readable(imap, store, message, copy.1).await;
+        if let Some(body) = unless_gone(store, message, copy, fetched)? {
+            return Ok(body);
         }
-        let raw = fetch_whole(imap, uid).await?;
-        store.save_body(message, &raw)?;
-        Ok(raw)
-    })
-    .await
+    }
+}
+
+async fn stored_readable(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    message: MessageId,
+    uid: Uid,
+) -> Result<Vec<u8>> {
+    match text_parts(imap, uid).await {
+        Ok(Some(readable)) => {
+            store.save_text_parts(message, &readable)?;
+            return Ok(readable);
+        }
+        Ok(None) | Err(Error::Protocol(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let raw = fetch_whole(imap, uid).await?;
+    store.save_body(message, &raw)?;
+    Ok(raw)
 }
 
 /// The whole raw message, for View source, saving attachments and verifying a signature again:
@@ -270,47 +282,57 @@ pub async fn fetch_source(
     if let Some(raw) = store.source(message)? {
         return Ok(raw);
     }
-    from_server(imap, store, message, async |imap, store, uid| {
-        let raw = fetch_whole(imap, uid).await?;
-        store.save_body(message, &raw)?;
-        Ok(raw)
-    })
-    .await
-}
-
-/// Runs `fetch` on a stored copy of `message`, with its mailbox selected. A copy the selected
-/// mailbox no longer has is removed from the store and the next one tried, until
-/// [`Error::Gone`]. A mailbox that cannot be selected, perhaps only for now (RFC 5530
-/// `[UNAVAILABLE]`, `[INUSE]`), keeps its copies: the next sync drops a deleted mailbox.
-async fn from_server<I: ImapSession, S: LocalStore, T>(
-    imap: &mut I,
-    store: &mut S,
-    message: MessageId,
-    mut fetch: impl AsyncFnMut(&mut I, &mut S, Uid) -> Result<T>,
-) -> Result<T> {
-    let mut copy = store
-        .copy_of(message)?
-        .ok_or_else(|| Error::NotFound(format!("message {}", message.0)))?;
     loop {
-        let (mailbox, stored, uid) = copy;
-        select(imap, &stored).await?;
-        let fetched = fetch(imap, store, uid).await;
-        let Err(Error::NotFound(_)) = fetched else {
-            return fetched;
-        };
-        store.remove_messages(mailbox, &[uid])?;
-        copy = store.copy_of(message)?.ok_or(Error::Gone)?;
+        let copy = select_copy(imap, store, message).await?;
+        let fetched = async {
+            let raw = fetch_whole(imap, copy.1).await?;
+            store.save_body(message, &raw)?;
+            Ok(raw)
+        }
+        .await;
+        if let Some(raw) = unless_gone(store, message, copy, fetched)? {
+            return Ok(raw);
+        }
     }
 }
 
-async fn select(imap: &mut impl ImapSession, mailbox: &Mailbox) -> Result<()> {
+/// A stored copy of `message`, with its mailbox selected. A mailbox that cannot be selected,
+/// perhaps only for now (RFC 5530 `[UNAVAILABLE]`, `[INUSE]`), keeps its copies: the next sync
+/// drops a deleted mailbox.
+async fn select_copy(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    message: MessageId,
+) -> Result<(MailboxId, Uid)> {
+    let (id, mailbox, uid) = store
+        .copy_of(message)?
+        .ok_or_else(|| Error::NotFound(format!("message {}", message.0)))?;
     let state = imap.select(&mailbox.name).await?;
     if mailbox.sync.map(|s| s.uid_validity) != Some(state.uid_validity) {
         return Err(Error::UidValidityChanged {
-            mailbox: mailbox.name.clone(),
+            mailbox: mailbox.name,
         });
     }
-    Ok(())
+    Ok((id, uid))
+}
+
+/// What was `fetched` from `copy`, or `None` when the selected mailbox no longer has it: the
+/// copy is then removed from the store, for the next one to be tried, and [`Error::Gone`] once
+/// none is left.
+fn unless_gone<T>(
+    store: &mut impl LocalStore,
+    message: MessageId,
+    (mailbox, uid): (MailboxId, Uid),
+    fetched: Result<T>,
+) -> Result<Option<T>> {
+    match fetched {
+        Err(Error::NotFound(_)) => {
+            store.remove_messages(mailbox, &[uid])?;
+            store.copy_of(message)?.ok_or(Error::Gone)?;
+            Ok(None)
+        }
+        fetched => fetched.map(Some),
+    }
 }
 
 /// The readable message when its plan leaves attachments out; `None` when it is fetched whole.
