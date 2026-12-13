@@ -755,7 +755,7 @@ async fn the_message_open_before_a_search_leaves_the_reader_when_the_search_does
         found.messages[0].id
     });
     let found = shown_message(cx, inbox);
-    type_text(cx, *window, " zebra");
+    type_text(cx, *window, " from:nobody");
     assert_eq!(
         (
             before.is_some_and(|before| before != first_result),
