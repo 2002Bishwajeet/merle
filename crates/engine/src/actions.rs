@@ -331,16 +331,30 @@ async fn file_under(
     let target = match mailboxes.iter().find(|m| m.role == Some(role)) {
         Some(mailbox) => mailbox.name.clone(),
         None => {
-            let name = format!("{role:?}");
-            if !mailboxes.iter().any(|m| m.name.eq_ignore_ascii_case(&name)) {
-                imap.create_mailbox(&name).await?;
+            let name = role_folder_name(role);
+            match mailboxes.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    imap.create_mailbox(name).await?;
+                    name.to_owned()
+                }
             }
-            name
         }
     };
     imap.move_messages(&messages.uids, &target).await?;
     done.note_moved_to(&target);
     Ok(())
+}
+
+fn role_folder_name(role: MailboxRole) -> &'static str {
+    match role {
+        MailboxRole::Inbox => "INBOX",
+        MailboxRole::Sent => "Sent",
+        MailboxRole::Drafts => "Drafts",
+        MailboxRole::Trash => "Trash",
+        MailboxRole::Archive => "Archive",
+        MailboxRole::Junk => "Junk",
+    }
 }
 
 /// After a UIDVALIDITY change the UIDs of `messages` name other messages, or none.

@@ -114,8 +114,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         })
     }
 
+    /// IMAP4rev2 folds MOVE and UID EXPUNGE into the base protocol.
     fn offers(&self, capability: &Capability<'static>) -> bool {
         self.capabilities.contains(capability)
+            || (matches!(capability, Capability::Move | Capability::UidPlus)
+                && self
+                    .capabilities
+                    .iter()
+                    .any(|c| c.to_string().eq_ignore_ascii_case("IMAP4rev2")))
     }
 
     fn condstore(&self) -> bool {
@@ -439,15 +445,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
                 .map_err(error)?;
             return Ok(());
         }
+        if !self.offers(&Capability::UidPlus) {
+            return Err(Error::Protocol(
+                "server lacks MOVE and UIDPLUS, move refused".into(),
+            ));
+        }
         let opts = ImapMessageCopyOptions { uid: true };
         self.conn.copy(set, mailbox_arg(to)?, opts).await.map_err(error)?;
         let deleted = Flags {
             deleted: true,
             ..Flags::default()
         };
-        self.store_flags(uids, StoreMode::Add, &deleted).await?;
-        if self.offers(&Capability::UidPlus) {
-            self.expunge(uids).await?;
+        let removed = match self.store_flags(uids, StoreMode::Add, &deleted).await {
+            Ok(()) => self.expunge(uids).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
+            let _ = self.store_flags(uids, StoreMode::Remove, &deleted).await;
+            return Err(error);
         }
         Ok(())
     }
@@ -750,6 +765,7 @@ fn network(err: io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use std::future::pending;
+    use std::sync::Mutex;
 
     use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
 
@@ -761,11 +777,22 @@ mod tests {
     /// A server that answers each command line with the next reply, `TAG` replaced by the
     /// command's tag (for DONE, the IDLE's), then stays connected and silent.
     async fn scripted(replies: &[&'static str]) -> Session<DuplexStream> {
+        scripted_with("IMAP4rev1 CONDSTORE QRESYNC IDLE", replies).await.0
+    }
+
+    /// Like [`scripted`] with the greeting's `capabilities`; also returns the command lines
+    /// received, tag removed.
+    async fn scripted_with(
+        capabilities: &str,
+        replies: &[&'static str],
+    ) -> (Session<DuplexStream>, Arc<Mutex<Vec<String>>>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let replies = replies.to_vec();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = received.clone();
+        let greeting = format!("* OK [CAPABILITY {capabilities}] ready\r\n");
         tokio::spawn(async move {
             let mut server = BufReader::new(server);
-            let greeting = "* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE] ready\r\n";
             server.get_mut().write_all(greeting.as_bytes()).await.unwrap();
             let mut tag = String::new();
             for reply in replies {
@@ -773,13 +800,16 @@ mod tests {
                 server.read_line(&mut line).await.unwrap();
                 if line != "DONE\r\n" {
                     tag = line.split(' ').next().unwrap().to_owned();
+                    log.lock()
+                        .unwrap()
+                        .push(line.trim_end().split_once(' ').unwrap().1.to_owned());
                 }
                 let reply = reply.replace("TAG", &tag);
                 server.get_mut().write_all(reply.as_bytes()).await.unwrap();
             }
             std::future::pending::<()>().await;
         });
-        Session::start(client).await.unwrap()
+        (Session::start(client).await.unwrap(), received)
     }
 
     fn uid(n: u32) -> Uid {
@@ -912,10 +942,83 @@ mod tests {
         assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
     }
 
+    async fn moved(capabilities: &str, replies: &[&'static str]) -> (Result<()>, Vec<String>) {
+        let (mut session, received) = scripted_with(capabilities, replies).await;
+        let result = session.move_messages(&[uid(1)], "Trash").await;
+        let received = received.lock().unwrap().clone();
+        (result, received)
+    }
+
     #[tokio::test]
-    async fn move_without_the_move_capability_copies_and_flags_but_does_not_expunge() {
-        let mut session = scripted(&["TAG OK copied\r\n", "TAG OK stored\r\n"]).await;
-        session.move_messages(&[uid(1)], "Trash").await.unwrap();
+    async fn move_uses_move_when_offered() {
+        let (result, sent) = moved("IMAP4rev1 MOVE", &["TAG OK moved\r\n"]).await;
+        assert_eq!(
+            (result.is_ok(), sent),
+            (true, vec!["UID MOVE 1 Trash".to_owned()])
+        );
+    }
+
+    #[tokio::test]
+    async fn move_is_offered_and_expunge_allowed_by_imap4rev2() {
+        let (result, sent) = moved("IMAP4rev2", &["TAG OK moved\r\n"]).await;
+        let (mut session, _) = scripted_with("IMAP4rev2", &["TAG OK expunged\r\n"]).await;
+        let expunged = session.expunge(&[uid(1)]).await;
+        assert_eq!(
+            (result.is_ok(), sent, expunged.is_ok()),
+            (true, vec!["UID MOVE 1 Trash".to_owned()], true)
+        );
+    }
+
+    #[tokio::test]
+    async fn move_copies_flags_and_expunges_with_uidplus_only() {
+        let replies = ["TAG OK copied\r\n", "TAG OK stored\r\n", "TAG OK expunged\r\n"];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|c| c.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            (result.is_ok(), sent),
+            (
+                true,
+                vec![
+                    "UID COPY".to_owned(),
+                    "UID STORE".to_owned(),
+                    "UID EXPUNGE".to_owned()
+                ]
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_without_move_or_uidplus_is_refused_before_anything_is_sent() {
+        let (result, sent) = moved("IMAP4rev1", &[]).await;
+        assert_eq!((matches!(result, Err(Error::Protocol(_))), sent), (true, vec![]));
+    }
+
+    #[tokio::test]
+    async fn move_whose_expunge_fails_clears_deleted_again() {
+        let replies = [
+            "TAG OK copied\r\n",
+            "TAG OK stored\r\n",
+            "TAG NO expunge failed\r\n",
+            "TAG OK stored\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert!(result.is_err());
+        let kinds: Vec<_> = sent
+            .iter()
+            .map(|c| c.split(' ').take(5).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "UID COPY 1 Trash",
+                "UID STORE 1 +FLAGS.SILENT (\\Deleted)",
+                "UID EXPUNGE 1",
+                "UID STORE 1 -FLAGS.SILENT (\\Deleted)"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1020,13 +1123,17 @@ mod tests {
 
     #[tokio::test]
     async fn actions_refused_as_in_use_or_unavailable_are_deferred_not_a_busy_server() {
-        let mut session = scripted(&[
-            SELECTED,
-            "TAG NO [INUSE] Mailbox in use\r\n",
-            "TAG NO [UNAVAILABLE] Mailbox store offline\r\n",
-            "TAG NO [INUSE] Mailbox in use\r\n",
-        ])
-        .await;
+        let mut session = scripted_with(
+            "IMAP4rev1 MOVE",
+            &[
+                SELECTED,
+                "TAG NO [INUSE] Mailbox in use\r\n",
+                "TAG NO [UNAVAILABLE] Mailbox store offline\r\n",
+                "TAG NO [INUSE] Mailbox in use\r\n",
+            ],
+        )
+        .await
+        .0;
         session.select("INBOX").await.unwrap();
         let seen = Flags {
             seen: true,
@@ -1059,7 +1166,11 @@ mod tests {
 
     #[tokio::test]
     async fn move_refused_for_good_is_a_protocol_error_naming_its_code() {
-        let mut session = scripted(&[SELECTED, "TAG NO [NOPERM] Read-only mailbox\r\n"]).await;
+        let (mut session, _) = scripted_with(
+            "IMAP4rev1 MOVE",
+            &[SELECTED, "TAG NO [NOPERM] Read-only mailbox\r\n"],
+        )
+        .await;
         session.select("INBOX").await.unwrap();
         let moved = session.move_messages(&[uid(1)], "Archive").await;
         assert!(

@@ -2575,3 +2575,92 @@ async fn trash_from_trash_without_uidplus_is_refused_and_keeps_the_message() {
         (1, vec![(1, Flags::default())])
     );
 }
+
+#[tokio::test]
+async fn refused_trash_puts_the_message_back_at_once_when_the_trash_mailbox_is_stored() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Deleted Items")
+        ),
+        (1, vec![1], vec![])
+    );
+}
+
+#[tokio::test]
+async fn trash_without_a_stored_trash_mailbox_hides_the_message_and_a_refusal_brings_it_back_on_sync() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.remove_mailbox(mailbox(&store, "Deleted Items")).unwrap();
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    let hidden = uids(&store, "INBOX");
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(
+        (hidden, replayed.refused.len(), uids(&store, "INBOX")),
+        (vec![], 1, vec![1])
+    );
+}
+
+#[tokio::test]
+async fn refused_archive_puts_the_message_back() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(archive_action, &[1])).unwrap();
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Archive")
+        ),
+        (1, vec![1], vec![])
+    );
+}
+
+#[tokio::test]
+async fn refused_creation_of_the_trash_mailbox_gives_the_message_back_on_sync() {
+    let server = FakeServer::new("ada", "secret");
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    server.fail_next("create_mailbox", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!((replayed.refused.len(), uids(&store, "INBOX")), (1, vec![1]));
+}
+
+#[tokio::test]
+async fn archive_uses_an_existing_folder_named_like_the_role_in_another_case() {
+    let server = FakeServer::new("ada", "secret");
+    server.add_mailbox("archive", None);
+    deliver(&server, "INBOX", [1]);
+    let (_, replayed) = queue_and_replay(&server, &in_inbox(archive_action, &[1])).await;
+    assert_eq!(
+        (
+            replayed.moved_to,
+            replayed.refused.len(),
+            on_server(&server, "archive").await.len()
+        ),
+        (vec!["archive".to_owned()], 0, 1)
+    );
+}
