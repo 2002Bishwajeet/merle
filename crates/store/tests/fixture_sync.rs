@@ -11,7 +11,7 @@ use engine::{
     AccountId, Action, ByteBudget, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxId,
     MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Pacing, Query, Result, SERVER_PAGE,
     Section, ServerSearch, StoreMode, SyncEvent, SyncState, Uid, UidRange, UidValidity, Wake, fetch_bodies,
-    fetch_body, fetch_source, sync_account, watch_inbox,
+    fetch_body, fetch_source, replay, sync_account, watch_inbox,
 };
 use fixture::{ALICE, Account, BOB};
 use imap::Session;
@@ -53,6 +53,8 @@ with_and_without_condstore!(
     watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there,
     watcher_reconnects_with_backoff_when_the_server_comes_back,
     offline_actions_replay_in_order_once_the_server_is_back,
+    trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes,
+    archive_creates_its_mailbox_when_the_server_has_none,
     action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
     syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
     inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
@@ -508,6 +510,10 @@ impl ImapSession for Imap {
         self.session.move_messages(uids, to).await
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.create_mailbox(name).await
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.session.expunge(uids).await
     }
@@ -830,6 +836,99 @@ async fn offline_actions_replay_in_order_once_the_server_is_back(server: Server)
     let saved = drafts.list_uids().await.unwrap();
     let body = drafts.fetch_body_chunk(saved[0], 0, 1 << 20).await.unwrap();
     assert_eq!((saved.len(), body), (1, draft));
+}
+
+async fn inbox_validity(store: &Store) -> UidValidity {
+    let mailboxes = store.mailboxes(ACCOUNT).unwrap();
+    mailboxes
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity
+}
+
+async fn trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes(server: Server) {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = connect(ALICE, server).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let validity = inbox_validity(&store).await;
+    let trashed = on_server(ALICE, "INBOX").await[0].uid.get();
+    let archived = on_server(ALICE, "INBOX").await[1].uid.get();
+    let trash_before = on_server(ALICE, "Deleted Items").await.len();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Trash {
+                messages: inbox_messages(validity, &[trashed]),
+            },
+        )
+        .unwrap();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Archive {
+                messages: inbox_messages(validity, &[archived]),
+            },
+        )
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (done.refused.len(), done.stopped, done.moved_to),
+        (0, None, vec!["Deleted Items".to_owned(), "Archive".to_owned()])
+    );
+    let inbox: Vec<u32> = on_server(ALICE, "INBOX")
+        .await
+        .iter()
+        .map(|s| s.uid.get())
+        .collect();
+    assert!(!inbox.contains(&trashed) && !inbox.contains(&archived));
+    assert_eq!(on_server(ALICE, "Deleted Items").await.len(), trash_before + 1);
+    assert_eq!(
+        on_server(ALICE, "Archive").await.len(),
+        fixture::seeded("Archive") + 1
+    );
+
+    let mut trash = login(ALICE).await.unwrap();
+    let state = trash.select("Deleted Items").await.unwrap();
+    let in_trash = on_server(ALICE, "Deleted Items").await.last().unwrap().uid;
+    let from_trash = Messages {
+        mailbox: "Deleted Items".into(),
+        uid_validity: state.uid_validity,
+        uids: vec![in_trash],
+    };
+    store
+        .queue(ACCOUNT, &Action::Trash { messages: from_trash })
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!((done.refused.len(), done.stopped), (0, None));
+    assert_eq!(on_server(ALICE, "Deleted Items").await.len(), trash_before);
+}
+
+async fn archive_creates_its_mailbox_when_the_server_has_none(server: Server) {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = connect(ALICE, server).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let validity = inbox_validity(&store).await;
+    let uid = on_server(ALICE, "INBOX").await[0].uid.get();
+    raw_imap(&ALICE, &["DELETE Archive"]);
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Archive {
+                messages: inbox_messages(validity, &[uid]),
+            },
+        )
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!((done.refused.len(), done.stopped), (0, None));
+    assert_eq!(on_server(ALICE, "Archive").await.len(), 1);
 }
 
 async fn action_queued_while_the_watcher_idles_reaches_the_server_once_woken(server: Server) {

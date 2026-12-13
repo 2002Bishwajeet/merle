@@ -728,6 +728,8 @@ fn refusal(action: &Action, error: &Error) -> String {
     let asked = match action {
         Action::Move { messages, to } => format!("move {} to {to}", count(messages)),
         Action::Delete { messages } => format!("delete {} for good", count(messages)),
+        Action::Trash { messages } => format!("move {} to Trash", count(messages)),
+        Action::Archive { messages } => format!("archive {}", count(messages)),
         Action::Flag {
             messages,
             mode,

@@ -222,7 +222,11 @@ impl Store {
     pub(crate) fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
         let mut uids = self.uids(mailbox)?;
         for action in queued_on(&self.conn, mailbox)? {
-            if let Action::Move { messages, .. } | Action::Delete { messages } = action {
+            if let Action::Move { messages, .. }
+            | Action::Delete { messages }
+            | Action::Trash { messages }
+            | Action::Archive { messages } = action
+            {
                 uids.extend(messages.uids);
             }
         }
@@ -824,7 +828,7 @@ fn parse_tls(name: &str) -> Result<TlsMode> {
         .ok_or_else(|| Error::Database(format!("unknown TLS mode {name:?}")))
 }
 
-fn role_name(role: MailboxRole) -> &'static str {
+pub(crate) fn role_name(role: MailboxRole) -> &'static str {
     ROLES
         .iter()
         .find(|(r, _)| *r == role)
