@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
     InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, StoreMode,
-    SyncEvent, TlsMode, Transport, UidValidity, fetch_body, watch_inbox,
+    SyncEvent, TlsMode, Transport, UidValidity, Wake, fetch_body, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imap::Session;
@@ -838,7 +838,13 @@ async fn run(
         let error = watch_inbox(
             || login.connect(),
             tokio::time::sleep,
-            || wake.notified(),
+            || {
+                let wake = wake.clone();
+                async move {
+                    wake.notified().await;
+                    Wake::Replay
+                }
+            },
             &mut pacing,
             &mut store,
             account,
