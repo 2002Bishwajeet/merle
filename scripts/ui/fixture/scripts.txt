@@ -1,5 +1,6 @@
 # Against the local mail fixture, after alice.txt added alice's account to this profile: the
-# seeded Japanese, Arabic, Hebrew and Devanagari messages in the Inbox list, each found by a
+# seeded Japanese, Arabic, Hebrew and Devanagari messages (the last three sit at the bottom of the
+# Inbox, older than the rest), each found by a
 # search in its own script and open in the reader, with no empty boxes (#138). CI installs the
 # Noto fonts this needs.
 wait-idle 60000

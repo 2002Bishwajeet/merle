@@ -27,12 +27,12 @@ START = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)
 written = {}
 
 
-def message(n, sender, to, subject, **headers):
+def message(n, sender, to, subject, at=None, **headers):
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = sender
     msg["To"] = to
     msg["Subject"] = subject
-    msg["Date"] = format_datetime(START + timedelta(hours=7 * n))
+    msg["Date"] = format_datetime(START + timedelta(hours=7 * (n if at is None else at)))
     msg["Message-ID"] = f"<{n}@corpus.rust-mail.test>"
     for name, value in headers.items():
         msg[name.replace("_", "-")] = value
@@ -49,8 +49,8 @@ def save(mailbox, kind, msg):
     path.write_bytes(msg.as_bytes())
 
 
-def plain(n, mailbox, sender, to, subject, body, **headers):
-    msg = message(n, sender, to, subject, **headers)
+def plain(n, mailbox, sender, to, subject, body, at=None, **headers):
+    msg = message(n, sender, to, subject, at, **headers)
     msg.set_content(body)
     save(mailbox, "plain", msg)
 
@@ -178,13 +178,14 @@ def sent():
 
 
 def scripts():
-    """Right-to-left and complex scripts, for glyph coverage in the list and reader (#138)."""
+    """Right-to-left and complex scripts, for glyph coverage in the list and reader (#138).
+    Dated before the rest of the Inbox, so they sit at the bottom, clear of the rows the UI flows act on."""
     for n, subject, body in [
         (70, "مرحبا بالعالم", "مرحبا يا أليس، هذه رسالة تجريبية باللغة العربية.\n"),
         (71, "שלום עולם", "שלום אליס, זו הודעת בדיקה בעברית.\n"),
         (72, "नमस्ते दुनिया", "नमस्ते ऐलिस, यह हिन्दी में एक परीक्षण संदेश है।\n"),
     ]:
-        plain(n, "INBOX", DAVE, ALICE, subject, body)
+        plain(n, "INBOX", DAVE, ALICE, subject, body, at=n - 73)
 
 
 if __name__ == "__main__":
