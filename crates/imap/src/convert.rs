@@ -164,6 +164,10 @@ pub(crate) fn search_key(query: &Query) -> Result<SearchKey<'static>> {
     })
 }
 
+pub(crate) fn header_key(name: &str, value: &str) -> Result<SearchKey<'static>> {
+    Ok(SearchKey::Header(astring(name)?, astring(value)?))
+}
+
 fn astring(text: &str) -> Result<AString<'static>> {
     AString::try_from(text.to_owned()).map_err(|e| Error::Protocol(format!("search for {text:?}: {e}")))
 }

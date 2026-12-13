@@ -64,6 +64,7 @@ const DONE_ANSWER: Duration = Duration::from_secs(10);
 pub struct Session<S = TlsStream<TcpStream>> {
     conn: Connection<S>,
     capabilities: Vec<Capability<'static>>,
+    selected: Option<String>,
 }
 
 type Wake<'a> = Pin<&'a mut (dyn Future<Output = ()> + Send + 'a)>;
@@ -111,7 +112,73 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         Ok(Self {
             conn,
             capabilities: greeting.capability,
+            selected: None,
         })
+    }
+
+    /// MOVE without MOVE: `\\Deleted` is set first so a replay after a failure can tell the copy
+    /// may exist already, and then copies only what `to` doesn't hold by Message-ID.
+    async fn copy_then_expunge(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+        let sources = self.fetch_summaries_of(uids).await?;
+        let present = self.already_in(to, &sources).await?;
+        let to_copy: Vec<Uid> = sources
+            .iter()
+            .map(|s| s.uid)
+            .filter(|uid| !present.contains(uid))
+            .collect();
+        let live: Vec<Uid> = sources.iter().map(|s| s.uid).collect();
+        let deleted = Flags {
+            deleted: true,
+            ..Flags::default()
+        };
+        self.store_flags(&live, StoreMode::Add, &deleted).await?;
+        if let Some(set) = convert::uid_set(&to_copy) {
+            let opts = ImapMessageCopyOptions { uid: true };
+            if let Err(e) = self.conn.copy(set, mailbox_arg(to)?, opts).await.map_err(error) {
+                let fresh: Vec<Uid> = sources
+                    .iter()
+                    .filter(|s| !s.flags.deleted)
+                    .map(|s| s.uid)
+                    .collect();
+                let _ = self.store_flags(&fresh, StoreMode::Remove, &deleted).await;
+                return Err(e);
+            }
+        }
+        self.expunge(&live).await
+    }
+
+    /// The `sources` already marked `\\Deleted` (an earlier move got that far) whose Message-ID
+    /// is in `mailbox`. Selects `mailbox` for the search and then the mailbox it was in.
+    async fn already_in(&mut self, mailbox: &str, sources: &[MessageSummary]) -> Result<Vec<Uid>> {
+        let marked: Vec<_> = sources
+            .iter()
+            .filter(|s| s.flags.deleted)
+            .filter_map(|s| Some((s.uid, s.envelope.message_id.as_deref()?)))
+            .collect();
+        let Some(back) = self.selected.clone().filter(|_| !marked.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let searched = match self.select(mailbox).await {
+            Ok(_) => {
+                let mut found = Vec::new();
+                let mut failed = None;
+                for (uid, id) in marked {
+                    match self.uid_search(convert::header_key("Message-ID", id)?).await {
+                        Ok(hits) if !hits.is_empty() => found.push(uid),
+                        Ok(_) => {}
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                failed.map_or(Ok(found), Err)
+            }
+            Err(Error::NotFound(_)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        };
+        self.select(&back).await?;
+        searched
     }
 
     /// IMAP4rev2 folds MOVE and UID EXPUNGE into the base protocol.
@@ -263,6 +330,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .await
             .map_err(|e| select_error(e, mailbox))?
             .data;
+        self.selected = Some(mailbox.to_owned());
         convert::sync_state(&data)
     }
 
@@ -302,6 +370,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .await
             .map_err(|e| select_error(e, mailbox))?
             .data;
+        self.selected = Some(mailbox.to_owned());
         let vanished = convert::uid_ranges(&data.vanished_earlier);
         Ok((convert::sync_state(&data)?, Some(vanished)))
     }
@@ -450,21 +519,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
                 "server lacks MOVE and UIDPLUS, move refused".into(),
             ));
         }
-        let opts = ImapMessageCopyOptions { uid: true };
-        self.conn.copy(set, mailbox_arg(to)?, opts).await.map_err(error)?;
-        let deleted = Flags {
-            deleted: true,
-            ..Flags::default()
-        };
-        let removed = match self.store_flags(uids, StoreMode::Add, &deleted).await {
-            Ok(()) => self.expunge(uids).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = removed {
-            let _ = self.store_flags(uids, StoreMode::Remove, &deleted).await;
-            return Err(error);
-        }
-        Ok(())
+        self.copy_then_expunge(uids, to).await
     }
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
@@ -942,11 +997,27 @@ mod tests {
         assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
     }
 
+    /// Moves UID 1 from a selected INBOX to Trash; the commands sent after the SELECT.
     async fn moved(capabilities: &str, replies: &[&'static str]) -> (Result<()>, Vec<String>) {
-        let (mut session, received) = scripted_with(capabilities, replies).await;
+        let mut all = vec![SELECTED];
+        all.extend_from_slice(replies);
+        let (mut session, received) = scripted_with(capabilities, &all).await;
+        session.select("INBOX").await.unwrap();
         let result = session.move_messages(&[uid(1)], "Trash").await;
-        let received = received.lock().unwrap().clone();
+        let received = received.lock().unwrap()[1..].to_vec();
         (result, received)
+    }
+
+    fn fetched(flags: &str) -> String {
+        format!(
+            "* 1 FETCH (UID 1 FLAGS ({flags}) ENVELOPE (NIL NIL NIL NIL NIL NIL NIL NIL NIL \"<a@x>\"))\r\nTAG OK done\r\n"
+        )
+    }
+
+    fn kinds(sent: &[String], words: usize) -> Vec<String> {
+        sent.iter()
+            .map(|c| c.split(' ').take(words).collect::<Vec<_>>().join(" "))
+            .collect()
     }
 
     #[tokio::test]
@@ -970,22 +1041,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_copies_flags_and_expunges_with_uidplus_only() {
-        let replies = ["TAG OK copied\r\n", "TAG OK stored\r\n", "TAG OK expunged\r\n"];
+    async fn move_marks_deleted_copies_and_expunges_with_uidplus_only() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG OK expunged\r\n",
+        ];
         let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
-        let sent: Vec<_> = sent
-            .iter()
-            .map(|c| c.split(' ').take(2).collect::<Vec<_>>().join(" "))
-            .collect();
         assert_eq!(
-            (result.is_ok(), sent),
+            (result.is_ok(), kinds(&sent, 2)),
             (
                 true,
-                vec![
-                    "UID COPY".to_owned(),
-                    "UID STORE".to_owned(),
-                    "UID EXPUNGE".to_owned()
-                ]
+                ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
+                    .map(str::to_owned)
+                    .to_vec()
             )
         );
     }
@@ -997,27 +1068,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_whose_expunge_fails_clears_deleted_again() {
+    async fn move_whose_expunge_fails_keeps_deleted_so_a_replay_knows_the_copy_exists() {
+        let fetch: &'static str = fetched("").leak();
         let replies = [
-            "TAG OK copied\r\n",
+            fetch,
             "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
             "TAG NO expunge failed\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (result.is_err(), kinds(&sent, 2)),
+            (
+                true,
+                ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_replayed_after_the_copy_does_not_copy_again() {
+        let fetch: &'static str = fetched("\\Deleted").leak();
+        let replies = [
+            fetch,
+            SELECTED,
+            "* SEARCH 5\r\nTAG OK found\r\n",
+            SELECTED,
+            "TAG OK stored\r\n",
+            "TAG OK expunged\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (result.is_ok(), kinds(&sent, 2)),
+            (
+                true,
+                [
+                    "UID FETCH",
+                    "SELECT Trash",
+                    "UID SEARCH",
+                    "SELECT INBOX",
+                    "UID STORE",
+                    "UID EXPUNGE"
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_replayed_before_the_copy_copies() {
+        let fetch: &'static str = fetched("\\Deleted").leak();
+        let replies = [
+            fetch,
+            SELECTED,
+            "* SEARCH\r\nTAG OK found\r\n",
+            SELECTED,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG OK expunged\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert!(
+            result.is_ok() && kinds(&sent, 2).contains(&"UID COPY".to_owned()),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_whose_copy_is_refused_clears_deleted_again() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG NO no such mailbox\r\n",
             "TAG OK stored\r\n",
         ];
         let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
-        assert!(result.is_err());
-        let kinds: Vec<_> = sent
-            .iter()
-            .map(|c| c.split(' ').take(5).collect::<Vec<_>>().join(" "))
-            .collect();
         assert_eq!(
-            kinds,
-            [
-                "UID COPY 1 Trash",
-                "UID STORE 1 +FLAGS.SILENT (\\Deleted)",
-                "UID EXPUNGE 1",
-                "UID STORE 1 -FLAGS.SILENT (\\Deleted)"
-            ]
+            (result.is_err(), kinds(&sent, 4).last().cloned()),
+            (true, Some("UID STORE 1 -FLAGS.SILENT".to_owned()))
         );
     }
 
