@@ -177,10 +177,21 @@ def sent():
         plain(n, "Sent", ALICE, [BOB, CAROL][n % 2], f"Sent note {n}", f"Alice wrote message {n}.\n")
 
 
+def scripts():
+    """Right-to-left and complex scripts, for glyph coverage in the list and reader (#138)."""
+    for n, subject, body in [
+        (70, "مرحبا بالعالم", "مرحبا يا أليس، هذه رسالة تجريبية باللغة العربية.\n"),
+        (71, "שלום עולם", "שלום אליס, זו הודעת בדיקה בעברית.\n"),
+        (72, "नमस्ते दुनिया", "नमस्ते ऐलिस, यह हिन्दी में एक परीक्षण संदेश है।\n"),
+    ]:
+        plain(n, "INBOX", DAVE, ALICE, subject, body)
+
+
 if __name__ == "__main__":
     shutil.rmtree(OUT, ignore_errors=True)
     inbox()
     thread()
     archive()
     sent()
+    scripts()
     print(", ".join(f"{box}: {count}" for box, count in sorted(written.items())))

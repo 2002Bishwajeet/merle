@@ -27,7 +27,7 @@ This file sets product-level choices. Everything else follows GPUI Kit's Design 
 
 ## Type, colour, spacing
 
-- System UI font for chrome; body text 15 px with 1.5 line height in the reader; list 14 px. Other scripts (CJK, Arabic, Hebrew, Devanagari, Thai) fall back to installed system fonts (Noto); CI installs fonts-noto-core and fonts-noto-cjk. Only CJK is screenshot-checked (scripts/ui/fixture/scripts.txt); Arabic, Hebrew, Devanagari and Thai glyph coverage is unchecked.
+- System UI font for chrome; body text 15 px with 1.5 line height in the reader; list 14 px. Other scripts (CJK, Arabic, Hebrew, Devanagari, Thai) fall back to installed system fonts (Noto); CI installs fonts-noto-core and fonts-noto-cjk. CJK, Arabic, Hebrew and Devanagari are screenshot-checked (scripts/ui/fixture/scripts.txt): glyphs render and Arabic joins, but Arabic and Hebrew text is laid out left-aligned, not right-to-left (#143). Thai is unchecked.
 - Use GPUI Kit's theme tokens and spacing scale (`cx.theme().spacing_tokens()`); never hard-code colours or pixel gaps outside the theme layer. Light and dark from day one, following the OS setting.
 - Neutral greys with a slightly cool tint; accent default blue-violet, user-selectable later.
 
