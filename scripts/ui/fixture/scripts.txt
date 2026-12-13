@@ -1,0 +1,42 @@
+# Against the local mail fixture, after alice.txt added alice's account to this profile: the
+# seeded Japanese, Arabic, Hebrew and Devanagari messages (the last three sit at the bottom of the
+# Inbox, older than the rest), each found by a
+# search in its own script and open in the reader, with no empty boxes (#138). CI installs the
+# Noto fonts this needs.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+screenshot alice-scripts-01-inbox-light.png
+key /
+type 日本語
+wait-idle 60000
+screenshot alice-scripts-02-search-ja-light.png
+key enter
+wait-idle 60000
+screenshot alice-scripts-03-open-ja-light.png
+appearance dark
+screenshot alice-scripts-03-open-ja-dark.png
+appearance light
+key /
+key ctrl-a
+type مرحبا
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot alice-scripts-04-open-ar-light.png
+key /
+key ctrl-a
+type שלום
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot alice-scripts-05-open-he-light.png
+key /
+key ctrl-a
+type नमस्ते
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot alice-scripts-06-open-hi-light.png
