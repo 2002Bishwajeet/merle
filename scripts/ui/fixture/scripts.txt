@@ -6,13 +6,12 @@ key ctrl-k
 type alice
 key enter
 wait-idle 60000
-screenshot alice-scripts-01-inbox-light.png
 key /
 type 日本語
 wait-idle 60000
-screenshot alice-scripts-02-search-light.png
+screenshot alice-scripts-01-search-light.png
 key enter
 wait-idle 60000
-screenshot alice-scripts-03-open-light.png
+screenshot alice-scripts-02-open-light.png
 appearance dark
-screenshot alice-scripts-03-open-dark.png
+screenshot alice-scripts-02-open-dark.png
