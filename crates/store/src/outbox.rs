@@ -63,10 +63,10 @@ impl Store {
                 remove_copies(&tx, mailbox, &messages.uids)?;
             }
             Action::Trash { messages } => {
-                (filed_under, moved) = split(file_locally(&tx, account, messages, MailboxRole::Trash)?);
+                (filed_under, moved) = file_locally(&tx, account, messages, MailboxRole::Trash)?;
             }
             Action::Archive { messages } => {
-                (filed_under, moved) = split(file_locally(&tx, account, messages, MailboxRole::Archive)?);
+                (filed_under, moved) = file_locally(&tx, account, messages, MailboxRole::Archive)?;
             }
             Action::AppendDraft { draft, replaces, .. } => {
                 tx.execute(
@@ -368,7 +368,7 @@ fn file_locally(
     account: AccountId,
     messages: &Messages,
     role: MailboxRole,
-) -> Result<Option<(String, String)>> {
+) -> Result<(Option<String>, Option<String>)> {
     let from = current_mailbox(tx, account, messages)?;
     let from_role: Option<String> =
         tx.query_row("SELECT role FROM mailboxes WHERE id = ?1", [from.0], |row| {
@@ -378,7 +378,7 @@ fn file_locally(
         if role == MailboxRole::Trash {
             remove_copies(tx, from, &messages.uids)?;
         }
-        return Ok(None);
+        return Ok((None, None));
     }
     let target: Option<(MailboxId, String)> = tx
         .query_row(
@@ -391,11 +391,11 @@ fn file_locally(
         Some((to, name)) => {
             let moved = messages_at(tx, from, &messages.uids)?;
             move_copies(tx, from, to, &messages.uids)?;
-            Ok(Some((name, moved)))
+            Ok((Some(name), Some(moved)))
         }
         None => {
             remove_copies(tx, from, &messages.uids)?;
-            Ok(None)
+            Ok((None, None))
         }
     }
 }
@@ -449,10 +449,6 @@ fn put_back(tx: &Transaction, account: AccountId, from: (&str, u32), to: &str, m
         }
     }
     Ok(())
-}
-
-fn split(filed: Option<(String, String)>) -> (Option<String>, Option<String>) {
-    filed.map_or((None, None), |(name, moved)| (Some(name), Some(moved)))
 }
 
 fn insert(
