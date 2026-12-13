@@ -27,7 +27,7 @@ This file sets product-level choices. Everything else follows GPUI Kit's Design 
 
 ## Type, colour, spacing
 
-- System UI font for chrome; body text 15 px with 1.5 line height in the reader; list 14 px.
+- System UI font for chrome; body text 15 px with 1.5 line height in the reader; list 14 px. Other scripts (CJK, Arabic, Hebrew, Devanagari, Thai) fall back to installed system fonts (Noto); CI installs fonts-noto-core and fonts-noto-cjk so screenshots show them.
 - Use GPUI Kit's theme tokens and spacing scale (`cx.theme().spacing_tokens()`); never hard-code colours or pixel gaps outside the theme layer. Light and dark from day one, following the OS setting.
 - Neutral greys with a slightly cool tint; accent default blue-violet, user-selectable later.
 

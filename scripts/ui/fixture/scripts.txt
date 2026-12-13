@@ -1,0 +1,18 @@
+# Against the local mail fixture, after alice.txt added alice's account to this profile: the
+# seeded Japanese message in the Inbox list, found by a Japanese search, and open in the reader
+# header, with no empty boxes (#138). CI installs the Noto fonts this needs.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+screenshot alice-scripts-01-inbox-light.png
+key /
+type 日本語
+wait-idle 60000
+screenshot alice-scripts-02-search-light.png
+key enter
+wait-idle 60000
+screenshot alice-scripts-03-open-light.png
+appearance dark
+screenshot alice-scripts-03-open-dark.png
