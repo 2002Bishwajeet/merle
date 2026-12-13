@@ -1238,6 +1238,7 @@ impl Inbox {
             status.is_some() && !self.server.as_ref().is_some_and(|server| server.offline);
         let theme = cx.theme();
         h_flex()
+            .flex_wrap()
             .gap(theme.spacing_tokens().sm)
             .child(
                 ToolbarButton::new(
