@@ -51,7 +51,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-use crate::convert::Fetched;
+use crate::convert::{Fetched, SUMMARY_FIELDS};
 use crate::updates::Updates;
 
 const READ_BUFFER: usize = 16 * 1024;
@@ -167,13 +167,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         set: SequenceSet,
         wanted: impl Fn(Uid) -> bool,
     ) -> Result<Vec<MessageSummary>> {
-        let references = AString::try_from("REFERENCES").map_err(invalid)?;
+        let fields = SUMMARY_FIELDS
+            .into_iter()
+            .map(|name| AString::try_from(name).map_err(invalid))
+            .collect::<Result<Vec<_>>>()?;
+        let fields = Vec1::try_from(fields).map_err(invalid)?;
         let mut items = vec![
             MessageDataItemName::Uid,
             MessageDataItemName::Flags,
             MessageDataItemName::Envelope,
             MessageDataItemName::BodyExt {
-                section: Some(ImapSection::HeaderFields(None, Vec1::from(references))),
+                section: Some(ImapSection::HeaderFields(None, fields)),
                 partial: None,
                 peek: true,
             },
@@ -696,7 +700,7 @@ fn select_error(err: ImapClientError, mailbox: &str) -> Error {
 
 /// A server reply asking the whole account to come back later. After sign-in, `LIMIT`,
 /// `UNAVAILABLE` and `INUSE` answer for one mailbox or message, such as a mailbox whose store is
-/// offline or a hard limit on flags (RFC 5530 §3), so they stay the refusal of that command.
+/// offline or a hard limit on flags (RFC 5530 §3), so they stay an answer to that command.
 fn busy(err: &ImapClientError) -> Option<Error> {
     const ONE_COMMAND: [&str; 3] = ["LIMIT", "UNAVAILABLE", "INUSE"];
     let replied = err.status().is_some() || err.is_connection_lost();
@@ -717,13 +721,25 @@ fn fetch_error(err: ImapClientError) -> Error {
     }
 }
 
+/// A tagged NO with one of these codes may pass on its own: a mailbox over quota, in use or
+/// offline (RFC 5530 §3), or Gmail throttling the account.
+const TEMPORARY: [&str; 4] = ["OVERQUOTA", "INUSE", "UNAVAILABLE", "THROTTLED"];
+
 fn error(err: ImapClientError) -> Error {
     if let Some(busy) = busy(&err) {
         return busy;
     }
-    match err.is_connection_lost() {
-        true => Error::Network(err.to_string()),
-        false => Error::Protocol(err.to_string()),
+    if err.is_connection_lost() {
+        return Error::Network(err.to_string());
+    }
+    let temporary = refused(&err)
+        && code(&err).is_some_and(|code| {
+            let name = code.split(' ').next().unwrap_or_default();
+            TEMPORARY.iter().any(|t| name.eq_ignore_ascii_case(t))
+        });
+    match temporary {
+        true => Error::Deferred(with_response_code(&err)),
+        false => Error::Protocol(with_response_code(&err)),
     }
 }
 
@@ -981,13 +997,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn select_refused_as_unavailable_skips_only_that_mailbox() {
+    async fn select_refused_as_unavailable_is_deferred_for_that_mailbox_only() {
         let replies = ["TAG NO [UNAVAILABLE] Mailbox store offline\r\n", SELECTED];
         let mut session = scripted(&replies).await;
         let offline = session.select("Shared/Team").await;
         let inbox = session.select("INBOX").await;
         assert!(
-            matches!(offline, Err(Error::NotFound(_))) && inbox.is_ok(),
+            matches!(offline, Err(Error::Deferred(_))) && inbox.is_ok(),
             "{offline:?} {inbox:?}"
         );
     }
@@ -1003,7 +1019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actions_refused_as_in_use_or_unavailable_are_refusals_not_a_busy_server() {
+    async fn actions_refused_as_in_use_or_unavailable_are_deferred_not_a_busy_server() {
         let mut session = scripted(&[
             SELECTED,
             "TAG NO [INUSE] Mailbox in use\r\n",
@@ -1022,10 +1038,33 @@ mod tests {
             .append("Sent", b"Subject: a\r\n\r\nb\r\n", &Flags::default())
             .await;
         assert!(
-            matches!(store, Err(Error::Protocol(_)))
-                && matches!(moved, Err(Error::Protocol(_)))
-                && matches!(appended, Err(Error::NotFound(_))),
+            matches!(store, Err(Error::Deferred(_)))
+                && matches!(moved, Err(Error::Deferred(_)))
+                && matches!(appended, Err(Error::Deferred(_))),
             "{store:?} {moved:?} {appended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn append_to_a_mailbox_over_quota_is_deferred() {
+        let mut session = scripted(&["TAG NO [OVERQUOTA] Mailbox is full\r\n"]).await;
+        let appended = session
+            .append("Drafts", b"Subject: a\r\n\r\nb\r\n", &Flags::default())
+            .await;
+        assert!(
+            matches!(&appended, Err(Error::Deferred(text)) if text.starts_with("[OVERQUOTA]")),
+            "{appended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_refused_for_good_is_a_protocol_error_naming_its_code() {
+        let mut session = scripted(&[SELECTED, "TAG NO [NOPERM] Read-only mailbox\r\n"]).await;
+        session.select("INBOX").await.unwrap();
+        let moved = session.move_messages(&[uid(1)], "Archive").await;
+        assert!(
+            matches!(&moved, Err(Error::Protocol(text)) if text.starts_with("[NOPERM]")),
+            "{moved:?}"
         );
     }
 

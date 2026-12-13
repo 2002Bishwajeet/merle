@@ -8,7 +8,7 @@ use mail_parser::{MessageParser, MessagePart};
 use crate::{
     Address, BodyPart, Envelope, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
     MessageStructure, MessageSummary, ModSeq, Query, Result, Searchable, Section, StoreMode, SyncState, Uid,
-    UidRange, UidValidity,
+    UidRange, UidValidity, header_fields, sent_in_bulk,
 };
 
 const DELIMITER: char = '/';
@@ -41,6 +41,7 @@ struct State {
     section_fetches: Vec<Vec<Uid>>,
     after: Vec<(&'static str, Hook)>,
     opened: Vec<String>,
+    idle_timeouts: Vec<Duration>,
     condstore: bool,
     qresync: bool,
     idle: bool,
@@ -81,6 +82,7 @@ impl FakeServer {
                 section_fetches: Vec::new(),
                 after: Vec::new(),
                 opened: Vec::new(),
+                idle_timeouts: Vec::new(),
                 condstore: true,
                 qresync: true,
                 idle: true,
@@ -139,6 +141,11 @@ impl FakeServer {
     /// The UIDs of each `fetch_sections` since the last call.
     pub fn take_section_fetches(&self) -> Vec<Vec<Uid>> {
         std::mem::take(&mut self.lock().section_fetches)
+    }
+
+    /// The timeout of each `idle` since the last call.
+    pub fn take_idle_timeouts(&self) -> Vec<Duration> {
+        std::mem::take(&mut self.lock().idle_timeouts)
     }
 
     /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`,
@@ -208,6 +215,12 @@ impl FakeServer {
     /// from any session fail with `error`.
     pub fn fail_next(&self, command: &'static str, error: Error) {
         self.lock().failures.push((command, error));
+    }
+
+    /// Makes the next `append` of any session store the message, then fail with `error`, as a
+    /// connection lost before the server's reply does.
+    pub fn fail_after_next_append(&self, error: Error) {
+        self.lock().failures.push(("append reply", error));
     }
 
     fn injected_failure(&self, command: &str) -> Result<()> {
@@ -615,6 +628,7 @@ impl ImapSession for FakeSession {
             .mailbox_mut(mailbox)?
             .deliver(message.to_vec(), flags.clone());
         self.server.run_hook("append");
+        self.server.injected_failure("append reply")?;
         Ok(Some(uid))
     }
 
@@ -622,11 +636,8 @@ impl ImapSession for FakeSession {
         self.server.lock().idle
     }
 
-    async fn idle(
-        &mut self,
-        _timeout: Duration,
-        _wake: impl Future<Output = ()> + Send,
-    ) -> Result<IdleEvent> {
+    async fn idle(&mut self, timeout: Duration, _wake: impl Future<Output = ()> + Send) -> Result<IdleEvent> {
+        self.server.lock().idle_timeouts.push(timeout);
         self.server.injected_failure("idle")?;
         if !self.can_idle() {
             return Err(Error::Protocol("IDLE: unknown command".into()));
@@ -643,21 +654,7 @@ impl ImapSession for FakeSession {
 }
 
 fn parse_envelope(raw: &[u8]) -> Envelope {
-    let text = String::from_utf8_lossy(raw);
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for line in text.lines().take_while(|l| !l.is_empty()) {
-        match (line.starts_with([' ', '\t']), headers.last_mut()) {
-            (true, Some((_, value))) => {
-                value.push(' ');
-                value.push_str(line.trim());
-            }
-            _ => {
-                if let Some((name, value)) = line.split_once(':') {
-                    headers.push((name.trim().to_owned(), value.trim().to_owned()));
-                }
-            }
-        }
-    }
+    let headers = header_fields(raw);
     let header = |name: &str| {
         headers
             .iter()
@@ -675,6 +672,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         references: header("References")
             .map(|v| v.split_whitespace().map(bare_id).collect())
             .unwrap_or_default(),
+        bulk: sent_in_bulk(&headers),
     }
 }
 
@@ -911,6 +909,7 @@ Hello.\r\n";
             message_id: Some("1@example.org".into()),
             in_reply_to: Some("0@example.org".into()),
             references: vec!["a@example.org".into(), "0@example.org".into()],
+            bulk: false,
         };
         assert_eq!(
             summaries.iter().map(|s| &s.envelope).collect::<Vec<_>>(),

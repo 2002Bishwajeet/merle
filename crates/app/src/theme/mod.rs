@@ -51,6 +51,16 @@ pub fn message_list_width() -> Rems {
     rems(24.)
 }
 
+/// Below this window width the sidebar shrinks to its icons, leaving the reader room.
+pub fn compact_sidebar_below() -> Rems {
+    rems(70.)
+}
+
+/// The width of the account setup form.
+pub fn setup_form_width() -> Rems {
+    rems(28.)
+}
+
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
     rems(8.)
@@ -79,9 +89,37 @@ pub fn reader_text_width() -> Rems {
     rems(42.)
 }
 
+/// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
+/// scrolls and leaves the rest to the message.
+pub fn thread_list_height() -> Rems {
+    rems(12.)
+}
+
+/// How far above and below the lines on screen the reader lays out a plain-text body, so a
+/// scroll doesn't uncover lines still to be laid out.
+pub fn plain_text_overdraw() -> Pixels {
+    px(600.)
+}
+
 /// The diameter of the unread dot in a message row.
 pub fn unread_dot_size() -> Rems {
     rems(0.5)
+}
+
+/// The narrowest the text being typed into a recipient field draws before it wraps under the
+/// chips.
+pub fn recipient_input_width() -> Rems {
+    rems(10.)
+}
+
+/// The width of the To, Cc, Bcc and Subject labels in the compose pane.
+pub fn compose_label_width() -> Rems {
+    rems(4.)
+}
+
+/// The tallest the quoted message below a draft's text grows before it scrolls.
+pub fn quote_height() -> Rems {
+    rems(14.)
 }
 
 /// A role in the type scale. Sizes are in rems of the theme's 16 px base font, so they follow

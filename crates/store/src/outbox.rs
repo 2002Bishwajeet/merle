@@ -1,14 +1,25 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Action, MailboxId, MailboxRole, Messages, SavedDraft, StoreMode, Uid, UidValidity};
+use engine::{
+    AccountId, Action, MailboxId, MailboxRole, Messages, Queued, SavedDraft, StoreMode, Uid, UidValidity,
+};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::messages::{
     flag_bits, flags_from, flags_of, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
-    role_name, set_flags,
+    role_name, set_flags, unix_seconds,
 };
 use crate::{Error, Result, Store};
+
+/// A draft save the server refused, kept so the draft isn't lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedDraft {
+    pub draft: u64,
+    pub message: Vec<u8>,
+    /// Why the server refused it.
+    pub error: String,
+}
 
 const MODES: [(StoreMode, &str); 3] = [
     (StoreMode::Add, "add"),
@@ -24,6 +35,7 @@ impl Store {
     /// takes the place of a save of the same draft still queued.
     pub fn queue(&mut self, account: AccountId, action: &Action) -> Result<()> {
         let tx = self.write()?;
+        let mut moved = None;
         let mut filed_under = None;
         match action {
             Action::Flag {
@@ -43,6 +55,7 @@ impl Store {
             Action::Move { messages, to } => {
                 let from = current_mailbox(&tx, account, messages)?;
                 let to = mailbox_id(&tx, account, to)?;
+                moved = Some(messages_at(&tx, from, &messages.uids)?);
                 move_copies(&tx, from, to, &messages.uids)?;
             }
             Action::Delete { messages } => {
@@ -50,10 +63,10 @@ impl Store {
                 remove_copies(&tx, mailbox, &messages.uids)?;
             }
             Action::Trash { messages } => {
-                filed_under = file_locally(&tx, account, messages, MailboxRole::Trash)?;
+                (filed_under, moved) = split(file_locally(&tx, account, messages, MailboxRole::Trash)?);
             }
             Action::Archive { messages } => {
-                filed_under = file_locally(&tx, account, messages, MailboxRole::Archive)?;
+                (filed_under, moved) = split(file_locally(&tx, account, messages, MailboxRole::Archive)?);
             }
             Action::AppendDraft { draft, replaces, .. } => {
                 tx.execute(
@@ -67,7 +80,7 @@ impl Store {
                 add_draft_versions(&tx, account, *draft, replaces)?;
             }
         }
-        insert(&tx, account, action, filed_under.as_deref())?;
+        insert(&tx, account, action, filed_under.as_deref(), moved)?;
         tx.commit()?;
         Ok(())
     }
@@ -111,31 +124,103 @@ impl Store {
         id
     }
 
-    /// The oldest action queued for `account`, with its queue id. A draft save replaces every
-    /// version of the draft known to be on the server.
-    pub fn next_action(&self, account: AccountId) -> Result<Option<(u64, Action)>> {
+    /// The oldest action queued for `account`, leaving out the draft saves kept as failed
+    /// ([`Store::failed_drafts`]). A draft save replaces every version of the draft known to be
+    /// on the server.
+    pub fn next_action(&self, account: AccountId) -> Result<Option<Queued>> {
         let next = self
             .conn
             .query_row(
                 &format!(
-                    "SELECT {ACTION_COLUMNS} FROM outbox o WHERE o.account_id = ?1 ORDER BY o.id LIMIT 1"
+                    "SELECT {ACTION_COLUMNS}, o.deferrals, o.retry_at FROM outbox o
+                     WHERE o.account_id = ?1 AND o.failed IS NULL ORDER BY o.id LIMIT 1"
                 ),
                 [account.0],
-                |row| Ok((row.get(0)?, queued(row)?)),
+                |row| {
+                    let retry_at: Option<u64> = row.get(12)?;
+                    Ok(Queued {
+                        id: row.get(0)?,
+                        action: queued(row)?,
+                        deferrals: row.get(11)?,
+                        retry_at: retry_at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
+                    })
+                },
             )
             .optional()?;
-        let Some((id, mut action)) = next else {
+        let Some(mut next) = next else {
             return Ok(None);
         };
-        if let Action::AppendDraft { draft, replaces, .. } = &mut action {
+        if let Action::AppendDraft { draft, replaces, .. } = &mut next.action {
             *replaces = draft_versions(&self.conn, account, *draft)?;
         }
-        Ok(Some((id, action)))
+        Ok(Some(next))
     }
 
     pub fn dequeue(&mut self, id: u64) -> Result<()> {
         self.conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    /// Records that the server turned `id` away for now `deferrals` times, and holds it back
+    /// until `retry_at`.
+    pub fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET deferrals = ?2, retry_at = ?3 WHERE id = ?1",
+            params![id, deferrals, unix_seconds(retry_at)],
+        )?;
+        Ok(())
+    }
+
+    /// Takes `id`, which the server refused for `error`, off the queue. A draft save stays, kept
+    /// with its message for [`Store::failed_drafts`]. A move's messages go back from its target
+    /// to their UIDs in the mailbox they left, unless it was renumbered or holds such a UID
+    /// again; then their copies in the target are dropped, and the mailbox's sync fetches them.
+    pub fn give_up(&mut self, id: u64, error: &str) -> Result<()> {
+        let tx = self.write()?;
+        let kept = tx.execute(
+            "UPDATE outbox SET failed = ?2 WHERE id = ?1 AND action = 'draft'",
+            params![id, error],
+        )?;
+        if kept == 0 {
+            let move_of = tx
+                .query_row(
+                    "DELETE FROM outbox WHERE id = ?1
+                     RETURNING account_id, mailbox, uid_validity, target, moved",
+                    [id],
+                    |row| {
+                        Ok((
+                            AccountId(row.get(0)?),
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<u32>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((account, Some(from), Some(uid_validity), Some(to), Some(moved))) = move_of {
+                put_back(&tx, account, (&from, uid_validity), &to, &moved)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The draft saves of `account` the server refused, oldest first, each with its message.
+    /// Queuing the draft again replaces its failed save, and [`Store::cancel_draft`] drops it.
+    pub fn failed_drafts(&self, account: AccountId) -> Result<Vec<FailedDraft>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT draft, message, failed FROM outbox
+             WHERE account_id = ?1 AND failed IS NOT NULL ORDER BY id",
+        )?;
+        let failed = stmt.query_map([account.0], |row| {
+            Ok(FailedDraft {
+                draft: row.get(0)?,
+                message: row.get(1)?,
+                error: row.get(2)?,
+            })
+        })?;
+        Ok(failed.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
@@ -198,7 +283,8 @@ pub(crate) fn first_free_draft_id(conn: &Connection) -> Result<u64> {
     Ok(conn.query_row(
         "SELECT 1 + MAX(0, COALESCE((SELECT MAX(draft) FROM outbox WHERE action = 'draft'), 0),
                           COALESCE((SELECT MAX(draft) FROM draft_versions), 0),
-                          COALESCE((SELECT MAX(draft) FROM draft_cancelled), 0))",
+                          COALESCE((SELECT MAX(draft) FROM draft_cancelled), 0),
+                          COALESCE((SELECT MAX(id) FROM drafts), 0))",
         [],
         |row| row.get(0),
     )?)
@@ -276,13 +362,13 @@ fn mailbox_id(tx: &Transaction, account: AccountId, name: &str) -> Result<Mailbo
 
 /// Shows `messages` as the server will file them: moved to the mailbox with `role`, or gone when
 /// they are deleted from Trash, or when there is no such mailbox here yet. Returns the mailbox
-/// moved to.
+/// moved to and the messages as [`messages_at`] wrote them.
 fn file_locally(
     tx: &Transaction,
     account: AccountId,
     messages: &Messages,
     role: MailboxRole,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, String)>> {
     let from = current_mailbox(tx, account, messages)?;
     let from_role: Option<String> =
         tx.query_row("SELECT role FROM mailboxes WHERE id = ?1", [from.0], |row| {
@@ -303,8 +389,9 @@ fn file_locally(
         .optional()?;
     match target {
         Some((to, name)) => {
+            let moved = messages_at(tx, from, &messages.uids)?;
             move_copies(tx, from, to, &messages.uids)?;
-            Ok(Some(name))
+            Ok(Some((name, moved)))
         }
         None => {
             remove_copies(tx, from, &messages.uids)?;
@@ -313,7 +400,68 @@ fn file_locally(
     }
 }
 
-fn insert(tx: &Transaction, account: AccountId, action: &Action, filed_under: Option<&str>) -> Result<()> {
+/// The stored message at each of `uids` in `mailbox`, as the `moved` column holds them.
+fn messages_at(tx: &Transaction, mailbox: MailboxId, uids: &[Uid]) -> Result<String> {
+    let mut at =
+        tx.prepare_cached("SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?;
+    let mut pairs = Vec::new();
+    for uid in uids {
+        let message: Option<u64> = at
+            .query_row(params![mailbox.0, uid.get()], |row| row.get(0))
+            .optional()?;
+        pairs.extend(message.map(|message| format!("{}:{message}", uid.get())));
+    }
+    Ok(pairs.join(" "))
+}
+
+/// Puts the messages of a refused move, `moved` as [`messages_at`] wrote it, back from `to`
+/// into `from`, a mailbox name and the UIDVALIDITY the move was made under.
+fn put_back(tx: &Transaction, account: AccountId, from: (&str, u32), to: &str, moved: &str) -> Result<()> {
+    let id_of = |name: &str| {
+        tx.query_row(
+            "SELECT id, uid_validity FROM mailboxes WHERE account_id = ?1 AND name = ?2",
+            params![account.0, name],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<u32>>(1)?)),
+        )
+        .optional()
+    };
+    let Some((to, _)) = id_of(to)? else {
+        return Ok(());
+    };
+    let from = id_of(from.0)?.filter(|(_, validity)| *validity == Some(from.1));
+    let mut back = tx.prepare_cached(
+        "UPDATE OR IGNORE mailbox_messages SET mailbox_id = ?1, uid = ?2
+         WHERE mailbox_id = ?3 AND uid IS NULL AND message_id = ?4",
+    )?;
+    let mut left = tx.prepare_cached(
+        "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL AND message_id = ?2",
+    )?;
+    let pairs = moved.split_whitespace().filter_map(|pair| {
+        let (uid, message) = pair.split_once(':')?;
+        Some((uid.parse::<u32>().ok()?, message.parse::<u64>().ok()?))
+    });
+    for (uid, message) in pairs {
+        if let Some((from, _)) = from {
+            back.execute(params![from, uid, to, message])?;
+        }
+        if left.execute(params![to, message])? > 0 {
+            remove_orphan(tx, message)?;
+        }
+    }
+    Ok(())
+}
+
+fn split(filed: Option<(String, String)>) -> (Option<String>, Option<String>) {
+    filed.map_or((None, None), |(name, moved)| (Some(name), Some(moved)))
+}
+
+fn insert(
+    tx: &Transaction,
+    account: AccountId,
+    action: &Action,
+    filed_under: Option<&str>,
+    moved: Option<String>,
+) -> Result<()> {
     let (kind, messages, mode, flags, target, draft, message) = match action {
         Action::Flag {
             messages,
@@ -334,7 +482,7 @@ fn insert(tx: &Transaction, account: AccountId, action: &Action, filed_under: Op
     });
     tx.execute(
         "INSERT INTO outbox (account_id, action, mailbox, uid_validity, uids, mode, flags, keywords,
-         target, draft, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         target, draft, message, moved) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             account.0,
             kind,
@@ -347,6 +495,7 @@ fn insert(tx: &Transaction, account: AccountId, action: &Action, filed_under: Op
             target,
             draft,
             message,
+            moved,
         ],
     )?;
     Ok(())
