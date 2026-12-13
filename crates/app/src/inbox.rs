@@ -24,7 +24,7 @@ use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
 use crate::components::{MailboxRow, ToolbarButton};
 use crate::compose::{self, Closed, Compose};
-use crate::mail::{BodyState, Mail, MailEvent};
+use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, Body, LineDown, LineUp, NextInThread, OpenMessage, PageDown, PageUp, PreviousInThread, Reader,
@@ -731,7 +731,7 @@ impl Inbox {
 
     fn add_server_pages(
         &mut self,
-        answers: Vec<(AccountId, Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>)>,
+        answers: Vec<(AccountId, ServerPage)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

@@ -43,6 +43,10 @@ const SEND_RETRY: Duration = Duration::from_secs(60);
 const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
 
+/// A page of a server search, with the search to go on with, or `None` if the mail runtime
+/// stopped before it answered.
+pub type ServerPage = Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>;
+
 /// Where an account's sync stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -531,14 +535,8 @@ impl Mail {
         self.body(account, message)
     }
 
-    /// The next page of `search`, `account`'s "Search on server", on a connection of its own,
-    /// handed back with the search to go on with; `None` if the mail runtime stopped first.
-    pub fn search_server(
-        &mut self,
-        account: AccountId,
-        search: ServerSearch,
-        cx: &App,
-    ) -> Task<Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>> {
+    /// The next page of `search`, `account`'s "Search on server", on a connection of its own.
+    pub fn search_server(&mut self, account: AccountId, search: ServerSearch, cx: &App) -> Task<ServerPage> {
         #[cfg(test)]
         if let Some(server) = self.fake_imap.clone() {
             let connecting = async move {
