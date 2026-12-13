@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use engine::{MailboxId, ThreadId};
+use engine::{MailboxId, ServerHit, ThreadId};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::{App, Context, Entity, IntoElement, Window};
@@ -26,8 +26,8 @@ pub(crate) enum Rows {
     Nothing,
     /// The threads of a mailbox, newest first.
     Mailbox(MailboxId, Vec<ThreadId>),
-    /// Search results, best first, one message each.
-    Found(Vec<ThreadRow>),
+    /// Search results, best first, one message each, then those only a server search found.
+    Found(Vec<ThreadRow>, Vec<ServerHit>),
 }
 
 pub(crate) struct ThreadList {
@@ -58,14 +58,22 @@ impl ThreadList {
     }
 
     pub(crate) fn searching(&self) -> bool {
-        matches!(self.rows, Rows::Found(_))
+        matches!(self.rows, Rows::Found(..))
     }
 
-    /// The search results listed, or none while it lists a mailbox.
+    /// The stored search results listed, or none while it lists a mailbox.
     pub(crate) fn found_rows(&self) -> &[ThreadRow] {
         match &self.rows {
-            Rows::Found(rows) => rows,
+            Rows::Found(rows, _) => rows,
             Rows::Nothing | Rows::Mailbox(..) => &[],
+        }
+    }
+
+    /// The message only a server search found at `index`.
+    pub(crate) fn server_hit(&self, index: usize) -> Option<&ServerHit> {
+        match &self.rows {
+            Rows::Found(rows, hits) => hits.get(index.checked_sub(rows.len())?),
+            Rows::Nothing | Rows::Mailbox(..) => None,
         }
     }
 
@@ -73,14 +81,14 @@ impl ThreadList {
         match &self.rows {
             Rows::Nothing => 0,
             Rows::Mailbox(_, threads) => threads.len(),
-            Rows::Found(rows) => rows.len(),
+            Rows::Found(rows, hits) => rows.len() + hits.len(),
         }
     }
 
     pub(crate) fn row(&mut self, index: usize, cx: &App) -> Option<&ThreadRow> {
         let (mailbox, threads) = match &self.rows {
             Rows::Nothing => return None,
-            Rows::Found(rows) => return rows.get(index),
+            Rows::Found(rows, _) => return rows.get(index),
             Rows::Mailbox(mailbox, threads) => (*mailbox, threads),
         };
         let page = index / PAGE;
@@ -110,7 +118,7 @@ impl ThreadList {
         match &self.rows {
             Rows::Nothing => None,
             Rows::Mailbox(_, threads) => threads.iter().position(|thread| *thread == row.thread),
-            Rows::Found(rows) => rows.iter().position(|found| found.message == row.message),
+            Rows::Found(rows, _) => rows.iter().position(|found| found.message == row.message),
         }
     }
 }
@@ -152,6 +160,27 @@ impl ListDelegate for ThreadList {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let (zone, now) = (self.zone.clone(), self.now);
+        if let Some(hit) = self.server_hit(index.row) {
+            let envelope = &hit.summary.envelope;
+            let date = envelope
+                .date
+                .map(|date| dates::short(date, now, &zone))
+                .unwrap_or_default();
+            let id = format!(
+                "server/{}/{}/{}",
+                hit.account.0,
+                hit.mailbox,
+                hit.summary.uid.get()
+            );
+            let message = MessageRow::new(
+                labels::sender(envelope.from.first()),
+                labels::subject(envelope.subject.as_deref()),
+                date,
+            )
+            .unread(!hit.summary.flags.seen)
+            .flagged(hit.summary.flags.flagged);
+            return Some(message.list_item(id, cx));
+        }
         let row = self.row(index.row, cx)?;
         let date = row
             .date
