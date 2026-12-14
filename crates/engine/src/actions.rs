@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 use crate::imap::delete_messages;
 use crate::sync::stored_mailbox;
 use crate::{
-    AccountId, DraftSave, Error, Flags, ImapSession, LocalStore, Mailbox, Result, SavedDraft, StoreMode,
-    SyncState, Uid, UidValidity, delete_draft, save_draft,
+    AccountId, DraftSave, Error, Flags, ImapSession, LocalStore, Mailbox, MailboxRole, Result, SavedDraft,
+    StoreMode, SyncState, Uid, UidValidity, delete_draft, save_draft,
 };
 
 const FIRST_RETRY: Duration = Duration::from_secs(60);
@@ -31,7 +31,8 @@ pub enum Action {
         messages: Messages,
         to: String,
     },
-    /// Removes the messages for good: `\Deleted`, then UID EXPUNGE (RFC 4315).
+    /// Removes the messages for good: `\Deleted`, then UID EXPUNGE (RFC 4315). Use [`Action::Trash`]
+    /// for a user's delete; this is for "delete forever".
     Delete {
         messages: Messages,
     },
@@ -45,6 +46,15 @@ pub enum Action {
     /// Deletes a mailbox with the messages in it.
     DeleteMailbox {
         name: String,
+    /// Moves the messages to the mailbox with the `\Trash` role, or to a "Trash" mailbox it
+    /// creates when the server has none. Messages already in Trash are deleted for good.
+    Trash {
+        messages: Messages,
+    },
+    /// Moves the messages to the mailbox with the `\Archive` role, or to an "Archive" mailbox it
+    /// creates when the server has none.
+    Archive {
+        messages: Messages,
     },
     /// Saves a version of a draft in the Drafts mailbox and deletes the versions it supersedes,
     /// as [`save_draft`] does.
@@ -66,9 +76,11 @@ impl Action {
     /// The messages the action changes; `None` for a draft save or a change to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
-            Self::Flag { messages, .. } | Self::Move { messages, .. } | Self::Delete { messages } => {
-                Some(messages)
-            }
+            Self::Flag { messages, .. }
+            | Self::Move { messages, .. }
+            | Self::Delete { messages }
+            | Self::Trash { messages }
+            | Self::Archive { messages } => Some(messages),
             Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
@@ -96,6 +108,8 @@ impl Action {
             }
             Self::Move { messages, to } => format!("move {} to {to}", count(messages)),
             Self::Delete { messages } => format!("delete {}", count(messages)),
+            Self::Trash { messages } => format!("move {} to Trash", count(messages)),
+            Self::Archive { messages } => format!("archive {}", count(messages)),
             Self::AppendDraft { .. } => "save the draft".to_owned(),
             Self::CreateMailbox { name } => format!("create the folder {name}"),
             Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
@@ -169,6 +183,14 @@ pub struct Replay {
     pub retry_at: Option<SystemTime>,
 }
 
+impl Replay {
+    fn note_moved_to(&mut self, mailbox: &str) {
+        if !self.moved_to.iter().any(|m| m == mailbox) {
+            self.moved_to.push(mailbox.to_owned());
+        }
+    }
+}
+
 /// Makes the actions queued for `account` on the server, oldest first, dequeuing each once
 /// made. Stops at the first `Network`, `Auth`, `Busy` or `TooManyConnections` error, or store
 /// error.
@@ -210,7 +232,7 @@ async fn replay_into(
             deferrals,
             ..
         } = queued;
-        let saved = match perform(imap, &action).await {
+        let saved = match perform(imap, &action, done).await {
             Ok(saved) => saved,
             Err(error) if error.ends_session() => return Err(error),
             Err(Error::Deferred(_)) if deferrals + 1 < MAX_DEFERRALS => {
@@ -237,12 +259,6 @@ async fn replay_into(
                     if matches!(error, Error::Network(_) | Error::Auth(_)) {
                         return Err(error);
                     }
-                }
-            }
-            (Action::Move { to, .. }, _) => {
-                store.dequeue(id)?;
-                if !done.moved_to.contains(&to) {
-                    done.moved_to.push(to);
                 }
             }
             (
@@ -287,7 +303,11 @@ async fn delete_all(
     store.forget_draft(account, draft)
 }
 
-async fn perform(imap: &mut impl ImapSession, action: &Action) -> Result<Option<DraftSave>> {
+async fn perform(
+    imap: &mut impl ImapSession,
+    action: &Action,
+    done: &mut Replay,
+) -> Result<Option<DraftSave>> {
     let made = match action {
         Action::Flag {
             messages,
@@ -299,7 +319,9 @@ async fn perform(imap: &mut impl ImapSession, action: &Action) -> Result<Option<
         }
         Action::Move { messages, to } => {
             select(imap, messages).await?;
-            imap.move_messages(&messages.uids, to).await
+            imap.move_messages(&messages.uids, to).await?;
+            done.note_moved_to(to);
+            Ok(())
         }
         Action::Delete { messages } => {
             select(imap, messages).await?;
@@ -308,11 +330,63 @@ async fn perform(imap: &mut impl ImapSession, action: &Action) -> Result<Option<
         Action::CreateMailbox { name } => imap.create_mailbox(name).await,
         Action::RenameMailbox { from, to } => imap.rename_mailbox(from, to).await,
         Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
+        Action::Trash { messages } => file_under(imap, messages, MailboxRole::Trash, done).await,
+        Action::Archive { messages } => file_under(imap, messages, MailboxRole::Archive, done).await,
         Action::AppendDraft {
             message, replaces, ..
         } => return save_draft(imap, message, replaces).await.map(Some),
     };
     made.map(|()| None)
+}
+
+/// Moves `messages` to the mailbox with `role`, creating one named after it when the server has
+/// none. Messages already in Trash are deleted for good; those already in `role`'s mailbox stay.
+async fn file_under(
+    imap: &mut impl ImapSession,
+    messages: &Messages,
+    role: MailboxRole,
+    done: &mut Replay,
+) -> Result<()> {
+    select(imap, messages).await?;
+    let mailboxes = imap.list_mailboxes().await?;
+    let source_role = mailboxes
+        .iter()
+        .find(|m| m.name == messages.mailbox)
+        .and_then(|m| m.role);
+    if source_role == Some(role) {
+        return if role == MailboxRole::Trash {
+            delete_messages(imap, &messages.uids).await
+        } else {
+            Ok(())
+        };
+    }
+    let target = match mailboxes.iter().find(|m| m.role == Some(role)) {
+        Some(mailbox) => mailbox.name.clone(),
+        None => {
+            let name = role_folder_name(role);
+            match mailboxes.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    imap.create_mailbox(name).await?;
+                    name.to_owned()
+                }
+            }
+        }
+    };
+    imap.move_messages(&messages.uids, &target).await?;
+    done.note_moved_to(&target);
+    Ok(())
+}
+
+fn role_folder_name(role: MailboxRole) -> &'static str {
+    match role {
+        MailboxRole::Inbox => "INBOX",
+        MailboxRole::Sent => "Sent",
+        MailboxRole::Drafts => "Drafts",
+        MailboxRole::Trash => "Trash",
+        MailboxRole::Archive => "Archive",
+        MailboxRole::Junk => "Junk",
+    }
 }
 
 /// After a UIDVALIDITY change the UIDs of `messages` name other messages, or none.

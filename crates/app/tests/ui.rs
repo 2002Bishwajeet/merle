@@ -734,6 +734,55 @@ async fn the_button_under_a_search_that_finds_nothing_clears_it(cx: &mut TestApp
     assert_eq!((found, row_count(cx, inbox)), (0, everything));
 }
 
+fn shown_message(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<MessageId> {
+    let reader = reader(cx, inbox);
+    cx.update(|cx| reader.read(cx).shown().map(|(_, message)| message))
+}
+
+#[gpui_kit::test]
+async fn the_message_open_before_a_search_leaves_the_reader_when_the_search_does_not_find_it(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let before = shown_message(cx, inbox);
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let first_result = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        let found = store
+            .search(&Query::parse("dentist"), Order::Relevance, 1)
+            .unwrap();
+        found.messages[0].id
+    });
+    let found = shown_message(cx, inbox);
+    type_text(cx, *window, " from:nobody");
+    assert_eq!(
+        (
+            before.is_some_and(|before| before != first_result),
+            found,
+            shown_message(cx, inbox)
+        ),
+        (true, Some(first_result), None)
+    );
+}
+
+fn server_search_status(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<&'static str> {
+    cx.update(|cx| inbox.read(cx).server_search_status())
+}
+
+#[gpui_kit::test]
+async fn search_on_server_without_a_connection_says_it_needs_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let before = server_search_status(cx, inbox);
+    press(cx, *window, "ctrl-enter");
+    assert_eq!(
+        (before, server_search_status(cx, inbox), row_count(cx, inbox)),
+        (None, Some("Server search needs a connection."), 1)
+    );
+}
+
 #[gpui_kit::test]
 async fn enter_in_the_search_box_opens_the_first_result_and_marks_it_read(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;

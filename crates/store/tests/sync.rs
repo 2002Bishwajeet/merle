@@ -5,15 +5,16 @@ mod common;
 
 use std::future::{pending, ready};
 use std::pin::pin;
+use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use common::{key, open, search};
-use engine::testing::{FakeServer, FakeSession};
+use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
     AccountId, Action, Check, Error, Flags, ImapSession, MailboxId, MailboxRole, MessageId, Messages, Pacing,
-    Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, cancel_draft, fetch_body,
-    replay, save_draft, sync_account, sync_mailbox, watch_inbox,
+    Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake, cancel_draft,
+    fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -458,6 +459,62 @@ async fn body_of_a_renumbered_mailbox_is_refused() {
             mailbox: "INBOX".into()
         })
     );
+}
+
+#[tokio::test]
+async fn opening_a_message_deleted_on_the_server_removes_it() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let id = at(&store, "INBOX", 1).id;
+    server.expunge("INBOX", uid(1)).unwrap();
+    let result = fetch_body(&mut session(&server).await, &mut store, id).await;
+    assert_eq!(
+        (result, store.message(id).unwrap().is_none()),
+        (Err(Error::Gone), true)
+    );
+}
+
+#[tokio::test]
+async fn opening_a_message_moved_on_the_server_reads_its_other_copy() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    deliver(&server, "Archive", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let id = at(&store, "INBOX", 1).id;
+    server.expunge("INBOX", uid(1)).unwrap();
+    let body = fetch_body(&mut session(&server).await, &mut store, id).await;
+    assert_eq!(
+        (body, uids(&store, "INBOX"), at(&store, "Archive", 1).id),
+        (Ok(raw(1)), vec![], id)
+    );
+}
+
+#[tokio::test]
+async fn opening_a_message_in_a_mailbox_the_server_cannot_open_now_keeps_it() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let id = at(&store, "INBOX", 1).id;
+    let unavailable = Error::NotFound("SELECT INBOX: [UNAVAILABLE] try later".into());
+    server.fail_next("select", unavailable.clone());
+    let result = fetch_body(&mut session(&server).await, &mut store, id).await;
+    assert_eq!((result, uids(&store, "INBOX")), (Err(unavailable), vec![1]));
+}
+
+#[tokio::test]
+async fn source_of_a_message_deleted_on_the_server_is_gone() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let id = at(&store, "INBOX", 1).id;
+    server.expunge("INBOX", uid(1)).unwrap();
+    let result = fetch_source(&mut session(&server).await, &mut store, id).await;
+    assert_eq!(result, Err(Error::Gone));
 }
 
 #[tokio::test]
@@ -1140,7 +1197,16 @@ async fn woken_during_the_first_pause(failures: &[Error], pacing: &mut Pacing) -
             }
         }
     };
-    watch_inbox(connect, sleep, || ready(()), pacing, &mut store, ACCOUNT, drop).await;
+    watch_inbox(
+        connect,
+        sleep,
+        || ready(Wake::Replay),
+        pacing,
+        &mut store,
+        ACCOUNT,
+        drop,
+    )
+    .await;
     pauses
 }
 
@@ -1784,7 +1850,10 @@ async fn woken_watcher_replays_without_waiting_for_the_next_poll() {
     watch_inbox(
         connect,
         sleep,
-        || queued.notified(),
+        || async {
+            queued.notified().await;
+            Wake::Replay
+        },
         &mut Pacing::default(),
         &mut store,
         ACCOUNT,
@@ -1792,6 +1861,207 @@ async fn woken_watcher_replays_without_waiting_for_the_next_poll() {
     )
     .await;
     assert_eq!(on_server(&server, "Archive").await.len(), 1);
+}
+
+/// Runs the watcher on `server`, made a server without IDLE, waking it after each pass with
+/// what `asked` returns for the number of that pass, until it returns `None`.
+async fn woken_after_each_pass(
+    server: &FakeServer,
+    store: &mut Store,
+    mut asked: impl FnMut(usize) -> Option<Wake>,
+) {
+    server.without_idle();
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let next = Mutex::new(None);
+    let mut watching = 0;
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            watching += 1;
+            let wake = asked(watching).unwrap_or_else(|| {
+                server.fail_next("select", Error::Network("connection reset".into()));
+                Wake::Replay
+            });
+            *next.lock().unwrap() = Some(wake);
+        }
+    };
+    let poll = Duration::from_secs(5 * 60);
+    let sleep = |pause: Duration| async move {
+        if pause == poll {
+            pending::<()>().await;
+        }
+    };
+    let wake = || {
+        let asked = next.lock().unwrap().take();
+        async move {
+            match asked {
+                Some(wake) => wake,
+                None => pending().await,
+            }
+        }
+    };
+    watch_inbox(
+        connect,
+        sleep,
+        wake,
+        &mut Pacing::default(),
+        store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn watcher_asked_for_a_mailbox_compares_it_at_once() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "Archive", [1]);
+    let mut store = open().store;
+    woken_after_each_pass(&server, &mut store, |pass| {
+        (pass == 1).then(|| {
+            flag_on_server(&server, "Archive", &[1]);
+            Wake::Mailbox("Archive".into())
+        })
+    })
+    .await;
+    assert_eq!(at(&store, "Archive", 1).flags, flagged());
+}
+
+#[tokio::test]
+async fn watcher_asked_for_everything_finds_a_mailbox_created_on_the_server() {
+    let server = server();
+    let mut store = open().store;
+    woken_after_each_pass(&server, &mut store, |pass| {
+        (pass == 1).then(|| {
+            server.add_mailbox("Receipts", None);
+            deliver(&server, "Receipts", [1]);
+            Wake::Everything
+        })
+    })
+    .await;
+    assert_eq!(uids(&store, "Receipts"), [1]);
+}
+
+#[tokio::test]
+async fn watcher_asked_for_a_mailbox_during_the_history_fetches_its_history_next() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    deliver(&server, "Archive", 451..=452);
+    let mut store = open().store;
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let mut asked = Some(Wake::Mailbox("Archive".into()));
+    let wake = || {
+        let asked = asked.take();
+        async move {
+            match asked {
+                Some(wake) => wake,
+                None => pending().await,
+            }
+        }
+    };
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            server.fail_next("idle", Error::Network("connection reset".into()));
+        }
+    };
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        wake,
+        &mut Pacing::default(),
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    let range = |first, last| UidRange::new(uid(first), uid(last)).unwrap();
+    assert_eq!(
+        server.take_fetched(),
+        [range(251, 450), range(1, 2), range(51, 250), range(1, 50)]
+    );
+}
+
+#[tokio::test]
+async fn watcher_idles_at_most_15_minutes_between_syncs_of_every_mailbox() {
+    let server = server();
+    let mut store = open().store;
+    opened_per_pass(&server, &mut store, 1, drop).await;
+    let timeouts = server.take_idle_timeouts();
+    let fifteen_minutes = 15 * MINUTE;
+    assert!(
+        timeouts.len() == 1 && (fifteen_minutes - SECOND..=fifteen_minutes).contains(&timeouts[0]),
+        "{timeouts:?}"
+    );
+}
+
+#[tokio::test]
+async fn watcher_opens_every_mailbox_once_15_minutes_have_passed() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "Archive", [1]);
+    let mut store = open().store;
+    let opened = opened_per_pass(&server, &mut store, 3, |pass| {
+        if pass == 1 {
+            flag_on_server(&server, "Archive", &[1]);
+            server.take_opened();
+            advance_clock(15 * MINUTE);
+        }
+    })
+    .await;
+    let sweep = names(&["INBOX", "Archive", "Drafts", "INBOX"]);
+    assert_eq!(
+        (&opened[1..], at(&store, "Archive", 1).flags),
+        (&[sweep, names(&["INBOX"])][..], flagged())
+    );
+}
+
+#[tokio::test]
+async fn watcher_without_idle_polls_no_later_than_the_next_sweep() {
+    let server = server();
+    server.without_idle();
+    server.without_condstore();
+    let mut store = open().store;
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let mut pauses = Vec::new();
+    let sleep = |pause| {
+        pauses.push(pause);
+        advance_clock(pause);
+        ready(())
+    };
+    let mut opened = Vec::new();
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            opened.push(server.take_opened());
+            match opened.len() {
+                1 => advance_clock(14 * MINUTE),
+                _ => server.fail_next("select", Error::Network("connection reset".into())),
+            }
+        }
+    };
+    watch_inbox(
+        connect,
+        sleep,
+        pending,
+        &mut Pacing::default(),
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    assert!((MINUTE - SECOND..=MINUTE).contains(&pauses[0]), "{pauses:?}");
+    assert_eq!(opened[1], names(&["INBOX", "Archive", "Drafts", "INBOX"]));
 }
 
 #[tokio::test]
@@ -2595,5 +2865,247 @@ async fn actions_queued_before_a_rename_reach_the_server_under_the_old_name() {
             at(&store, "New", 1).flags
         ),
         (names_on_server(&server).await, vec![1], vec![1], flagged())
+    );
+}
+
+fn trash_role_server() -> FakeServer {
+    let server = server();
+    server.add_mailbox("Deleted Items", Some(MailboxRole::Trash));
+    server
+}
+
+fn in_inbox(make: fn(Messages) -> Action, uids: &[u32]) -> Action {
+    make(inbox_messages(uids))
+}
+
+fn trash(messages: Messages) -> Action {
+    Action::Trash { messages }
+}
+
+fn archive_action(messages: Messages) -> Action {
+    Action::Archive { messages }
+}
+
+async fn queue_and_replay(server: &FakeServer, action: &Action) -> (Store, Replay) {
+    let mut store = open().store;
+    sync(server, &mut store).await;
+    store.queue(ACCOUNT, action).unwrap();
+    let replayed = replay(&mut session(server).await, &mut store, ACCOUNT).await;
+    (store, replayed)
+}
+
+#[tokio::test]
+async fn trash_moves_to_the_trash_role_mailbox() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", 1..=2);
+    let (store, replayed) = queue_and_replay(&server, &in_inbox(trash, &[1])).await;
+    assert_eq!(
+        (
+            replayed,
+            on_server(&server, "INBOX").await.len(),
+            on_server(&server, "Deleted Items").await.len(),
+            uids(&store, "INBOX"),
+        ),
+        (
+            Replay {
+                moved_to: vec!["Deleted Items".into()],
+                ..Replay::default()
+            },
+            1,
+            1,
+            vec![2]
+        )
+    );
+}
+
+#[tokio::test]
+async fn archive_moves_to_the_archive_role_mailbox() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=2);
+    let (store, replayed) = queue_and_replay(&server, &in_inbox(archive_action, &[1])).await;
+    assert_eq!(
+        (
+            replayed,
+            on_server(&server, "INBOX").await.len(),
+            on_server(&server, "Archive").await.len(),
+            uids(&store, "INBOX"),
+        ),
+        (
+            Replay {
+                moved_to: vec!["Archive".into()],
+                ..Replay::default()
+            },
+            1,
+            1,
+            vec![2]
+        )
+    );
+}
+
+#[tokio::test]
+async fn trash_and_archive_create_a_folder_when_the_server_has_none_with_the_role() {
+    let server = FakeServer::new("ada", "secret");
+    deliver(&server, "INBOX", 1..=2);
+    let (_, trashed) = queue_and_replay(&server, &in_inbox(trash, &[1])).await;
+    let (_, archived) = queue_and_replay(&server, &in_inbox(archive_action, &[2])).await;
+    assert_eq!(
+        (
+            trashed.moved_to,
+            archived.moved_to,
+            on_server(&server, "INBOX").await.len(),
+            on_server(&server, "Trash").await.len(),
+            on_server(&server, "Archive").await.len(),
+        ),
+        (vec!["Trash".to_owned()], vec!["Archive".to_owned()], 0, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn trash_from_trash_deletes_for_good_and_archive_from_archive_does_nothing() {
+    let server = trash_role_server();
+    deliver(&server, "Deleted Items", [1]);
+    deliver(&server, "Archive", [2]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let in_mailbox = |name: &str, n| Messages {
+        mailbox: name.into(),
+        ..inbox_messages(&[n])
+    };
+    store
+        .queue(ACCOUNT, &trash(in_mailbox("Deleted Items", 1)))
+        .unwrap();
+    store
+        .queue(ACCOUNT, &archive_action(in_mailbox("Archive", 1)))
+        .unwrap();
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed,
+            on_server(&server, "Deleted Items").await.len(),
+            on_server(&server, "Archive").await.len(),
+            uids(&store, "Deleted Items"),
+            uids(&store, "Archive"),
+        ),
+        (Replay::default(), 0, 1, vec![], vec![1])
+    );
+}
+
+#[tokio::test]
+async fn delete_without_uidplus_is_refused_and_leaves_the_message_unflagged() {
+    let server = server();
+    server.without_uidplus();
+    deliver(&server, "INBOX", [1]);
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (_, replayed) = queue_and_replay(&server, &delete).await;
+    assert_eq!(
+        (replayed.refused.len(), on_server(&server, "INBOX").await),
+        (1, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn trash_from_trash_without_uidplus_is_refused_and_keeps_the_message() {
+    let server = trash_role_server();
+    server.without_uidplus();
+    deliver(&server, "Deleted Items", [1]);
+    let action = trash(Messages {
+        mailbox: "Deleted Items".into(),
+        ..inbox_messages(&[1])
+    });
+    let (_, replayed) = queue_and_replay(&server, &action).await;
+    assert_eq!(
+        (replayed.refused.len(), on_server(&server, "Deleted Items").await),
+        (1, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn refused_trash_puts_the_message_back_at_once_when_the_trash_mailbox_is_stored() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Deleted Items")
+        ),
+        (1, vec![1], vec![])
+    );
+}
+
+#[tokio::test]
+async fn trash_without_a_stored_trash_mailbox_hides_the_message_and_a_refusal_brings_it_back_on_sync() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.remove_mailbox(mailbox(&store, "Deleted Items")).unwrap();
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    let hidden = uids(&store, "INBOX");
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(
+        (hidden, replayed.refused.len(), uids(&store, "INBOX")),
+        (vec![], 1, vec![1])
+    );
+}
+
+#[tokio::test]
+async fn refused_archive_puts_the_message_back() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(archive_action, &[1])).unwrap();
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Archive")
+        ),
+        (1, vec![1], vec![])
+    );
+}
+
+#[tokio::test]
+async fn refused_creation_of_the_trash_mailbox_gives_the_message_back_on_sync() {
+    let server = FakeServer::new("ada", "secret");
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    server.fail_next("create_mailbox", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!((replayed.refused.len(), uids(&store, "INBOX")), (1, vec![1]));
+}
+
+#[tokio::test]
+async fn archive_uses_an_existing_folder_named_like_the_role_in_another_case() {
+    let server = FakeServer::new("ada", "secret");
+    server.add_mailbox("archive", None);
+    deliver(&server, "INBOX", [1]);
+    let (_, replayed) = queue_and_replay(&server, &in_inbox(archive_action, &[1])).await;
+    assert_eq!(
+        (
+            replayed.moved_to,
+            replayed.refused.len(),
+            on_server(&server, "archive").await.len()
+        ),
+        (vec!["archive".to_owned()], 0, 1)
     );
 }

@@ -108,7 +108,9 @@ pub trait ImapSession: Send {
     /// DELETE, messages included.
     fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
-    /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE).
+    /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE). Fails without
+    /// sending anything when the server lacks UIDPLUS, since a plain EXPUNGE would also remove
+    /// other messages flagged `\Deleted`.
     fn expunge(&mut self, uids: &[Uid]) -> impl Future<Output = Result<()>> + Send;
 
     /// The new message's UID when the server reports it (RFC 4315 APPENDUID).
@@ -132,13 +134,18 @@ pub trait ImapSession: Send {
 }
 
 /// Sets `\Deleted` on `uids` in the selected mailbox and expunges them (RFC 4315 UID EXPUNGE).
+/// When the expunge fails the flag is cleared again, so the messages don't linger as deleted.
 pub(crate) async fn delete_messages(imap: &mut impl ImapSession, uids: &[Uid]) -> Result<()> {
     let deleted = Flags {
         deleted: true,
         ..Flags::default()
     };
     imap.store_flags(uids, StoreMode::Add, &deleted).await?;
-    imap.expunge(uids).await
+    if let Err(error) = imap.expunge(uids).await {
+        let _ = imap.store_flags(uids, StoreMode::Remove, &deleted).await;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Name of the mailbox with `role`; `NotFound` when the server has none.

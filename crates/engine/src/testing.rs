@@ -1,7 +1,8 @@
 //! An in-memory IMAP server for tests, enabled by the `testing` feature.
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mail_parser::{MessageParser, MessagePart};
 
@@ -12,6 +13,25 @@ use crate::{
 };
 
 const DELIMITER: char = '/';
+
+thread_local! {
+    static SKIPPED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The clock the watcher reads in tests: real time, plus what [`advance_clock`] skipped on this
+/// thread.
+pub(crate) struct Clock;
+
+impl Clock {
+    pub(crate) fn now() -> Instant {
+        Instant::now() + SKIPPED.get()
+    }
+}
+
+/// Moves the clock the watcher reads on this thread forward by `by`, as if that much time passed.
+pub fn advance_clock(by: Duration) {
+    SKIPPED.set(SKIPPED.get() + by);
+}
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -45,6 +65,7 @@ struct State {
     condstore: bool,
     qresync: bool,
     idle: bool,
+    uidplus: bool,
 }
 
 struct FakeMailbox {
@@ -85,6 +106,7 @@ impl FakeServer {
                 condstore: true,
                 qresync: true,
                 idle: true,
+                uidplus: true,
             })),
         };
         server.add_mailbox("INBOX", Some(MailboxRole::Inbox));
@@ -113,6 +135,11 @@ impl FakeServer {
         let mut state = self.lock();
         state.condstore = false;
         state.qresync = false;
+    }
+
+    /// Drops UIDPLUS: `expunge` fails as the engine's IMAP session does without it.
+    pub fn without_uidplus(&self) {
+        self.lock().uidplus = false;
     }
 
     /// Drops IDLE: `can_idle` is false and `idle` fails as a server answering BAD would.
@@ -632,6 +659,9 @@ impl ImapSession for FakeSession {
 
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.server.injected_failure("expunge")?;
+        if !self.server.lock().uidplus {
+            return Err(Error::Protocol("UIDPLUS not offered".into()));
+        }
         self.with_selected(|mailbox| {
             mailbox.expunge_where(|m| m.flags.deleted && uids.contains(&uid_of(m.uid)));
         })

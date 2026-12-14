@@ -222,7 +222,11 @@ impl Store {
     pub(crate) fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
         let mut uids = self.uids(mailbox)?;
         for action in queued_on(&self.conn, mailbox)? {
-            if let Action::Move { messages, .. } | Action::Delete { messages } = action {
+            if let Action::Move { messages, .. }
+            | Action::Delete { messages }
+            | Action::Trash { messages }
+            | Action::Archive { messages } = action
+            {
                 uids.extend(messages.uids);
             }
         }
@@ -286,14 +290,15 @@ impl Store {
     }
 
     /// The mailbox of the first stored copy of `message` that has a UID, and that UID.
-    pub fn copy_of(&self, message: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+    pub fn copy_of(&self, message: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
         let sql = format!(
             "SELECT {MAILBOX_COLUMNS}, c.uid FROM mailbox_messages c
              JOIN mailboxes b ON b.id = c.mailbox_id WHERE c.message_id = ?1 AND c.uid IS NOT NULL
              ORDER BY c.rowid LIMIT 1"
         );
         let copy = self.conn.query_row(&sql, [message.0], |row| {
-            Ok((stored_mailbox(row)?.1, non_zero(Uid::new(row.get(8)?))?))
+            let (id, mailbox) = stored_mailbox(row)?;
+            Ok((id, mailbox, non_zero(Uid::new(row.get(8)?))?))
         });
         Ok(copy.optional()?)
     }
@@ -823,7 +828,7 @@ fn parse_tls(name: &str) -> Result<TlsMode> {
         .ok_or_else(|| Error::Database(format!("unknown TLS mode {name:?}")))
 }
 
-fn role_name(role: MailboxRole) -> &'static str {
+pub(crate) fn role_name(role: MailboxRole) -> &'static str {
     ROLES
         .iter()
         .find(|(r, _)| *r == role)

@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
-    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, StoreMode,
-    SyncEvent, TlsMode, Transport, UidValidity, fetch_body, watch_inbox,
+    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, ServerHit,
+    ServerSearch, StoreMode, SyncEvent, TlsMode, Transport, UidValidity, Wake, fetch_body, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imap::Session;
@@ -30,6 +30,8 @@ use crate::profile::Profile;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long enough for a 25 MB message at 1 Mbit/s.
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
+/// Long enough for a server to search a large mailbox.
+const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// A body connection unused for longer is closed rather than reused: sleep or a NAT may have cut
 /// it without either end noticing, and the next download would wait out `BODY_TIMEOUT` on it.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
@@ -40,6 +42,10 @@ const SEND_RETRY: Duration = Duration::from_secs(60);
 /// one may keep turning a message away.
 const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
+
+/// A page of a server search, with the search to go on with, or `None` if the mail runtime
+/// stopped before it answered.
+pub type ServerPage = Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>;
 
 /// Where an account's sync stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +91,7 @@ impl AccountState {
 }
 
 struct Worker {
+    login: Login,
     wake: Arc<Notify>,
     send: Arc<Notify>,
     bodies: UnboundedSender<MessageId>,
@@ -193,6 +200,10 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     runtime: Option<Runtime>,
     reports: UnboundedSender<Report>,
+    /// Every account's server search goes to this server instead, logged in as `ada` with the
+    /// password `secret`.
+    #[cfg(test)]
+    pub(crate) fake_imap: Option<engine::testing::FakeServer>,
     _listening: Task<()>,
 }
 
@@ -234,6 +245,8 @@ impl Mail {
                 announced_waiting: HashSet::new(),
                 runtime: None,
                 reports,
+                #[cfg(test)]
+                fake_imap: None,
                 _listening: listening,
             };
             mail.load_accounts();
@@ -318,7 +331,7 @@ impl Mail {
         let send = Arc::new(Notify::new());
         let (bodies, requests) = unbounded_channel();
         let work = run(
-            login,
+            login.clone(),
             submission,
             self.profile.database.clone(),
             self.profile.key.clone(),
@@ -329,6 +342,7 @@ impl Mail {
         let task = self.runtime.get_or_insert_with(runtime).spawn(work);
         state.status = Status::Syncing;
         state.worker = Some(Worker {
+            login,
             wake,
             send,
             bodies,
@@ -521,7 +535,38 @@ impl Mail {
         self.body(account, message)
     }
 
-    fn online(&self, account: AccountId) -> bool {
+    /// The next page of `search`, `account`'s "Search on server", on a connection of its own.
+    pub fn search_server(&mut self, account: AccountId, search: ServerSearch, cx: &App) -> Task<ServerPage> {
+        #[cfg(test)]
+        if let Some(server) = self.fake_imap.clone() {
+            let connecting = async move {
+                let mut imap = server.session();
+                imap.login("ada", "secret").await?;
+                Ok(imap)
+            };
+            let page = self
+                .runtime
+                .get_or_insert_with(runtime)
+                .block_on(next_page(search, connecting));
+            return Task::ready(Some(page));
+        }
+        let login = self
+            .worker(account)
+            .filter(|_| self.online(account))
+            .map(|worker| worker.login.clone());
+        let Some(login) = login else {
+            let offline = Error::Network("the account is offline".into());
+            return Task::ready(Some((search, Err(offline))));
+        };
+        let page = self
+            .runtime
+            .get_or_insert_with(runtime)
+            .spawn(next_page(search, async move { login.connect().await }));
+        cx.background_spawn(async move { page.await.ok() })
+    }
+
+    /// Whether `account` syncs: its server was reached and may be again.
+    pub fn online(&self, account: AccountId) -> bool {
         self.accounts
             .iter()
             .find(|state| state.account.id == account)
@@ -702,7 +747,7 @@ impl Mail {
         Some(state.email())
     }
 
-    fn set_status(&mut self, account: AccountId, status: Status) {
+    pub(crate) fn set_status(&mut self, account: AccountId, status: Status) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
             state.status = status;
         }
@@ -728,6 +773,8 @@ fn refusal(action: &Action, error: &Error) -> String {
     let asked = match action {
         Action::Move { messages, to } => format!("move {} to {to}", count(messages)),
         Action::Delete { messages } => format!("delete {} for good", count(messages)),
+        Action::Trash { messages } => format!("move {} to Trash", count(messages)),
+        Action::Archive { messages } => format!("archive {}", count(messages)),
         Action::Flag {
             messages,
             mode,
@@ -778,6 +825,7 @@ fn explain(error: &Error, account: &Account) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Login {
     host: String,
     port: u16,
@@ -818,6 +866,18 @@ async fn answer_within<T>(
         .unwrap_or_else(|_| Err(Error::Network(format!("no answer within {limit:?}"))))
 }
 
+async fn next_page<S: ImapSession>(
+    mut search: ServerSearch,
+    connecting: impl Future<Output = engine::Result<S>>,
+) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
+    let page = async {
+        let mut imap = connecting.await?;
+        answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(&mut imap)).await
+    }
+    .await;
+    (search, page)
+}
+
 async fn run(
     login: Login,
     submission: Submission,
@@ -841,7 +901,13 @@ async fn run(
         let error = watch_inbox(
             || login.connect(),
             tokio::time::sleep,
-            || wake.notified(),
+            || {
+                let wake = wake.clone();
+                async move {
+                    wake.notified().await;
+                    Wake::Replay
+                }
+            },
             &mut pacing,
             &mut store,
             account,
