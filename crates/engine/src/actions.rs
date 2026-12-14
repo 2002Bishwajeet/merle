@@ -46,6 +46,7 @@ pub enum Action {
     /// Deletes a mailbox with the messages in it.
     DeleteMailbox {
         name: String,
+    },
     /// Moves the messages to the mailbox with the `\Trash` role, or to a "Trash" mailbox it
     /// creates when the server has none. Messages already in Trash are deleted for good.
     Trash {
