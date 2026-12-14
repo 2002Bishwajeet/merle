@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, Url};
 use image::{ColorType, ImageDecoder as _, ImageReader};
-use ureq::config::Config;
+use ureq::config::{Config, ConfigBuilder};
 use ureq::http::Uri;
+use ureq::typestate::AgentScope;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
@@ -187,9 +188,14 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// An HTTP client that only reaches public addresses (see [`PublicResolver`]).
-fn public_agent(config: Config) -> ureq::Agent {
-    ureq::Agent::with_parts(config, DefaultConnector::default(), PublicResolver::default())
+/// An HTTP client that only reaches public addresses (see [`PublicResolver`]). It ignores the
+/// environment's proxy: a proxy resolves the target itself, past the resolver's check.
+fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+    ureq::Agent::with_parts(
+        config.proxy(None).build(),
+        DefaultConnector::default(),
+        PublicResolver::default(),
+    )
 }
 
 /// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
@@ -197,8 +203,7 @@ fn public_agent(config: Config) -> ureq::Agent {
 pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
-        .max_redirects(0)
-        .build();
+        .max_redirects(0);
     public_agent(config)
         .post(url)
         .send_form([("List-Unsubscribe", "One-Click")])
@@ -212,11 +217,7 @@ pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
 
 impl RemoteNet {
     pub(crate) fn new(urls: &[String], fetched: Arc<Fetched>, aborted: AbortSignal) -> Self {
-        let agent = public_agent(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(8)))
-                .build(),
-        );
+        let agent = public_agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))));
         Self {
             urls: urls.to_vec(),
             fetcher: Arc::new(Fetcher {
@@ -610,6 +611,27 @@ mod tests {
                 true, true, false, false, false, false, false, false, false, false, false, false, false,
                 false
             ]
+        );
+    }
+
+    #[test]
+    fn a_proxy_does_not_reach_private_addresses_for_the_page() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxied = format!("http://{}", proxy.local_addr().unwrap());
+        proxy.set_nonblocking(true).unwrap();
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .proxy(Some(ureq::Proxy::new(&proxied).unwrap()));
+        let result = public_agent(config)
+            .get("http://169.254.169.254/latest/meta-data/")
+            .call();
+        assert_eq!(
+            (
+                matches!(result, Err(ureq::Error::HostNotFound)),
+                proxy.accept().is_err()
+            ),
+            (true, true),
+            "{result:?}"
         );
     }
 

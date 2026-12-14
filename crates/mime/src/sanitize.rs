@@ -106,8 +106,13 @@ fn flatten_deep_nesting(html: &str) -> String {
     out
 }
 
-/// Fed a piece at a time, so hostile nesting is caught within its first piece or two.
 fn may_nest_too_deep(html: &str) -> bool {
+    too_deep_after(html).is_some()
+}
+
+/// The bytes read by the time `html` nested too deep, or `None` if it never does. Fed a piece
+/// at a time, so hostile nesting is caught within its first piece or two.
+fn too_deep_after(html: &str) -> Option<usize> {
     let tokenizer = Tokenizer::new(DepthSink::default(), TokenizerOpts::default());
     let input = BufferQueue::default();
     let mut rest = html;
@@ -118,7 +123,7 @@ fn may_nest_too_deep(html: &str) -> bool {
         rest = after;
     }
     tokenizer.end();
-    tokenizer.sink.too_deep.get()
+    tokenizer.sink.too_deep.get().then_some(html.len() - rest.len())
 }
 
 #[derive(Default)]
@@ -285,15 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn hostile_nesting_is_caught_within_100_ms() {
+    fn hostile_nesting_is_caught_within_its_first_piece() {
         let depth = 100_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
-        let started = std::time::Instant::now();
-        let caught = may_nest_too_deep(&body);
-        assert_eq!(
-            (caught, started.elapsed() < std::time::Duration::from_millis(100)),
-            (true, true)
-        );
+        assert_eq!(too_deep_after(&body), Some(DEPTH_PIECE));
     }
 
     #[test]

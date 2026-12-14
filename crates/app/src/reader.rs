@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -265,8 +265,13 @@ struct Page {
     document: Arc<Document>,
     /// The painted tiles, by index; only those `kept`.
     tiles: BTreeMap<u32, Arc<RenderImage>>,
-    /// The tiles on their way, and whether each must be painted again once it arrives.
-    painting: BTreeMap<u32, bool>,
+    /// The tile on its way.
+    painting: Option<u32>,
+    /// Tiles painted, or on their way, before the selection's highlight over them changed.
+    stale: BTreeSet<u32>,
+    /// Every tile asked of the document, in order.
+    #[cfg(test)]
+    asked: Vec<u32>,
     /// The tiles the viewport shows.
     visible: Range<u32>,
     kept: Range<u32>,
@@ -481,9 +486,11 @@ impl Reader {
             .is_some_and(|message| message.body.waiting())
     }
 
-    /// Whether a Blitz layout or a Markdown conversion is under way.
+    /// Whether a Blitz layout, a tile's paint or a Markdown conversion is under way.
     pub fn rendering(&self) -> bool {
-        self.render_in_flight.is_some() || self.markdown_in_flight
+        self.render_in_flight.is_some()
+            || self.markdown_in_flight
+            || self.page.as_ref().is_some_and(|page| page.painting.is_some())
     }
 
     /// Flips remote content, but only while the remote content bar is on screen to show it.
@@ -685,7 +692,7 @@ impl Reader {
         if self.view == BodyView::Simplified || self.failure.is_some() {
             if self.markdown.is_none() && !self.markdown_in_flight {
                 self.markdown_in_flight = true;
-                let shown = self.shown();
+                let shown = (self.shown(), self.quoted);
                 let conversion = cx
                     .background_executor()
                     .spawn(async move { mail_render::to_markdown(&html.html) });
@@ -721,12 +728,12 @@ impl Reader {
 
     fn converted(
         &mut self,
-        converted: Option<(MailKey, MessageId)>,
+        converted: (Option<(MailKey, MessageId)>, bool),
         markdown: String,
         cx: &mut Context<Self>,
     ) {
         self.markdown_in_flight = false;
-        if converted == self.shown() {
+        if converted == (self.shown(), self.quoted) {
             self.markdown = Some(markdown.into());
         } else {
             self.update_body(cx);
@@ -751,7 +758,10 @@ impl Reader {
                         layout,
                         document: Arc::new(document),
                         tiles: BTreeMap::new(),
-                        painting: BTreeMap::new(),
+                        painting: None,
+                        stale: BTreeSet::new(),
+                        #[cfg(test)]
+                        asked: Vec::new(),
                         visible: 0..0,
                         kept: 0..0,
                     });
@@ -866,26 +876,27 @@ impl Reader {
             }
             keep
         });
-        let missing: Vec<u32> = kept
-            .clone()
-            .filter(|index| !page.tiles.contains_key(index) && !page.painting.contains_key(index))
-            .collect();
+        page.stale.retain(|index| kept.contains(index));
         page.kept = kept;
-        for index in missing {
-            self.paint(index, cx);
-        }
+        self.paint_next(cx);
     }
 
-    /// Paints tile `index`, again once the painting of it on its way arrives.
-    fn paint(&mut self, index: u32, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.page else {
+    /// Paints the next kept tile that is missing or stale, visible ones first, once none is on
+    /// its way: a tile scrolled past before its turn is never painted, and only one paint at a
+    /// time waits on the document.
+    fn paint_next(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.as_mut().filter(|page| page.painting.is_none()) else {
             return;
         };
-        if let Some(again) = page.painting.get_mut(&index) {
-            *again = true;
+        let Some(index) = page.visible.clone().chain(page.kept.clone()).find(|index| {
+            page.kept.contains(index) && (!page.tiles.contains_key(index) || page.stale.contains(index))
+        }) else {
             return;
-        }
-        page.painting.insert(index, false);
+        };
+        page.stale.remove(&index);
+        page.painting = Some(index);
+        #[cfg(test)]
+        page.asked.push(index);
         let document = page.document.clone();
         let paint = cx.background_executor().spawn({
             let document = document.clone();
@@ -913,20 +924,17 @@ impl Reader {
         else {
             return;
         };
-        let again = page.painting.remove(&index).unwrap_or_default();
-        let kept = page.kept.contains(&index);
+        page.painting = None;
         match tile {
-            Ok(Some(image)) if kept => {
+            Ok(Some(image)) if page.kept.contains(&index) => {
                 if let Some(old) = page.tiles.insert(index, image) {
                     cx.drop_image(old, None);
                 }
             }
             Ok(_) => {}
-            Err(error) => self.renderer_failed(error, cx),
+            Err(error) => return self.renderer_failed(error, cx),
         }
-        if again && kept {
-            self.paint(index, cx);
-        }
+        self.paint_next(cx);
         cx.notify();
     }
 
@@ -938,15 +946,13 @@ impl Reader {
 
     /// Paints again the kept tiles that cover `rows` of the page.
     fn repaint(&mut self, rows: Range<f32>, cx: &mut Context<Self>) {
-        let Some(page) = &self.page else {
+        let Some(page) = &mut self.page else {
             return;
         };
-        let kept = page.kept.clone();
-        for index in tiles_covering(rows, page.layout.scale, page.layout.tiles()) {
-            if kept.contains(&index) {
-                self.paint(index, cx);
-            }
-        }
+        let covering = tiles_covering(rows, page.layout.scale, page.layout.tiles());
+        page.stale
+            .extend(covering.filter(|index| page.tiles.contains_key(index) || page.painting == Some(*index)));
+        self.paint_next(cx);
     }
 
     /// Changes the selection after the changes before it, a drag replacing the one waiting.
@@ -1859,6 +1865,32 @@ mod tests {
         (window, reader)
     }
 
+    /// The demo Inbox in a window opened with `options`, and its reader.
+    async fn open_inbox(
+        cx: &mut TestAppContext,
+        options: WindowOptions,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| crate::Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| crate::Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, inbox) = opening.await.expect("open the inbox window");
+        cx.run_until_parked();
+        let reader = cx.update(|cx| inbox.read(cx).reader().clone());
+        (directory, window, reader)
+    }
+
     struct InboxWindow {
         _directory: tempfile::TempDir,
         window: AnyWindowHandle,
@@ -1869,25 +1901,8 @@ mod tests {
     impl InboxWindow {
         /// The demo Inbox, its reader showing a message whose one remote image fails to load.
         async fn open(cx: &mut TestAppContext) -> InboxWindow {
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::init(cx);
-            });
-            let directory = tempfile::tempdir().unwrap();
-            let profile = crate::Profile::scratch(directory.path());
-            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-            crate::demo::seed(&mut store, 0).unwrap();
-            drop(store);
-            let mail = cx.update(|cx| crate::Mail::open(profile, cx)).unwrap();
-            let opening = cx.update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| crate::Inbox::new(mail, window, cx))
-                })
-            });
-            let (window, inbox) = opening.await.expect("open the inbox window");
-            cx.run_until_parked();
+            let (directory, window, reader) = open_inbox(cx, WindowOptions::default()).await;
             let (url, requests) = missing_image_server();
-            let reader = cx.update(|cx| inbox.read(cx).reader().clone());
             reader.update(cx, |reader, cx| {
                 reader.show(
                     html(
@@ -2370,6 +2385,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn showing_the_quote_mid_conversion_converts_the_body_with_it(cx: &mut TestAppContext) {
+        let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &[]));
+        let body = Body::Html {
+            html: sanitized("<p>Sure.</p><blockquote type=cite>Lunch?</blockquote>"),
+            unquoted: Some(sanitized("<p>Sure.</p>")),
+        };
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message(1, body), cx);
+            reader.toggle_simplified(cx);
+            reader.toggle_quoted(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            markdown(cx, &reader).is_some_and(|markdown| markdown.contains("Lunch?")),
+            "{:?}",
+            markdown(cx, &reader)
+        );
+    }
+
+    #[gpui_kit::test]
     async fn the_next_message_renders_without_waiting_for_the_last(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
@@ -2738,6 +2774,93 @@ mod tests {
             ],
             [0..1, 1..4, 2..3, 0..10, 9..10]
         );
+    }
+
+    /// Draws `window` and runs its tasks until no layout or tile paint of `reader` is under way.
+    fn settle_tiles(cx: &mut TestAppContext, window: AnyWindowHandle, reader: &Entity<Reader>) {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            if !cx.update(|cx| reader.read(cx).rendering()) {
+                return;
+            }
+        }
+        panic!("still rendering");
+    }
+
+    /// The page's scale, the tiles the viewport shows, those held and their bytes.
+    fn held_tiles(cx: &mut TestAppContext, reader: &Entity<Reader>) -> (f32, Range<u32>, Vec<u32>, usize) {
+        cx.update(|cx| {
+            let page = reader.read(cx).page.as_ref().expect("a page");
+            let bytes = page
+                .tiles
+                .values()
+                .map(|image| {
+                    let size = image.size(0);
+                    size.width.0 as usize * size.height.0 as usize * 4
+                })
+                .sum();
+            (
+                page.layout.scale,
+                page.visible.clone(),
+                page.tiles.keys().copied().collect(),
+                bytes,
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn a_long_newsletter_holds_the_tiles_by_the_viewport_and_only_the_visible_once_idle(
+        cx: &mut TestAppContext,
+    ) {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let (_directory, window, reader) = open_inbox(cx, options).await;
+        let items = r#"<p style="margin:0;padding:24px;background:#eef">This week's news, a line or two about it.</p>"#
+            .repeat(200);
+        let newsletter = format!(r#"<div style="max-width:600px;margin:auto">{items}</div>"#);
+        reader.update(cx, |reader, cx| reader.show(html(1, &newsletter, Vec::new()), cx));
+        settle_tiles(cx, window, &reader);
+        reader.update(cx, |reader, cx| reader.scroll_by(px(5000.), cx));
+        settle_tiles(cx, window, &reader);
+        let (scale, visible, scrolled, bytes) = held_tiles(cx, &reader);
+        cx.executor().advance_clock(IDLE);
+        settle_tiles(cx, window, &reader);
+        let (_, _, idle, _) = held_tiles(cx, &reader);
+        assert_eq!(
+            (
+                scale,
+                visible.start > 1,
+                scrolled == (visible.start - 1..visible.end + 1).collect::<Vec<_>>(),
+                bytes <= 16 << 20,
+                idle == visible.clone().collect::<Vec<_>>()
+            ),
+            (2., true, true, true, true),
+            "visible {visible:?}, held {scrolled:?} ({bytes} bytes), idle {idle:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_fling_paints_only_the_tiles_it_stops_at_visible_ones_first(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, reader) =
+            open_reader(cx, html(1, r#"<div style="height:20000px"></div>"#, Vec::new())).await;
+        settle_tiles(cx, window, &reader);
+        reader.update(cx, |reader, cx| {
+            reader.page.as_mut().expect("a page").asked.clear();
+            for start in (55..=150).step_by(5) {
+                reader.show_tiles(start..start + 4, cx);
+            }
+        });
+        cx.run_until_parked();
+        let asked = cx.update(|cx| reader.read(cx).page.as_ref().expect("a page").asked.clone());
+        assert_eq!(asked, [55, 150, 151, 152, 153, 149, 154]);
     }
 
     #[gpui_kit::test]

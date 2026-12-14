@@ -494,13 +494,14 @@ impl Mail {
         Ok(hold)
     }
 
-    /// Holds mail sent from now on for `seconds` before it goes, 0 for none.
+    /// Loads remote content in mail from `sender` from now on, or with `load` false blocks it.
     pub fn set_loads_remote_content(&mut self, sender: &str, load: bool) -> Result<(), String> {
         self.store
             .set_loads_remote_content(sender, load)
             .map_err(|error| error.to_string())
     }
 
+    /// Holds mail sent from now on for `seconds` before it goes, 0 for none.
     pub fn set_undo_send(&mut self, seconds: u32) -> Result<(), String> {
         self.store
             .set_undo_send_seconds(seconds)

@@ -2,6 +2,8 @@
 //! the reply's own text is folded: a body that is all quote, or a quote with the reply below
 //! it, stays as it is.
 
+use std::ops::Range;
+
 use crate::html_to_text;
 
 /// Classes and ids mail clients put on the element that holds the quoted message: Gmail,
@@ -56,28 +58,74 @@ fn is_separator(line: &str) -> bool {
 }
 
 /// The byte offset in an HTML body, before sanitising, of the start tag of the element holding
-/// its quoted history, when text comes before it.
+/// its quoted history, when text comes before it and none of the sender's own after it.
 pub fn html_quote_start(html: &str) -> Option<usize> {
-    let start = first_quote_tag(html)?;
-    (!html_to_text(&html[..start]).trim().is_empty()).then_some(start)
+    let (start, quote) = tags(html).find_map(|tag| Some((tag.start, quote_kind(inner(html, &tag))?)))?;
+    let has_reply = !html_to_text(&html[..start]).trim().is_empty();
+    (has_reply && (quote == Quote::Rest || nothing_below(&html[start..]))).then_some(start)
 }
 
-fn first_quote_tag(html: &str) -> Option<usize> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    /// The element holds the quote, or its attribution line.
+    Block,
+    /// Outlook's reply header: the quoted message is everything from it on.
+    Rest,
+}
+
+/// Each tag and comment in `html`, as the bytes it spans.
+fn tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
-    while let Some(found) = html[at..].find('<') {
-        let start = at + found;
+    std::iter::from_fn(move || {
+        let start = at + html.get(at..)?.find('<')?;
         let rest = &html[start..];
-        if rest.starts_with("<!--") {
-            at = start + rest.find("-->").map_or(rest.len(), |end| end + 3);
-            continue;
+        let length = if rest.starts_with("<!--") {
+            rest.find("-->").map_or(rest.len(), |end| end + 3)
+        } else {
+            tag_end(rest)? + 1
+        };
+        at = start + length;
+        Some(start..at)
+    })
+}
+
+/// What is between a tag's angle brackets.
+fn inner<'a>(html: &'a str, tag: &Range<usize>) -> &'a str {
+    html.get(tag.start + 1..tag.end.saturating_sub(1)).unwrap_or("")
+}
+
+/// Whether `html`, from a quote's first element on, has no text outside a blockquote once a
+/// blockquote or a marked element has ended, as an inline or bottom-posted reply has.
+fn nothing_below(html: &str) -> bool {
+    let mut divs = Vec::new();
+    let mut blockquotes = 0_usize;
+    let mut ended = false;
+    let mut text_from = 0;
+    for tag in tags(html).chain(std::iter::once(html.len()..html.len())) {
+        let text = &html[text_from..tag.start];
+        text_from = tag.end;
+        if ended && blockquotes == 0 && !is_blank(text) {
+            return false;
         }
-        let end = tag_end(rest)?;
-        if is_quote_tag(&rest[1..end]) {
-            return Some(start);
+        let inner = inner(html, &tag);
+        let (name, _) = name_and_attributes(inner);
+        match name.strip_prefix('/') {
+            Some(name) if name.eq_ignore_ascii_case("blockquote") && blockquotes > 0 => {
+                blockquotes -= 1;
+                ended = true;
+            }
+            Some(name) if name.eq_ignore_ascii_case("div") => ended |= divs.pop().unwrap_or(false),
+            Some(_) => {}
+            None if name.eq_ignore_ascii_case("blockquote") => blockquotes += 1,
+            None if name.eq_ignore_ascii_case("div") => divs.push(quote_kind(inner).is_some()),
+            None => {}
         }
-        at = start + end + 1;
     }
-    None
+    true
+}
+
+fn is_blank(text: &str) -> bool {
+    text.split("&nbsp;").all(|part| part.trim().is_empty())
 }
 
 /// The index of the `>` closing the tag `tag` starts with, skipping quoted attribute values.
@@ -94,23 +142,32 @@ fn tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-fn is_quote_tag(tag: &str) -> bool {
-    let (name, attributes) = tag
-        .split_once(|c: char| c.is_ascii_whitespace())
-        .unwrap_or((tag, ""));
+fn name_and_attributes(tag: &str) -> (&str, &str) {
+    tag.split_once(|c: char| c.is_ascii_whitespace())
+        .unwrap_or((tag, ""))
+}
+
+fn quote_kind(tag: &str) -> Option<Quote> {
+    let (name, attributes) = name_and_attributes(tag);
     let blockquote = name.eq_ignore_ascii_case("blockquote");
     if !blockquote && !name.eq_ignore_ascii_case("div") {
-        return false;
+        return None;
     }
-    attributes_of(attributes).any(|(name, value)| match name.to_ascii_lowercase().as_str() {
-        "class" => value.split_ascii_whitespace().any(|class| {
-            QUOTE_CLASSES
-                .iter()
-                .any(|quote| class.eq_ignore_ascii_case(quote))
-        }),
-        "id" => QUOTE_IDS.iter().any(|id| value.eq_ignore_ascii_case(id)),
-        "type" => blockquote && value.eq_ignore_ascii_case("cite"),
-        _ => false,
+    attributes_of(attributes).find_map(|(name, value)| match name.to_ascii_lowercase().as_str() {
+        "class" => value
+            .split_ascii_whitespace()
+            .any(|class| {
+                QUOTE_CLASSES
+                    .iter()
+                    .any(|quote| class.eq_ignore_ascii_case(quote))
+            })
+            .then_some(Quote::Block),
+        "id" => QUOTE_IDS
+            .iter()
+            .any(|id| value.eq_ignore_ascii_case(id))
+            .then_some(Quote::Rest),
+        "type" => (blockquote && value.eq_ignore_ascii_case("cite")).then_some(Quote::Block),
+        _ => None,
     })
 }
 
@@ -221,6 +278,30 @@ mod tests {
     #[test]
     fn an_html_body_that_is_all_quote_is_not_folded() {
         assert_eq!(folded_html("<div class=\"gmail_quote\">Ship?</div>"), None);
+    }
+
+    #[test]
+    fn an_html_reply_written_between_and_below_quotes_is_not_folded() {
+        let html = "<p>Hi,</p><div class=moz-cite-prefix>Bob wrote:</div>\
+                    <blockquote type=cite>Q1</blockquote><p>Answer 1</p>\
+                    <blockquote type=cite>Q2</blockquote><p>Answer 2</p>";
+        assert_eq!(folded_html(html), None);
+    }
+
+    #[test]
+    fn a_gmail_reply_written_inside_the_quote_is_not_folded() {
+        let html = "<div>Hi,</div><div class=gmail_quote><div class=gmail_attr>Bob wrote:</div>\
+                    <blockquote class=gmail_quote>Q1</blockquote><div>Answer 1</div>\
+                    <blockquote class=gmail_quote>Q2</blockquote></div>";
+        assert_eq!(folded_html(html), None);
+    }
+
+    #[test]
+    fn a_nested_quote_with_only_blank_lines_below_is_folded() {
+        let html = "<p>Yes.</p><div class=\"moz-cite-prefix\">On Mon, Bob wrote:<br></div>\
+                    <blockquote type=\"cite\"><div class=moz-cite-prefix>Ann wrote:</div>\
+                    <blockquote type=cite>Lunch?</blockquote>Ship?</blockquote>\n<br>&nbsp;\n</body>";
+        assert_eq!(folded_html(html), Some("<p>Yes.</p>"));
     }
 
     #[test]
