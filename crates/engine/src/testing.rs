@@ -610,7 +610,15 @@ impl ImapSession for FakeSession {
         if state.mailboxes.iter().any(|m| m.name == to) {
             return Err(Error::Protocol(format!("[ALREADYEXISTS] {to} exists")));
         }
-        state.mailbox_mut(from)?.name = to.to_owned();
+        state.mailbox_mut(from)?;
+        let prefix = format!("{from}{DELIMITER}");
+        for mailbox in &mut state.mailboxes {
+            if mailbox.name == from {
+                mailbox.name = to.to_owned();
+            } else if let Some(rest) = mailbox.name.strip_prefix(&prefix) {
+                mailbox.name = format!("{to}{DELIMITER}{rest}");
+            }
+        }
         Ok(())
     }
 

@@ -67,10 +67,19 @@ impl Store {
                 )?;
             }
             Action::RenameMailbox { from, to } => {
-                let renamed = tx.execute(
-                    "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
-                    params![account.0, from, to],
-                );
+                let renamed = tx
+                    .execute(
+                        "UPDATE mailboxes SET name = ?3 || substr(name, length(?2) + 1)
+                         WHERE account_id = ?1 AND delimiter IS NOT NULL
+                           AND substr(name, 1, length(?2) + length(delimiter)) = ?2 || delimiter",
+                        params![account.0, from, to],
+                    )
+                    .and_then(|_| {
+                        tx.execute(
+                            "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
+                            params![account.0, from, to],
+                        )
+                    });
                 if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
                     && failure.code == rusqlite::ErrorCode::ConstraintViolation
                 {

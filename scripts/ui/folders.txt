@@ -63,7 +63,6 @@ screenshot folders-delete-light.png
 appearance dark
 wait 300
 screenshot folders-delete-dark.png
-key tab
 key enter
 wait 500
 screenshot folders-deleted-dark.png

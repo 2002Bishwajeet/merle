@@ -2491,6 +2491,29 @@ async fn a_renamed_folder_keeps_its_messages() {
 }
 
 #[tokio::test]
+async fn a_renamed_folder_takes_its_children_and_their_messages_along() {
+    let server = server();
+    server.add_mailbox("Work", None);
+    server.add_mailbox("Work/Bills", None);
+    deliver(&server, "Work/Bills", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let rename = Action::RenameMailbox {
+        from: "Work".into(),
+        to: "Job".into(),
+    };
+    store.queue(ACCOUNT, &rename).unwrap();
+    assert_eq!(uids(&store, "Job/Bills"), [1]);
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    assert_eq!(
+        (stored_names(&store), uids(&store, "Job/Bills")),
+        (names_on_server(&server).await, vec![1])
+    );
+    assert!(!stored_names(&store).contains(&"Work/Bills".to_owned()));
+}
+
+#[tokio::test]
 async fn a_deleted_folder_leaves_the_store_at_once_and_the_server_by_replay() {
     let server = server();
     server.add_mailbox("Old", None);
