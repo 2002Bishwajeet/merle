@@ -79,6 +79,16 @@ impl Store {
         Ok(found)
     }
 
+    /// The UIDs of the unread messages in `mailbox`, ascending.
+    pub fn unread_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT uid FROM mailbox_messages
+             WHERE mailbox_id = ?1 AND uid IS NOT NULL AND flags & {SEEN} = 0 ORDER BY uid"
+        ))?;
+        let rows = stmt.query_map([mailbox.0], |row| non_zero(Uid::new(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The mailboxes of `account` by name, each with how many of its messages are unread.
     pub fn mailboxes_with_unread(&self, account: AccountId) -> Result<Vec<(MailboxId, Mailbox, usize)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
