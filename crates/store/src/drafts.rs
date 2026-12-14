@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{AccountId, Answer, AttachedFile, LocalDraft, MessageId};
 use rusqlite::{OptionalExtension, Row, params};
@@ -11,6 +11,9 @@ const ANSWERS: [(Answer, &str); 3] = [
     (Answer::ReplyAll, "reply-all"),
     (Answer::Forward, "forward"),
 ];
+
+/// The undo-send window unless the user chose another.
+const UNDO_SEND_SECONDS: u32 = 10;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending";
@@ -77,10 +80,109 @@ impl Store {
     /// The drafts of `account` handed over to be sent, oldest first.
     pub fn drafts_to_send(&self, account: AccountId) -> Result<Vec<LocalDraft>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 1 ORDER BY saved_at, id"
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending != 0 ORDER BY saved_at, id"
         ))?;
         let drafts = stmt.query_map([account.0], draft)?;
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hands `draft` over to be sent, held until `at` if given: until then [`Store::unsend`]
+    /// takes it back.
+    pub fn hand_over(&mut self, draft: u64, at: Option<SystemTime>) -> Result<()> {
+        let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
+        self.conn.execute(
+            "UPDATE drafts SET sending = 1, send_at = ?2 WHERE id = ?1",
+            params![draft, at],
+        )?;
+        Ok(())
+    }
+
+    /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
+    pub fn unsend(&mut self, draft: u64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE drafts SET sending = 0, send_at = NULL WHERE id = ?1 AND sending = 1",
+            [draft],
+        )? > 0)
+    }
+
+    /// The drafts of `account` for the sender to send at `now`, oldest first: it takes those
+    /// whose hold ([`Store::hand_over`]) is over, so they can no longer be unsent, along with the
+    /// ones it took before. Drafts that may have gone out ([`Store::uncertain_drafts`]) aren't
+    /// among them.
+    pub fn take_drafts_due(&mut self, account: AccountId, now: SystemTime) -> Result<Vec<LocalDraft>> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE drafts SET sending = 2
+             WHERE account_id = ?1 AND sending = 1 AND (send_at IS NULL OR send_at <= ?2)",
+            params![account.0, unix_seconds(now)],
+        )?;
+        let due = tx
+            .prepare_cached(&format!(
+                "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 2 AND uncertain = 0
+                 ORDER BY saved_at, id"
+            ))?
+            .query_map([account.0], draft)?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.commit()?;
+        Ok(due)
+    }
+
+    /// When the next draft of `account` held by [`Store::hand_over`] is due.
+    pub fn next_send_at(&self, account: AccountId) -> Result<Option<SystemTime>> {
+        let at: Option<u64> = self.conn.query_row(
+            "SELECT MIN(send_at) FROM drafts WHERE account_id = ?1 AND sending = 1",
+            [account.0],
+            |row| row.get(0),
+        )?;
+        Ok(at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)))
+    }
+
+    /// Ends the hold on every draft waiting to be sent, as quitting does, and returns how many
+    /// there were.
+    pub fn send_held_now(&mut self) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("UPDATE drafts SET send_at = NULL WHERE sending = 1", [])?)
+    }
+
+    /// Notes that the end of `draft`'s data is about to go to the SMTP server (`true`), or that
+    /// its answer came (`false`). Kept until then, the message may have gone out.
+    pub fn set_uncertain(&mut self, draft: u64, uncertain: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE drafts SET uncertain = ?2 WHERE id = ?1",
+            params![draft, uncertain],
+        )?;
+        Ok(())
+    }
+
+    /// The drafts of `account` that may have gone out: the sender stopped, as by a crash, after
+    /// their data ended and before the server answered.
+    pub fn uncertain_drafts(&self, account: AccountId) -> Result<Vec<LocalDraft>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND uncertain = 1 ORDER BY saved_at, id"
+        ))?;
+        let drafts = stmt.query_map([account.0], draft)?;
+        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How long a sent message waits to be unsent, 0 for not at all: by default 10 seconds.
+    pub fn undo_send_seconds(&self) -> Result<u32> {
+        let seconds: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE name = 'undo_send'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS))
+    }
+
+    pub fn set_undo_send_seconds(&mut self, seconds: u32) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (name, value) VALUES ('undo_send', ?1)",
+            [seconds.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn remove_draft(&mut self, id: u64) -> Result<()> {
@@ -300,5 +402,107 @@ mod tests {
         drop(store);
         let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         assert_eq!(store.next_draft_id(), 42);
+    }
+
+    fn handed_over(store: &mut Store, id: u64, hold: Option<Duration>) {
+        store.put_draft(&draft(id, None)).unwrap();
+        let at = hold.map(|hold| SystemTime::now() + hold);
+        store.hand_over(id, at).unwrap();
+    }
+
+    fn ids(drafts: Vec<LocalDraft>) -> Vec<u64> {
+        drafts.into_iter().map(|draft| draft.id).collect()
+    }
+
+    const HOLD: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_draft_unsent_in_its_hold_is_back_among_the_drafts_being_written() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, Some(HOLD));
+        let unsent = store.unsend(1).unwrap();
+        assert_eq!(
+            (
+                unsent,
+                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
+                store.drafts_to_send(AccountId(1)).unwrap()
+            ),
+            (true, Some(1), vec![])
+        );
+    }
+
+    #[test]
+    fn a_held_draft_is_not_due_until_its_hold_ends() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, Some(HOLD));
+        handed_over(&mut store, 2, None);
+        let now = SystemTime::now();
+        assert_eq!(
+            (
+                ids(store.take_drafts_due(AccountId(1), now).unwrap()),
+                ids(store
+                    .take_drafts_due(AccountId(1), now + HOLD + Duration::from_secs(1))
+                    .unwrap()),
+            ),
+            (vec![2], vec![1, 2])
+        );
+    }
+
+    #[test]
+    fn a_draft_the_sender_took_can_no_longer_be_unsent() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, None);
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        assert!(!store.unsend(1).unwrap());
+    }
+
+    #[test]
+    fn the_next_hold_to_end_is_the_earliest() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, Some(HOLD * 2));
+        handed_over(&mut store, 2, Some(HOLD));
+        let next = store.next_send_at(AccountId(1)).unwrap().unwrap();
+        let expected = SystemTime::now() + HOLD;
+        let near = |at: SystemTime| at + Duration::from_secs(2);
+        assert!(next < near(expected) && expected < near(next), "{next:?}");
+    }
+
+    #[test]
+    fn quitting_ends_every_hold() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, Some(HOLD));
+        let ended = store.send_held_now().unwrap();
+        let due = ids(store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap());
+        assert_eq!((ended, due), (1, vec![1]));
+    }
+
+    #[test]
+    fn a_draft_that_may_have_gone_out_is_never_due_again() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        handed_over(&mut store, 1, None);
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        store.set_uncertain(1, true).unwrap();
+        assert_eq!(
+            (
+                ids(store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap()),
+                ids(store.uncertain_drafts(AccountId(1)).unwrap())
+            ),
+            (vec![], vec![1])
+        );
+    }
+
+    #[test]
+    fn undo_send_waits_10_seconds_until_set_otherwise() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let default = store.undo_send_seconds().unwrap();
+        store.set_undo_send_seconds(0).unwrap();
+        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 0));
     }
 }

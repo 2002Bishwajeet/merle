@@ -585,15 +585,6 @@ pub(crate) fn set_flags(
     Ok(())
 }
 
-pub(crate) fn flags_of(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<Option<Flags>> {
-    Ok(tx
-        .prepare_cached("SELECT flags, keywords FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?
-        .query_row(params![mailbox.0, uid.get()], |row| {
-            Ok(flags_from(row.get(0)?, &row.get::<_, String>(1)?))
-        })
-        .optional()?)
-}
-
 fn empty_mailbox(tx: &Transaction, mailbox: MailboxId) -> Result<()> {
     tx.execute(
         "DELETE FROM messages WHERE id IN
