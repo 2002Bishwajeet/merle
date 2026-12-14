@@ -339,6 +339,8 @@ pub struct Reader {
     /// Where the page's top left corner was last drawn, in the window.
     page_origin: Rc<Cell<Point<Pixels>>>,
     find: Option<FindBar>,
+    /// The find bar's input, kept to notice it was dropped while focused.
+    find_focus: Option<FocusHandle>,
     session: Session,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -372,6 +374,7 @@ impl Reader {
             _gesture: None,
             page_origin: Rc::default(),
             find: None,
+            find_focus: None,
             session: Session::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -802,10 +805,15 @@ impl Reader {
 
     /// GPUI dispatches keys from the window root when the focused handle isn't drawn, which
     /// skips the Inbox and Reader key contexts.
-    fn refocus_body_if_focused_link_hidden(&self, window: &mut Window, cx: &mut App) {
+    fn refocus_body_if_focus_hidden(&mut self, window: &mut Window, cx: &mut App) {
+        let find_hidden = self.message.is_none() || self.find.is_none();
+        let find = self.find_focus.as_ref().filter(|_| find_hidden);
         let hidden = &self.link_focus[self.drawn_link_count()..];
-        if hidden.iter().any(|focus| focus.is_focused(window)) {
+        if hidden.iter().chain(find).any(|focus| focus.is_focused(window)) {
             window.focus(&self.focus_handle, cx);
+        }
+        if self.find.is_none() {
+            self.find_focus = None;
         }
     }
 
@@ -1071,6 +1079,7 @@ impl Reader {
             }
         });
         find.input.update(cx, |input, cx| input.focus(window, cx));
+        self.find_focus = Some(find.input.focus_handle(cx));
         cx.notify();
     }
 
@@ -1478,10 +1487,12 @@ impl Focusable for Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refocus_body_if_focus_hidden(window, cx);
         let Some(message) = self.message.clone() else {
             return v_flex()
                 .flex_1()
                 .min_w_0()
+                .track_focus(&self.focus_handle)
                 .child(EmptyState::new(self.placeholder.clone()));
         };
         let space = cx.theme().spacing_tokens();
@@ -1506,7 +1517,6 @@ impl Render for Reader {
         .absolute()
         .size_full();
         let id = message.message.0;
-        self.refocus_body_if_focused_link_hidden(window, cx);
         self.reveal_focused_link(window);
         let body_focus_visible = self.focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let body = div()
@@ -2986,6 +2996,27 @@ mod tests {
             (first.as_deref(), result(cx).as_deref()),
             (Some("1 of 2"), Some("2 of 2"))
         );
+    }
+
+    #[gpui_kit::test]
+    async fn dropping_a_focused_find_bar_gives_focus_back_to_the_reader(cx: &mut TestAppContext) {
+        for leave in [
+            (|reader, cx| reader.show(message(2, Body::text("Another")), cx))
+                as fn(&mut Reader, &mut Context<Reader>),
+            |reader, cx| reader.clear("No message selected.", cx),
+        ] {
+            let (window, reader) = selected_page(cx, "<p>An apple.</p>").await;
+            let focused = cx
+                .update_window(window, |_, window, cx| {
+                    reader.update(cx, |reader, cx| reader.open_find(window, cx));
+                    window.render_frame(cx);
+                    reader.update(cx, leave);
+                    window.render_frame(cx);
+                    reader.focus_handle(cx).is_focused(window)
+                })
+                .unwrap();
+            assert!(focused);
+        }
     }
 
     fn events(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Rc<RefCell<Vec<ReaderEvent>>> {

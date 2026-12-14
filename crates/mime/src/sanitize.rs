@@ -66,7 +66,7 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
         .add_url_schemes(&["cid"])
         .url_relative(UrlRelative::Deny)
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
-        .clean(html)
+        .clean(&shallow(html))
         .to_string();
     let html = flatten_deep_nesting(&html);
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
@@ -104,6 +104,27 @@ fn flatten_deep_nesting(html: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `html` cut to [`MAX_DEPTH`] before any parser builds a tree from it: html5ever is quadratic in
+/// nesting depth, so a hostile body would take minutes. Nesting the cut cannot see through, such
+/// as end tags that close nothing, loses everything between angle brackets.
+fn shallow(html: &str) -> Cow<'_, str> {
+    if !may_nest_too_deep(html) {
+        return Cow::Borrowed(html);
+    }
+    let flattened = flatten_deep_nesting(html);
+    if !may_nest_too_deep(&flattened) {
+        return Cow::Owned(flattened);
+    }
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        text.push_str(&rest[..start]);
+        rest = rest[start..].split_once('>').map_or("", |(_, after)| after);
+    }
+    text.push_str(rest);
+    Cow::Owned(text)
 }
 
 fn may_nest_too_deep(html: &str) -> bool {
@@ -185,14 +206,7 @@ fn tag_len(html: &str) -> usize {
 
 /// Plain text of an HTML body, for previews, search and the fallback reader.
 pub fn html_to_text(html: &str) -> String {
-    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
-    let sanitised;
-    let html = if may_nest_too_deep(html) {
-        sanitised = sanitize_html(html, &[]).html;
-        &sanitised
-    } else {
-        html
-    };
+    let html = shallow(&html[..html.floor_char_boundary(MAX_HTML_BYTES)]);
     let text = html2text::config::plain_no_decorate()
         .raw_mode(true)
         .allow_width_overflow()
@@ -294,6 +308,21 @@ mod tests {
         let depth = 100_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
         assert_eq!(too_deep_after(&body), Some(DEPTH_PIECE));
+    }
+
+    #[test]
+    fn hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
+        let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 100 });
+        for unit in ["<div></span>", "<div>"] {
+            let body = format!("{}deep text", unit.repeat((MAX_HTML_BYTES - 16) / unit.len()));
+            for convert in [|html: &str| clean(html).html, html_to_text] {
+                let start = std::time::Instant::now();
+                let out = convert(&body);
+                let took = start.elapsed();
+                assert!(out.contains("deep text"), "{unit}");
+                assert!(took < budget, "{unit}: {took:?}");
+            }
+        }
     }
 
     #[test]
