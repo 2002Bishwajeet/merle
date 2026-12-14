@@ -178,7 +178,8 @@ impl ListDelegate for ThreadList {
                 date,
             )
             .unread(!hit.summary.flags.seen)
-            .flagged(hit.summary.flags.flagged);
+            .flagged(hit.summary.flags.flagged)
+            .density(crate::settings::density(cx));
             return Some(message.list_item(id, cx));
         }
         let row = self.row(index.row, cx)?;
@@ -189,7 +190,8 @@ impl ListDelegate for ThreadList {
         let id = row.message.0;
         let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
             .unread(row.unread)
-            .flagged(row.flagged);
+            .flagged(row.flagged)
+            .density(crate::settings::density(cx));
         Some(message.list_item(("message", id), cx))
     }
 

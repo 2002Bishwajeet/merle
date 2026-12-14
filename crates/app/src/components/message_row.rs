@@ -8,15 +8,7 @@ use gpui_kit::{
 
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Density {
-    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
-    #[default]
-    Comfortable,
-    /// One line, about 36 px.
-    Compact,
-}
+pub use engine::Density;
 
 /// A message in a list. Unread is shown by weight and a dot in the accent colour, flagged by a
 /// flag beside the date.

@@ -30,6 +30,7 @@ use crate::reader::{
     self, Body, LineDown, LineUp, NextInThread, OpenMessage, PageDown, PageUp, PreviousInThread, Reader,
     ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
+use crate::settings::{SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Rows, ThreadList};
@@ -53,7 +54,8 @@ actions!(
         NewMessage,
         Reply,
         ReplyAll,
-        Forward
+        Forward,
+        OpenSettings
     ]
 );
 
@@ -72,6 +74,11 @@ const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
     "ctrl-enter"
+};
+const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-,"
+} else {
+    "ctrl-,"
 };
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
@@ -96,6 +103,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
@@ -182,6 +190,8 @@ pub struct Inbox {
     search: Entity<InputState>,
     server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
+    /// Shown instead of the mail until closed; account setup shows over it.
+    settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
     /// The message of the selected thread the reader shows. It stays there when newer mail joins
@@ -223,6 +233,7 @@ impl Inbox {
             search,
             server: None,
             setup: None,
+            settings: None,
             zone: TimeZone::system(),
             parsing: None,
             opened: None,
@@ -278,7 +289,18 @@ impl Inbox {
             && self.marking_read.is_none()
             && self.opening.is_none()
             && !self.reader.read(cx).rendering()
-            && !self.setup.as_ref().is_some_and(|setup| setup.read(cx).checking())
+            && !self
+                .setup
+                .as_ref()
+                .is_some_and(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+            && !self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.read(cx).checking())
+    }
+
+    pub fn settings(&self) -> Option<&Entity<SettingsScreen>> {
+        self.settings.as_ref()
     }
 
     /// The mailbox the list shows, unless it shows search results.
@@ -564,6 +586,25 @@ impl Inbox {
     fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
         let setup = cx.new(|cx| AccountSetup::new(mail, cancellable, window, cx));
+        self.show_setup(setup, window, cx);
+    }
+
+    fn edit_account(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let mail = self.mail.clone();
+        let Some(state) = mail
+            .read(cx)
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == account)
+        else {
+            return;
+        };
+        let account = state.account.clone();
+        let setup = cx.new(|cx| AccountSetup::edit(mail, &account, window, cx));
+        self.show_setup(setup, window, cx);
+    }
+
+    fn show_setup(&mut self, setup: Entity<AccountSetup>, window: &mut Window, cx: &mut Context<Self>) {
         self._subscriptions.push(cx.subscribe_in(
             &setup,
             window,
@@ -572,11 +613,42 @@ impl Inbox {
                 if *event == SetupEvent::Added {
                     this.reload(window, cx);
                 }
-                this.list.update(cx, |list, cx| list.focus(window, cx));
+                this.focus_main(window, cx);
                 cx.notify();
             },
         ));
         self.setup = Some(setup);
+        cx.notify();
+    }
+
+    /// Focuses the settings when they are open, else the message list.
+    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.settings {
+            Some(settings) => settings.read(cx).focus_handle(cx).focus(window, cx),
+            None => self.list.update(cx, |list, cx| list.focus(window, cx)),
+        }
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let mail = self.mail.clone();
+        let settings = cx.new(|cx| SettingsScreen::new(mail, window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &settings,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| match *event {
+                SettingsEvent::Close => {
+                    this.settings = None;
+                    this.focus_main(window, cx);
+                    cx.notify();
+                }
+                SettingsEvent::AddAccount => this.open_setup(true, window, cx),
+                SettingsEvent::EditAccount(account) => this.edit_account(account, window, cx),
+            },
+        ));
+        self.settings = Some(settings);
         cx.notify();
     }
 
@@ -1057,6 +1129,7 @@ impl Inbox {
             Entry::action("Simplified view", ToggleSimplified),
             Entry::action("Load or block remote content", ToggleRemoteContent),
             Entry::action("Add an account", AddAccount),
+            Entry::action("Settings", OpenSettings),
         ];
         let accounts = self.mail.read(cx).accounts();
         entries.extend(self.mailboxes.iter().map(|mailbox| {
@@ -1127,6 +1200,16 @@ impl Inbox {
                             IconName::Plus,
                             "Add account",
                             &AddAccount,
+                            WINDOW_KEY_CONTEXT,
+                        )
+                        .when(compact, ToolbarButton::icon_only),
+                    )
+                    .child(
+                        ToolbarButton::new(
+                            "open-settings",
+                            IconName::Settings,
+                            "Settings",
+                            &OpenSettings,
                             WINDOW_KEY_CONTEXT,
                         )
                         .when(compact, ToolbarButton::icon_only),
@@ -1312,12 +1395,21 @@ impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
-        if let Some(setup) = &self.setup {
+        if let Some(screen) = self
+            .setup
+            .as_ref()
+            .map(|setup| setup.clone().into_any_element())
+            .or_else(|| {
+                self.settings
+                    .as_ref()
+                    .map(|settings| settings.clone().into_any_element())
+            })
+        {
             return div()
                 .size_full()
                 .bg(background)
                 .text_color(foreground)
-                .child(setup.clone())
+                .child(screen)
                 .into_any_element();
         }
         let compact =
@@ -1351,6 +1443,7 @@ impl Render for Inbox {
             .on_action(cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::new_message))
             .on_action(cx.listener(|this, _: &Reply, window, cx| this.answer(Answer::Reply, window, cx)))
             .on_action(
@@ -1385,7 +1478,7 @@ fn seen() -> Flags {
     }
 }
 
-fn role_name(role: MailboxRole) -> &'static str {
+pub(crate) fn role_name(role: MailboxRole) -> &'static str {
     match role {
         MailboxRole::Inbox => "Inbox",
         MailboxRole::Sent => "Sent",

@@ -8,7 +8,8 @@ mod literals;
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry};
+use engine::{Accent, Appearance, Settings};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Context, Pixels, Rems, Size, Styled, Subscription, Window, px, rems, size};
 
 const THEMES: &str = include_str!("rust-mail.json");
@@ -18,26 +19,102 @@ const DARK: &str = "rust-mail Dark";
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
-    let Some((light, dark)) = product_themes(ThemeRegistry::global_mut(cx)) else {
+    install(Accent::default(), cx);
+    let mode = Theme::global(cx).mode;
+    Theme::change(mode, None, cx);
+}
+
+/// Applies the appearance and accent the user chose, in every window.
+pub fn apply(settings: &Settings, cx: &mut App) {
+    install(settings.accent, cx);
+    show_appearance(settings.appearance, None, cx);
+}
+
+/// Shows the windows light or dark as the user chose, or as the OS has it.
+pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) {
+    match appearance {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+}
+
+fn install(accent: Accent, cx: &mut App) {
+    let Some((light, dark)) = product_themes(ThemeRegistry::global_mut(cx), accent) else {
         return;
     };
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
-    let mode = theme.mode;
-    Theme::change(mode, None, cx);
 }
 
-fn product_themes(registry: &mut ThemeRegistry) -> Option<(Rc<ThemeConfig>, Rc<ThemeConfig>)> {
-    registry.load_themes_from_str(THEMES).ok()?;
+/// The bundled themes with `accent` in place of the blue-violet, registered under names of
+/// their own the first time they are asked for.
+fn product_themes(
+    registry: &mut ThemeRegistry,
+    accent: Accent,
+) -> Option<(Rc<ThemeConfig>, Rc<ThemeConfig>)> {
+    let (light, dark) = (
+        format!("{LIGHT}{}", suffix(accent)),
+        format!("{DARK}{}", suffix(accent)),
+    );
+    if !registry.themes().contains_key(light.as_str()) {
+        registry.load_themes_from_str(&accented(accent)).ok()?;
+    }
     let themes = registry.themes();
-    Some((themes.get(LIGHT)?.clone(), themes.get(DARK)?.clone()))
+    Some((
+        themes.get(light.as_str())?.clone(),
+        themes.get(dark.as_str())?.clone(),
+    ))
 }
 
-/// Switches between the light and dark theme whenever the OS appearance changes.
+fn suffix(accent: Accent) -> String {
+    match accent {
+        Accent::Violet => String::new(),
+        other => format!(" {}", other.key()),
+    }
+}
+
+/// The bundled theme file with `accent`'s colours and theme names.
+fn accented(accent: Accent) -> String {
+    let mut themes = THEMES
+        .replace(&format!("\"{LIGHT}\""), &format!("\"{LIGHT}{}\"", suffix(accent)))
+        .replace(&format!("\"{DARK}\""), &format!("\"{DARK}{}\"", suffix(accent)));
+    for (violet, colour) in VIOLET.iter().zip(accent_colours(accent)) {
+        themes = themes.replace(violet, colour);
+    }
+    themes
+}
+
+/// The blue-violet in the bundled themes: light primary, hover and pressed, then dark primary,
+/// hover, pressed and focus ring. Selections and the selected row are these with an alpha.
+const VIOLET: [&str; 7] = [
+    "#5a55d8", "#514cca", "#4843bb", "#6560e0", "#5b56d4", "#524dc7", "#7a76ea",
+];
+
+/// Each accent in [`VIOLET`]'s order, dark enough for white text in both modes.
+fn accent_colours(accent: Accent) -> [&'static str; 7] {
+    match accent {
+        Accent::Violet => VIOLET,
+        Accent::Blue => [
+            "#2563eb", "#1d4ed8", "#1e40af", "#2563eb", "#1d4ed8", "#1e40af", "#60a5fa",
+        ],
+        Accent::Green => [
+            "#15803d", "#166534", "#14532d", "#15803d", "#166534", "#14532d", "#4ade80",
+        ],
+        Accent::Orange => [
+            "#c2410c", "#9a3412", "#7c2d12", "#c2410c", "#9a3412", "#7c2d12", "#fb923c",
+        ],
+    }
+}
+
+/// Switches between the light and dark theme whenever the OS appearance changes, unless the
+/// user chose one.
 pub fn follow_system_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
     cx.observe_window_appearance(window, |_, window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        if crate::settings::appearance(cx) == Appearance::System {
+            Theme::sync_system_appearance(Some(window), cx);
+        }
     })
 }
 
@@ -175,7 +252,12 @@ mod tests {
     use super::*;
 
     fn themes() -> (Theme, Theme) {
-        let (light, dark) = product_themes(&mut ThemeRegistry::default()).expect("bundled themes load");
+        themes_with(Accent::Violet)
+    }
+
+    fn themes_with(accent: Accent) -> (Theme, Theme) {
+        let (light, dark) =
+            product_themes(&mut ThemeRegistry::default(), accent).expect("bundled themes load");
         let applied = |config: Rc<ThemeConfig>| {
             let mut theme = Theme::default();
             theme.apply_config(&config);
@@ -277,6 +359,21 @@ mod tests {
     #[test]
     fn dark_theme_text_meets_wcag_aa() {
         assert_readable(&themes().1);
+    }
+
+    #[test]
+    fn every_accent_meets_wcag_aa_in_light_and_dark() {
+        for &accent in Accent::ALL {
+            let (light, dark) = themes_with(accent);
+            assert_readable(&light);
+            assert_readable(&dark);
+        }
+    }
+
+    #[test]
+    fn an_accent_changes_the_primary_colour_alone() {
+        let ((violet, _), (blue, _)) = (themes(), themes_with(Accent::Blue));
+        assert!(violet.primary != blue.primary && violet.background == blue.background);
     }
 
     #[test]

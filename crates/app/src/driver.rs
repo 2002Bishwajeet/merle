@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use engine::autoconfig::{self, Net};
 use engine::{MailKey, MailboxRole, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
@@ -176,12 +177,33 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
         }
     };
     profile.smtp = mail_smtp::Smtp::accepting_any_certificate;
+    profile.autoconfig = Arc::new(DemoNet);
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
             .set(fixture::HOST, account.email, account.password)?;
     }
     Ok((profile, scratch))
+}
+
+/// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
+/// database knows example.com, and example.net's mail goes to example.com's server.
+struct DemoNet;
+
+const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
+<displayName>Example Mail</displayName>
+<incomingServer type="imap"><hostname>imap.example.com</hostname><port>993</port>
+<socketType>SSL</socketType><username>%EMAILADDRESS%</username></incomingServer>
+</emailProvider></clientConfig>"#;
+
+impl Net for DemoNet {
+    fn get(&self, url: &str) -> Option<String> {
+        (url == format!("{}example.com", autoconfig::ISPDB)).then(|| DEMO_CONFIG.to_owned())
+    }
+
+    fn mx(&self, domain: &str) -> Option<String> {
+        (domain == "example.net").then(|| "mx.example.com".to_owned())
+    }
 }
 
 struct Driver {
@@ -257,6 +279,8 @@ fn open(
     }
     .map_err(|error| format!("cannot open window: {error:#}"))?;
     cx.simulate_window_scale_factor_change(window, 1.);
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .map_err(|error| error.to_string())?;
     cx.run_until_parked();
     Ok((window, inbox))
 }

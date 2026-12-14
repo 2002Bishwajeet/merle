@@ -115,6 +115,14 @@ fn save(key: SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKe
     Ok(PublicKey(key.to_public_key()))
 }
 
+/// The public keys of the secret keys in `store`, to show and to publish.
+pub fn public_keys(store: &dyn SecretKeyStore) -> Result<Vec<PublicKey>> {
+    Ok(secret_keys(store)?
+        .into_iter()
+        .map(|key| PublicKey(key.to_public_key()))
+        .collect())
+}
+
 pub(crate) fn secret_keys(store: &dyn SecretKeyStore) -> Result<Vec<SignedSecretKey>> {
     store
         .secret_keys()?
