@@ -3167,3 +3167,71 @@ async fn trash_undone_after_the_server_made_it_moves_the_message_back_there() {
         (vec![], 0, 1, vec![])
     );
 }
+
+#[tokio::test]
+async fn archive_undone_after_more_than_100_messages_reached_archive_is_still_stored_there() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    deliver(&server, "Archive", 2..=102);
+    sync(&server, &mut store).await;
+    store.undo(&undo).unwrap();
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Archive"),
+        ),
+        (1, vec![], (1..=102).collect::<Vec<_>>())
+    );
+}
+
+#[tokio::test]
+async fn delete_undone_before_it_replays_is_refused_and_still_reaches_the_server() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let undo = store.queue(ACCOUNT, &delete).unwrap();
+    let undone = store.undo(&undo);
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            matches!(undone, Err(mail_store::Error::Irreversible)),
+            uids(&store, "INBOX"),
+            on_server(&server, "INBOX").await.len()
+        ),
+        (true, vec![], 0)
+    );
+}
+
+#[tokio::test]
+async fn trash_from_trash_undone_before_it_replays_is_refused_and_still_reaches_the_server() {
+    let server = trash_role_server();
+    deliver(&server, "Deleted Items", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let messages = Messages {
+        mailbox: "Deleted Items".into(),
+        ..inbox_messages(&[1])
+    };
+    let undo = store.queue(ACCOUNT, &trash(messages)).unwrap();
+    let undone = store.undo(&undo);
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            matches!(undone, Err(mail_store::Error::Irreversible)),
+            uids(&store, "Deleted Items"),
+            on_server(&server, "Deleted Items").await.len()
+        ),
+        (true, vec![], 0)
+    );
+}

@@ -32,7 +32,8 @@ pub enum Action {
         to: String,
     },
     /// Moves the messages with these Message-IDs from `from` to `to`: undoes a move the server
-    /// made, whose UIDs in `from` aren't known until it syncs.
+    /// made, whose UIDs in `from` aren't known until it syncs. Refused with [`Error::NotFound`]
+    /// when one is among the newest messages of neither mailbox.
     MoveBack {
         from: String,
         message_ids: Vec<String>,
@@ -151,7 +152,7 @@ fn reason(error: &Error) -> &'static str {
     }
     match error {
         Error::UidValidityChanged { .. } => "the mailbox changed on the server",
-        Error::NotFound(_) => "mailbox not found",
+        Error::NotFound(_) => "not found on the server",
         _ => "the server refused",
     }
 }
@@ -160,7 +161,8 @@ fn reason(error: &Error) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Undo {
     pub account: AccountId,
-    /// The queued action. Until [`replay`] claims it, undo drops it and the local change.
+    /// The queued action. Until [`replay`] claims it, undo drops it and the local change, where
+    /// the store can take that back.
     pub queued: u64,
     /// What undo does once the action is claimed or made.
     pub reverse: Reverse,
@@ -348,12 +350,24 @@ async fn perform(
             to,
         } => {
             imap.select(from).await?;
-            let uids = find(imap, message_ids).await?;
-            if uids.is_empty() {
+            let found = find(imap, message_ids).await?;
+            if !found.is_empty() {
+                let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
+                imap.move_messages(&uids, to).await?;
+                done.note_moved_to(to);
+            }
+            let missing: Vec<String> = message_ids
+                .iter()
+                .filter(|id| !found.iter().any(|(_, found)| found == *id))
+                .cloned()
+                .collect();
+            if missing.is_empty() {
                 return Ok(None);
             }
-            imap.move_messages(&uids, to).await?;
-            done.note_moved_to(to);
+            imap.select(to).await?;
+            if find(imap, &missing).await?.len() < missing.len() {
+                return Err(Error::NotFound(format!("{} in {from}", count(missing.len()))));
+            }
             Ok(())
         }
         Action::Delete { messages } => {
@@ -422,9 +436,10 @@ fn role_folder_name(role: MailboxRole) -> &'static str {
 /// Mail a move put in a mailbox has its highest UIDs, unless more came in after it.
 const MOVE_BACK_SCAN: usize = 100;
 
-/// The UIDs of the messages with `message_ids` among the newest in the selected mailbox.
+/// The messages with `message_ids` among the newest in the selected mailbox, by UID and
+/// Message-ID.
 // ponytail: a scan of the newest UIDs; SEARCH HEADER Message-ID would find older ones too.
-async fn find(imap: &mut impl ImapSession, message_ids: &[String]) -> Result<Vec<Uid>> {
+async fn find(imap: &mut impl ImapSession, message_ids: &[String]) -> Result<Vec<(Uid, String)>> {
     let uids = imap.list_uids().await?;
     let newest = &uids[uids.len().saturating_sub(MOVE_BACK_SCAN + message_ids.len())..];
     if newest.is_empty() {
@@ -433,11 +448,10 @@ async fn find(imap: &mut impl ImapSession, message_ids: &[String]) -> Result<Vec
     let found = imap.fetch_summaries_of(newest).await?;
     Ok(found
         .into_iter()
-        .filter(|summary| {
-            let id = summary.envelope.message_id.as_ref();
-            id.is_some_and(|id| message_ids.contains(id))
+        .filter_map(|summary| {
+            let id = summary.envelope.message_id?;
+            message_ids.contains(&id).then_some((summary.uid, id))
         })
-        .map(|summary| summary.uid)
         .collect())
 }
 

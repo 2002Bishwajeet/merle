@@ -46,7 +46,9 @@ impl Store {
 
     /// Takes back the change `undo` came with, in one transaction: drops the queued action with
     /// its local change while the replay hasn't claimed it, and else queues its reverse.
-    /// [`Error::Irreversible`] when the change was claimed and can't be taken back.
+    /// [`Error::Irreversible`] when the change can't be taken back: once claimed, as
+    /// [`Reverse::Impossible`] says, and even before for a delete, a flag replace, a move back, a
+    /// draft save, or a trash or archive that found no mailbox to file the messages in.
     pub fn undo(&mut self, undo: &Undo) -> Result<()> {
         let tx = self.write()?;
         let unclaimed = tx
@@ -63,6 +65,9 @@ impl Store {
             )
             .optional()?;
         match (unclaimed, &undo.reverse) {
+            (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
+                return Err(Error::Irreversible);
+            }
             (Some((action, target, changed)), _) => {
                 tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
                 revert(
@@ -574,6 +579,16 @@ fn revert(
         Action::MoveBack { .. } | Action::Delete { .. } | Action::AppendDraft { .. } => {}
     }
     Ok(())
+}
+
+/// Whether [`revert`] can take back the local change `action` made.
+fn reverts_locally(action: &Action, filed_under: Option<&str>) -> bool {
+    match action {
+        Action::Flag { mode, .. } => opposite(*mode).is_some(),
+        Action::Move { .. } => true,
+        Action::Trash { .. } | Action::Archive { .. } => filed_under.is_some(),
+        Action::MoveBack { .. } | Action::Delete { .. } | Action::AppendDraft { .. } => false,
+    }
 }
 
 /// The STORE mode that takes back one made with `mode`; `None` for a replace.
