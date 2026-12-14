@@ -305,7 +305,8 @@ impl ListDelegate for ThreadList {
                 date,
             )
             .unread(!hit.summary.flags.seen)
-            .flagged(hit.summary.flags.flagged);
+            .flagged(hit.summary.flags.flagged)
+            .density(crate::settings::density(cx));
             return Some(message.list_item(id, cx));
         }
         let at = index.row;
@@ -329,6 +330,7 @@ impl ListDelegate for ThreadList {
         let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
             .unread(row.unread)
             .flagged(row.flagged)
+            .density(crate::settings::density(cx))
             .checked(checked);
         let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
             let modifiers = event.modifiers();

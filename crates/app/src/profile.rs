@@ -4,12 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use engine::autoconfig::Net;
 use engine::{Account, TlsMode};
 use keyring_core::CredentialStore;
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Key, KeySource as _, KeyringKey, Store};
 use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, RootCertStore};
+
+use crate::autoconfig::{HttpNet, Offline};
 
 /// Overrides the directory the profile lives in.
 pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
@@ -27,6 +30,8 @@ pub struct Profile {
     pub smtp_server: fn(&Account) -> SmtpServer,
     /// Logs in to an SMTP server with an account's password.
     pub smtp: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
+    /// Where account setup looks up an address's server.
+    pub autoconfig: Arc<dyn Net>,
 }
 
 impl Profile {
@@ -56,11 +61,12 @@ impl Profile {
             tls: web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
+            autoconfig: Arc::new(HttpNet::new()),
         })
     }
 
-    /// A profile in `directory` for tests and scripted runs: a fixed database key, and passwords
-    /// kept in memory only.
+    /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
+    /// kept in memory only, and no autoconfig lookups.
     pub fn scratch(directory: &Path) -> Profile {
         let passwords: Arc<CredentialStore> =
             keyring_core::mock::Store::new().expect("the in-memory keyring always opens");
@@ -71,6 +77,7 @@ impl Profile {
             tls: web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
+            autoconfig: Arc::new(Offline),
         }
     }
 }
@@ -105,6 +112,16 @@ impl Passwords {
         self.entry(host, username)
             .and_then(|entry| entry.set_password(password))
             .map_err(|error| format!("The keyring didn't save the password: {error}"))
+    }
+
+    pub fn delete(&self, host: &str, username: &str) -> Result<(), String> {
+        match self
+            .entry(host, username)
+            .and_then(|entry| entry.delete_credential())
+        {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!("The keyring didn't remove the password: {error}")),
+        }
     }
 
     fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
@@ -176,6 +193,21 @@ mod tests {
                 passwords.get("imap.example.com", "ada")
             ),
             (Some("one".to_owned()), Some("two".to_owned()), None)
+        );
+    }
+
+    #[test]
+    fn a_deleted_password_is_gone_and_deleting_it_again_is_fine() {
+        let directory = tempfile::tempdir().unwrap();
+        let passwords = Profile::scratch(directory.path()).passwords;
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.delete("imap.example.org", "ada").unwrap();
+        assert_eq!(
+            (
+                passwords.get("imap.example.org", "ada"),
+                passwords.delete("imap.example.org", "ada")
+            ),
+            (None, Ok(()))
         );
     }
 }

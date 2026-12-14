@@ -1,0 +1,154 @@
+use engine::{Accent, AccountId, Agents, Appearance, Density, MailboxAccess, Settings};
+use rusqlite::params;
+
+use crate::{Result, Store};
+
+const APPEARANCE: &str = "appearance";
+const DENSITY: &str = "density";
+const ACCENT: &str = "accent";
+const AUTO_ENCRYPT: &str = "auto_encrypt";
+const AGENTS: &str = "agents";
+const AGENTS_SEND: &str = "agents_send";
+
+impl Store {
+    /// The saved settings; the default for any never saved, or saved by a newer version.
+    pub fn settings(&self) -> Result<Settings> {
+        let mut values = self.conn.prepare("SELECT name, value FROM settings")?;
+        let values: Vec<(String, String)> = values
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let value = |name: &str| {
+            values
+                .iter()
+                .find(|(saved, _)| saved == name)
+                .map(|(_, value)| value.as_str())
+        };
+        let flag = |name: &str, default: bool| value(name).map_or(default, |value| value == "1");
+        let defaults = Settings::default();
+        let mut agents = Agents {
+            enabled: flag(AGENTS, defaults.agents.enabled),
+            send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
+            ..Agents::default()
+        };
+        let mut accounts = self
+            .conn
+            .prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
+            let (account, hidden, decrypt): (AccountId, bool, bool) = row?;
+            if hidden {
+                agents.hidden_accounts.push(account);
+            }
+            if decrypt {
+                agents.decrypt_accounts.push(account);
+            }
+        }
+        let mut mailboxes = self.conn.prepare(
+            "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
+        )?;
+        agents.mailboxes = mailboxes
+            .query_map([], |row| {
+                Ok(MailboxAccess {
+                    account: AccountId(row.get(0)?),
+                    mailbox: row.get(1)?,
+                    visible: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Settings {
+            appearance: value(APPEARANCE)
+                .and_then(Appearance::from_key)
+                .unwrap_or(defaults.appearance),
+            density: value(DENSITY)
+                .and_then(Density::from_key)
+                .unwrap_or(defaults.density),
+            accent: value(ACCENT)
+                .and_then(Accent::from_key)
+                .unwrap_or(defaults.accent),
+            auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
+            agents,
+        })
+    }
+
+    /// Replaces the saved settings with `settings`.
+    pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
+        let flag = |on: bool| if on { "1" } else { "0" };
+        let agents = &settings.agents;
+        let tx = self.write()?;
+        for (name, value) in [
+            (APPEARANCE, settings.appearance.key()),
+            (DENSITY, settings.density.key()),
+            (ACCENT, settings.accent.key()),
+            (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
+            (AGENTS, flag(agents.enabled)),
+            (AGENTS_SEND, flag(agents.send_with_approval)),
+        ] {
+            tx.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = ?2",
+                params![name, value],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_accounts", [])?;
+        let mut accounts = agents.hidden_accounts.clone();
+        accounts.extend(&agents.decrypt_accounts);
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            tx.execute(
+                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, ?2, ?3)",
+                params![
+                    account.0,
+                    agents.hidden_accounts.contains(&account),
+                    agents.decrypt_accounts.contains(&account)
+                ],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_mailboxes", [])?;
+        for access in &agents.mailboxes {
+            tx.execute(
+                "INSERT INTO agent_mailboxes (account_id, mailbox, visible) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id, mailbox) DO UPDATE SET visible = ?3",
+                params![access.account.0, access.mailbox, access.visible],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes the account with its mailboxes, messages, drafts, queued actions and what agents
+    /// may see of it.
+    pub fn remove_account(&mut self, account: AccountId) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
+        Ok(())
+    }
+
+    /// Forgets what the account synced from its server and queued for it: mailboxes, messages,
+    /// queued actions and the draft copies left there. The account, its identities and drafts
+    /// stay. For an account now logging in elsewhere, whose UIDs mean other messages.
+    pub fn forget_server(&mut self, account: AccountId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for table in ["outbox", "draft_versions", "mailboxes", "messages"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [account.0])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keeps an OpenPGP secret key, replacing the one with the same fingerprint.
+    pub fn save_secret_key(&mut self, fingerprint: &str, key: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO secret_keys (fingerprint, key) VALUES (?1, ?2)
+             ON CONFLICT (fingerprint) DO UPDATE SET key = ?2",
+            params![fingerprint, key],
+        )?;
+        Ok(())
+    }
+
+    /// Every secret key, oldest first.
+    pub fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
+        let mut keys = self.conn.prepare("SELECT key FROM secret_keys ORDER BY rowid")?;
+        let keys = keys.query_map([], |row| row.get(0))?;
+        Ok(keys.collect::<rusqlite::Result<_>>()?)
+    }
+}

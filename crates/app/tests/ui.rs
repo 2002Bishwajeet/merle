@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader, Remote};
 use engine::{
-    AccountId, Address, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
+    AccountId, Address, Density, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
     MessageSummary, Query, Uid,
 };
 use gpui_kit::component::WindowExt as _;
@@ -1236,6 +1236,33 @@ async fn moving_past_a_message_leaves_it_unread_and_the_one_stopped_on_is_marked
     settle(cx, *window);
     let read: Vec<_> = added.iter().map(|message| seen(cx, inbox, *message)).collect();
     assert_eq!(read, [true, false, false]);
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+#[gpui_kit::test]
+async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-1");
+    click(cx, *window, "density-compact");
+    press(cx, *window, "escape");
+    let (shown, kept, open) = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        (
+            app::settings::density(cx),
+            store.settings().unwrap().density,
+            inbox.read(cx).settings().is_some(),
+        )
+    });
+    assert_eq!((shown, kept, open), (Density::Compact, Density::Compact, false));
 }
 
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {

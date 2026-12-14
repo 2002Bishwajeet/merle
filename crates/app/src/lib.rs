@@ -1,6 +1,7 @@
 //! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
 
 mod assets;
+mod autoconfig;
 mod bulk;
 pub mod components;
 mod compose;
@@ -18,12 +19,12 @@ mod palette;
 pub mod profile;
 mod reader;
 mod recipients;
+pub mod settings;
 pub mod setup;
 pub mod theme;
 mod thread_list;
 
 use engine::MailKey;
-use gpui_kit::component::Theme;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
@@ -31,7 +32,8 @@ use gpui_kit::{
 
 pub use assets::AppAssets;
 pub use inbox::{
-    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, ToggleFlag, ToggleRead,
+    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
+    ToggleRead,
 };
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
@@ -47,6 +49,7 @@ pub fn init(cx: &mut App) {
     inbox::init(cx);
     compose::init(cx);
     recipients::init(cx);
+    settings::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
 }
@@ -122,7 +125,7 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     };
     cx.set_global(MainWindow::Opening(message));
     let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        theme::show_appearance(settings::appearance(cx), Some(window), cx);
         cx.new(|cx| Inbox::new(mail, window, cx))
     });
     cx.spawn(async move |cx| {
