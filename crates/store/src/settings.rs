@@ -123,6 +123,18 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets what the account synced from its server and queued for it: mailboxes, messages,
+    /// queued actions and the draft copies left there. The account, its identities and drafts
+    /// stay. For an account now logging in elsewhere, whose UIDs mean other messages.
+    pub fn forget_server(&mut self, account: AccountId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for table in ["outbox", "draft_versions", "mailboxes", "messages"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [account.0])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Keeps an OpenPGP secret key, replacing the one with the same fingerprint.
     pub fn save_secret_key(&mut self, fingerprint: &str, key: &[u8]) -> Result<()> {
         self.conn.execute(

@@ -798,6 +798,9 @@ impl Mail {
         let login = Login::new(&account, password.clone(), self.profile.tls.clone());
         let logging_in = self.log_in(login.clone(), account.clone());
         let passwords = self.profile.passwords.clone();
+        let moved = previous
+            .as_ref()
+            .is_some_and(|previous| !same_login(previous, &account));
         let checked = account.clone();
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
@@ -816,9 +819,25 @@ impl Mail {
         });
         cx.spawn(async move |this, cx| {
             check.await.map_err(|error| error.to_string())??;
+            let closed = |_| "The window closed.".to_owned();
+            if moved
+                && let Some(mut worker) = this.update(cx, |mail, _| mail.stop(account.id)).map_err(closed)?
+            {
+                worker.task.abort();
+                (&mut worker.task).await.ok();
+            }
             this.update(cx, |mail, cx| mail.save_account(account, password, cx))
-                .map_err(|_| "The window closed.".to_owned())?
+                .map_err(closed)?
         })
+    }
+
+    /// Takes `account`'s worker away, for its caller to wait until it stops.
+    fn stop(&mut self, account: AccountId) -> Option<Worker> {
+        self.accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)?
+            .worker
+            .take()
     }
 
     /// Logs in to `account` with its saved password, off the UI thread, and logs out again.
@@ -851,10 +870,11 @@ impl Mail {
         let passwords = self.profile.passwords.clone();
         let email = removed.identities.default_identity().email;
         let removing = self.runtime.get_or_insert_with(runtime).spawn_blocking(move || {
+            Store::open(&database, &key)?.remove_account(account)?;
             if let Err(error) = passwords.delete(&removed.host, &removed.username) {
                 log::warn!("{error}");
             }
-            Store::open(&database, &key)?.remove_account(account)
+            Ok::<_, mail_store::Error>(())
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
@@ -907,10 +927,12 @@ impl Mail {
         }
     }
 
-    /// Past every account's id, including those still being removed, whose rows a new account
-    /// must not share.
+    /// Past every account's id, including those still being removed or whose removal failed,
+    /// whose rows a new account must not share.
     fn next_account_id(&self) -> AccountId {
+        let stored = self.store.accounts().unwrap_or_default();
         let ids = self.accounts.iter().map(|state| state.account.id.0);
+        let ids = ids.chain(stored.iter().map(|account| account.id.0));
         let last = ids.chain(self.removing.iter().map(|id| id.0)).max();
         AccountId(last.unwrap_or(0) + 1)
     }
@@ -932,6 +954,11 @@ impl Mail {
             });
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
+            if !same_login(&self.accounts[index].account, &account) {
+                self.store
+                    .forget_server(account.id)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         self.store
             .save_account(&account)
@@ -1799,14 +1826,15 @@ mod tests {
         }
     }
 
-    /// Edits the [`silent_account`] saved with the password `secret`, the login checked
-    /// against a server that takes only `accepts`; what the edit answered, and the keyring's
-    /// passwords for `ada` and `grace` afterwards.
+    /// Edits the [`silent_account`] saved with the password `secret`, with an INBOX and a
+    /// delete queued for it, the login checked against a server that takes only `accepts`; what
+    /// the edit answered, the keyring's passwords for `ada` and `grace` afterwards, and whether
+    /// the INBOX and the delete are still stored.
     async fn edit(
         cx: &mut TestAppContext,
         accepts: (&str, &str),
         edit: impl FnOnce(&Account) -> NewAccount,
-    ) -> (Result<(), String>, Option<String>, Option<String>) {
+    ) -> (Result<(), String>, Option<String>, Option<String>, bool) {
         cx.executor().allow_parking();
         let (_directory, mail) = open(cx);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1817,6 +1845,26 @@ mod tests {
                 .set(&account.host, &account.username, "secret")
                 .unwrap();
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let inbox = engine::Mailbox {
+                name: "INBOX".into(),
+                delimiter: None,
+                role: Some(MailboxRole::Inbox),
+                sync: Some(engine::SyncState {
+                    uid_validity: engine::UidValidity::new(1).unwrap(),
+                    uid_next: engine::Uid::new(2).unwrap(),
+                    message_count: 1,
+                    highest_modseq: None,
+                }),
+            };
+            mail.store.save_mailbox(account.id, &inbox).unwrap();
+            let delete = engine::Action::Delete {
+                messages: engine::Messages {
+                    mailbox: "INBOX".into(),
+                    uid_validity: engine::UidValidity::new(1).unwrap(),
+                    uids: vec![engine::Uid::new(1).unwrap()],
+                },
+            };
+            mail.store.queue(account.id, &delete).unwrap();
             mail.fake_imap = Some(engine::testing::FakeServer::new(accepts.0, accepts.1));
             mail.edit_account(account.id, edit(&account), cx)
         });
@@ -1824,25 +1872,30 @@ mod tests {
         let kept = mail.update(cx, |mail, _| {
             mail.runtime = None;
             let passwords = &mail.profile.passwords;
+            let synced = !mail.store.mailboxes(account.id).unwrap().is_empty()
+                && mail.store.next_action(account.id).unwrap().is_some();
             (
                 passwords.get(&account.host, "ada"),
                 passwords.get(&account.host, "grace"),
+                synced,
             )
         });
         drop(server);
-        (edited, kept.0, kept.1)
+        (edited, kept.0, kept.1, kept.2)
     }
 
     #[gpui_kit::test]
     async fn an_edit_without_a_password_logs_in_with_the_saved_one_and_keeps_it(cx: &mut TestAppContext) {
         let edited = edit(cx, ("ada", "secret"), |account| edited(account, "ada", "")).await;
-        assert_eq!(edited, (Ok(()), Some("secret".into()), None));
+        assert_eq!(edited, (Ok(()), Some("secret".into()), None, true));
     }
 
     #[gpui_kit::test]
-    async fn an_edit_to_another_login_moves_its_password_in_the_keyring(cx: &mut TestAppContext) {
+    async fn an_edit_to_another_login_moves_its_password_and_forgets_the_old_servers_mail(
+        cx: &mut TestAppContext,
+    ) {
         let edited = edit(cx, ("grace", "new"), |account| edited(account, "grace", "new")).await;
-        assert_eq!(edited, (Ok(()), None, Some("new".into())));
+        assert_eq!(edited, (Ok(()), None, Some("new".into()), false));
     }
 
     #[gpui_kit::test]
@@ -1853,7 +1906,8 @@ mod tests {
             (
                 Err("The server refused the login. Check the username and app password.".into()),
                 Some("secret".into()),
-                None
+                None,
+                true
             )
         );
     }
@@ -1890,6 +1944,32 @@ mod tests {
             )
         });
         assert_eq!((at_once, after), ((0, true, false), (0, false, None, false)));
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_whose_mail_could_not_be_removed_keeps_its_id_and_password(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (directory, mail) = open(cx);
+        let (removed, removing) = mail.update(cx, |mail, cx| {
+            let removed = crate::demo::seed(&mut mail.store, 3).unwrap();
+            mail.reload(cx);
+            let account = mail.account(removed).unwrap().clone();
+            mail.profile
+                .passwords
+                .set(&account.host, &account.username, "secret")
+                .unwrap();
+            mail.profile.database = directory.path().join("missing").join("mail.db");
+            (account, mail.remove_account(removed, cx))
+        });
+        removing.await;
+        let after = mail.update(cx, |mail, _| {
+            (
+                mail.next_account_id() == removed.id,
+                mail.profile.passwords.get(&removed.host, &removed.username),
+                mail.busy(),
+            )
+        });
+        assert_eq!(after, (false, Some("secret".into()), false));
     }
 
     fn online_account(mail: &mut Mail) -> AccountId {

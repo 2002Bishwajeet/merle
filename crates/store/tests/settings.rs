@@ -1,7 +1,10 @@
 mod common;
 
 use common::{account, message, open};
-use engine::{Accent, AccountId, Agents, Appearance, Density, MailboxAccess, Settings};
+use engine::{
+    Accent, AccountId, Action, Agents, Appearance, Density, Mailbox, MailboxAccess, Messages, Settings,
+    SyncState, Uid, UidValidity,
+};
 use mail_store::Store;
 
 fn changed() -> Settings {
@@ -77,6 +80,41 @@ fn removing_an_account_removes_its_mail_and_what_agents_may_see_of_it() {
             agents.hidden_accounts
         ),
         (vec![AccountId(2)], 0, vec![], vec![], vec![AccountId(2)])
+    );
+}
+
+#[test]
+fn forgetting_the_server_keeps_the_account_but_not_its_mail_or_queued_actions() {
+    let mut fixture = open();
+    let synced = Mailbox {
+        sync: Some(SyncState {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid_next: Uid::new(2).unwrap(),
+            message_count: 1,
+            highest_modseq: None,
+        }),
+        ..common::mailbox("INBOX")
+    };
+    let inbox = fixture.store.save_mailbox(AccountId(1), &synced).unwrap();
+    fixture.store.add_messages(inbox, &[message(1, "Hello")]).unwrap();
+    let delete = Action::Delete {
+        messages: Messages {
+            mailbox: "INBOX".into(),
+            uid_validity: UidValidity::new(1).unwrap(),
+            uids: vec![Uid::new(1).unwrap()],
+        },
+    };
+    fixture.store.queue(AccountId(1), &delete).unwrap();
+    fixture.store.forget_server(AccountId(1)).unwrap();
+    let accounts: Vec<AccountId> = fixture.store.accounts().unwrap().iter().map(|a| a.id).collect();
+    assert_eq!(
+        (
+            accounts,
+            fixture.store.mailboxes(AccountId(1)).unwrap().len(),
+            fixture.store.next_action(AccountId(1)).unwrap().is_none(),
+            common::search(&fixture.store, "Hello", 10).len()
+        ),
+        (vec![AccountId(1)], 0, true, 0)
     );
 }
 
