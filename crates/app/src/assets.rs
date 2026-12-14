@@ -24,7 +24,9 @@ icon_assets!(
         ImageOff,
         Flag,
         MailOpen,
-        OctagonAlert
+        OctagonAlert,
+        MailX,
+        TextQuote
     ]
 );
 

@@ -27,12 +27,14 @@ use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
-    self, Body, LineDown, LineUp, NextInThread, OpenMessage, PageDown, PageUp, PreviousInThread, Reader,
-    ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
+    OpenMessage, PageDown, PageUp, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent, ThreadEntry,
+    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Rows, ThreadList};
+use crate::unsubscribe;
 use crate::{dates, labels};
 
 actions!(
@@ -76,6 +78,16 @@ const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-enter"
 };
+const COPY_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+const FIND_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
 const UNDO_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-z"
 } else {
@@ -94,6 +106,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("i", ToggleRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-i", RetryRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("q", ToggleQuoted, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("n", NextInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("p", PreviousInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
@@ -106,6 +119,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
@@ -468,6 +483,11 @@ impl Inbox {
             mailbox: shown.mailbox,
             uid,
         };
+        let sender_email = shown.from.first().map(|from| from.email.clone());
+        let loads_remote_content = sender_email.as_deref().is_some_and(|email| {
+            let store = self.mail.read(cx).store();
+            store.loads_remote_content(email).unwrap_or(false)
+        });
         let mut message = OpenMessage {
             key,
             message: shown.message,
@@ -483,6 +503,9 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             body: Body::Preparing,
+            sender_email: sender_email.map(Into::into),
+            loads_remote_content,
+            unsubscribe: None,
             thread: self.thread_entries(&messages),
         };
         let id = (key, shown.message);
@@ -532,16 +555,16 @@ impl Inbox {
         let parsing = cx.background_spawn(async move {
             match bodies.read(message) {
                 Ok(Some(raw)) => Body::parse(&raw),
-                Ok(None) => Body::Failed("the downloaded copy is missing".into()),
-                Err(error) => Body::Failed(error.into()),
+                Ok(None) => Body::Failed("the downloaded copy is missing".into()).into(),
+                Err(error) => Body::Failed(error.into()).into(),
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let body = parsing.await;
+            let parsed = parsing.await;
             this.update(cx, |this, cx| {
                 this.parsing = None;
                 this.reader
-                    .update(cx, |reader, cx| reader.set_body(key, message, body, cx));
+                    .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
             })
             .ok();
         });
@@ -661,15 +684,26 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match *event {
-            ReaderEvent::Retry { account, message } => {
+        match event {
+            &ReaderEvent::Retry { account, message } => {
                 self.mail.update(cx, |mail, _| mail.retry(account, message));
                 self.show_selected(cx);
             }
-            ReaderEvent::Open(message) => {
+            &ReaderEvent::Open(message) => {
                 self.opened = Some(message);
                 self.show_selected(cx);
                 self.mark_shown_read(window, cx);
+            }
+            ReaderEvent::LoadRemoteContentFrom { sender, load } => {
+                let saved = self.mail.update(cx, |mail, _| {
+                    mail.store_mut().set_loads_remote_content(sender, *load)
+                });
+                if let Err(error) = saved {
+                    window.push_notification(format!("The choice for {sender} wasn't saved: {error}"), cx);
+                }
+            }
+            ReaderEvent::Unsubscribe { key, sender, how } => {
+                unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
             }
         }
     }
@@ -1168,6 +1202,13 @@ impl Inbox {
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
             Entry::action("Load or block remote content", ToggleRemoteContent),
+            Entry::action(
+                "Always load remote content from this sender",
+                AlwaysLoadRemoteContent,
+            ),
+            Entry::action("Show or hide quoted text", ToggleQuoted),
+            Entry::action("Find in message", FindInMessage),
+            Entry::action("Unsubscribe", Unsubscribe),
             Entry::action("Undo", UndoLast),
             Entry::action("Add an account", AddAccount),
         ];
@@ -1459,6 +1500,19 @@ impl Render for Inbox {
             }))
             .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
                 this.reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuoted, _, cx| {
+                this.reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+            }))
+            .on_action(cx.listener(|this, _: &AlwaysLoadRemoteContent, _, cx| {
+                this.reader
+                    .update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
+                this.reader.update(cx, |reader, cx| reader.unsubscribe(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
+                this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NextInThread, _, cx| {
                 this.reader

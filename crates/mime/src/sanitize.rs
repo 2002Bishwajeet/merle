@@ -24,6 +24,8 @@ pub struct SanitizedHtml {
 
 /// The Markdown converter, html2text and Blitz recurse per level, so a hostile body could overflow the stack.
 const MAX_DEPTH: usize = 256;
+/// Bytes of HTML the nesting check reads at a time.
+const DEPTH_PIECE: usize = 16 * 1024;
 
 /// Longest HTML body converted to text or Markdown, which would otherwise take seconds.
 pub const MAX_HTML_BYTES: usize = 2 << 20;
@@ -104,11 +106,17 @@ fn flatten_deep_nesting(html: &str) -> String {
     out
 }
 
+/// Fed a piece at a time, so hostile nesting is caught within its first piece or two.
 fn may_nest_too_deep(html: &str) -> bool {
     let tokenizer = Tokenizer::new(DepthSink::default(), TokenizerOpts::default());
     let input = BufferQueue::default();
-    input.push_back(StrTendril::from_slice(html));
-    let _ = tokenizer.feed(&input);
+    let mut rest = html;
+    while !rest.is_empty() && !tokenizer.sink.too_deep.get() {
+        let (piece, after) = rest.split_at(rest.floor_char_boundary(DEPTH_PIECE));
+        input.push_back(StrTendril::from_slice(piece));
+        let _ = tokenizer.feed(&input);
+        rest = after;
+    }
     tokenizer.end();
     tokenizer.sink.too_deep.get()
 }
@@ -274,6 +282,18 @@ mod tests {
         let html = clean(&body).html;
         assert!(html.contains("deep text"));
         assert!(html.matches("<div>").count() <= MAX_DEPTH);
+    }
+
+    #[test]
+    fn hostile_nesting_is_caught_within_100_ms() {
+        let depth = 100_000;
+        let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
+        let started = std::time::Instant::now();
+        let caught = may_nest_too_deep(&body);
+        assert_eq!(
+            (caught, started.elapsed() < std::time::Duration::from_millis(100)),
+            (true, true)
+        );
     }
 
     #[test]

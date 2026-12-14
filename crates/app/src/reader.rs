@@ -1,31 +1,37 @@
 //! The reader pane. HTML bodies are laid out by Blitz (`mail-render`) at the pane's width and
-//! shown as images with a hotspot over each link, or as simplified Markdown when the user asks
-//! for it or Blitz fails (ADR-0004). Plain-text bodies are shown as they are, a few thousand
+//! shown as tiles of pixels around the viewport with a hotspot over each link, or as simplified
+//! Markdown when the user asks for it or Blitz fails (ADR-0004). Text on a page is selected,
+//! copied and found through the laid-out document. Plain-text bodies are shown as they are, a few thousand
 //! bytes of lines at a time, so only the lines on screen are laid out and painted.
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine::{AccountId, MailKey, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyboardButton, ListAlignment, ListState, ObjectFit, ParentElement as _, Pixels, Render,
-    RenderImage, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Task, TestSupportExt as _, Window, actions, canvas, div, img, list, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Task, TestSupportExt as _, Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _,
+    px,
 };
 use image::{Frame, RgbaImage};
 use mail_mime::SanitizedHtml;
-use mail_render::{FailedRemote, Link, Remote, Session};
+use mail_render::{Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -36,6 +42,16 @@ actions!(
         ToggleRemoteContent,
         RetryRemoteContent,
         ToggleSimplified,
+        /// Shows or folds away the quoted history at the end of the message.
+        ToggleQuoted,
+        /// Loads remote content in this message and in all mail from its sender from now on.
+        AlwaysLoadRemoteContent,
+        /// Leaves the mailing list the message came from, once confirmed.
+        Unsubscribe,
+        /// Copies the text selected in the message.
+        CopySelection,
+        /// Finds text in the message.
+        FindInMessage,
         /// Opens the message after the shown one in its thread.
         NextInThread,
         /// Opens the message before the shown one in its thread.
@@ -51,6 +67,12 @@ pub(crate) const KEY_CONTEXT: &str = "Reader";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
+
+/// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
+const OVERSCAN_TILES: u32 = 1;
+
+/// How long the tiles beyond the viewport are kept after the last scroll.
+const IDLE: Duration = Duration::from_secs(5);
 
 /// How an HTML body is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,21 +92,65 @@ pub enum Body {
     Failed(SharedString),
     /// Downloaded, and being read.
     Preparing,
-    Html(Arc<SanitizedHtml>),
-    Text(SharedString),
+    Html {
+        html: Arc<SanitizedHtml>,
+        /// The same body without the quoted history at its end, when it has one.
+        unquoted: Option<Arc<SanitizedHtml>>,
+    },
+    Text {
+        text: SharedString,
+        /// Where the quoted history at its end starts, when it has one.
+        quote_start: Option<usize>,
+    },
     Empty,
 }
 
-impl Body {
-    /// The readable part of a raw message: its HTML, sanitised, or else its plain text.
-    pub fn parse(raw: &[u8]) -> Body {
-        let message = mail_mime::parse(raw);
-        if let Some(html) = message.html.as_deref() {
-            return Body::Html(Arc::new(mail_mime::sanitize_html(html, &message.attachments)));
+/// What reading a downloaded message gives the reader.
+#[derive(Debug, Clone)]
+pub struct Parsed {
+    pub body: Body,
+    pub unsubscribe: Option<mail_mime::Unsubscribe>,
+}
+
+impl From<Body> for Parsed {
+    fn from(body: Body) -> Parsed {
+        Parsed {
+            body,
+            unsubscribe: None,
         }
-        match message.text {
-            Some(text) if !text.trim().is_empty() => Body::Text(text.into()),
+    }
+}
+
+impl Body {
+    /// The readable part of a raw message: its HTML, sanitised, or else its plain text; and how
+    /// to leave the list it came from.
+    pub fn parse(raw: &[u8]) -> Parsed {
+        let message = mail_mime::parse(raw);
+        let body = match (message.html.as_deref(), message.text) {
+            (Some(html), _) => {
+                let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
+                Body::Html {
+                    html: sanitized(html),
+                    unquoted: mail_mime::html_quote_start(html).map(|start| sanitized(&html[..start])),
+                }
+            }
+            (None, Some(text)) if !text.trim().is_empty() => Body::Text {
+                quote_start: mail_mime::text_quote_start(&text),
+                text: text.into(),
+            },
             _ => Body::Empty,
+        };
+        Parsed {
+            body,
+            unsubscribe: message.unsubscribe,
+        }
+    }
+
+    /// Plain text without quoted history.
+    pub fn text(text: impl Into<SharedString>) -> Body {
+        Body::Text {
+            text: text.into(),
+            quote_start: None,
         }
     }
 
@@ -92,6 +158,20 @@ impl Body {
         matches!(
             self,
             Body::Fetching | Body::Offline | Body::Failed(_) | Body::Preparing
+        )
+    }
+
+    /// Whether there is quoted history to fold away.
+    fn quotes(&self) -> bool {
+        matches!(
+            self,
+            Body::Html {
+                unquoted: Some(_),
+                ..
+            } | Body::Text {
+                quote_start: Some(_),
+                ..
+            }
         )
     }
 
@@ -103,7 +183,7 @@ impl Body {
             Body::Failed(error) => format!("The message didn't download: {error}").into(),
             Body::Empty => "This message has no text.".into(),
             Body::Preparing => "Rendering the message…".into(),
-            Body::Html(_) | Body::Text(_) => return None,
+            Body::Html { .. } | Body::Text { .. } => return None,
         };
         Some(notice)
     }
@@ -120,8 +200,13 @@ pub struct OpenMessage {
     pub sender: SharedString,
     pub date: SharedString,
     pub body: Body,
+    /// The sender's address, which remote content can be always loaded for.
+    pub sender_email: Option<SharedString>,
+    /// Whether the sender's remote content loads without asking.
+    pub loads_remote_content: bool,
+    pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
-    /// reader lists them above the message so each can be opened.
+    /// reader stacks the others, collapsed, above and below it, so each can be opened.
     pub thread: Vec<ThreadEntry>,
 }
 
@@ -141,12 +226,21 @@ pub struct ThreadEntry {
     pub unread: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderEvent {
     /// The user asked to download the shown message again after it failed.
     Retry { account: AccountId, message: MessageId },
     /// The user picked another message of the thread to read.
     Open(MessageId),
+    /// The user asked for mail from `sender` to load its remote content without asking, or with
+    /// `load` false to ask again.
+    LoadRemoteContentFrom { sender: SharedString, load: bool },
+    /// The user asked to leave the mailing list the shown message came from.
+    Unsubscribe {
+        key: MailKey,
+        sender: SharedString,
+        how: mail_mime::Unsubscribe,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,22 +254,38 @@ struct Target {
     key: MailKey,
     viewport: Viewport,
     remote: Remote,
+    quoted: bool,
 }
+
+type Opened = Result<Option<(mail_render::Page, Document)>, mail_render::Error>;
 
 struct Page {
     target: Target,
-    width: f32,
-    height: f32,
-    bands: Vec<Band>,
-    truncated: bool,
-    links: Vec<Link>,
-    failed_remote: FailedRemote,
+    layout: mail_render::Page,
+    document: Arc<Document>,
+    /// The painted tiles, by index; only those `kept`.
+    tiles: BTreeMap<u32, Arc<RenderImage>>,
+    /// The tiles on their way, and whether each must be painted again once it arrives.
+    painting: BTreeMap<u32, bool>,
+    /// The tiles the viewport shows.
+    visible: Range<u32>,
+    kept: Range<u32>,
 }
 
-struct Band {
-    image: Arc<RenderImage>,
-    top: f32,
-    height: f32,
+/// What changes the selection, done in order on the page's document.
+enum Gesture {
+    Press(f32, f32),
+    Drag(f32, f32),
+    Find(String, usize),
+}
+
+type Selected = Result<(Option<Option<Found>>, Option<Range<f32>>), mail_render::Error>;
+
+struct FindBar {
+    input: Entity<InputState>,
+    /// The match selected, once the query has been looked for.
+    found: Option<Option<Found>>,
+    _subscription: Subscription,
 }
 
 enum RemoteState {
@@ -205,16 +315,25 @@ pub struct Reader {
     placeholder: SharedString,
     view: BodyView,
     remote: Remote,
+    /// Whether the quoted history at the end of the body is shown.
+    quoted: bool,
     viewport: Option<Viewport>,
     page: Option<Page>,
     failure: Option<mail_render::Error>,
     markdown: Option<SharedString>,
     plain_text: Option<PlainText>,
-    thread_scroll: ScrollHandle,
+    older_scroll: ScrollHandle,
+    newer_scroll: ScrollHandle,
     markdown_in_flight: bool,
     _markdown: Option<Task<()>>,
     render_in_flight: Option<Target>,
     _render: Option<Task<()>>,
+    _idle: Option<Task<()>>,
+    gestures: VecDeque<Gesture>,
+    _gesture: Option<Task<()>>,
+    /// Where the page's top left corner was last drawn, in the window.
+    page_origin: Rc<Cell<Point<Pixels>>>,
+    find: Option<FindBar>,
     session: Session,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -231,16 +350,23 @@ impl Reader {
             placeholder: "No message selected.".into(),
             view: BodyView::Original,
             remote: Remote::Blocked,
+            quoted: false,
             viewport: None,
             page: None,
             failure: None,
             markdown: None,
             plain_text: None,
-            thread_scroll: ScrollHandle::new(),
+            older_scroll: ScrollHandle::new(),
+            newer_scroll: ScrollHandle::new(),
             markdown_in_flight: false,
             _markdown: None,
             render_in_flight: None,
             _render: None,
+            _idle: None,
+            gestures: VecDeque::new(),
+            _gesture: None,
+            page_origin: Rc::default(),
+            find: None,
             session: Session::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -249,8 +375,9 @@ impl Reader {
         }
     }
 
-    /// Shows `message`, with its remote content blocked. Shown again, its thread is updated, and
-    /// its body only if that was still on its way. A UID names one message only within one
+    /// Shows `message`, with its quoted history folded and its remote content blocked unless its
+    /// sender's always loads. Shown again, its thread is updated, and its body only if that was
+    /// still on its way. A UID names one message only within one
     /// UIDVALIDITY, so a message under the same key but with another id is another message.
     pub fn show(&mut self, message: OpenMessage, cx: &mut Context<Self>) {
         if let Some(current) = self
@@ -262,6 +389,7 @@ impl Reader {
             cx.notify();
             if current.body.waiting() {
                 current.body = message.body;
+                current.unsubscribe = message.unsubscribe;
                 self.update_body(cx);
             }
             return;
@@ -271,10 +399,16 @@ impl Reader {
             .iter()
             .position(|entry| entry.message == message.message)
         {
-            self.thread_scroll.scroll_to_item(at);
+            self.older_scroll.scroll_to_item(at.saturating_sub(1));
+            self.newer_scroll.scroll_to_item(0);
         }
+        self.remote = if message.loads_remote_content {
+            Remote::Allowed
+        } else {
+            Remote::Blocked
+        };
         self.message = Some(message);
-        self.remote = Remote::Blocked;
+        self.quoted = false;
         self.restart_session();
         self._render = None;
         self.render_in_flight = None;
@@ -282,17 +416,19 @@ impl Reader {
         self.markdown = None;
         self.plain_text = None;
         self.drop_page(cx);
+        self.find = None;
         self.revealed_link = None;
         self.scroll = ScrollHandle::new();
         self.update_body(cx);
     }
 
-    /// Puts `body` in place of the body of `message` under `key`, if that is still shown and its
-    /// body still on its way.
-    pub fn set_body(&mut self, key: MailKey, message: MessageId, body: Body, cx: &mut Context<Self>) {
+    /// Puts what was read in place of the body of `message` under `key`, if that is still shown
+    /// and its body still on its way.
+    pub fn set_body(&mut self, key: MailKey, message: MessageId, parsed: Parsed, cx: &mut Context<Self>) {
         let shown = self.message.as_mut().filter(|shown| shown.id() == (key, message));
         if let Some(message) = shown.filter(|message| message.body.waiting()) {
-            message.body = body;
+            message.body = parsed.body;
+            message.unsubscribe = parsed.unsubscribe;
             self.update_body(cx);
         }
     }
@@ -363,6 +499,55 @@ impl Reader {
         self.update_body(cx);
     }
 
+    /// Loads remote content in this message and, from now on, in all mail from its sender; or
+    /// with `load` false blocks it and asks again for the sender's mail.
+    pub fn load_remote_content_from_sender(&mut self, load: bool, cx: &mut Context<Self>) {
+        let Some(message) = self.message.as_mut() else {
+            return;
+        };
+        let Some(sender) = message.sender_email.clone() else {
+            return;
+        };
+        message.loads_remote_content = load;
+        cx.emit(ReaderEvent::LoadRemoteContentFrom { sender, load });
+        let remote = if load { Remote::Allowed } else { Remote::Blocked };
+        if self.remote != remote {
+            self.remote = remote;
+            self.restart_session();
+        }
+        self.update_body(cx);
+    }
+
+    /// Shows or folds away the quoted history at the end of the body.
+    pub fn toggle_quoted(&mut self, cx: &mut Context<Self>) {
+        if !self.message.as_ref().is_some_and(|message| message.body.quotes()) {
+            return;
+        }
+        self.quoted = !self.quoted;
+        self.markdown = None;
+        self.plain_text = None;
+        self.scroll = ScrollHandle::new();
+        self.update_body(cx);
+    }
+
+    /// Whether the quoted history at the end of the body is shown.
+    pub fn shows_quoted(&self) -> bool {
+        self.quoted
+    }
+
+    /// Asks to leave the mailing list the shown message came from.
+    pub fn unsubscribe(&mut self, cx: &mut Context<Self>) {
+        if let Some(message) = &self.message
+            && let Some(how) = message.unsubscribe.clone()
+        {
+            cx.emit(ReaderEvent::Unsubscribe {
+                key: message.key,
+                sender: message.sender.clone(),
+                how,
+            });
+        }
+    }
+
     fn restart_session(&mut self) {
         self.session.cancel();
         self.session = Session::default();
@@ -396,12 +581,12 @@ impl Reader {
             (Remote::Blocked, _) => RemoteState::Blocked,
             (Remote::Allowed, None) => RemoteState::Loading,
             (Remote::Allowed, Some(page))
-                if page.failed_remote.total() > 0 && self.render_in_flight.is_some() =>
+                if page.layout.failed_remote.total() > 0 && self.render_in_flight.is_some() =>
             {
                 RemoteState::Loading
             }
-            (Remote::Allowed, Some(page)) if page.failed_remote.total() > 0 => {
-                RemoteState::Failed(page.failed_remote)
+            (Remote::Allowed, Some(page)) if page.layout.failed_remote.total() > 0 => {
+                RemoteState::Failed(page.layout.failed_remote)
             }
             (Remote::Allowed, Some(_)) => RemoteState::Loaded,
         }
@@ -434,7 +619,7 @@ impl Reader {
             return Some(self.placeholder.clone());
         };
         match &message.body {
-            Body::Html(_)
+            Body::Html { .. }
                 if self.page.is_none() && self.view == BodyView::Original && self.failure.is_none() =>
             {
                 Body::Preparing.notice()
@@ -443,9 +628,26 @@ impl Reader {
         }
     }
 
+    /// The HTML on screen: without its quoted history unless that is shown.
     fn html(&self) -> Option<Arc<SanitizedHtml>> {
         match &self.message.as_ref()?.body {
-            Body::Html(html) => Some(html.clone()),
+            Body::Html {
+                unquoted: Some(unquoted),
+                ..
+            } if !self.quoted => Some(unquoted.clone()),
+            Body::Html { html, .. } => Some(html.clone()),
+            _ => None,
+        }
+    }
+
+    /// The plain text on screen: without its quoted history unless that is shown.
+    fn text(&self) -> Option<SharedString> {
+        match &self.message.as_ref()?.body {
+            Body::Text {
+                text,
+                quote_start: Some(start),
+            } if !self.quoted => Some(text[..*start].trim_end().to_owned().into()),
+            Body::Text { text, .. } => Some(text.clone()),
             _ => None,
         }
     }
@@ -455,6 +657,7 @@ impl Reader {
             key: self.key()?,
             viewport: self.viewport?,
             remote: self.remote,
+            quoted: self.quoted,
         })
     }
 
@@ -471,10 +674,10 @@ impl Reader {
 
     fn update_body_with(&mut self, force: bool, cx: &mut Context<Self>) {
         cx.notify();
-        if let Some(Body::Text(text)) = self.message.as_ref().map(|message| &message.body)
-            && self.plain_text.is_none()
+        if self.plain_text.is_none()
+            && let Some(text) = self.text()
         {
-            self.plain_text = Some(PlainText::new(text.clone()));
+            self.plain_text = Some(PlainText::new(text));
         }
         let Some(html) = self.html() else {
             return;
@@ -506,9 +709,10 @@ impl Reader {
         }
         self.render_in_flight = Some(target);
         let session = self.session.clone();
-        let render = cx
-            .background_executor()
-            .spawn(async move { render_page(&html, target, &session) });
+        let render = cx.background_executor().spawn(async move {
+            let Viewport { width, scale } = target.viewport;
+            mail_render::open(&html, width, scale, target.remote, &session)
+        });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
             this.update(cx, |this, cx| this.rendered(target, page, cx)).ok();
@@ -530,24 +734,28 @@ impl Reader {
         cx.notify();
     }
 
-    fn rendered(
-        &mut self,
-        target: Target,
-        page: Result<Option<Page>, mail_render::Error>,
-        cx: &mut Context<Self>,
-    ) {
+    fn rendered(&mut self, target: Target, opened: Opened, cx: &mut Context<Self>) {
         self.render_in_flight = None;
-        let shows_this_content = self
-            .target()
-            .is_some_and(|now| (now.key, now.remote) == (target.key, target.remote));
+        let shows_this_content = self.target().is_some_and(|now| {
+            (now.key, now.remote, now.quoted) == (target.key, target.remote, target.quoted)
+        });
         if shows_this_content {
-            match page {
-                Ok(Some(page)) => {
+            match opened {
+                Ok(Some((layout, document))) => {
                     self.drop_page(cx);
-                    let handles = self.link_focus.len().max(page.links.len());
+                    let handles = self.link_focus.len().max(layout.links.len());
                     self.link_focus
                         .resize_with(handles, || cx.focus_handle().tab_stop(true));
-                    self.page = Some(page);
+                    self.page = Some(Page {
+                        target,
+                        layout,
+                        document: Arc::new(document),
+                        tiles: BTreeMap::new(),
+                        painting: BTreeMap::new(),
+                        visible: 0..0,
+                        kept: 0..0,
+                    });
+                    self.show_tiles(0..1, cx);
                 }
                 Ok(None) => {}
                 Err(error) => self.failure = Some(error),
@@ -577,7 +785,7 @@ impl Reader {
 
     fn drawn_link_count(&self) -> usize {
         match &self.page {
-            Some(page) if self.shows_page() => page.links.len(),
+            Some(page) if self.shows_page() => page.layout.links.len(),
             _ => 0,
         }
     }
@@ -597,25 +805,296 @@ impl Reader {
             return;
         }
         self.revealed_link = focused;
-        let rect = focused.and_then(|ix| self.page.as_ref()?.links.get(ix)?.rects.first().copied());
+        let rect = focused.and_then(|ix| self.page.as_ref()?.layout.links.get(ix)?.rects.first().copied());
         if let Some(rect) = rect {
-            let offset = self.scroll.offset();
-            let room = window.line_height();
-            let top = revealed_scroll_top(
-                -offset.y,
-                self.scroll.bounds().size.height,
-                px(rect.y) - room,
-                px(rect.y + rect.height) + room,
-            );
-            self.scroll.set_offset(point(offset.x, -top));
+            self.reveal(rect, window.line_height());
         }
+    }
+
+    /// Scrolls `rect` of the page into view with `room` around it.
+    fn reveal(&self, rect: mail_render::Rect, room: Pixels) {
+        let offset = self.scroll.offset();
+        let top = revealed_scroll_top(
+            -offset.y,
+            self.scroll.bounds().size.height,
+            px(rect.y) - room,
+            px(rect.y + rect.height) + room,
+        );
+        self.scroll.set_offset(point(offset.x, -top));
     }
 
     /// GPUI keeps an image in its atlas until told to drop it.
     fn drop_page(&mut self, cx: &mut App) {
-        for band in self.page.take().into_iter().flat_map(|page| page.bands) {
-            cx.drop_image(band.image, None);
+        for image in self
+            .page
+            .take()
+            .into_iter()
+            .flat_map(|page| page.tiles.into_values())
+        {
+            cx.drop_image(image, None);
         }
+        self._idle = None;
+        self.gestures.clear();
+        self._gesture = None;
+    }
+
+    /// Keeps the tiles of `visible` and one each side of them painted, and after [`IDLE`]
+    /// without another change only those of `visible`.
+    fn show_tiles(&mut self, visible: Range<u32>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.visible = visible.clone();
+        let kept = visible.start.saturating_sub(OVERSCAN_TILES)
+            ..(visible.end + OVERSCAN_TILES).min(page.layout.tiles());
+        self.keep_tiles(kept, cx);
+        self._idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE).await;
+            this.update(cx, |this, cx| this.keep_tiles(visible, cx)).ok();
+        }));
+    }
+
+    /// Frees the tiles outside `kept` and paints those of it that aren't yet.
+    fn keep_tiles(&mut self, kept: Range<u32>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.tiles.retain(|index, image| {
+            let keep = kept.contains(index);
+            if !keep {
+                cx.drop_image(image.clone(), None);
+            }
+            keep
+        });
+        let missing: Vec<u32> = kept
+            .clone()
+            .filter(|index| !page.tiles.contains_key(index) && !page.painting.contains_key(index))
+            .collect();
+        page.kept = kept;
+        for index in missing {
+            self.paint(index, cx);
+        }
+    }
+
+    /// Paints tile `index`, again once the painting of it on its way arrives.
+    fn paint(&mut self, index: u32, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        if let Some(again) = page.painting.get_mut(&index) {
+            *again = true;
+            return;
+        }
+        page.painting.insert(index, false);
+        let document = page.document.clone();
+        let paint = cx.background_executor().spawn({
+            let document = document.clone();
+            async move { document.paint(index).map(|tile| tile.and_then(render_image)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let tile = paint.await;
+            this.update(cx, |this, cx| this.painted(&document, index, tile, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn painted(
+        &mut self,
+        document: &Arc<Document>,
+        index: u32,
+        tile: Result<Option<Arc<RenderImage>>, mail_render::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self
+            .page
+            .as_mut()
+            .filter(|page| Arc::ptr_eq(&page.document, document))
+        else {
+            return;
+        };
+        let again = page.painting.remove(&index).unwrap_or_default();
+        let kept = page.kept.contains(&index);
+        match tile {
+            Ok(Some(image)) if kept => {
+                if let Some(old) = page.tiles.insert(index, image) {
+                    cx.drop_image(old, None);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.renderer_failed(error, cx),
+        }
+        if again && kept {
+            self.paint(index, cx);
+        }
+        cx.notify();
+    }
+
+    /// Falls back to the simplified text once the page's document stops.
+    fn renderer_failed(&mut self, error: mail_render::Error, cx: &mut Context<Self>) {
+        self.failure = Some(error);
+        self.update_body(cx);
+    }
+
+    /// Paints again the kept tiles that cover `rows` of the page.
+    fn repaint(&mut self, rows: Range<f32>, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let kept = page.kept.clone();
+        for index in tiles_covering(rows, page.layout.scale, page.layout.tiles()) {
+            if kept.contains(&index) {
+                self.paint(index, cx);
+            }
+        }
+    }
+
+    /// Changes the selection after the changes before it, a drag replacing the one waiting.
+    fn gesture(&mut self, gesture: Gesture, cx: &mut Context<Self>) {
+        if let (Gesture::Drag(..), Some(Gesture::Drag(..))) = (&gesture, self.gestures.back()) {
+            self.gestures.pop_back();
+        }
+        self.gestures.push_back(gesture);
+        self.next_gesture(cx);
+    }
+
+    fn next_gesture(&mut self, cx: &mut Context<Self>) {
+        if self._gesture.is_some() {
+            return;
+        }
+        let Some(page) = &self.page else {
+            self.gestures.clear();
+            return;
+        };
+        let Some(gesture) = self.gestures.pop_front() else {
+            return;
+        };
+        let document = page.document.clone();
+        let selected = cx.background_executor().spawn({
+            let document = document.clone();
+            async move {
+                match gesture {
+                    Gesture::Press(x, y) => document.press(x, y).map(|rows| (None, rows)),
+                    Gesture::Drag(x, y) => document.drag(x, y).map(|rows| (None, rows)),
+                    Gesture::Find(query, index) => document
+                        .find(&query, index)
+                        .map(|(found, rows)| (Some(found), rows)),
+                }
+            }
+        });
+        self._gesture = Some(cx.spawn(async move |this, cx| {
+            let selected = selected.await;
+            this.update(cx, |this, cx| this.selected(&document, selected, cx))
+                .ok();
+        }));
+    }
+
+    fn selected(&mut self, document: &Arc<Document>, selected: Selected, cx: &mut Context<Self>) {
+        self._gesture = None;
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|page| Arc::ptr_eq(&page.document, document))
+        {
+            match selected {
+                Ok((found, rows)) => {
+                    if let Some(rows) = rows {
+                        self.repaint(rows, cx);
+                    }
+                    if let (Some(found), Some(find)) = (found, &mut self.find) {
+                        find.found = Some(found);
+                        if let Some(found) = found {
+                            self.reveal(found.rect, px(found.rect.height));
+                        }
+                    }
+                }
+                Err(error) => self.renderer_failed(error, cx),
+            }
+        }
+        self.next_gesture(cx);
+        cx.notify();
+    }
+
+    fn on_page(&self, position: Point<Pixels>) -> (f32, f32) {
+        let at = position - self.page_origin.get();
+        (f32::from(at.x), f32::from(at.y))
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let (x, y) = self.on_page(event.position);
+        self.gesture(Gesture::Press(x, y), cx);
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button == Some(MouseButton::Left) {
+            let (x, y) = self.on_page(event.position);
+            self.gesture(Gesture::Drag(x, y), cx);
+        }
+    }
+
+    /// Puts the text selected on the page on the clipboard.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let document = page.document.clone();
+        let text = cx
+            .background_executor()
+            .spawn(async move { document.selected_text() });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(text)) = text.await {
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the find bar over the page, or focuses it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_page() {
+            return;
+        }
+        let find = self.find.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in message"));
+            let subscription = cx.subscribe_in(&input, window, Self::on_find_event);
+            FindBar {
+                input,
+                found: None,
+                _subscription: subscription,
+            }
+        });
+        find.input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_find_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match event {
+            InputEvent::Change => 0,
+            InputEvent::PressEnter { .. } => self
+                .find
+                .as_ref()
+                .and_then(|find| find.found.flatten())
+                .map_or(0, |found| found.index + 1),
+            InputEvent::Focus | InputEvent::Blur => return,
+        };
+        let query = input.read(cx).value().to_string();
+        if let Some(find) = &mut self.find {
+            find.found = None;
+        }
+        self.gesture(Gesture::Find(query, next), cx);
     }
 
     fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
@@ -638,7 +1117,24 @@ impl Reader {
                         message.date.clone(),
                     )),
             )
-            .when(matches!(message.body, Body::Html(_)), |row| {
+            .when(message.body.quotes(), |row| {
+                row.child(
+                    Button::new("toggle-quoted")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::TextQuote))
+                        .label("Quoted text")
+                        .selected(self.quoted)
+                        .toggled(self.quoted)
+                        .tooltip_with_action(
+                            "Show the quoted messages",
+                            &ToggleQuoted,
+                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx))),
+                )
+            })
+            .when(matches!(message.body, Body::Html { .. }), |row| {
                 row.child(
                     Button::new("toggle-simplified")
                         .ghost()
@@ -655,20 +1151,51 @@ impl Reader {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_simplified(cx))),
                 )
             })
+            .when(message.unsubscribe.is_some(), |row| {
+                row.child(
+                    Button::new("unsubscribe")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::MailX))
+                        .label("Unsubscribe")
+                        .tooltip_with_action(
+                            "Leave this mailing list",
+                            &Unsubscribe,
+                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.unsubscribe(cx))),
+                )
+            })
     }
 
-    fn render_thread(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
-        if message.thread.len() < 2 {
+    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
+    /// line each that opens it.
+    fn render_collapsed(
+        &self,
+        message: &OpenMessage,
+        older: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let at = message
+            .thread
+            .iter()
+            .position(|entry| entry.message == message.message)?;
+        let (entries, id, scroll) = if older {
+            (&message.thread[..at], "older-messages", &self.older_scroll)
+        } else {
+            (&message.thread[at + 1..], "newer-messages", &self.newer_scroll)
+        };
+        if entries.is_empty() {
             return None;
         }
-        let space = cx.theme().spacing_tokens();
-        let rows = message.thread.iter().map(|entry| {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let rows = entries.iter().map(|entry| {
             let id = entry.message;
             MessageRow::new(entry.sender.clone(), entry.subject.clone(), entry.date.clone())
                 .unread(entry.unread)
                 .density(Density::Compact)
                 .list_item(("thread-message", id.0), cx)
-                .selected(id == message.message)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
         });
         Some(
@@ -676,36 +1203,119 @@ impl Reader {
                 .relative()
                 .flex_shrink_0()
                 .mx(space.xl)
-                .mt(space.md)
+                .when(older, |stack| stack.mt(space.md).border_b_1())
+                .when(!older, |stack| stack.mb(space.md).border_t_1())
+                .border_color(theme.border)
                 .child(
                     v_flex()
-                        .id("thread")
+                        .id(id)
+                        .role(Role::List)
+                        .aria_label(if older {
+                            "Earlier messages"
+                        } else {
+                            "Later messages"
+                        })
                         .max_h(theme::thread_list_height())
                         .overflow_y_scroll()
-                        .track_scroll(&self.thread_scroll)
+                        .track_scroll(scroll)
                         .children(rows),
                 )
-                .vertical_scrollbar(&self.thread_scroll),
+                .vertical_scrollbar(scroll),
         )
     }
 
-    fn render_remote_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    /// Notes where the page is drawn, and asks for the tiles the viewport has moved onto.
+    fn tile_probe(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement {
+        let (origin, scroll, reader) = (
+            self.page_origin.clone(),
+            self.scroll.clone(),
+            cx.entity().downgrade(),
+        );
+        let (shown, scale, tiles) = (page.visible.clone(), page.layout.scale, page.layout.tiles());
+        canvas(
+            move |bounds, _, cx| {
+                origin.set(bounds.origin);
+                let viewport = scroll.bounds();
+                let top = f32::from(viewport.top() - bounds.top());
+                let visible = tiles_covering(top..top + f32::from(viewport.size.height), scale, tiles);
+                if visible != shown {
+                    cx.defer(move |cx| {
+                        reader
+                            .update(cx, |reader, cx| reader.show_tiles(visible, cx))
+                            .ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn render_find_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let find = self.find.as_ref()?;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let result: Option<SharedString> = match find.found {
+            Some(Some(found)) => Some(format!("{} of {}", found.index + 1, found.total).into()),
+            Some(None) if !find.input.read(cx).value().is_empty() => Some("No matches".into()),
+            _ => None,
+        };
+        Some(
+            h_flex()
+                .id("find-bar")
+                .test_support()
+                .mx(space.xl)
+                .mb(space.md)
+                .gap(space.sm)
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
+                .child(
+                    div().flex_1().child(
+                        Input::new(&find.input)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).small())
+                            .aria_label("Find in message"),
+                    ),
+                )
+                .children(result.map(|result| {
+                    div()
+                        .id("find-result")
+                        .test_support()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(result)
+                }))
+                .child(
+                    Button::new("close-find")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Close))
+                        .tooltip("Close find (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                ),
+        )
+    }
+
+    fn render_remote_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
         if !self.remote_bar_shown() {
             return None;
         }
         let state = self.remote_content_state();
-        let text: Cow<str> = match state {
-            RemoteState::Blocked => "Remote images and styles are blocked.".into(),
-            RemoteState::Loading => "Loading remote content…".into(),
-            RemoteState::Loaded => "Remote images and styles are loaded.".into(),
-            RemoteState::Failed(failed) => failed_text(failed).into(),
+        let sender = message.sender_email.clone();
+        let always = message.loads_remote_content && self.remote == Remote::Allowed;
+        let text: Cow<str> = match (&state, &sender) {
+            (RemoteState::Blocked, _) => "Remote images and styles are blocked.".into(),
+            (RemoteState::Loading, _) => "Loading remote content…".into(),
+            (RemoteState::Loaded, Some(sender)) if always => {
+                format!("Remote images and styles from {sender} always load.").into()
+            }
+            (RemoteState::Loaded, _) => "Remote images and styles are loaded.".into(),
+            (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
         };
-        let action = match state {
-            RemoteState::Blocked => "Load remote content",
-            _ => "Block remote content",
-        };
+        let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let button = |id: &'static str, label: SharedString| Button::new(id).ghost().small().label(label);
         Some(
             h_flex()
                 .flex_wrap()
@@ -723,10 +1333,7 @@ impl Reader {
                 .child(div().flex_1().min_w(theme::reader_wrap_width()).child(text))
                 .when(self.can_retry(), |bar| {
                     bar.child(
-                        Button::new("retry-remote-content")
-                            .ghost()
-                            .small()
-                            .label("Retry")
+                        button("retry-remote-content", "Retry".into())
                             .tooltip_with_action(
                                 "Retry loading remote content",
                                 &RetryRemoteContent,
@@ -735,18 +1342,47 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
-                .child(
-                    Button::new("toggle-remote-content")
-                        .ghost()
-                        .small()
-                        .label(action)
+                .when(!always, |bar| {
+                    let action = if blocked {
+                        "Load remote content"
+                    } else {
+                        "Block remote content"
+                    };
+                    bar.child(
+                        button("toggle-remote-content", action.into())
+                            .tooltip_with_action(
+                                action,
+                                &ToggleRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
+                    )
+                })
+                .when_some(sender.filter(|_| blocked), |bar, sender| {
+                    bar.child(
+                        button(
+                            "always-load-remote-content",
+                            format!("Always load from {sender}").into(),
+                        )
                         .tooltip_with_action(
-                            action,
-                            &ToggleRemoteContent,
+                            "Always load remote content from this sender",
+                            &AlwaysLoadRemoteContent,
                             Some(crate::inbox::WINDOW_KEY_CONTEXT),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
-                ),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_remote_content_from_sender(true, cx);
+                        })),
+                    )
+                })
+                .when(always, |bar| {
+                    bar.child(
+                        button("ask-remote-content", "Ask every time".into())
+                            .tooltip("Block remote content from this sender until you load it")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_remote_content_from_sender(false, cx);
+                            })),
+                    )
+                }),
         )
     }
 
@@ -764,7 +1400,7 @@ impl Reader {
                 message: message.message,
             };
             return notice
-                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry)))
+                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry.clone())))
                 .into_any_element();
         }
         if let (BodyView::Simplified, _) | (_, Some(_)) = (self.view, &self.failure) {
@@ -798,8 +1434,13 @@ impl Reader {
         match &self.page {
             Some(page) => v_flex()
                 .gap(space.md)
-                .child(render_page_element(page, id, &self.link_focus, window, cx))
-                .when(page.truncated, |body| {
+                .child(
+                    render_page_element(page, id, &self.link_focus, window, cx)
+                        .child(self.tile_probe(page, cx))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                        .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx))),
+                )
+                .when(page.layout.truncated, |body| {
                     body.child(
                         div()
                             .id(("truncated-notice", id))
@@ -861,6 +1502,12 @@ impl Render for Reader {
             .key_context(KEY_CONTEXT)
             .role(Role::Document)
             .aria_label(message.subject.clone())
+            .when(self.shows_page(), |body| {
+                body.aria_description(
+                    "The message is shown as its sender laid it out. Press V for the simplified text, which a screen reader reads in order.",
+                )
+            })
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &LineUp, window, cx| {
                 this.scroll_by(-window.line_height(), cx);
             }))
@@ -893,9 +1540,10 @@ impl Render for Reader {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .children(self.render_thread(&message, cx))
+            .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
-            .children(self.render_remote_bar(cx))
+            .children(self.render_remote_bar(&message, cx))
+            .children(self.render_find_bar(cx))
             .child(
                 v_flex()
                     .relative()
@@ -915,6 +1563,7 @@ impl Render for Reader {
                         frame.vertical_scrollbar(&self.scroll)
                     }),
             )
+            .children(self.render_collapsed(&message, false, cx))
     }
 }
 
@@ -987,8 +1636,9 @@ fn render_page_element(
     link_focus: &[FocusHandle],
     window: &Window,
     cx: &App,
-) -> impl IntoElement {
-    let hotspots = page
+) -> gpui_kit::Div {
+    let layout = &page.layout;
+    let hotspots = layout
         .links
         .iter()
         .zip(link_focus)
@@ -1028,10 +1678,11 @@ fn render_page_element(
                     }
                 })
         });
+    let scale = layout.scale;
     div()
         .relative()
-        .w(px(page.width))
-        .h(px(page.height))
+        .w(px(layout.width))
+        .h(px(layout.height))
         .child(
             div()
                 .id(("page", id))
@@ -1039,18 +1690,27 @@ fn render_page_element(
                 .size_full()
                 .rounded(cx.theme().radius)
                 .overflow_hidden()
-                .children(page.bands.iter().map(|band| {
-                    img(band.image.clone())
+                .children(page.tiles.iter().map(|(&index, image)| {
+                    img(image.clone())
                         .absolute()
                         .left_0()
-                        .top(px(band.top))
-                        .w(px(page.width))
-                        .h(px(band.height))
+                        .top(px((index * TILE_ROWS) as f32 / scale))
+                        .w(px(layout.width))
+                        .h(px(image.size(0).height.0 as f32 / scale))
                         .object_fit(ObjectFit::Fill)
                 }))
                 .test_support(),
         )
         .children(hotspots)
+}
+
+/// The tiles of a page `tiles` tall, `scale` physical pixels per logical one, that cover `rows`
+/// (logical pixels): at least one.
+fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
+    let tile = TILE_ROWS as f32 / scale;
+    let first = ((rows.start.max(0.) / tile) as u32).min(tiles.saturating_sub(1));
+    let end = ((rows.end / tile).ceil() as u32).min(tiles).max(first + 1);
+    first..end
 }
 
 fn failed_text(failed: FailedRemote) -> String {
@@ -1087,46 +1747,13 @@ fn failed_text(failed: FailedRemote) -> String {
     }
 }
 
-fn render_page(
-    html: &SanitizedHtml,
-    target: Target,
-    session: &Session,
-) -> Result<Option<Page>, mail_render::Error> {
-    let Viewport { width, scale } = target.viewport;
-    let Some(page) = mail_render::render(html, width, scale, target.remote, session)? else {
-        return Ok(None);
-    };
-    let mut top = 0.;
-    let bands = page
-        .bands
-        .into_iter()
-        .map(|band| {
-            let height = band.height as f32 / scale;
-            let image = render_image(band)?;
-            let band = Band { image, top, height };
-            top += height;
-            Some(band)
-        })
-        .collect::<Option<_>>()
-        .ok_or_else(|| mail_render::Error("a band's pixels don't match its size".into()))?;
-    Ok(Some(Page {
-        target,
-        width: page.width,
-        height: page.height,
-        bands,
-        truncated: page.truncated,
-        links: page.links,
-        failed_remote: page.failed_remote,
-    }))
-}
-
 /// GPUI's images are BGRA.
-fn render_image(band: mail_render::Band) -> Option<Arc<RenderImage>> {
-    let mut pixels = band.rgba;
+fn render_image(tile: mail_render::Tile) -> Option<Arc<RenderImage>> {
+    let mut pixels = tile.rgba;
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let image = RgbaImage::from_raw(band.width, band.height, pixels)?;
+    let image = RgbaImage::from_raw(tile.width, tile.height, pixels)?;
     Some(Arc::new(RenderImage::new([Frame::new(image)])))
 }
 
@@ -1141,8 +1768,8 @@ mod tests {
     use engine::{MailboxId, Uid};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent,
-        TestAppContext, WindowBounds, WindowOptions, point,
+        AnyWindowHandle, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext,
+        WindowBounds, WindowOptions, point,
     };
 
     use super::*;
@@ -1168,13 +1795,19 @@ mod tests {
             sender: "Example News".into(),
             date: "18:00".into(),
             body,
+            sender_email: Some("news@example.com".into()),
+            loads_remote_content: false,
+            unsubscribe: None,
             thread: Vec::new(),
         }
     }
 
     /// Corpus newsletter `index` (0 to 4) as message `index + 1`.
     fn newsletter(index: usize) -> OpenMessage {
-        message(index as u32 + 1, Body::parse(crate::demo::NEWSLETTERS[index]))
+        message(
+            index as u32 + 1,
+            Body::parse(crate::demo::NEWSLETTERS[index]).body,
+        )
     }
 
     fn html(uid: u32, html: &str, remote_resources: Vec<String>) -> OpenMessage {
@@ -1182,7 +1815,13 @@ mod tests {
             html: html.to_owned(),
             remote_resources,
         };
-        message(uid, Body::Html(Arc::new(html)))
+        message(
+            uid,
+            Body::Html {
+                html: Arc::new(html),
+                unquoted: None,
+            },
+        )
     }
 
     fn missing_image_server() -> (String, Arc<AtomicUsize>) {
@@ -1420,26 +2059,6 @@ mod tests {
         cx.update(|cx| reader.read(cx).page.as_ref().map(|page| page.target))
     }
 
-    #[test]
-    fn pages_cut_by_the_pixel_cap_are_marked_truncated_at_scale_1_and_2() {
-        let html = SanitizedHtml {
-            html: r#"<div style="height:90000px"></div>"#.to_owned(),
-            remote_resources: Vec::new(),
-        };
-        let truncated = |scale| {
-            let target = Target {
-                key: key(1),
-                viewport: Viewport { width: 300., scale },
-                remote: Remote::Blocked,
-            };
-            render_page(&html, target, &Session::default())
-                .unwrap()
-                .unwrap()
-                .truncated
-        };
-        assert_eq!((truncated(1.), truncated(2.)), (true, true));
-    }
-
     #[gpui_kit::test]
     async fn a_truncated_page_shows_a_notice(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -1456,7 +2075,7 @@ mod tests {
     async fn plain_text_messages_show_their_text(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSee you on Thursday.\r\n";
-        let (window, _) = open_reader(cx, message(7, Body::parse(raw))).await;
+        let (window, _) = open_reader(cx, message(7, Body::parse(raw).body)).await;
         let text = cx
             .update_window(window, |_, window, _| {
                 window.try_find(("plain-text", 7u64)).is_some()
@@ -1467,13 +2086,16 @@ mod tests {
 
     #[test]
     fn a_message_with_html_is_read_as_html() {
-        assert!(matches!(Body::parse(crate::demo::NEWSLETTERS[0]), Body::Html(_)));
+        assert!(matches!(
+            Body::parse(crate::demo::NEWSLETTERS[0]).body,
+            Body::Html { .. }
+        ));
     }
 
     #[test]
     fn a_message_without_text_is_empty() {
         let raw = b"Content-Type: text/plain\r\n\r\n  \r\n";
-        assert!(matches!(Body::parse(raw), Body::Empty));
+        assert!(matches!(Body::parse(raw).body, Body::Empty));
     }
 
     #[gpui_kit::test]
@@ -1508,7 +2130,7 @@ mod tests {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
             reader.show(message(1, Body::Fetching), cx);
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
         });
         assert_eq!(cx.update(|cx| reader.read(cx).notice()), None);
     }
@@ -1518,10 +2140,10 @@ mod tests {
         let reader = cx.new(Reader::new);
         let notices = reader.update(cx, |reader, cx| {
             reader.show(message(1, Body::Preparing), cx);
-            reader.set_body(key(1), MessageId(1), Body::Text("Hello".into()), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Hello").into(), cx);
             let arrived = reader.notice();
-            reader.set_body(key(1), MessageId(1), Body::Empty, cx);
-            reader.set_body(key(2), MessageId(2), Body::Empty, cx);
+            reader.set_body(key(1), MessageId(1), Body::Empty.into(), cx);
+            reader.set_body(key(2), MessageId(2), Body::Empty.into(), cx);
             (arrived, reader.notice())
         });
         assert_eq!(notices, (None, None));
@@ -1540,7 +2162,7 @@ mod tests {
     async fn another_message_under_the_uid_on_screen_replaces_it(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
-            reader.show(renumbered(1, 1, "Lunch", Body::Text("Noon?".into())), cx);
+            reader.show(renumbered(1, 1, "Lunch", Body::text("Noon?")), cx);
             reader.show(renumbered(1, 2, "Invoice", Body::Fetching), cx);
         });
         let shown = cx.update(|cx| {
@@ -1556,7 +2178,7 @@ mod tests {
         let reader = cx.new(Reader::new);
         let waiting = reader.update(cx, |reader, cx| {
             reader.show(renumbered(1, 2, "Invoice", Body::Preparing), cx);
-            reader.set_body(key(1), MessageId(1), Body::Text("Noon?".into()), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Noon?").into(), cx);
             reader.waits_for_body()
         });
         assert!(waiting);
@@ -1575,7 +2197,7 @@ mod tests {
     #[gpui_kit::test]
     async fn the_thread_is_listed_and_kept_up_to_date_while_its_message_is_shown(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::Text("Hello".into()));
+        let mut shown = message(2, Body::text("Hello"));
         shown.thread = vec![entry(1, true), entry(2, false)];
         let (window, reader) = open_reader(cx, shown.clone()).await;
         shown.thread[0].unread = false;
@@ -1596,26 +2218,28 @@ mod tests {
     #[gpui_kit::test]
     async fn clicking_a_message_of_the_thread_asks_to_open_it(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::Text("Hello".into()));
+        let mut shown = message(2, Body::text("Hello"));
         shown.thread = vec![entry(1, true), entry(2, false)];
         let (window, reader) = open_reader(cx, shown).await;
         let opened = Rc::new(Cell::new(None));
         cx.update(|cx| {
             let opened = opened.clone();
-            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| opened.set(Some(*event)))
-                .detach();
+            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                opened.set(Some(event.clone()))
+            })
+            .detach();
         });
         cx.update_window(window, |_, window, cx| window.click(("thread-message", 1u64), cx))
             .unwrap();
         cx.run_until_parked();
-        assert_eq!(opened.get(), Some(ReaderEvent::Open(MessageId(1))));
+        assert_eq!(opened.take(), Some(ReaderEvent::Open(MessageId(1))));
     }
 
     #[gpui_kit::test]
     async fn a_shown_body_is_kept_when_the_same_message_is_shown_again(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
             reader.show(message(1, Body::Fetching), cx);
         });
         assert!(!cx.update(|cx| reader.read(cx).waits_for_body()));
@@ -1629,7 +2253,7 @@ mod tests {
         cx.update(|cx| {
             let retried = retried.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                retried.set(Some(*event))
+                retried.set(Some(event.clone()))
             })
             .detach();
         });
@@ -1637,7 +2261,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(
-            retried.get(),
+            retried.take(),
             Some(ReaderEvent::Retry {
                 account: AccountId(1),
                 message: MessageId(3)
@@ -1657,6 +2281,7 @@ mod tests {
             key: key(1),
             viewport: VIEWPORT,
             remote: Remote::Blocked,
+            quoted: false,
         };
         reader.update(cx, |reader, cx| {
             reader.rendered(target, Err(mail_render::Error("boom".into())), cx)
@@ -1672,10 +2297,13 @@ mod tests {
 
     fn deep_html(word: &str) -> Body {
         let depth = 10_000;
-        Body::Html(Arc::new(mail_mime::sanitize_html(
-            &format!("{}{word}{}", "<div>".repeat(depth), "</div>".repeat(depth)),
-            &[],
-        )))
+        Body::Html {
+            html: Arc::new(mail_mime::sanitize_html(
+                &format!("{}{word}{}", "<div>".repeat(depth), "</div>".repeat(depth)),
+                &[],
+            )),
+            unquoted: None,
+        }
     }
 
     fn markdown(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Option<String> {
@@ -1763,7 +2391,7 @@ mod tests {
         let mut archived = message(1, Body::Fetching);
         archived.key.mailbox = MailboxId(2);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
             reader.show(archived, cx);
         });
         assert!(cx.update(|cx| reader.read(cx).waits_for_body()));
@@ -1786,7 +2414,7 @@ mod tests {
                 mailbox: MailboxId(mailbox),
                 ..key(12)
             },
-            ..message(12, Body::Text("A line of the message\n".repeat(400).into()))
+            ..message(12, Body::text("A line of the message\n".repeat(400)))
         };
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -1841,7 +2469,7 @@ mod tests {
         let log = "cron: backup finished in 4 s\n".repeat(50_000);
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
-            reader.show(message(9, Body::Text(log.into())), cx);
+            reader.show(message(9, Body::text(log)), cx);
             reader
         });
         let pieces = cx.update(|cx| reader.read(cx).plain_text.as_ref().unwrap().pieces.len());
@@ -1885,7 +2513,7 @@ mod tests {
     async fn the_next_and_previous_message_of_the_thread_are_asked_for_and_none_past_its_ends(
         cx: &mut TestAppContext,
     ) {
-        let mut shown = message(2, Body::Text("Hello".into()));
+        let mut shown = message(2, Body::text("Hello"));
         shown.thread = vec![entry(1, true), entry(2, false), entry(3, true)];
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -1896,7 +2524,7 @@ mod tests {
         cx.update(|cx| {
             let opened = opened.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.borrow_mut().push(*event)
+                opened.borrow_mut().push(event.clone())
             })
             .detach();
         });
@@ -1904,7 +2532,7 @@ mod tests {
             reader.open_in_thread(true, cx);
             reader.open_in_thread(false, cx);
         });
-        let mut oldest = message(1, Body::Text("Hi".into()));
+        let mut oldest = message(1, Body::text("Hi"));
         oldest.thread = vec![entry(1, false), entry(2, false)];
         reader.update(cx, |reader, cx| {
             reader.show(oldest, cx);
@@ -1928,17 +2556,14 @@ mod tests {
             key: key(1),
             viewport: VIEWPORT,
             remote: Remote::Allowed,
+            quoted: false,
         };
-        let page = Page {
-            target,
-            width: VIEWPORT.width,
-            height: 1.,
-            bands: Vec::new(),
-            truncated: false,
-            links: Vec::new(),
-            failed_remote: FailedRemote::default(),
+        let html = SanitizedHtml {
+            html: "<p>Hello</p>".to_owned(),
+            remote_resources: Vec::new(),
         };
-        reader.update(cx, |reader, cx| reader.rendered(target, Ok(Some(page)), cx));
+        let opened = mail_render::open(&html, VIEWPORT.width, 1., Remote::Allowed, &Session::default());
+        reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
     }
 
@@ -2090,13 +2715,108 @@ mod tests {
             html: "<p>Hello</p>".to_owned(),
             remote_resources: Vec::new(),
         };
-        let first_renders = mail_render::render(&html, 100., 1., Remote::Blocked, &first_session);
+        let first_renders = mail_render::open(&html, 100., 1., Remote::Blocked, &first_session);
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),
                 shown(cx, &reader).map(|target| target.key)
             ),
             (true, Some(key(2)))
+        );
+    }
+
+    #[test]
+    fn the_tiles_covering_rows_are_at_least_one_and_never_past_the_last() {
+        let tile = TILE_ROWS as f32;
+        assert_eq!(
+            [
+                tiles_covering(0.0..tile, 1., 10),
+                tiles_covering(tile * 1.5..tile * 3.5, 1., 10),
+                tiles_covering(tile..tile, 2., 10),
+                tiles_covering(-50.0..tile * 20., 1., 10),
+                tiles_covering(tile * 30.0..tile * 31., 1., 10),
+            ],
+            [0..1, 1..4, 2..3, 0..10, 9..10]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quoted_history_is_folded_until_asked_for(cx: &mut TestAppContext) {
+        let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSounds good.\r\n\r\nOn Mon, Bob wrote:\r\n> Lunch?\r\n";
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message(1, Body::parse(raw).body), cx)
+        });
+        let text = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let plain_text = reader.read(cx).plain_text.as_ref();
+                plain_text.map(|plain_text| plain_text.text.to_string())
+            })
+        };
+        let folded = text(cx);
+        reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+        let shown = text(cx);
+        assert_eq!(
+            (
+                folded.as_deref(),
+                shown.is_some_and(|text| text.contains("> Lunch?"))
+            ),
+            (Some("Sounds good."), true)
+        );
+    }
+
+    fn events(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Rc<RefCell<Vec<ReaderEvent>>> {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(reader, move |_, event: &ReaderEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        events
+    }
+
+    #[gpui_kit::test]
+    async fn always_loading_a_senders_remote_content_loads_it_here_too(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let events = events(cx, &reader);
+        reader.update(cx, |reader, cx| {
+            reader.show(newsletter(0), cx);
+            reader.load_remote_content_from_sender(true, cx);
+        });
+        assert_eq!(
+            (cx.update(|cx| reader.read(cx).remote()), events.take()),
+            (
+                Remote::Allowed,
+                vec![ReaderEvent::LoadRemoteContentFrom {
+                    sender: "news@example.com".into(),
+                    load: true
+                }]
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn unsubscribing_asks_to_leave_the_list_the_message_offers(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let events = events(cx, &reader);
+        let how = mail_mime::Unsubscribe::OneClick("https://lists.example.com/u/1".into());
+        let mut offering = message(1, Body::text("Hello"));
+        offering.unsubscribe = Some(how.clone());
+        reader.update(cx, |reader, cx| {
+            reader.show(message(2, Body::text("No list")), cx);
+            reader.unsubscribe(cx);
+            reader.show(offering, cx);
+            reader.unsubscribe(cx);
+        });
+        assert_eq!(
+            events.take(),
+            [ReaderEvent::Unsubscribe {
+                key: key(1),
+                sender: "Example News".into(),
+                how
+            }]
         );
     }
 
