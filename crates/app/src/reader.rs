@@ -31,7 +31,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
     Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px,
 };
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, FailedRemote, Link, Remote, Session};
 
@@ -852,8 +852,8 @@ impl Reader {
             })
     }
 
-    /// The image previews in one row and the other attachments in another, each with Save and,
-    /// unless it is a program, Open.
+    /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
+    /// each with Save and, unless it is a program, Open.
     fn render_attachments(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
         let laid_out = self.view == BodyView::Original && self.failure.is_none();
         let files: Vec<_> = message
@@ -932,7 +932,7 @@ impl Reader {
                 .pb(space.md)
                 .gap(space.xs)
                 .children(row("attachment-previews", previews))
-                .children(row("attachment-files", others)),
+                .children(row("attachment-files", others).map(|files| files.flex_wrap())),
         )
     }
 
@@ -1383,7 +1383,8 @@ fn render_page(
         .into_iter()
         .map(|band| {
             let height = band.height as f32 / scale;
-            let image = render_image(band)?;
+            let image = RgbaImage::from_raw(band.width, band.height, band.rgba)?;
+            let image = attachments::render_image(image);
             let band = Band { image, top, height };
             top += height;
             Some(band)
@@ -1399,16 +1400,6 @@ fn render_page(
         links: page.links,
         failed_remote: page.failed_remote,
     }))
-}
-
-/// GPUI's images are BGRA.
-fn render_image(band: mail_render::Band) -> Option<Arc<RenderImage>> {
-    let mut pixels = band.rgba;
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let image = RgbaImage::from_raw(band.width, band.height, pixels)?;
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
 }
 
 fn drop_previews(attachments: Attachments, cx: &mut App) {

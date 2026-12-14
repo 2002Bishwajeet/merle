@@ -121,6 +121,16 @@ impl FailedRemote {
     }
 }
 
+impl Queue {
+    /// Counts a failed fetch of `url` unless it is the message's own image: that isn't remote
+    /// content, and allowing remote content won't load it.
+    fn count(&mut self, url: &str, failure: Failure) {
+        if !url.starts_with("attachment:") {
+            self.failed.count(failure);
+        }
+    }
+}
+
 impl RemoteNet {
     pub(crate) fn new(content: &Content, fetched: Arc<Fetched>, aborted: AbortSignal) -> Self {
         let agent = ureq::Agent::config_builder()
@@ -197,7 +207,7 @@ impl Fetcher {
         fetch.handler.error(fetch.requested, failure.message());
         let mut queue = self.queue();
         queue.running -= 1;
-        queue.failed.count(failure);
+        queue.count(&fetch.url, failure);
     }
 
     fn work(&self) {
@@ -315,7 +325,7 @@ impl NetProvider for RemoteNet {
         let mut queue = self.fetcher.queue();
         queue.requests += 1;
         if queue.requests > MAX_REQUESTS || !self.fetcher.fetched.take_request(&url) {
-            queue.failed.count(Failure::OverLimit);
+            queue.count(&url, Failure::OverLimit);
             drop(queue);
             handler.error(requested, Failure::OverLimit.message());
             return;
@@ -485,8 +495,25 @@ mod tests {
 
     #[test]
     fn the_messages_own_images_count_against_the_decoding_budget() {
-        let page = attached_images(&[Some(&png_declaring(20_000, 20_000, 8, 6))], Remote::Blocked);
-        assert_eq!(pixel(&page, 20, 20), [255, 255, 255]);
+        let html = SanitizedHtml::default();
+        let images = [Some(Bytes::from(png_declaring(20_000, 20_000, 8, 6)))];
+        let content = Content {
+            html: &html,
+            images: &images,
+            remote: Remote::Blocked,
+        };
+        let net = RemoteNet::new(&content, Arc::default(), AbortSignal::default());
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let request = Request::get(Url::parse("attachment:0").unwrap());
+        net.fetch(0, request, Box::new(Answers(Arc::clone(&answers))));
+        wait_until(|| net.in_flight() == 0);
+        assert_eq!(*answers.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn the_messages_own_images_over_the_budget_are_not_failed_remote_content() {
+        let page = attached_images(&[Some(&png_declaring(20_000, 20_000, 8, 6))], Remote::Allowed);
+        assert_eq!(page.failed_remote, FailedRemote::default());
     }
 
     fn fetch_all(net: &RemoteNet, count: usize, handler: impl Fn() -> Box<dyn NetHandler>) {

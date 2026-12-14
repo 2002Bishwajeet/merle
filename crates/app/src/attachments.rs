@@ -145,11 +145,15 @@ pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<Ren
 
 /// An image decoded to fit a reader tile, as GPUI draws it.
 pub fn preview(source: impl std::io::BufRead + std::io::Seek) -> Option<Arc<RenderImage>> {
-    let mut image: RgbaImage = thumbnail(source, THUMBNAIL)?;
+    thumbnail(source, THUMBNAIL).map(render_image)
+}
+
+/// `image` as GPUI draws it: GPUI's images are BGRA.
+pub fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
     for pixel in image.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
+    Arc::new(RenderImage::new([Frame::new(image)]))
 }
 
 /// Where the save dialog starts.
