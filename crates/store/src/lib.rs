@@ -9,6 +9,7 @@ mod local;
 mod messages;
 mod outbox;
 mod search;
+mod settings;
 mod thread;
 
 use std::fs::File;
@@ -61,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_synced_at.sql"),
     include_str!("../migrations/0008_outbox_refusals.sql"),
     include_str!("../migrations/0009_drafts_and_contacts.sql"),
+    include_str!("../migrations/0010_settings.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
