@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Wind
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
-    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+    TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
 };
 use mail_pgp::PublicKey;
 
@@ -65,7 +65,7 @@ pub enum SettingsEvent {
 }
 
 enum Check {
-    Running(#[expect(dead_code, reason = "held to keep the check running")] Task<()>),
+    Running,
     Passed,
     Failed(SharedString),
 }
@@ -111,9 +111,7 @@ impl SettingsScreen {
 
     /// Whether a connection test is under way.
     pub fn checking(&self) -> bool {
-        self.checks
-            .values()
-            .any(|check| matches!(check, Check::Running(_)))
+        self.checks.values().any(|check| matches!(check, Check::Running))
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -125,7 +123,7 @@ impl SettingsScreen {
 
     fn check(&mut self, account: AccountId, cx: &mut Context<Self>) {
         let testing = self.mail.update(cx, |mail, cx| mail.test_account(account, cx));
-        let running = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = testing.await;
             this.update(cx, |this, cx| {
                 let check = match result {
@@ -136,8 +134,9 @@ impl SettingsScreen {
                 cx.notify();
             })
             .ok();
-        });
-        self.checks.insert(account, Check::Running(running));
+        })
+        .detach();
+        self.checks.insert(account, Check::Running);
         cx.notify();
     }
 
@@ -248,12 +247,12 @@ impl SettingsScreen {
                     .unwrap_or_else(|| "Up to date.".to_owned())
                     .into();
                 let check: Option<(SharedString, bool)> = match self.checks.get(&id) {
-                    Some(Check::Running(_)) => Some(("Connecting…".into(), false)),
+                    Some(Check::Running) => Some(("Connecting…".into(), false)),
                     Some(Check::Passed) => Some(("Connected. The server accepted the login.".into(), false)),
                     Some(Check::Failed(error)) => Some((error.clone(), true)),
                     None => None,
                 };
-                let testing = matches!(self.checks.get(&id), Some(Check::Running(_)));
+                let testing = matches!(self.checks.get(&id), Some(Check::Running));
                 let this = this.clone();
                 SettingGroup::new()
                     .title(email.clone())
