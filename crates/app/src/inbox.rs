@@ -1968,6 +1968,96 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn always_loading_from_a_sender_loads_their_next_message_too(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (inbox, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let from_news = |uid: u32, subject: &str, minutes_ahead: u64| engine::MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: engine::Envelope {
+                from: vec![engine::Address {
+                    name: Some("News Desk".into()),
+                    email: "News@Lists.Example".into(),
+                }],
+                subject: Some(subject.into()),
+                date: Some(SystemTime::now() + Duration::from_secs(minutes_ahead * 60)),
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        let ids = store
+            .add_messages(
+                inbox,
+                &[
+                    from_news(100, "Monday edition", 2),
+                    from_news(101, "Sunday edition", 1),
+                ],
+            )
+            .unwrap();
+        for id in ids {
+            store
+                .set_body(id, b"Content-Type: text/plain\r\n\r\nNews.\r\n", "News.")
+                .unwrap();
+        }
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let reader = cx.update(|cx| view.read(cx).reader().clone());
+        let open = |cx: &mut TestAppContext, row: usize| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    inbox.list.update(cx, |list, cx| {
+                        list.set_selected_index(Some(IndexPath::new(row)), window, cx)
+                    });
+                    inbox.show_selected(cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let reader = reader.read(cx);
+                (reader.shown().map(|(key, _)| key.uid.get()), reader.remote())
+            })
+        };
+        let first = open(cx, 0);
+        reader.update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
+        cx.run_until_parked();
+        let next = open(cx, 1);
+        let saved = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .loads_remote_content("news@lists.example")
+                .unwrap()
+        });
+        assert_eq!(
+            (first, next, saved),
+            (
+                (Some(100), mail_render::Remote::Blocked),
+                (Some(101), mail_render::Remote::Allowed),
+                true
+            )
+        );
+    }
+
     fn entry(name: &str, role: Option<MailboxRole>) -> MailboxEntry {
         MailboxEntry {
             account: AccountId(1),

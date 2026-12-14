@@ -2921,6 +2921,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_sender_that_always_loads_opens_allowed_and_offers_to_ask_again(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (url, _) = missing_image_server();
+        let mut message = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
+        message.loads_remote_content = true;
+        let (window, reader) = open_reader(cx, message).await;
+        let buttons = cx
+            .update_window(window, |_, window, _| {
+                (
+                    window.try_find("ask-remote-content").is_some(),
+                    window.try_find("always-load-remote-content").is_some(),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            (cx.update(|cx| reader.read(cx).remote()), buttons),
+            (Remote::Allowed, (true, false))
+        );
+    }
+
+    #[gpui_kit::test]
     async fn unsubscribing_asks_to_leave_the_list_the_message_offers(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         let events = events(cx, &reader);

@@ -114,7 +114,92 @@ fn send(
 
 #[cfg(test)]
 mod tests {
+    use engine::{Flags, Identity, MailboxRole, MessageSummary, Uid};
+    use gpui_kit::TestAppContext;
+
     use super::*;
+
+    #[gpui_kit::test]
+    async fn the_unsubscribe_email_goes_from_the_address_the_list_wrote_to(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let mut saved = store.accounts().unwrap().remove(0);
+        saved.identities.add(Identity {
+            name: Some("Ada at lists".into()),
+            email: "ada.lists@example.org".into(),
+            reply_to: None,
+            signature: "Ada".into(),
+        });
+        store.save_account(&saved).unwrap();
+        let (inbox, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let uid = Uid::new(100).unwrap();
+        let digest = MessageSummary {
+            uid,
+            flags: Flags::default(),
+            envelope: engine::Envelope {
+                from: vec![Address {
+                    name: None,
+                    email: "digest@lists.example".into(),
+                }],
+                to: vec![Address {
+                    name: None,
+                    email: "Ada.Lists@example.org".into(),
+                }],
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        store.add_messages(inbox, &[digest]).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let key = MailKey {
+            account,
+            mailbox: inbox,
+            uid,
+        };
+        let sent = mail.update(cx, |mail, cx| {
+            send(
+                mail,
+                key,
+                "leave@lists.example".into(),
+                "unsubscribe".into(),
+                "please remove me".into(),
+                cx,
+            )
+        });
+        let handed_over = cx.update(|cx| mail.read(cx).store().drafts_to_send(account).unwrap());
+        let drafts: Vec<_> = handed_over
+            .iter()
+            .map(|draft| {
+                let to: Vec<_> = draft.to.iter().map(|to| to.email.as_str()).collect();
+                (
+                    draft.from.email.as_str(),
+                    to,
+                    draft.subject.as_str(),
+                    draft.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (sent, drafts),
+            (
+                Ok(()),
+                vec![(
+                    "ada.lists@example.org",
+                    vec!["leave@lists.example"],
+                    "unsubscribe",
+                    "please remove me"
+                )]
+            )
+        );
+    }
 
     #[test]
     fn the_question_names_who_is_asked_and_how() {
