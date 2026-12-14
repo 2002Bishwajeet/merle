@@ -1041,7 +1041,7 @@ impl Reader {
 
     /// Puts the text selected on the page on the clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.page else {
+        let Some(page) = self.page.as_ref().filter(|_| self.shows_page()) else {
             return;
         };
         let document = page.document.clone();
@@ -1255,18 +1255,26 @@ impl Reader {
             |_, _, _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
+    }
+
+    /// What the find bar says of its query: which match is selected, or that there is none.
+    fn find_result(&self, cx: &App) -> Option<SharedString> {
+        let find = self.find.as_ref()?;
+        match find.found {
+            Some(Some(found)) => Some(format!("{} of {}", found.index + 1, found.total).into()),
+            Some(None) if !find.input.read(cx).value().is_empty() => Some("No matches".into()),
+            _ => None,
+        }
     }
 
     fn render_find_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let find = self.find.as_ref()?;
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let result: Option<SharedString> = match find.found {
-            Some(Some(found)) => Some(format!("{} of {}", found.index + 1, found.total).into()),
-            Some(None) if !find.input.read(cx).value().is_empty() => Some("No matches".into()),
-            _ => None,
-        };
+        let result = self.find_result(cx);
         Some(
             h_flex()
                 .id("find-bar")
@@ -2077,7 +2085,8 @@ mod tests {
     #[gpui_kit::test]
     async fn a_truncated_page_shows_a_notice(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (window, _) = open_reader(cx, html(1, r#"<div style="height:90000px"></div>"#, Vec::new())).await;
+        let (window, _) =
+            open_reader(cx, html(1, r#"<div style="height:300000px"></div>"#, Vec::new())).await;
         let notice = cx
             .update_window(window, |_, window, _| {
                 window.try_find(("truncated-notice", 1u64)).is_some()
@@ -2827,7 +2836,7 @@ mod tests {
         let newsletter = format!(r#"<div style="max-width:600px;margin:auto">{items}</div>"#);
         reader.update(cx, |reader, cx| reader.show(html(1, &newsletter, Vec::new()), cx));
         settle_tiles(cx, window, &reader);
-        reader.update(cx, |reader, cx| reader.scroll_by(px(5000.), cx));
+        reader.update(cx, |reader, cx| reader.scroll_by(Pixels::from(5000.), cx));
         settle_tiles(cx, window, &reader);
         let (scale, visible, scrolled, bytes) = held_tiles(cx, &reader);
         cx.executor().advance_clock(IDLE);
@@ -2850,17 +2859,40 @@ mod tests {
     async fn a_fling_paints_only_the_tiles_it_stops_at_visible_ones_first(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (window, reader) =
-            open_reader(cx, html(1, r#"<div style="height:20000px"></div>"#, Vec::new())).await;
+            open_reader(cx, html(1, r#"<div style="height:30000px"></div>"#, Vec::new())).await;
         settle_tiles(cx, window, &reader);
-        reader.update(cx, |reader, cx| {
-            reader.page.as_mut().expect("a page").asked.clear();
-            for start in (55..=150).step_by(5) {
-                reader.show_tiles(start..start + 4, cx);
-            }
+        let page = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let page = reader.read(cx).page.as_ref().expect("a page");
+                (
+                    TILE_ROWS as f32 / page.layout.scale,
+                    page.visible.clone(),
+                    page.asked.clone(),
+                )
+            })
+        };
+        reader.update(cx, |reader, _| {
+            reader.page.as_mut().expect("a page").asked.clear()
         });
+        let (tile, ..) = page(cx);
+        let mut first = None;
+        for start in (55..=150).step_by(5) {
+            cx.update_window(window, |_, window, cx| {
+                let offset = point(Pixels::ZERO, Pixels::from(-(start as f32) * tile));
+                reader.update(cx, |reader, _| reader.scroll.set_offset(offset));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            first.get_or_insert(page(cx).1.start);
+        }
         cx.run_until_parked();
-        let asked = cx.update(|cx| reader.read(cx).page.as_ref().expect("a page").asked.clone());
-        assert_eq!(asked, [55, 150, 151, 152, 153, 149, 154]);
+        let (_, visible, asked) = page(cx);
+        let expected: Vec<u32> = first
+            .into_iter()
+            .chain(visible.clone())
+            .chain([visible.start - 1, visible.end])
+            .collect();
+        assert_eq!((visible.start > 140, asked), (true, expected));
     }
 
     #[gpui_kit::test]
@@ -2885,6 +2917,74 @@ mod tests {
                 shown.is_some_and(|text| text.contains("> Lunch?"))
             ),
             (Some("Sounds good."), true)
+        );
+    }
+
+    const SELECTABLE: &str = r#"<p style="margin:0;font-size:20px">Hello there world</p>"#;
+
+    /// A reader showing `html`, with the text of its first line dragged across.
+    async fn selected_page(cx: &mut TestAppContext, html: &str) -> (AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let (window, reader) = open_reader(cx, self::html(1, html, Vec::new())).await;
+        cx.update_window(window, |_, window, cx| {
+            let page = window.find(("page", 1u64)).bounds();
+            let (line, inset) = (page.center().y, page.size.height / 4.);
+            window.drag(
+                point(page.left() + inset, line),
+                point(page.right() - inset, line),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (window, reader)
+    }
+
+    fn copy(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
+        cx.update_window(window, |_, window, cx| window.press(crate::inbox::COPY_KEY, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+    }
+
+    #[gpui_kit::test]
+    async fn dragging_across_the_page_and_copying_puts_the_text_on_the_clipboard(cx: &mut TestAppContext) {
+        let (window, _) = selected_page(cx, SELECTABLE).await;
+        assert_eq!(copy(cx, window).as_deref(), Some("Hello there world"));
+    }
+
+    #[gpui_kit::test]
+    async fn copying_in_the_simplified_view_leaves_the_hidden_pages_selection_alone(cx: &mut TestAppContext) {
+        let (window, reader) = selected_page(cx, SELECTABLE).await;
+        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        cx.run_until_parked();
+        assert_eq!(copy(cx, window).as_deref(), Some("kept"));
+    }
+
+    #[gpui_kit::test]
+    async fn find_counts_the_matches_and_enter_moves_to_the_next(cx: &mut TestAppContext) {
+        let (window, reader) =
+            selected_page(cx, r#"<p style="margin:0">An apple.</p><p>Another Apple.</p>"#).await;
+        let result = |cx: &mut TestAppContext| cx.update(|cx| reader.read(cx).find_result(cx));
+        cx.update_window(window, |_, window, cx| {
+            reader.update(cx, |reader, cx| reader.open_find(window, cx));
+            window.render_frame(cx);
+            window.input("apple", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let first = result(cx);
+        cx.update_window(window, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (first.as_deref(), result(cx).as_deref()),
+            (Some("1 of 2"), Some("2 of 2"))
         );
     }
 

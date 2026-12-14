@@ -1,6 +1,6 @@
 //! Where a reply's quoted history starts, so the reader can fold it away. Only history after
 //! the reply's own text is folded: a body that is all quote, or a quote with the reply below
-//! it, stays as it is.
+//! it, stays as it is, and so does a forwarded message.
 
 use std::ops::Range;
 
@@ -45,7 +45,26 @@ pub fn text_quote_start(text: &str) -> Option<usize> {
         }
     };
     let has_reply = lines[..start].iter().any(|(_, line)| !line.is_empty());
-    has_reply.then(|| lines[start].0)
+    let forward = is_forward(lines[start..].iter().map(|(_, line)| *line));
+    (has_reply && !forward).then(|| lines[start].0)
+}
+
+/// Whether a quote's header block, its first run of non-blank lines, says it is a forwarded
+/// message rather than quoted history: a "Forwarded message" banner or a "Subject: Fw:" line.
+fn is_forward<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
+    lines
+        .map(|line| line.trim_start_matches(['>', ' ']).trim())
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| !line.is_empty())
+        .take(8)
+        .any(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("forwarded message")
+                || line.strip_prefix("subject:").is_some_and(|subject| {
+                    let subject = subject.trim_start();
+                    subject.starts_with("fw:") || subject.starts_with("fwd:")
+                })
+        })
 }
 
 fn is_separator(line: &str) -> bool {
@@ -62,7 +81,8 @@ fn is_separator(line: &str) -> bool {
 pub fn html_quote_start(html: &str) -> Option<usize> {
     let (start, quote) = tags(html).find_map(|tag| Some((tag.start, quote_kind(inner(html, &tag))?)))?;
     let has_reply = !html_to_text(&html[..start]).trim().is_empty();
-    (has_reply && (quote == Quote::Rest || nothing_below(&html[start..]))).then_some(start)
+    let folds = has_reply && (quote == Quote::Rest || nothing_below(&html[start..]));
+    (folds && !is_forward(html_to_text(&html[start..]).lines())).then_some(start)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,6 +268,41 @@ mod tests {
     fn an_outlook_original_message_separator_is_folded() {
         let text = "Done.\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nShall we ship?\r\n";
         assert_eq!(folded_text(text), Some("Done.\r\n\r\n"));
+    }
+
+    #[test]
+    fn an_outlook_plain_text_forward_is_not_folded() {
+        let text = "FYI\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nSent: Monday\r\n\
+                    Subject: FW: Launch plan\r\n\r\nThe plan.\r\n";
+        assert_eq!(folded_text(text), None);
+    }
+
+    #[test]
+    fn an_apple_mail_plain_text_forward_is_not_folded() {
+        let text = "FYI\n\nBegin forwarded message:\n\n> From: Bob\n> Subject: Plan\n>\n> The plan.\n";
+        assert_eq!(folded_text(text), None);
+    }
+
+    #[test]
+    fn a_gmail_forward_is_not_folded() {
+        let html = "<div dir=ltr>FYI<br><div class=gmail_quote><div class=gmail_attr>\
+                    ---------- Forwarded message ---------<br>From: Bob<br>Subject: Plan</div>\
+                    <br><div>The plan.</div></div></div>";
+        assert_eq!(folded_html(html), None);
+    }
+
+    #[test]
+    fn an_outlook_forward_is_not_folded() {
+        let html = "<p>FYI</p><hr><div id=divRplyFwdMsg><b>From:</b> Bob<br><b>Sent:</b> Monday<br>\
+                    <b>Subject:</b> FW: Launch plan</div><p>The plan.</p>";
+        assert_eq!(folded_html(html), None);
+    }
+
+    #[test]
+    fn a_reply_quoting_a_forward_is_folded() {
+        let text =
+            "Thanks.\n\nOn Mon, Bob wrote:\n> FYI\n>\n> ---------- Forwarded message ---------\n> Plan\n";
+        assert_eq!(folded_text(text), Some("Thanks.\n\n"));
     }
 
     #[test]

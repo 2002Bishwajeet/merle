@@ -78,7 +78,7 @@ const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-enter"
 };
-const COPY_KEY: &str = if cfg!(target_os = "macos") {
+pub(crate) const COPY_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-c"
 } else {
     "ctrl-c"
