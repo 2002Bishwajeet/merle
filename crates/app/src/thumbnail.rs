@@ -257,10 +257,10 @@ mod tests {
     const FILE_VARIABLE: &str = "RUST_MAIL_THUMBNAIL_OF";
 
     /// What decoding the image at `RUST_MAIL_THUMBNAIL_OF` to fit 160 px adds to peak resident
-    /// memory, printed for [`decoded_apart`].
+    /// memory, printed for [`decoded_apart`], which runs it in a process of its own. Without the
+    /// variable it does nothing.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "run by the memory tests in a process of its own"]
     fn decode_and_report_growth() {
         let Some(path) = std::env::var_os(FILE_VARIABLE) else {
             return;
@@ -286,7 +286,7 @@ mod tests {
         std::io::Write::write_all(&mut file, &image).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
-            .args(["--ignored", "--nocapture", "--test-threads=1"])
+            .args(["--nocapture", "--test-threads=1"])
             .env(FILE_VARIABLE, file.path())
             .output()
             .unwrap();
