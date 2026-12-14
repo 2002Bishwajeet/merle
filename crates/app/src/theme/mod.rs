@@ -24,8 +24,12 @@ pub fn init(cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
-/// Applies the appearance and accent the user chose, in every window.
+/// Applies the appearance and accent the user chose, in every window. Does nothing before
+/// `gpui_kit::init`, as in tests that open the mail without any UI.
 pub fn apply(settings: &Settings, cx: &mut App) {
+    if !cx.has_global::<ThemeRegistry>() {
+        return;
+    }
     install(settings.accent, cx);
     show_appearance(settings.appearance, None, cx);
 }
