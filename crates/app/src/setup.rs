@@ -88,7 +88,8 @@ pub struct AccountSetup {
     /// The address last looked up, and the server found for it.
     looked_up: Option<(String, Option<Found>)>,
     looking_up: Option<Task<()>>,
-    /// The server fields as the lookup filled them, to tell whether the user changed them.
+    /// The server fields as the latest lookup filled them, to tell whether the user changed
+    /// them. The next lookup empties them, so they never outlive the answer they came from.
     filled: Option<Servers>,
     /// The user ticked that they checked servers found over plain HTTP or by DNS.
     servers_checked: bool,
@@ -226,6 +227,13 @@ impl AccountSetup {
         if self.editing.is_some() || !email.contains('@') || asked == Some(&email) || !self.untouched(cx) {
             return;
         }
+        if self.filled.take().is_some() {
+            self.set_servers(
+                (String::new(), IMAPS_PORT.to_owned(), String::new(), false),
+                window,
+                cx,
+            );
+        }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
         self.looking_up = Some(cx.spawn_in(window, async move |this, cx| {
@@ -252,17 +260,22 @@ impl AccountSetup {
         } else {
             found.username.clone()
         };
-        let port = found.port.to_string();
-        for (input, value) in [
-            (&self.host, &found.host),
-            (&self.port, &port),
-            (&self.username, &username),
-        ] {
-            input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
-        }
-        self.starttls = found.starttls;
+        let servers = (found.host, found.port.to_string(), username, found.starttls);
+        self.set_servers(servers, window, cx);
         self.servers_checked = false;
         self.filled = Some(self.servers(cx));
+    }
+
+    fn set_servers(
+        &mut self,
+        (host, port, username, starttls): Servers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (input, value) in [(&self.host, host), (&self.port, port), (&self.username, username)] {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.starttls = starttls;
     }
 
     /// The line under the address about its lookup, and whether it asks the user to check.
@@ -487,7 +500,141 @@ fn named(id: &'static str, input: Input) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use engine::autoconfig::{ISPDB, Net};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
+
     use super::*;
+
+    /// The provider database knows example.com, and example.net's mail goes to its server.
+    struct MxNet;
+
+    impl Net for MxNet {
+        fn get(&self, url: &str) -> Option<String> {
+            (url == format!("{ISPDB}example.com")).then(|| {
+                "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
+                 type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer></emailProvider>\
+                 </clientConfig>"
+                    .to_owned()
+            })
+        }
+
+        fn mx(&self, domain: &str) -> Option<String> {
+            (domain == "example.net").then(|| "mx.example.com".to_owned())
+        }
+    }
+
+    async fn open_setup(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mut profile = crate::Profile::scratch(directory.path());
+        profile.autoconfig = Arc::new(MxNet);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AccountSetup::new(mail, false, window, cx))
+            })
+        });
+        let (window, setup) = opening.await.expect("open the setup window");
+        (directory, window, setup)
+    }
+
+    /// Types `email` and leaves the field, which looks its server up.
+    fn enter_address(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+        email: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup
+                    .email
+                    .update(cx, |input, cx| input.set_value(email.to_owned(), window, cx));
+                setup
+                    .password
+                    .update(cx, |input, cx| input.set_value("app password", window, cx));
+                setup.look_up(window, cx);
+            });
+        })
+        .unwrap();
+    }
+
+    fn wait_for_lookup(cx: &mut TestAppContext, setup: &Entity<AccountSetup>) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| setup.read(cx).looking_up()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the lookup never finished");
+    }
+
+    /// Submits the form; whether it went on to connect, the host it holds, and whether the
+    /// checkbox for an unchecked server shows.
+    fn submit(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+    ) -> (bool, String, bool) {
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| setup.submit(window, cx));
+            window.render_frame(cx);
+            let setup = setup.read(cx);
+            (
+                setup.checking(),
+                setup.form(cx).host,
+                window.try_find("setup-servers-checked").is_some(),
+            )
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn a_server_guessed_from_dns_is_never_connected_to_unchecked(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let guessed = "imap.example.com".to_owned();
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        let guessed_unchecked = submit(cx, window, &setup);
+        enter_address(cx, window, &setup, "grace@other.org");
+        let while_looking_up = submit(cx, window, &setup);
+        wait_for_lookup(cx, &setup);
+        let nothing_found = submit(cx, window, &setup);
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        let guessed_again = submit(cx, window, &setup);
+        cx.update_window(window, |_, window, cx| window.click("setup-servers-checked", cx))
+            .unwrap();
+        let ticked = cx.update(|cx| setup.read(cx).unchecked_servers(cx).is_none());
+        assert_eq!(
+            (
+                guessed_unchecked,
+                while_looking_up,
+                nothing_found,
+                guessed_again,
+                ticked
+            ),
+            (
+                (false, guessed.clone(), true),
+                (false, String::new(), false),
+                (false, String::new(), false),
+                (false, guessed, true),
+                true
+            )
+        );
+    }
 
     fn alice() -> AccountForm {
         AccountForm {
@@ -502,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_account_keeps_its_saved_password_when_none_is_typed() {
+    fn an_edited_account_may_leave_the_password_empty() {
         let form = AccountForm {
             password: String::new(),
             editing: true,

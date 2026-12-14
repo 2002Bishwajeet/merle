@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Wind
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
-    TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
 };
 use mail_pgp::PublicKey;
 
@@ -73,6 +73,7 @@ enum Check {
 struct Import {
     key: Entity<TextareaState>,
     passphrase: Entity<InputState>,
+    importing: Option<Task<()>>,
 }
 
 pub struct SettingsScreen {
@@ -109,9 +110,13 @@ impl SettingsScreen {
         screen
     }
 
-    /// Whether a connection test is under way.
+    /// Whether a connection test or a key import is under way.
     pub fn checking(&self) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
+            || self
+                .import
+                .as_ref()
+                .is_some_and(|import| import.importing.is_some())
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -166,9 +171,9 @@ impl SettingsScreen {
 
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
         self.checks.remove(&account);
-        if let Err(error) = self.mail.update(cx, |mail, cx| mail.remove_account(account, cx)) {
-            self.checks.insert(account, Check::Failed(error.into()));
-        }
+        self.mail
+            .update(cx, |mail, cx| mail.remove_account(account, cx))
+            .detach();
         cx.notify();
     }
 
@@ -201,30 +206,45 @@ impl SettingsScreen {
                 .placeholder("Empty if it has none")
         });
         key.update(cx, |key, cx| key.focus(window, cx));
-        self.import = Some(Import { key, passphrase });
+        self.import = Some(Import {
+            key,
+            passphrase,
+            importing: None,
+        });
         self.keys_note = None;
         cx.notify();
     }
 
     fn finish_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(import) = &self.import else {
+        let Some(import) = self.import.as_mut().filter(|import| import.importing.is_none()) else {
             return;
         };
         let armored = import.key.read(cx).value().to_string();
         let passphrase = import.passphrase.read(cx).value().to_string();
-        match self
-            .mail
-            .update(cx, |mail, _| mail.import_key(&armored, &passphrase))
-        {
-            Ok(key) => {
-                let owner = key.emails().first().cloned().unwrap_or_default();
-                self.keys_note = Some((format!("Imported the key for {owner}.").into(), false));
-                self.import = None;
-                self.focus.focus(window, cx);
-            }
-            Err(error) => self.keys_note = Some((error.into(), true)),
-        }
-        self.reload_keys(cx);
+        let importing = self.mail.read(cx).import_key(armored, passphrase, cx);
+        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
+            let imported = importing.await;
+            this.update_in(cx, |this, window, cx| {
+                match imported {
+                    Ok(key) => {
+                        let owner = key.emails().first().cloned().unwrap_or_default();
+                        this.keys_note = Some((format!("Imported the key for {owner}.").into(), false));
+                        this.import = None;
+                        this.focus.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.keys_note = Some((error.into(), true));
+                        if let Some(import) = &mut this.import {
+                            import.importing = None;
+                        }
+                    }
+                }
+                this.reload_keys(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
         cx.notify();
     }
 
@@ -746,6 +766,7 @@ fn key_item(
 
 fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
     let (key, passphrase) = (import.key.clone(), import.passphrase.clone());
+    let importing = import.importing.is_some();
     SettingItem::render(move |_, _, cx| {
         let space = cx.theme().spacing_tokens();
         let (on_import, on_cancel) = (this.clone(), this.clone());
@@ -776,6 +797,7 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .ghost()
                             .small()
                             .label("Cancel")
+                            .disabled(importing)
                             .on_click(move |_, _, cx| {
                                 on_cancel
                                     .update(cx, |this, cx| {
@@ -789,7 +811,8 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
                         Button::new("finish-import")
                             .primary()
                             .small()
-                            .label("Import")
+                            .label(if importing { "Importing…" } else { "Import" })
+                            .disabled(importing)
                             .on_click(move |_, window, cx| {
                                 on_import
                                     .update(cx, |this, cx| this.finish_import(window, cx))
