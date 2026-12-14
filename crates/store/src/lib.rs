@@ -41,6 +41,8 @@ pub enum Error {
     NoSuchMailbox(String),
     #[error("UIDVALIDITY of {0:?} is not the one the action was made under")]
     StaleUidValidity(String),
+    #[error("the server made that change already, and it can't be taken back")]
+    Irreversible,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -61,6 +63,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_synced_at.sql"),
     include_str!("../migrations/0008_outbox_refusals.sql"),
     include_str!("../migrations/0009_drafts_and_contacts.sql"),
+    include_str!("../migrations/0010_undo.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

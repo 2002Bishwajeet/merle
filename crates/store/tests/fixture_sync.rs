@@ -1125,3 +1125,89 @@ async fn large_message_is_fetched_without_its_attachment_until_its_source_is_ask
         ((Some("The pelican report."), true, true, true), true)
     );
 }
+
+fn message_ids(summaries: &[MessageSummary]) -> Vec<Option<String>> {
+    let mut ids: Vec<_> = summaries.iter().map(|s| s.envelope.message_id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn archive_undone_before_and_after_the_fixture_made_it_leaves_both_mailboxes_as_they_were() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
+    let validity = store.mailboxes(ACCOUNT).unwrap();
+    let validity = validity
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity;
+    let archive = Action::Move {
+        messages: inbox_messages(validity, &[8]),
+        to: "Archive".into(),
+    };
+    let (inbox, archived) = (on_server(ALICE, "INBOX").await, on_server(ALICE, "Archive").await);
+
+    let undo = store.queue(ACCOUNT, &archive).unwrap();
+    store.undo(&undo).unwrap();
+    let before = replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let untouched = (on_server(ALICE, "INBOX").await, on_server(ALICE, "Archive").await);
+
+    let undo = store.queue(ACCOUNT, &archive).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let made = message_ids(&on_server(ALICE, "Archive").await).len();
+    store.undo(&undo).unwrap();
+    let after = replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            (before.refused, untouched),
+            made,
+            after.refused,
+            message_ids(&on_server(ALICE, "INBOX").await),
+            message_ids(&on_server(ALICE, "Archive").await),
+        ),
+        (
+            (vec![], (inbox.clone(), archived.clone())),
+            archived.len() + 1,
+            vec![],
+            message_ids(&inbox),
+            message_ids(&archived),
+        )
+    );
+}
+
+#[tokio::test]
+async fn flag_undone_after_the_fixture_made_it_is_taken_back_there() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
+    let validity = store.mailboxes(ACCOUNT).unwrap();
+    let validity = validity
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity;
+    let flags = |summaries: Vec<MessageSummary>| -> Vec<(Uid, Flags)> {
+        summaries.into_iter().map(|s| (s.uid, s.flags)).collect()
+    };
+    let inbox = flags(on_server(ALICE, "INBOX").await);
+    let star = Action::Flag {
+        messages: inbox_messages(validity, &[4, 5, 6]),
+        mode: StoreMode::Add,
+        flags: flagged(),
+    };
+    let undo = store.queue(ACCOUNT, &star).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let starred = flags(on_server(ALICE, "INBOX").await);
+    store.undo(&undo).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    assert_ne!(starred, inbox);
+    assert_eq!(flags(on_server(ALICE, "INBOX").await), inbox);
+}

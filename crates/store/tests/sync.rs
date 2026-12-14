@@ -1835,7 +1835,7 @@ async fn woken_watcher_replays_without_waiting_for_the_next_poll() {
         if event == SyncEvent::Watching {
             watching += 1;
             match watching {
-                1 => app.queue(ACCOUNT, &archive(&[1])).unwrap(),
+                1 => drop(app.queue(ACCOUNT, &archive(&[1])).unwrap()),
                 _ => server.fail_next("select", Error::Network("connection reset".into())),
             }
             queued.notify_one();
@@ -2932,5 +2932,238 @@ async fn archive_uses_an_existing_folder_named_like_the_role_in_another_case() {
             on_server(&server, "archive").await.len()
         ),
         (vec!["archive".to_owned()], 0, 1)
+    );
+}
+
+fn mark_read(uids: &[u32]) -> Action {
+    Action::Flag {
+        messages: inbox_messages(uids),
+        mode: StoreMode::Add,
+        flags: seen(),
+    }
+}
+
+#[tokio::test]
+async fn archive_undone_before_it_replays_is_back_at_its_uid_and_never_reaches_the_server() {
+    let server = server();
+    let (mut store, id) = inbox_with_a_stored_body(&server).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    store.undo(&undo).unwrap();
+    let local = (uids(&store, "INBOX"), store.message(id).unwrap().unwrap().uid);
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            local,
+            store.next_action(ACCOUNT).unwrap(),
+            on_server(&server, "INBOX").await
+        ),
+        ((vec![1], Some(uid(1))), None, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn archive_undone_after_the_server_made_it_moves_the_message_back_there() {
+    let server = server();
+    let (mut store, id) = inbox_with_a_stored_body(&server).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    store.undo(&undo).unwrap();
+    let local = store.message(id).unwrap().unwrap().mailbox;
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let stored = store.message(id).unwrap().unwrap();
+    assert_eq!(
+        (
+            local,
+            replayed.refused,
+            on_server(&server, "Archive").await.len(),
+            on_server(&server, "INBOX").await.len(),
+            (stored.mailbox, stored.uid.is_some(), store.body(id).unwrap()),
+        ),
+        (
+            mailbox(&store, "INBOX"),
+            vec![],
+            0,
+            1,
+            (mailbox(&store, "INBOX"), true, Some(raw(1)))
+        )
+    );
+}
+
+#[tokio::test]
+async fn archive_undone_while_the_replay_makes_it_is_moved_back_after_it() {
+    let server = server();
+    let (mut store, id) = inbox_with_a_stored_body(&server).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    assert!(store.claim(undo.queued).unwrap());
+    store.undo(&undo).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let stored = store.message(id).unwrap().unwrap();
+    assert_eq!(
+        (
+            stored.mailbox,
+            uids(&store, "Archive"),
+            on_server(&server, "INBOX").await.len()
+        ),
+        (mailbox(&store, "INBOX"), vec![], 1)
+    );
+}
+
+#[tokio::test]
+async fn an_undone_action_cannot_be_claimed() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    store.undo(&undo).unwrap();
+    assert!(!store.claim(undo.queued).unwrap());
+}
+
+#[tokio::test]
+async fn mark_as_read_undone_before_it_replays_leaves_read_mail_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=2);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &mark_read(&[1])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    let undo = store.queue(ACCOUNT, &mark_read(&[1, 2])).unwrap();
+    store.undo(&undo).unwrap();
+    assert_eq!(
+        (
+            at(&store, "INBOX", 1).flags.seen,
+            at(&store, "INBOX", 2).flags.seen,
+            store.next_action(ACCOUNT).unwrap()
+        ),
+        (true, false, None)
+    );
+}
+
+#[tokio::test]
+async fn mark_as_read_undone_after_the_server_made_it_marks_only_what_it_changed_unread_there() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=2);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &mark_read(&[1])).unwrap();
+    let undo = store.queue(ACCOUNT, &mark_read(&[1, 2])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    store.undo(&undo).unwrap();
+    let local = (
+        at(&store, "INBOX", 1).flags.seen,
+        at(&store, "INBOX", 2).flags.seen,
+    );
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (local, on_server(&server, "INBOX").await),
+        ((true, false), vec![(1, seen()), (2, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn a_refused_change_is_not_taken_back_from_a_message_changed_since() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=2);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &mark_read(&[1, 2])).unwrap();
+    let star = Action::Flag {
+        messages: inbox_messages(&[2]),
+        mode: StoreMode::Add,
+        flags: flagged(),
+    };
+    store.queue(ACCOUNT, &star).unwrap();
+    server.fail_next("store_flags", refusal());
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            at(&store, "INBOX", 1).flags.seen,
+            at(&store, "INBOX", 2).flags.seen
+        ),
+        (false, true)
+    );
+}
+
+#[tokio::test]
+async fn a_refused_move_undone_while_it_was_made_is_not_put_back_twice() {
+    let server = server();
+    let (mut store, id) = inbox_with_a_stored_body(&server).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1])).unwrap();
+    assert!(store.claim(undo.queued).unwrap());
+    store.undo(&undo).unwrap();
+    server.fail_next("move_messages", refusal());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let stored = store.message(id).unwrap().unwrap();
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            uids(&store, "INBOX"),
+            uids(&store, "Archive"),
+            (stored.mailbox, stored.uid)
+        ),
+        (1, vec![1], vec![], (mailbox(&store, "INBOX"), Some(uid(1))))
+    );
+}
+
+#[tokio::test]
+async fn a_move_the_server_made_of_a_message_without_a_message_id_is_refused_by_undo() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    server
+        .deliver("INBOX", b"From: bob@example.org\r\nSubject: No ID\r\n\r\nHi.\r\n")
+        .unwrap();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let undo = store.queue(ACCOUNT, &archive(&[1, 2])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    let undone = store.undo(&undo);
+    assert_eq!(
+        (
+            matches!(undone, Err(mail_store::Error::Irreversible)),
+            store.next_action(ACCOUNT).unwrap(),
+            on_server(&server, "Archive").await.len()
+        ),
+        (true, None, 2)
+    );
+}
+
+#[tokio::test]
+async fn trash_undone_before_it_replays_is_back_and_never_reaches_the_server() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let undo = store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    store.undo(&undo).unwrap();
+    let local = (uids(&store, "INBOX"), uids(&store, "Deleted Items"));
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (local, on_server(&server, "Deleted Items").await.len()),
+        ((vec![1], vec![]), 0)
+    );
+}
+
+#[tokio::test]
+async fn trash_undone_after_the_server_made_it_moves_the_message_back_there() {
+    let server = trash_role_server();
+    deliver(&server, "INBOX", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let undo = store.queue(ACCOUNT, &in_inbox(trash, &[1])).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    store.undo(&undo).unwrap();
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    assert_eq!(
+        (
+            replayed.refused,
+            on_server(&server, "Deleted Items").await.len(),
+            on_server(&server, "INBOX").await.len(),
+            uids(&store, "Deleted Items"),
+        ),
+        (vec![], 0, 1, vec![])
     );
 }
