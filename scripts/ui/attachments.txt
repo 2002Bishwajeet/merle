@@ -1,0 +1,19 @@
+# Attachments in the reader (#24): a message with a cid: banner in its HTML, two photos, a CSV, a
+# PDF and a shell script, delivered atop a demo Inbox of just the newsletters. The banner renders
+# with remote content blocked (the tracking pixel stays blocked); the photos show as previews
+# decoded at thumbnail size, the other files as chips; each has Save, and all but the script Open.
+seed 0
+deliver photos
+# The first newsletter was selected before the message arrived above it.
+key k
+wait-idle
+appearance light
+screenshot attachments-01-light.png
+appearance dark
+screenshot attachments-01-dark.png
+hover save-attachment-0
+# The tooltip fades in.
+wait 1000
+screenshot attachments-02-save-tooltip-dark.png
+appearance light
+screenshot attachments-02-save-tooltip-light.png

@@ -2,6 +2,7 @@
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
 //! (SPEC §3.3–3.6).
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -22,6 +23,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
+use crate::attachments::Attachments;
 use crate::components::{MailboxRow, ToolbarButton};
 use crate::compose::{self, Closed, Compose};
 use crate::mail::{BodyState, Mail, MailEvent};
@@ -181,7 +183,16 @@ impl Inbox {
             inbox.update(cx, |inbox, cx| inbox.clear_search(window, cx)).ok();
         };
         let list = cx.new(|cx| ListState::new(ThreadList::new(mail.clone(), clear_search), window, cx));
-        let reader = cx.new(Reader::new);
+        let downloads = mail.downgrade();
+        let reader = cx.new(|cx| {
+            let mut reader = Reader::new(cx);
+            reader.set_downloader(Rc::new(move |download, cx| {
+                downloads
+                    .update(cx, |mail, cx| mail.download(download, cx))
+                    .unwrap_or_else(|error| Task::ready(Err(error.to_string())))
+            }));
+            reader
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
         let subscriptions = vec![
             cx.subscribe_in(&mail, window, Self::on_mail_event),
@@ -411,6 +422,7 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             body: Body::Preparing,
+            attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
         };
         let id = (key, shown.message);
@@ -458,10 +470,11 @@ impl Inbox {
     fn parse_in_background(&mut self, key: MailKey, message: MessageId, cx: &mut Context<Self>) {
         let bodies = self.mail.read(cx).bodies();
         let parsing = cx.background_spawn(async move {
+            let failed = |error: String| (Body::Failed(error.into()), Attachments::default());
             match bodies.read(message) {
                 Ok(Some(raw)) => Body::parse(&raw),
-                Ok(None) => Body::Failed("the downloaded copy is missing".into()),
-                Err(error) => Body::Failed(error.into()),
+                Ok(None) => failed("the downloaded copy is missing".into()),
+                Err(error) => failed(error),
             }
         });
         let task = cx.spawn(async move |this, cx| {

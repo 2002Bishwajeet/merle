@@ -1,10 +1,12 @@
 //! The open profile: its store, and for each account with a saved password a worker on a
 //! background runtime that keeps the account in step (`engine::watch_inbox`), downloads the
-//! bodies asked for (`engine::fetch_body`) and sends the drafts handed over to it, each on a
-//! connection and a store connection of its own. The UI reads the store directly, except for
-//! bodies ([`Bodies`]), and hears about changes as [`MailEvent`]s.
+//! bodies asked for (`engine::fetch_body`), streams the attachments asked for to their files
+//! (`engine::fetch_part`) and sends the drafts handed over to it, each on a connection and a store
+//! connection of its own. The UI reads the store directly, except for bodies ([`Bodies`]), and
+//! hears about changes as [`MailEvent`]s.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -12,17 +14,17 @@ use std::time::{Duration, SystemTime};
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
     InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, StoreMode,
-    SyncEvent, TlsMode, Transport, UidValidity, Wake, fetch_body, watch_inbox,
+    SyncEvent, TlsMode, Transport, UidValidity, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imap::Session;
-use mail_mime::{Draft, NewAttachment, build_message};
+use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, build_message};
 use mail_smtp::{Smtp, SmtpServer, outgoing, server_saves_sent};
 use mail_store::{Key, Store};
 use rustls::ClientConfig;
 use tokio::runtime::Runtime;
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use crate::profile::Profile;
@@ -88,8 +90,20 @@ struct Worker {
     wake: Arc<Notify>,
     send: Arc<Notify>,
     bodies: UnboundedSender<MessageId>,
+    downloads: UnboundedSender<(Download, Done)>,
     task: tokio::task::JoinHandle<()>,
 }
+
+/// An attachment to write to a file.
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub account: AccountId,
+    pub message: MessageId,
+    pub attachment: Attachment,
+    pub to: PathBuf,
+}
+
+type Done = oneshot::Sender<Result<(), String>>;
 
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -317,13 +331,14 @@ impl Mail {
         let wake = Arc::new(Notify::new());
         let send = Arc::new(Notify::new());
         let (bodies, requests) = unbounded_channel();
+        let (downloads, wanted) = unbounded_channel();
         let work = run(
             login,
             submission,
             self.profile.database.clone(),
             self.profile.key.clone(),
             (wake.clone(), send.clone()),
-            requests,
+            (requests, wanted),
             self.reports.clone(),
         );
         let task = self.runtime.get_or_insert_with(runtime).spawn(work);
@@ -332,6 +347,7 @@ impl Mail {
             wake,
             send,
             bodies,
+            downloads,
             task,
         });
     }
@@ -513,6 +529,36 @@ impl Mail {
         }
         self.fetches.insert(message, Fetch::Pending);
         BodyState::Fetching
+    }
+
+    /// Writes `download`'s attachment to its file off the UI thread: decoded from the stored
+    /// message when that holds it, otherwise streamed from the server.
+    pub fn download(&self, download: Download, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        if download.attachment.stored {
+            let bodies = self.bodies();
+            return cx.background_spawn(async move {
+                let raw = bodies
+                    .read(download.message)?
+                    .ok_or("the downloaded copy is missing")?;
+                let content = mail_mime::part_content(&raw, &download.attachment.part)
+                    .ok_or("the downloaded copy doesn't hold it")?;
+                std::fs::write(&download.to, content).map_err(|error| error.to_string())
+            });
+        }
+        let online = self.online(download.account);
+        let (done, answer) = oneshot::channel();
+        let asked = self
+            .worker(download.account)
+            .filter(|_| online)
+            .is_some_and(|worker| worker.downloads.send((download, done)).is_ok());
+        if !asked {
+            return Task::ready(Err("you're offline".into()));
+        }
+        cx.background_spawn(async move {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("the connection closed".into()))
+        })
     }
 
     /// Forgets that the body of `message` failed to download, and asks for it again.
@@ -823,7 +869,7 @@ async fn run(
     database: PathBuf,
     key: Key,
     (wake, send): (Arc<Notify>, Arc<Notify>),
-    requests: UnboundedReceiver<MessageId>,
+    (requests, downloads): (UnboundedReceiver<MessageId>, UnboundedReceiver<(Download, Done)>),
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
@@ -858,8 +904,51 @@ async fn run(
     tokio::join!(
         sync,
         fetch_bodies(account, &login, &database, &key, requests, &reports),
+        download_attachments(&login, &database, &key, downloads),
         send_drafts(&login, &submission, &database, &key, &send, &reports)
     );
+}
+
+async fn download_attachments(
+    login: &Login,
+    database: &Path,
+    key: &Key,
+    mut downloads: UnboundedReceiver<(Download, Done)>,
+) {
+    let mut store = None;
+    while let Some((download, done)) = downloads.recv().await {
+        let result = stream_attachment(login, database, key, &mut store, &download).await;
+        if result.is_err() {
+            drop(std::fs::remove_file(&download.to));
+        }
+        drop(done.send(result.map_err(|error| error.to_string())));
+    }
+}
+
+/// Streams the attachment to its file a chunk at a time, decoding it on the way.
+async fn stream_attachment(
+    login: &Login,
+    database: &Path,
+    key: &Key,
+    store: &mut Option<Store>,
+    download: &Download,
+) -> engine::Result<()> {
+    let store = match store {
+        Some(store) => store,
+        None => store.insert(Store::open(database, key)?),
+    };
+    let unwritten = |error: std::io::Error| Error::Store(error.to_string());
+    let mut file = std::fs::File::create(&download.to).map_err(unwritten)?;
+    let mut imap = login.connect().await?;
+    let mut decoder = TransferDecoder::new(download.attachment.encoding);
+    let mut decoded = Vec::new();
+    let part = &download.attachment.part;
+    let streaming = fetch_part(&mut imap, store, download.message, part, |chunk| {
+        decoded.clear();
+        decoder.decode(chunk, &mut decoded);
+        file.write_all(&decoded).map_err(unwritten)
+    });
+    answer_within(BODY_TIMEOUT, streaming).await
 }
 
 /// Where and how an account submits mail.
@@ -1285,6 +1374,51 @@ mod tests {
             (state, text.as_deref().map(str::trim)),
             (BodyState::Downloaded, Some(crate::demo::BODIES[0]))
         );
+    }
+
+    const WITH_ATTACHMENT: &[u8] = b"Subject: Agenda\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+        --m\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n\
+        --m\r\nContent-Type: text/csv; name=\"agenda.csv\"\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+        dGltZSx0b3BpYwo5OjAwLHN0YW5kdXAK\r\n--m--\r\n";
+
+    fn download(
+        mail: &Entity<Mail>,
+        attachment: Attachment,
+        to: PathBuf,
+        cx: &mut TestAppContext,
+    ) -> Task<Result<(), String>> {
+        mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 1).unwrap();
+            mail.store_mut().save_body(MessageId(1), WITH_ATTACHMENT).unwrap();
+            mail.reload(cx);
+            let download = Download {
+                account,
+                message: MessageId(1),
+                attachment,
+                to,
+            };
+            mail.download(download, cx)
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn an_attachment_the_stored_message_holds_is_written_from_it_decoded(cx: &mut TestAppContext) {
+        let (directory, mail) = open(cx);
+        let attachment = mail_mime::parse(WITH_ATTACHMENT).attachments.remove(0);
+        let to = directory.path().join("agenda.csv");
+        download(&mail, attachment, to.clone(), cx).await.unwrap();
+        assert_eq!(std::fs::read(to).unwrap(), b"time,topic\n9:00,standup\n");
+    }
+
+    #[gpui_kit::test]
+    async fn an_attachment_left_on_the_server_is_not_downloaded_offline(cx: &mut TestAppContext) {
+        let (directory, mail) = open(cx);
+        let mut attachment = mail_mime::parse(WITH_ATTACHMENT).attachments.remove(0);
+        attachment.stored = false;
+        let to = directory.path().join("agenda.csv");
+        let result = download(&mail, attachment, to.clone(), cx).await;
+        assert_eq!((result, to.exists()), (Err("you're offline".to_owned()), false));
     }
 
     /// An account on a server that takes the connection and never answers, so its worker

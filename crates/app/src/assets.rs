@@ -24,7 +24,10 @@ icon_assets!(
         ImageOff,
         Flag,
         MailOpen,
-        OctagonAlert
+        OctagonAlert,
+        Download,
+        FileImage,
+        FileArchive
     ]
 );
 

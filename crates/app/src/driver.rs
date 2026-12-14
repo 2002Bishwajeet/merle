@@ -8,6 +8,7 @@
 //! ```text
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
 //! seed 10000          add a demo account: that many generated messages and five newsletters
+//! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id
@@ -60,6 +61,7 @@ enum View {
 enum Command {
     Open(View),
     Seed(usize),
+    Deliver(&'static [u8]),
     Key { key: String, count: usize },
     Type(String),
     Click(String),
@@ -106,6 +108,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
+        "deliver" => match argument {
+            "photos" => Command::Deliver(demo::PHOTOS),
+            _ => return Err(format!("deliver: expected photos, got {argument:?}")),
+        },
         "type" if !argument.is_empty() => Command::Type(argument.into()),
         "type" => return Err("type: missing text".into()),
         "click" if !argument.is_empty() => Command::Click(argument.into()),
@@ -318,6 +324,20 @@ impl Driver {
                     started.elapsed().as_millis()
                 ))
             }
+            Command::Deliver(raw) => {
+                let mail = self.mail.clone();
+                let delivered = self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let delivered =
+                            demo::deliver(mail.store_mut(), raw).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(delivered)
+                    })
+                })?;
+                self.cx.run_until_parked();
+                let id = delivered.ok_or("deliver: seed a demo account first")?;
+                Ok(format!(",\"message\":{}", id.0))
+            }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {
                     let keystroke = Keystroke::parse_with_os(&key, cx.platform_info().os)
@@ -496,6 +516,13 @@ mod tests {
             }))
         );
         assert!(parse("drop compose").is_err());
+    }
+
+    #[test]
+    fn deliver_names_a_built_in_message() {
+        assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
+        assert!(parse("deliver").is_err());
+        assert!(parse("deliver mail.eml").is_err());
     }
 
     #[test]

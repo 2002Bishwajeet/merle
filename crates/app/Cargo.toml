@@ -9,7 +9,7 @@ publish.workspace = true
 # Scripted headless runs that end in screenshots: GPUI_KIT_DRIVER=stdin (src/driver.rs). Driver
 # builds keep their profile in $RUST_MAIL_HOME or a temporary directory, know the local
 # fixture's passwords and trust its self-signed certificate.
-driver = ["gpui-kit/test-support", "dep:fixture", "dep:tempfile", "mail-smtp/testing"]
+driver = ["gpui-kit/test-support", "dep:fixture", "mail-smtp/testing"]
 
 [dependencies]
 # Tray and notification threads hand their events to the UI thread.
@@ -19,9 +19,12 @@ engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
 # Default features: GPUI (gpui-pre), components, icons, X11; Wayland is always on for Linux.
 gpui-kit = "=0.13.0"
-# GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it.
-image = { version = "0.25", default-features = false }
+# GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
+# these formats.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 imap = { path = "../imap" }
+# Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
+jpeg-decoder = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 keyring = "4"
 keyring-core = "1"
@@ -30,8 +33,11 @@ mail-mime = { path = "../mime" }
 mail-render = { path = "../render" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
+# Row-by-row PNG decoding for attachment previews; the version `image` already builds.
+png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tempfile = { version = "3", optional = true }
+# Private directories for attachments handed to the system's default app.
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 webpki-roots = "1"
 

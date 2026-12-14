@@ -1,0 +1,448 @@
+//! A message's attachments as the reader lists them, the images its HTML shows, and the files
+//! they are saved or opened from. Nothing is downloaded until asked: a part the engine left on the
+//! server is listed by name and size only.
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::RenderImage;
+use gpui_kit::assets::IconName;
+use image::{Frame, RgbaImage};
+use mail_mime::{Attachment, ParsedMessage, SanitizedHtml};
+use mail_render::Bytes;
+
+use crate::compose::format_size;
+use crate::thumbnail::thumbnail;
+
+/// The side, in physical pixels, a preview is decoded to fit: a reader tile at scale 2.
+pub const THUMBNAIL: u32 = 208;
+/// The most previews decoded for one message; the rest are listed with an icon.
+const THUMBNAILS: usize = 16;
+
+/// What the reader shows of a message's attachments.
+#[derive(Debug, Clone, Default)]
+pub struct Attachments {
+    /// Listed under the header: all but the stored images the HTML body shows.
+    pub files: Vec<File>,
+    /// What each `attachment:N` URL of the body loads: a stored inline image's bytes.
+    pub images: Arc<[Option<Bytes>]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct File {
+    pub attachment: Attachment,
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+impl File {
+    pub fn is_image(&self) -> bool {
+        self.attachment.content_type.starts_with("image/")
+    }
+
+    pub fn name(&self) -> String {
+        sanitize_filename(self.attachment.name.as_deref().unwrap_or_default())
+    }
+
+    /// Its type and size, e.g. "PNG · 2 KB".
+    pub fn description(&self) -> String {
+        let kind = self
+            .attachment
+            .name
+            .as_deref()
+            .and_then(|name| Path::new(name).extension()?.to_str())
+            .map(str::to_ascii_uppercase)
+            .unwrap_or_else(|| self.attachment.content_type.clone());
+        format!("{kind} · {}", format_size(self.attachment.size as u64))
+    }
+
+    pub fn icon(&self) -> IconName {
+        let content_type = self.attachment.content_type.as_str();
+        if self.is_image() {
+            IconName::FileImage
+        } else if content_type.contains("zip") || content_type.contains("compressed") {
+            IconName::FileArchive
+        } else if content_type.starts_with("text/") || content_type == "application/pdf" {
+            IconName::FileText
+        } else {
+            IconName::File
+        }
+    }
+
+    /// Whether the system's default app may be handed it: opening a program or script would run
+    /// it rather than show it.
+    pub fn opens(&self) -> bool {
+        !is_executable(
+            self.attachment.name.as_deref().unwrap_or_default(),
+            &self.attachment.content_type,
+        )
+    }
+}
+
+impl Attachments {
+    /// The attachments of `message`, parsed from `raw`, with previews of its stored images decoded
+    /// at thumbnail size. Decodes images: call it off the UI thread.
+    pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
+        let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
+        let content = |attachment: &Attachment| {
+            attachment
+                .stored
+                .then(|| mail_mime::part_content(raw, &attachment.part))
+                .flatten()
+        };
+        let images = (0..message.attachments.len())
+            .map(|index| {
+                let attachment = &message.attachments[index];
+                inline
+                    .contains(&index)
+                    .then(|| content(attachment))
+                    .flatten()
+                    .map(Bytes::from)
+            })
+            .collect();
+        let mut previews = 0;
+        let files = message
+            .attachments
+            .iter()
+            .enumerate()
+            .filter(|(index, attachment)| !(inline.contains(index) && attachment.stored))
+            .map(|(_, attachment)| {
+                let mut file = File {
+                    attachment: attachment.clone(),
+                    preview: None,
+                };
+                if file.is_image() && previews < THUMBNAILS {
+                    file.preview = content(attachment).and_then(|bytes| preview(Cursor::new(bytes)));
+                    previews += usize::from(file.preview.is_some());
+                }
+                file
+            })
+            .collect();
+        Attachments { files, images }
+    }
+}
+
+/// An image decoded to fit a reader tile, as GPUI draws it.
+pub fn preview(source: impl std::io::BufRead + std::io::Seek) -> Option<Arc<RenderImage>> {
+    let mut image: RgbaImage = thumbnail(source, THUMBNAIL)?;
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new([Frame::new(image)])))
+}
+
+/// Where the save dialog starts.
+pub fn download_dir() -> PathBuf {
+    dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default()
+}
+
+/// A path for `name` in a new directory only this user can read, for the system's default app to
+/// open: a shared, guessable path would let another local user read it or swap it.
+pub fn staged(name: &str) -> std::io::Result<PathBuf> {
+    let directory = tempfile::Builder::new().prefix("rust-mail-").tempdir()?.keep();
+    Ok(directory.join(sanitize_filename(name)))
+}
+
+// Adapted from Aviary's `src/ui/attachments.rs` (`sanitize_filename_for`,
+// `is_executable_attachment`, Apache-2.0), see THIRD_PARTY_NOTICES.md.
+
+/// `name` made safe to save under: no path separators, control or bidirectional formatting
+/// characters (U+202E shows `invoice\u{202E}fdp.exe` as "invoiceexe.pdf"), and on Windows none
+/// of its forbidden characters, device names or trailing dots and spaces.
+pub fn sanitize_filename(name: &str) -> String {
+    sanitize_filename_for(name, cfg!(windows))
+}
+
+fn sanitize_filename_for(name: &str, windows: bool) -> String {
+    let mut cleaned: String = name
+        .chars()
+        .filter(|&character| !is_invisible_or_control(character))
+        .map(|character| {
+            let forbidden_on_windows = matches!(character, '<' | '>' | '"' | '|' | '?' | '*');
+            if matches!(character, '/' | '\\' | ':') || (windows && forbidden_on_windows) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    if windows {
+        let trimmed = cleaned.trim_end_matches(['.', ' ']).len();
+        cleaned.truncate(trimmed);
+        if is_reserved_windows_name(&cleaned) {
+            cleaned.insert(0, '_');
+        }
+    }
+    if cleaned.trim().is_empty() || cleaned == "." || cleaned == ".." {
+        "attachment".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn is_invisible_or_control(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// `CON`, `NUL.txt`, `com1.tar.gz`: Windows opens a device under these names, whatever the
+/// extension or case.
+fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// What a double click runs, installs, mounts or interprets rather than shows, macro documents
+/// included.
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "mst",
+    "scr",
+    "pif",
+    "cpl",
+    "hta",
+    "js",
+    "jse",
+    "vbs",
+    "vbe",
+    "wsf",
+    "wsc",
+    "wsh",
+    "ps1",
+    "ps1xml",
+    "psc1",
+    "psd1",
+    "psm1",
+    "msc",
+    "lnk",
+    "url",
+    "inf",
+    "reg",
+    "scf",
+    "chm",
+    "gadget",
+    "application",
+    "appref-ms",
+    "settingcontent-ms",
+    "library-ms",
+    "search-ms",
+    "appx",
+    "appxbundle",
+    "msix",
+    "msixbundle",
+    "jar",
+    "py",
+    "pyw",
+    "pl",
+    "app",
+    "command",
+    "tool",
+    "workflow",
+    "sh",
+    "bash",
+    "csh",
+    "ksh",
+    "zsh",
+    "run",
+    "bin",
+    "appimage",
+    "desktop",
+    "deb",
+    "rpm",
+    "snap",
+    "flatpakref",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "xll",
+    "xla",
+    "xlam",
+    "docm",
+    "dotm",
+    "xlsm",
+    "xltm",
+    "xlsb",
+    "pptm",
+    "potm",
+    "ppam",
+    "ppsm",
+    "sldm",
+];
+
+/// Program types, for a file whose name says nothing.
+const EXECUTABLE_TYPES: &[&str] = &[
+    "application/x-msdownload",
+    "application/x-dosexec",
+    "application/x-executable",
+    "application/x-msi",
+    "application/x-ms-installer",
+    "application/x-sh",
+    "application/x-shellscript",
+    "application/x-apple-diskimage",
+    "application/java-archive",
+    "application/hta",
+    "application/x-ms-shortcut",
+    "application/vnd.microsoft.portable-executable",
+];
+
+/// Read from the name cleaned by Windows rules on every platform: Windows runs `virus.exe.` as
+/// `virus.exe`.
+fn is_executable(name: &str, content_type: &str) -> bool {
+    let cleaned = sanitize_filename_for(name, true);
+    let extension = Path::new(&cleaned)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    extension
+        .as_deref()
+        .is_some_and(|extension| EXECUTABLE_EXTENSIONS.contains(&extension))
+        || EXECUTABLE_TYPES
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(content_type))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG_1X1: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    fn newsletter() -> Vec<u8> {
+        format!(
+            "From: a@example.com\r\nSubject: Photos\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+             --m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+             --r\r\nContent-Type: text/html\r\n\r\n<p>Hi</p><img src=\"cid:logo\">\r\n\
+             --r\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG_1X1}\r\n\
+             --r--\r\n\
+             --m\r\nContent-Type: image/png; name=\"photo.png\"\r\nContent-Disposition: attachment; filename=\"photo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{PNG_1X1}\r\n\
+             --m\r\nContent-Type: application/pdf; name=\"agenda.pdf\"\r\nContent-Disposition: attachment; filename=\"agenda.pdf\"\r\n\r\n%PDF-1.4\r\n\
+             --m--\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn read(raw: &[u8]) -> Attachments {
+        let message = mail_mime::parse(raw);
+        let html =
+            mail_mime::sanitize_html(message.html.as_deref().unwrap_or_default(), &message.attachments);
+        Attachments::read(raw, &message, Some(&html))
+    }
+
+    #[test]
+    fn an_image_the_body_shows_is_loaded_for_it_and_not_listed() {
+        let attachments = read(&newsletter());
+        let names: Vec<_> = attachments.files.iter().map(File::name).collect();
+        assert_eq!(names, ["photo.png", "agenda.pdf"]);
+        assert!(
+            attachments.images[0]
+                .as_ref()
+                .is_some_and(|png| png.starts_with(b"\x89PNG"))
+        );
+        assert_eq!(attachments.images[1..], [None, None]);
+    }
+
+    #[test]
+    fn a_stored_image_attachment_has_a_preview_and_other_files_none() {
+        let attachments = read(&newsletter());
+        let previews: Vec<_> = attachments
+            .files
+            .iter()
+            .map(|file| {
+                file.preview.as_ref().map(|image| {
+                    let size = image.size(0);
+                    (size.width.0, size.height.0)
+                })
+            })
+            .collect();
+        assert_eq!(previews, [Some((1, 1)), None]);
+    }
+
+    #[test]
+    fn files_are_described_by_their_type_and_size() {
+        let attachments = read(&newsletter());
+        assert_eq!(attachments.files[1].description(), "PDF · 8 bytes");
+        assert_eq!(attachments.files[1].icon(), IconName::FileText);
+        assert_eq!(attachments.files[0].icon(), IconName::FileImage);
+    }
+
+    #[test]
+    fn sanitizes_path_separators() {
+        assert_eq!(
+            sanitize_filename_for("../../etc/passwd", false),
+            ".._.._etc_passwd"
+        );
+        assert_eq!(sanitize_filename_for("C:\\evil.txt", false), "C__evil.txt");
+    }
+
+    #[test]
+    fn strips_control_and_bidi_formatting_characters() {
+        assert_eq!(
+            sanitize_filename_for("invoice\u{202E}fdp.exe", false),
+            "invoicefdp.exe"
+        );
+        assert_eq!(sanitize_filename_for("a\u{0}b\nc", false), "abc");
+    }
+
+    #[test]
+    fn applies_windows_rules_only_when_asked() {
+        assert_eq!(sanitize_filename_for("what?.txt", false), "what?.txt");
+        assert_eq!(sanitize_filename_for("what?.txt", true), "what_.txt");
+        assert_eq!(sanitize_filename_for("virus.exe. ", true), "virus.exe");
+        assert_eq!(sanitize_filename_for("con.txt", true), "_con.txt");
+    }
+
+    #[test]
+    fn never_yields_a_directory_reference_or_an_empty_name() {
+        for name in ["", ".", "..", "\u{202E}", " "] {
+            assert_eq!(sanitize_filename_for(name, false), "attachment");
+        }
+    }
+
+    #[test]
+    fn flags_programs_scripts_and_macro_documents() {
+        assert!(is_executable("setup.EXE", "application/octet-stream"));
+        assert!(is_executable("virus.exe.", "application/octet-stream"));
+        assert!(is_executable("budget.xlsm", "application/vnd.ms-excel"));
+        assert!(is_executable("noname", "application/x-msdownload"));
+        assert!(!is_executable("photo.jpg", "image/jpeg"));
+        assert!(!is_executable("agenda.pdf", "application/pdf"));
+    }
+
+    #[test]
+    fn staged_files_never_collide_and_their_directory_is_private() {
+        let (first, second) = (staged("a.pdf").unwrap(), staged("a.pdf").unwrap());
+        assert_ne!(first, second);
+        assert_eq!(first.file_name(), second.file_name());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(first.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+        for path in [first, second] {
+            std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+    }
+}
