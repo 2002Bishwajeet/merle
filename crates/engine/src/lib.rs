@@ -19,7 +19,7 @@ mod sync;
 pub mod testing;
 mod types;
 
-pub use actions::{Action, Messages, Queued, Replay, cancel_draft, replay};
+pub use actions::{Action, Messages, Queued, Replay, Reverse, Undo, cancel_draft, replay};
 pub use bodies::{ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_source};
 pub use compose::{
     Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment, parse_address,

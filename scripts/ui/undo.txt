@@ -1,0 +1,50 @@
+# Undo (#21) on a demo account, which never syncs: archive the newest thread and see the Undo
+# toast, take it back with Ctrl-Z, then flag it and undo from the toast's button. Then send a new
+# message and see the undo-send toast; Ctrl-Z brings it back to the compose pane, as it was
+# written. Light and dark at each step.
+seed 30
+wait-idle
+appearance light
+key e
+# The toast fades in.
+wait 500
+screenshot undo-01-archived-light.png
+appearance dark
+screenshot undo-01-archived-dark.png
+key ctrl-z
+wait-idle
+wait 500
+screenshot undo-02-restored-dark.png
+appearance light
+screenshot undo-02-restored-light.png
+key s
+wait 500
+screenshot undo-03-flagged-light.png
+appearance dark
+screenshot undo-03-flagged-dark.png
+click undo
+wait-idle
+wait 500
+screenshot undo-04-unflagged-dark.png
+appearance light
+screenshot undo-04-unflagged-light.png
+key c
+wait-idle
+type grace
+key enter
+click compose-subject
+type Lunch on Friday
+click compose-body
+type Shall we try the new place by the station at noon?
+key ctrl-enter
+wait-idle
+wait 500
+screenshot undo-05-sending-light.png
+appearance dark
+screenshot undo-05-sending-dark.png
+key ctrl-z
+wait-idle
+wait 500
+screenshot undo-06-unsent-dark.png
+appearance light
+screenshot undo-06-unsent-light.png

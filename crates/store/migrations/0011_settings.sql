@@ -1,5 +1,5 @@
--- Settings (#26): one row per value, and what agents may see per account and per mailbox.
-CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+-- Settings (#26): values go in `settings` (0010); this adds what agents may see per account and
+-- per mailbox.
 
 CREATE TABLE agent_accounts (
     account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,

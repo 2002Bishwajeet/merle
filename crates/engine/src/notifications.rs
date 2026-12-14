@@ -520,6 +520,10 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.next_action(account)
     }
 
+    fn claim(&mut self, id: u64) -> Result<bool> {
+        self.store.claim(id)
+    }
+
     fn dequeue(&mut self, id: u64) -> Result<()> {
         self.store.dequeue(id)
     }
@@ -909,6 +913,9 @@ mod tests {
         }
         fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
             Ok(None)
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Ok(true)
         }
         fn dequeue(&mut self, _: u64) -> Result<()> {
             Ok(())

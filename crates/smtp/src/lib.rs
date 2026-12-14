@@ -1,12 +1,19 @@
 //! SMTP submission with `lettre` over rustls (ADR-0002), and building outgoing mail with the
 //! mime crate.
 
+use std::time::Duration;
+
 use engine::{Address, Error, Outgoing, Result, TlsMode, Transport};
 use lettre::address::Envelope;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Tls, TlsParameters, TlsParametersBuilder};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters, TlsParametersBuilder};
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
+use lettre::transport::smtp::response::Severity;
 use mail_mime::{Draft, build_message};
+
+/// How long any one step of a submission may take, the server's answer to the message included.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Where and as whom to submit mail. The password lives in the OS keyring, never here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +25,12 @@ pub struct SmtpServer {
 }
 
 /// An SMTP submission client. It opens a connection per message and keeps none open.
-pub struct Smtp(AsyncSmtpTransport<Tokio1Executor>);
+pub struct Smtp {
+    host: String,
+    port: u16,
+    tls: Tls,
+    credentials: Credentials,
+}
 
 impl Smtp {
     /// Logs in with `password` (an app password), trusting certificates that chain to the
@@ -43,23 +55,128 @@ impl Smtp {
             TlsMode::StartTls => Tls::Required(tls),
             TlsMode::Plain => Tls::None,
         };
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&server.host)
-            .port(server.port)
-            .tls(tls)
-            .credentials(Credentials::new(server.username.clone(), password.to_owned()))
-            .build();
-        Ok(Self(transport))
+        Ok(Self {
+            host: server.host.clone(),
+            port: server.port,
+            tls,
+            credentials: Credentials::new(server.username.clone(), password.to_owned()),
+        })
+    }
+
+    /// A connection, encrypted as the server asks and logged in.
+    async fn connect(&self) -> std::result::Result<AsyncSmtpConnection, lettre::transport::smtp::Error> {
+        let hello = ClientId::default();
+        let implicit = match &self.tls {
+            Tls::Wrapper(tls) => Some(tls.clone()),
+            _ => None,
+        };
+        let address = (self.host.as_str(), self.port);
+        let mut connection =
+            AsyncSmtpConnection::connect_tokio1(address, Some(TIMEOUT), &hello, implicit, None).await?;
+        if let Tls::Required(tls) = &self.tls {
+            connection.starttls(tls.clone(), &hello).await?;
+        }
+        connection.auth(DEFAULT_MECHANISMS, &self.credentials).await?;
+        Ok(connection)
     }
 }
 
 impl Transport for Smtp {
-    async fn send(&mut self, message: &Outgoing) -> Result<()> {
+    async fn send(
+        &mut self,
+        message: &Outgoing,
+        point_of_no_return: &mut (dyn FnMut() + Send),
+    ) -> Result<()> {
         let envelope = envelope(message)?;
-        self.0
-            .send_raw(&envelope, &message.message)
+        let mut connection = self.connect().await.map_err(engine_error)?;
+        let sent = submit(&mut connection, &envelope, &message.message, point_of_no_return).await;
+        connection.abort().await;
+        sent
+    }
+}
+
+/// MAIL, RCPT and DATA as lettre's `AsyncSmtpConnection::send` makes them (MIT), but with the
+/// message streamed through [`Ending`], so `point_of_no_return` runs before the end-of-data
+/// marker goes out (RFC 5321 §4.1.1.4). Past it, only an answer from the server says whether the
+/// message was taken: anything else leaves it [`Error::Uncertain`].
+async fn submit(
+    connection: &mut AsyncSmtpConnection,
+    envelope: &Envelope,
+    message: &[u8],
+    point_of_no_return: &mut (dyn FnMut() + Send),
+) -> Result<()> {
+    let server = connection.server_info();
+    let mut options = Vec::new();
+    let mut addresses = envelope.from().into_iter().chain(envelope.to());
+    if addresses.any(|address| !<lettre::Address as AsRef<str>>::as_ref(address).is_ascii()) {
+        if !server.supports_feature(Extension::SmtpUtfEight) {
+            return Err(Error::Rejected(
+                "the server takes no addresses beyond ASCII (SMTPUTF8)".into(),
+            ));
+        }
+        options.push(MailParameter::SmtpUtfEight);
+    }
+    if !message.is_ascii() {
+        if !server.supports_feature(Extension::EightBitMime) {
+            return Err(Error::Rejected(
+                "the server takes no 8-bit text (8BITMIME)".into(),
+            ));
+        }
+        options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
+    }
+    connection
+        .command(Mail::new(envelope.from().cloned(), options))
+        .await
+        .map_err(engine_error)?;
+    for recipient in envelope.to() {
+        connection
+            .command(Rcpt::new(recipient.clone(), Vec::new()))
             .await
-            .map(drop)
-            .map_err(engine_error)
+            .map_err(engine_error)?;
+    }
+    let data = connection.command(Data).await.map_err(engine_error)?;
+    if data.code().severity != Severity::PositiveIntermediate {
+        return Err(Error::Protocol(format!(
+            "unexpected reply {} to DATA",
+            data.code()
+        )));
+    }
+    let mut passed = false;
+    let answer = {
+        let mut noting = || {
+            passed = true;
+            point_of_no_return();
+        };
+        let ending = Ending {
+            message: Some(message),
+            point_of_no_return: &mut noting,
+        };
+        connection.message_iter(ending).await
+    };
+    match answer {
+        Ok(answer) if answer.code().severity == Severity::PositiveCompletion => Ok(()),
+        Ok(answer) => Err(Error::Uncertain(format!("unexpected reply {}", answer.code()))),
+        Err(error) if error.status().is_some() || !passed => Err(engine_error(error)),
+        Err(error) => Err(Error::Uncertain(error.to_string())),
+    }
+}
+
+/// The message as one part, then the point of no return as it ends: lettre writes the
+/// end-of-data marker once the parts run out.
+struct Ending<'a, 'b> {
+    message: Option<&'a [u8]>,
+    point_of_no_return: &'b mut (dyn FnMut() + Send),
+}
+
+impl<'a> Iterator for Ending<'a, '_> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let part = self.message.take();
+        if part.is_none() {
+            (self.point_of_no_return)();
+        }
+        part
     }
 }
 
@@ -207,7 +324,8 @@ mod tests {
     }
 
     /// Serves one SMTP session on a free port, answering a command that starts with one of
-    /// `replies`' verbs with that reply, and any other with `250 OK`.
+    /// `replies`' verbs with that reply, and any other with `250 OK`. The verb `.` scripts the
+    /// answer to the end of the data, where an empty reply closes the connection unanswered.
     fn scripted(replies: &[(&str, &str)]) -> (u16, mpsc::Receiver<Session>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -247,7 +365,11 @@ mod tests {
                         line.clear();
                     }
                     line.clear();
-                    "250 queued".into()
+                    match replies.iter().find(|(verb, _)| verb == ".") {
+                        Some((_, reply)) if reply.is_empty() => break,
+                        Some((_, reply)) => reply.clone(),
+                        None => "250 queued".into(),
+                    }
                 }
                 (None, "QUIT") => {
                     say("221 bye").unwrap();
@@ -264,7 +386,48 @@ mod tests {
     }
 
     async fn send_to(port: u16, message: &Outgoing) -> Result<()> {
-        Smtp::new(&server(port), "app-password")?.send(message).await
+        Smtp::new(&server(port), "app-password")?
+            .send(message, &mut || {})
+            .await
+    }
+
+    /// What sending to a server scripted with `replies` came to, and whether it passed the point
+    /// of no return.
+    async fn send_noting(replies: &[(&str, &str)]) -> (Result<()>, bool) {
+        let (port, _seen) = scripted(replies);
+        let mut passed = false;
+        let mut smtp = Smtp::new(&server(port), "app-password").unwrap();
+        let sent = smtp.send(&outgoing(&draft(), &[]), &mut || passed = true).await;
+        (sent, passed)
+    }
+
+    #[tokio::test]
+    async fn a_message_the_server_took_passed_the_point_of_no_return() {
+        assert_eq!(send_noting(&[]).await, (Ok(()), true));
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_at_the_end_of_the_data_leaves_the_message_uncertain() {
+        let (sent, passed) = send_noting(&[(".", "")]).await;
+        assert!(matches!(sent, Err(Error::Uncertain(_))) && passed, "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_at_the_end_of_the_data_is_certain() {
+        let (sent, passed) = send_noting(&[(".", "554 5.7.1 message refused as spam")]).await;
+        assert!(matches!(sent, Err(Error::Rejected(_))) && passed, "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_before_the_data_never_reaches_the_point_of_no_return() {
+        for (verb, reply) in [
+            ("RCPT", "550 5.1.1 no such user"),
+            ("MAIL", "421 4.3.2 shutting down"),
+            ("DATA", "451 4.3.0 try later"),
+        ] {
+            let (sent, passed) = send_noting(&[(verb, reply)]).await;
+            assert!(sent.is_err() && !passed, "{reply}: {sent:?}");
+        }
     }
 
     #[tokio::test]
@@ -398,7 +561,7 @@ mod tests {
         };
         let result = Smtp::new(&server, "app-password")
             .unwrap()
-            .send(&outgoing(&draft(), &[]))
+            .send(&outgoing(&draft(), &[]), &mut || {})
             .await;
         let commands = seen.recv().unwrap().commands;
         assert!(result.is_err(), "{result:?}");
@@ -425,7 +588,7 @@ mod tests {
         };
         let err = Smtp::new(&server, "app-password")
             .unwrap()
-            .send(&outgoing(&draft(), &[]))
+            .send(&outgoing(&draft(), &[]), &mut || {})
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Protocol(_)), "{err:?}");

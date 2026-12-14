@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Action as MailAction, Answer, Error, Flags, MailKey, MailboxId, MailboxRole, MessageId,
-    Messages, Query, ServerHit, ServerSearch, StoreMode, Uid, UidValidity,
+    Messages, Query, ServerHit, ServerSearch, StoreMode, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
@@ -22,8 +22,8 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
-use crate::components::{MailboxRow, ToolbarButton};
-use crate::compose::{self, Closed, Compose};
+use crate::components::{MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
+use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
@@ -55,7 +55,10 @@ actions!(
         Reply,
         ReplyAll,
         Forward,
-        OpenSettings
+        OpenSettings,
+        /// Takes back the last archive, delete, flag or read change, or the send still in its
+        /// undo-send window.
+        UndoLast
     ]
 );
 
@@ -80,6 +83,13 @@ const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-,"
 };
+const UNDO_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+/// The undo-send windows the palette offers, in seconds: off, or 5 to 30 (SPEC §3.7).
+const UNDO_SEND_CHOICES: [u32; 5] = [0, 5, 10, 20, 30];
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
 
@@ -102,6 +112,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
@@ -177,6 +188,13 @@ struct ServerResults {
     fetching: Option<Task<()>>,
 }
 
+/// What [`UndoLast`] takes back.
+enum Undoable {
+    Change(Undo),
+    /// The draft waiting out its undo-send window.
+    Send(u64),
+}
+
 /// The main window: mailboxes, the message list and the selected message.
 pub struct Inbox {
     mail: Entity<Mail>,
@@ -200,9 +218,12 @@ pub struct Inbox {
     marking_read: Option<Task<()>>,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
-    compose_closed: Option<Subscription>,
+    compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
+    last_undo: Option<Undoable>,
+    /// Ends the undo-send window of the last send.
+    send_window: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -239,8 +260,10 @@ impl Inbox {
             opened: None,
             marking_read: None,
             compose: None,
-            compose_closed: None,
+            compose_events: Vec::new(),
             opening: None,
+            last_undo: None,
+            send_window: None,
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
@@ -858,11 +881,101 @@ impl Inbox {
         Some((mailbox.account, messages))
     }
 
-    fn queue(&mut self, account: AccountId, action: MailAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn queue(
+        &mut self,
+        account: AccountId,
+        action: MailAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Undo> {
         let queued = self.mail.update(cx, |mail, cx| mail.queue(account, &action, cx));
-        if let Err(error) = queued {
-            window.push_notification(format!("That didn't work: {error}"), cx);
+        queued
+            .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
+            .ok()
+    }
+
+    /// Queues `action` and offers to undo it with a toast saying `done`.
+    fn queue_undoable(
+        &mut self,
+        account: AccountId,
+        action: MailAction,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(undo) = self.queue(account, action, window, cx) {
+            self.offer_undo(Undoable::Change(undo), done, window, cx);
         }
+    }
+
+    fn offer_undo(
+        &mut self,
+        undoable: Undoable,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A send's toast stays for its whole undo window, which `on_sent` ends.
+        let autohide = matches!(undoable, Undoable::Change(_));
+        self.last_undo = Some(undoable);
+        self.send_window = None;
+        let inbox = cx.weak_entity();
+        let toast = undo_toast(done, move |window, cx| {
+            inbox
+                .update(cx, |inbox, cx| inbox.undo_last(&UndoLast, window, cx))
+                .ok();
+        });
+        window.push_notification(toast.autohide(autohide), cx);
+    }
+
+    fn undo_last(&mut self, _: &UndoLast, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.last_undo.take() else {
+            return;
+        };
+        self.send_window = None;
+        dismiss_undo_toast(window, cx);
+        let undone = match last {
+            Undoable::Change(undo) => self.mail.update(cx, |mail, cx| mail.undo(&undo, cx)),
+            Undoable::Send(draft) => match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
+                Ok(Some(draft)) => {
+                    self.open_compose(draft, window, cx);
+                    Ok(())
+                }
+                Ok(None) => Err("the message is already on its way".into()),
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = undone {
+            window.push_notification(format!("That couldn't be undone: {error}."), cx);
+        }
+    }
+
+    /// Offers to take back the draft just sent until its undo-send window ends.
+    fn on_sent(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        if sent.window.is_zero() {
+            return;
+        }
+        self.offer_undo(Undoable::Send(sent.draft), "Sending\u{2026}", window, cx);
+        self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(sent.window).await;
+            this.update_in(cx, |this, window, cx| {
+                this.send_window = None;
+                if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                    this.last_undo = None;
+                    dismiss_undo_toast(window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub(crate) fn set_undo_send(&mut self, seconds: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let set = self.mail.update(cx, |mail, _| mail.set_undo_send(seconds));
+        let note = match set {
+            Ok(()) => undo_send_label(seconds),
+            Err(error) => format!("That didn't work: {error}"),
+        };
+        window.push_notification(note, cx);
     }
 
     fn move_to(&mut self, role: MailboxRole, window: &mut Window, cx: &mut Context<Self>) {
@@ -881,31 +994,37 @@ impl Inbox {
             return;
         }
         let to = to.name.clone();
-        self.queue(account, MailAction::Move { messages, to }, window, cx);
+        let done = match role {
+            MailboxRole::Archive => "Archived.",
+            _ => "Moved to Trash.",
+        };
+        self.queue_undoable(account, MailAction::Move { messages, to }, done, window, cx);
     }
 
+    /// Adds `flags` to the selected thread if `add` says so for its row, else removes them, and
+    /// says which it did with `done`'s first or second toast.
     fn set_flag(
         &mut self,
         flags: Flags,
-        mode: impl FnOnce(&ThreadRow) -> Option<StoreMode>,
+        add: impl FnOnce(&ThreadRow) -> bool,
+        done: [&'static str; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((row, account, messages)) = self.selected_messages(cx) else {
             return;
         };
-        if let Some(mode) = mode(&row) {
-            self.queue(
-                account,
-                MailAction::Flag {
-                    messages,
-                    mode,
-                    flags,
-                },
-                window,
-                cx,
-            );
-        }
+        let (mode, done) = if add(&row) {
+            (StoreMode::Add, done[0])
+        } else {
+            (StoreMode::Remove, done[1])
+        };
+        let action = MailAction::Flag {
+            messages,
+            mode,
+            flags,
+        };
+        self.queue_undoable(account, action, done, window, cx);
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
@@ -923,13 +1042,8 @@ impl Inbox {
         };
         self.set_flag(
             flagged,
-            |row| {
-                Some(if row.flagged {
-                    StoreMode::Remove
-                } else {
-                    StoreMode::Add
-                })
-            },
+            |row| !row.flagged,
+            ["Flagged.", "Unflagged."],
             window,
             cx,
         );
@@ -939,13 +1053,8 @@ impl Inbox {
         self.marking_read = None;
         self.set_flag(
             seen(),
-            |row| {
-                Some(if row.unread {
-                    StoreMode::Add
-                } else {
-                    StoreMode::Remove
-                })
-            },
+            |row| row.unread,
+            ["Marked as read.", "Marked as unread."],
             window,
             cx,
         );
@@ -1086,14 +1195,17 @@ impl Inbox {
         self.close_compose(cx);
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
-        self.compose_closed = Some(
+        self.compose_events = vec![
+            cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
+                this.on_sent(*sent, window, cx);
+            }),
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
-                this.compose_closed = None;
+                this.compose_events.clear();
                 this.list.update(cx, |list, cx| list.focus(window, cx));
                 cx.notify();
             }),
-        );
+        ];
         self.compose = Some(compose);
         cx.notify();
     }
@@ -1128,9 +1240,22 @@ impl Inbox {
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
             Entry::action("Load or block remote content", ToggleRemoteContent),
+            Entry::action("Undo", UndoLast),
             Entry::action("Add an account", AddAccount),
             Entry::action("Settings", OpenSettings),
         ];
+        let undo_send = self.mail.read(cx).store().undo_send_seconds().ok();
+        entries.extend(UNDO_SEND_CHOICES.into_iter().map(|seconds| {
+            let label = undo_send_label(seconds);
+            Entry {
+                label: if undo_send == Some(seconds) {
+                    format!("{label} (current)").into()
+                } else {
+                    label.into()
+                },
+                run: Run::UndoSend(seconds),
+            }
+        }));
         let accounts = self.mail.read(cx).accounts();
         entries.extend(self.mailboxes.iter().map(|mailbox| {
             let label = match accounts.iter().find(|state| state.account.id == mailbox.account) {
@@ -1439,6 +1564,7 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::toggle_flag))
             .on_action(cx.listener(Self::toggle_read))
+            .on_action(cx.listener(Self::undo_last))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)))
             .on_action(cx.listener(Self::open_palette))
@@ -1475,6 +1601,13 @@ fn seen() -> Flags {
     Flags {
         seen: true,
         ..Flags::default()
+    }
+}
+
+fn undo_send_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Undo send: off".into(),
+        seconds => format!("Undo send: {seconds} seconds"),
     }
 }
 
@@ -1800,6 +1933,77 @@ mod tests {
         assert_eq!(
             (before, first_page, listed(cx)),
             ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn undo_takes_back_an_archive_and_a_send_in_its_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 3).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            let mail = mail.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let run = |cx: &mut TestAppContext, step: &dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>)| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| step(inbox, window, cx));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| view.read(cx).row_count(cx))
+        };
+        let listed = run(cx, &|inbox, window, cx| {
+            inbox.list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(0)), window, cx)
+            });
+        });
+        let archived = run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        let undone = run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        assert_eq!((archived, undone), (listed - 1, listed));
+
+        let draft = mail.update(cx, |mail, _| {
+            let identity = mail.accounts()[0].account.identities.default_identity();
+            let mut draft = mail_mime::Draft::new(&identity);
+            draft.subject = "Lunch on Friday".into();
+            compose::local_draft(mail.new_draft_id(), account, None, draft)
+        });
+        let window_left = mail.update(cx, |mail, cx| mail.send(draft.clone(), cx)).unwrap();
+        run(cx, &|inbox, window, cx| {
+            inbox.on_sent(
+                Sent {
+                    draft: draft.id,
+                    window: window_left,
+                },
+                window,
+                cx,
+            )
+        });
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        let toasts = cx
+            .update_window(window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        assert_eq!((window_left, toasts), (Duration::from_secs(10), 1));
+        run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        let reopened = cx.update(|cx| {
+            let compose = view.read(cx).compose().expect("the compose pane is open again");
+            compose.read(cx).draft(cx)
+        });
+        assert_eq!(
+            (reopened.id, reopened.subject.as_str(), reopened.sending),
+            (draft.id, "Lunch on Friday", false)
         );
     }
 

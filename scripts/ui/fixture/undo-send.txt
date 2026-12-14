@@ -1,0 +1,28 @@
+# Against the local mail fixture, after alice.txt added alice's account to this profile: send to
+# bob from alice's Inbox and see the undo-send toast while the message waits out its window on an
+# account that syncs; Ctrl-Z within it brings the message back to the compose pane (#21). Light
+# and dark at each step.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+key c
+wait-idle
+type bob
+key enter
+click compose-subject
+type Undo me
+click compose-body
+type This one should never leave.
+key ctrl-enter
+# The toast fades in. wait-idle would wait out the undo-send window.
+wait 500
+screenshot alice-undo-send-01-sending-light.png
+appearance dark
+screenshot alice-undo-send-01-sending-dark.png
+key ctrl-z
+wait 500
+screenshot alice-undo-send-02-unsent-dark.png
+appearance light
+screenshot alice-undo-send-02-unsent-light.png
