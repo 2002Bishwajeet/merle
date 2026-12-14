@@ -915,6 +915,9 @@ fn refusal(action: &Action, error: &Error) -> String {
             }
         }
         Action::AppendDraft { .. } => "save a draft".to_owned(),
+        Action::CreateMailbox { name } => format!("create the folder {name}"),
+        Action::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
+        Action::DeleteMailbox { name } => format!("delete the folder {name}"),
     };
     format!("The server refused to {asked}: {error}")
 }

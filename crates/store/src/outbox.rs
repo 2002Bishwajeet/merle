@@ -9,8 +9,8 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::messages::{
-    flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan, role_name,
-    set_flags, unix_seconds,
+    empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
+    role_name, set_flags, unix_seconds,
 };
 use crate::{Error, Result, Store};
 
@@ -478,6 +478,42 @@ fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Und
             remove_copies(tx, mailbox, &messages.uids)?;
             (Vec::new(), Reverse::Impossible)
         }
+        Action::CreateMailbox { name } => {
+            tx.execute(
+                "INSERT OR IGNORE INTO mailboxes (account_id, name, delimiter) VALUES (?1, ?2,
+                 (SELECT delimiter FROM mailboxes WHERE account_id = ?1 AND delimiter IS NOT NULL LIMIT 1))",
+                params![account.0, name],
+            )?;
+            (Vec::new(), Reverse::Impossible)
+        }
+        Action::RenameMailbox { from, to } => {
+            let renamed = tx
+                .execute(
+                    "UPDATE mailboxes SET name = ?3 || substr(name, length(?2) + 1)
+                     WHERE account_id = ?1 AND delimiter IS NOT NULL
+                       AND substr(name, 1, length(?2) + length(delimiter)) = ?2 || delimiter",
+                    params![account.0, from, to],
+                )
+                .and_then(|_| {
+                    tx.execute(
+                        "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
+                        params![account.0, from, to],
+                    )
+                });
+            if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
+                && failure.code == rusqlite::ErrorCode::ConstraintViolation
+            {
+                return Err(Error::MailboxExists(to.clone()));
+            }
+            renamed?;
+            (Vec::new(), Reverse::Impossible)
+        }
+        Action::DeleteMailbox { name } => {
+            let id = mailbox_id(tx, account, name)?;
+            empty_mailbox(tx, id)?;
+            tx.execute("DELETE FROM mailboxes WHERE id = ?1", [id.0])?;
+            (Vec::new(), Reverse::Impossible)
+        }
         Action::Trash { messages } | Action::Archive { messages } => {
             let role = match action {
                 Action::Trash { .. } => MailboxRole::Trash,
@@ -576,7 +612,12 @@ fn revert(
                 )?;
             }
         }
-        Action::MoveBack { .. } | Action::Delete { .. } | Action::AppendDraft { .. } => {}
+        Action::MoveBack { .. }
+        | Action::Delete { .. }
+        | Action::AppendDraft { .. }
+        | Action::CreateMailbox { .. }
+        | Action::RenameMailbox { .. }
+        | Action::DeleteMailbox { .. } => {}
     }
     Ok(())
 }
@@ -587,7 +628,12 @@ fn reverts_locally(action: &Action, filed_under: Option<&str>) -> bool {
         Action::Flag { mode, .. } => opposite(*mode).is_some(),
         Action::Move { .. } => true,
         Action::Trash { .. } | Action::Archive { .. } => filed_under.is_some(),
-        Action::MoveBack { .. } | Action::Delete { .. } | Action::AppendDraft { .. } => false,
+        Action::MoveBack { .. }
+        | Action::Delete { .. }
+        | Action::AppendDraft { .. }
+        | Action::CreateMailbox { .. }
+        | Action::RenameMailbox { .. }
+        | Action::DeleteMailbox { .. } => false,
     }
 }
 
@@ -735,6 +781,9 @@ fn insert(
     changed: &[Changed],
 ) -> Result<u64> {
     let (kind, messages, mode, flags, target, draft, message) = match action {
+        Action::CreateMailbox { name } => ("create", None, None, None, Some(name.as_str()), None, None),
+        Action::RenameMailbox { to, .. } => ("rename", None, None, None, Some(to.as_str()), None, None),
+        Action::DeleteMailbox { name } => ("remove", None, None, None, Some(name.as_str()), None, None),
         Action::Flag {
             messages,
             mode,
@@ -753,6 +802,7 @@ fn insert(
         Action::MoveBack {
             from, message_ids, ..
         } => (Some(from), Some(message_ids.join(" "))),
+        Action::RenameMailbox { from, .. } => (Some(from), None),
         _ => (messages.map(|m| &m.mailbox), None),
     };
     let uids = messages.map(|m| {
@@ -804,6 +854,17 @@ fn queued(row: &Row) -> rusqlite::Result<Action> {
             return Ok(Action::MoveBack {
                 from: row.get(2)?,
                 message_ids: message_ids.split_whitespace().map(str::to_owned).collect(),
+                to: row.get(8)?,
+            });
+        }
+        _ => {}
+    }
+    match kind.as_str() {
+        "create" => return Ok(Action::CreateMailbox { name: row.get(8)? }),
+        "remove" => return Ok(Action::DeleteMailbox { name: row.get(8)? }),
+        "rename" => {
+            return Ok(Action::RenameMailbox {
+                from: row.get(2)?,
                 to: row.get(8)?,
             });
         }

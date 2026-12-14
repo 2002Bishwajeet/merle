@@ -216,6 +216,14 @@ impl ImapSession for Imap {
         not_needed()
     }
 
+    async fn rename_mailbox(&mut self, _from: &str, _to: &str) -> Result<()> {
+        not_needed()
+    }
+
+    async fn delete_mailbox(&mut self, _name: &str) -> Result<()> {
+        not_needed()
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.run(&format!("UID EXPUNGE {}", uid_set(uids)), None)
             .map(drop)

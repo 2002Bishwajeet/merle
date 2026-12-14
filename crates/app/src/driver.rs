@@ -11,7 +11,8 @@
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
-//! click add-account   click the element with that id
+//! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
+//! drag row:2 alice@x.org/Archive  drag the third row of the list (or `message:<stored id>`) onto an element
 //! hover archive       move the pointer over the element with that id
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
 //! wait 500            advance the clock 500 ms, so animations and timers run
@@ -36,7 +37,7 @@ use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
+    AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
     InputEvent as _, KeyUpEvent, Keystroke, Pixels, SharedString, Size, px, size,
 };
 use tempfile::TempDir;
@@ -50,6 +51,29 @@ pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
 const SIZE_VARIABLE: &str = "GPUI_KIT_DRIVER_SIZE";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_millis(50);
+
+/// The element `spec` names: `message:<id>` for a message row, an element's id, or a sidebar row
+/// as `account/Mailbox`.
+fn element(window: &gpui_kit::Window, spec: &str) -> Option<ElementId> {
+    if let Some(id) = spec
+        .strip_prefix("message:")
+        .and_then(|id| id.parse::<u64>().ok())
+    {
+        return Some(("message", id).into());
+    }
+    let id = ElementId::from(SharedString::from(spec.to_owned()));
+    if window.try_find(id.clone()).is_some() {
+        return Some(id);
+    }
+    let own = ElementId::Name(spec.to_owned().into());
+    window.find_all("sidebar-item").into_iter().find_map(|item| {
+        let row = item
+            .path()
+            .iter()
+            .find(|id| matches!(id, ElementId::NamedChild(named, _) if **named == own))?;
+        Some(row.clone())
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
@@ -65,6 +89,7 @@ enum Command {
     Key { key: String, count: usize },
     Type(String),
     Click(String),
+    Drag { from: String, to: String },
     Hover(String),
     Drop { target: String, path: PathBuf },
     Wait(Duration),
@@ -116,6 +141,13 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "type" => return Err("type: missing text".into()),
         "click" if !argument.is_empty() => Command::Click(argument.into()),
         "click" => return Err("click: missing element id".into()),
+        "drag" => match argument.split_once(' ') {
+            Some((from, to)) if !to.trim().is_empty() => Command::Drag {
+                from: from.into(),
+                to: to.trim().into(),
+            },
+            _ => return Err("drag: expected the element to drag and the one to drop it on".into()),
+        },
         "hover" if !argument.is_empty() => Command::Hover(argument.into()),
         "hover" => return Err("hover: missing element id".into()),
         "drop" => match argument.split_once(' ') {
@@ -374,14 +406,37 @@ impl Driver {
             }
             Command::Click(id) => {
                 self.on_window(|window, cx| {
-                    let id = SharedString::from(id.clone());
-                    if window.try_find(id.clone()).is_none() {
-                        return Err(format!("click: no element {id:?}"));
-                    }
-                    window.click(id, cx);
+                    let element = element(window, &id).ok_or_else(|| format!("click: no element {id:?}"))?;
+                    window.click(element, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"click\":{id:?}"))
+            }
+            Command::Drag { from, to } => {
+                let from = match from
+                    .strip_prefix("row:")
+                    .and_then(|row| row.parse::<usize>().ok())
+                {
+                    Some(row) => {
+                        let inbox = self.inbox.clone().ok_or("drag: the window shows no Inbox")?;
+                        let message = self
+                            .cx
+                            .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)));
+                        format!(
+                            "message:{}",
+                            message.ok_or(format!("drag: the list has no row {row}"))?.0
+                        )
+                    }
+                    None => from.clone(),
+                };
+                self.on_window(|window, cx| {
+                    let source =
+                        element(window, &from).ok_or_else(|| format!("drag: no element {from:?}"))?;
+                    let target = element(window, &to).ok_or_else(|| format!("drag: no element {to:?}"))?;
+                    window.drag_to(source, target, cx);
+                    Ok(())
+                })?;
+                Ok(format!(",\"drag\":{from:?}"))
             }
             Command::Hover(id) => {
                 self.on_window(|window, cx| {
@@ -569,6 +624,18 @@ mod tests {
             Ok(Some(Command::Click("alice@rust-mail.test/Archive".into())))
         );
         assert!(parse("click").is_err());
+    }
+
+    #[test]
+    fn drag_names_the_element_dragged_and_the_one_dropped_on() {
+        assert_eq!(
+            parse("drag row:3 alice@x.org/Archive"),
+            Ok(Some(Command::Drag {
+                from: "row:3".into(),
+                to: "alice@x.org/Archive".into()
+            }))
+        );
+        assert!(parse("drag row:3").is_err());
     }
 
     #[test]

@@ -645,12 +645,38 @@ impl ImapSession for FakeSession {
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
         self.server.injected_failure("create_mailbox")?;
-        let mut state = self.authenticated()?;
-        if state.mailbox_mut(name).is_ok() {
-            return Err(Error::Protocol(format!("{name} exists")));
+        let state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == name) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
         }
         drop(state);
         self.server.add_mailbox(name, None);
+        Ok(())
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.server.injected_failure("rename_mailbox")?;
+        let mut state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == to) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {to} exists")));
+        }
+        state.mailbox_mut(from)?;
+        let prefix = format!("{from}{DELIMITER}");
+        for mailbox in &mut state.mailboxes {
+            if mailbox.name == from {
+                mailbox.name = to.to_owned();
+            } else if let Some(rest) = mailbox.name.strip_prefix(&prefix) {
+                mailbox.name = format!("{to}{DELIMITER}{rest}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.server.injected_failure("delete_mailbox")?;
+        let mut state = self.authenticated()?;
+        state.mailbox_mut(name)?;
+        state.mailboxes.retain(|m| m.name != name);
         Ok(())
     }
 

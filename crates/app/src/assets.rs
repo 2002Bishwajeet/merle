@@ -27,7 +27,10 @@ icon_assets!(
         OctagonAlert,
         Download,
         FileImage,
-        FileArchive
+        FileArchive,
+        FolderInput,
+        FolderPlus,
+        MailCheck
     ]
 );
 

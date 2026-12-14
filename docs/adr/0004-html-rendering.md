@@ -4,7 +4,7 @@ Status: accepted (2026-12-10), decided by the spike in #12 (`docs/spikes/html-re
 
 ## Decision
 1. **Blitz is the reader's renderer.** `crates/render` (`mail-render`) lays out the sanitised HTML with Blitz (`blitz-dom`/`blitz-html`/`blitz-paint` 0.3.0-beta.7: Stylo, Taffy, Parley) at the reader's width and scale factor, paints it with `vello_cpu` into bands of at most 2,048 rows, and the reader shows the bands as GPUI images with a hotspot over each line of each link (http, https and mailto open in the system browser). Rendering runs on a background thread. The approach is Aviary's (Apache-2.0), copied with attribution in `THIRD_PARTY_NOTICES.md`; no Blitz patches were needed, so Blitz comes from crates.io.
-2. **Markdown is the fallback.** The sanitised HTML is converted with `htmd` (Apache-2.0) and shown with GPUI Kit's `TextView::markdown`. The reader uses it when the user picks "Simplified" (`v`) and whenever Blitz fails or panics. Previews and search text should come from the same conversion, not from Blitz.
+2. **Markdown is the fallback.** The sanitised HTML is converted with `htmd` (Apache-2.0) and shown with GPUI Kit's `TextView::markdown`. The reader uses it when the user picks "Simplified" (`shift-v`) and whenever Blitz fails or panics. Previews and search text should come from the same conversion, not from Blitz.
 3. **No webview.** wry or a Chromium child process stays rejected: 100 MB+ per process defeats the memory goal.
 
 ## Evidence

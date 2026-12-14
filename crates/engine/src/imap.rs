@@ -113,6 +113,12 @@ pub trait ImapSession: Send {
 
     fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
+    /// RENAME. The messages keep their UIDs under the same UIDVALIDITY (RFC 9051 §6.3.6).
+    fn rename_mailbox(&mut self, from: &str, to: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// DELETE, messages included.
+    fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
     /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE). Fails without
     /// sending anything when the server lacks UIDPLUS, since a plain EXPUNGE would also remove
     /// other messages flagged `\Deleted`.
