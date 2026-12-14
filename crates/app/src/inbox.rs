@@ -695,9 +695,9 @@ impl Inbox {
                 self.mark_shown_read(window, cx);
             }
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
-                let saved = self.mail.update(cx, |mail, _| {
-                    mail.store_mut().set_loads_remote_content(sender, *load)
-                });
+                let saved = self
+                    .mail
+                    .update(cx, |mail, _| mail.set_loads_remote_content(sender, *load));
                 if let Err(error) = saved {
                     window.push_notification(format!("The choice for {sender} wasn't saved: {error}"), cx);
                 }
