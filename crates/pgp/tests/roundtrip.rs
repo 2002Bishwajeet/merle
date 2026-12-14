@@ -9,7 +9,8 @@ use common::{MemoryStore, address, draft};
 use engine::Address;
 use mail_mime::{Draft, NewAttachment, Pgp, build_encrypted, build_message, parse};
 use mail_pgp::{
-    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open, protect, public_keys,
+    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
+    protect, public_keys,
 };
 use pgp::composed::{ArmorOptions, MessageBuilder};
 use pgp::types::CompressionAlgorithm;

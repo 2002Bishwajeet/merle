@@ -89,7 +89,9 @@ impl AccountState {
                 "Can't reach {}. Working offline; changes will sync when it's back.",
                 self.account.host
             )),
-            Status::LoginRefused => Some("The server refused the password. Edit the account in Settings.".into()),
+            Status::LoginRefused => {
+                Some("The server refused the password. Edit the account in Settings.".into())
+            }
             Status::Stopped(error) => Some(format!("Sync stopped: {error}")),
         }
     }

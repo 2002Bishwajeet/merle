@@ -49,6 +49,14 @@ fn saving_settings_again_replaces_them() {
 }
 
 #[test]
+fn saving_settings_keeps_the_undo_send_window() {
+    let mut fixture = open();
+    fixture.store.set_undo_send_seconds(30).unwrap();
+    fixture.store.save_settings(&Settings::default()).unwrap();
+    assert_eq!(fixture.store.undo_send_seconds().unwrap(), 30);
+}
+
+#[test]
 fn removing_an_account_removes_its_mail_and_what_agents_may_see_of_it() {
     let mut fixture = open();
     fixture.store.save_account(&account(2)).unwrap();
