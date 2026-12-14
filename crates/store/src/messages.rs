@@ -589,7 +589,7 @@ pub(crate) fn flags_of(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result
         .optional()?)
 }
 
-fn empty_mailbox(tx: &Transaction, mailbox: MailboxId) -> Result<()> {
+pub(crate) fn empty_mailbox(tx: &Transaction, mailbox: MailboxId) -> Result<()> {
     tx.execute(
         "DELETE FROM messages WHERE id IN
          (SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1)

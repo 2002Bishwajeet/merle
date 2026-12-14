@@ -18,6 +18,8 @@ pub(crate) enum Run {
     /// Dispatched to the message list, as if its key were pressed there.
     Action(Box<dyn Action>),
     Mailbox(MailboxId),
+    /// Moves the selected threads there.
+    Move(MailboxId),
 }
 
 pub(crate) struct Entry {
@@ -36,6 +38,7 @@ impl Entry {
 
 /// Opens the palette over the window. A chosen action goes to `list`, the message list's focus.
 pub(crate) fn open(
+    placeholder: &'static str,
     entries: Vec<Entry>,
     inbox: WeakEntity<Inbox>,
     list: FocusHandle,
@@ -51,7 +54,7 @@ pub(crate) fn open(
         dialog.close_button(false).child(
             Command::new(&palette)
                 .items(items)
-                .placeholder("Type a command or a mailbox")
+                .placeholder(placeholder)
                 .on_confirm(move |index, window, cx| {
                     window.close_dialog(cx);
                     match entries.get(index.row).map(|entry| &entry.run) {
@@ -69,6 +72,14 @@ pub(crate) fn open(
                                     .ok();
                             });
                         }
+                        Some(Run::Move(mailbox)) => {
+                            let (mailbox, inbox) = (*mailbox, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.move_selection_to(mailbox, window, cx))
+                                    .ok();
+                            });
+                        }
                         None => {}
                     }
                 }),
@@ -83,7 +94,7 @@ fn item(entry: &Entry) -> CommandItem {
     let label = entry.label.clone();
     let action = match &entry.run {
         Run::Action(action) => Some(action.boxed_clone()),
-        Run::Mailbox(_) => None,
+        Run::Mailbox(_) | Run::Move(_) => None,
     };
     CommandItem::new().label(label.clone()).child(move |window, _| {
         let key = action

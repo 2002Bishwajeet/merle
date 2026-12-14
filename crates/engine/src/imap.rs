@@ -100,6 +100,14 @@ pub trait ImapSession: Send {
 
     fn move_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
 
+    fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// RENAME. The messages keep their UIDs under the same UIDVALIDITY (RFC 9051 §6.3.6).
+    fn rename_mailbox(&mut self, from: &str, to: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// DELETE, messages included.
+    fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
     /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE).
     fn expunge(&mut self, uids: &[Uid]) -> impl Future<Output = Result<()>> + Send;
 

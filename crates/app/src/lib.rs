@@ -1,6 +1,7 @@
 //! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
 
 mod assets;
+mod bulk;
 pub mod components;
 mod compose;
 mod dates;
@@ -29,7 +30,9 @@ use gpui_kit::{
 };
 
 pub use assets::AppAssets;
-pub use inbox::{AddAccount, Archive, Delete, FocusSearch, Inbox, OpenPalette, ToggleFlag, ToggleRead};
+pub use inbox::{
+    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, ToggleFlag, ToggleRead,
+};
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;

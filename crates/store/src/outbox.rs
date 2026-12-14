@@ -5,8 +5,8 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::messages::{
-    flag_bits, flags_from, flags_of, move_copies, non_zero, remove_copies, remove_orphan, set_flags,
-    unix_seconds,
+    empty_mailbox, flag_bits, flags_from, flags_of, move_copies, non_zero, remove_copies, remove_orphan,
+    set_flags, unix_seconds,
 };
 use crate::{Error, Result, Store};
 
@@ -58,6 +58,38 @@ impl Store {
             Action::Delete { messages } => {
                 let mailbox = current_mailbox(&tx, account, messages)?;
                 remove_copies(&tx, mailbox, &messages.uids)?;
+            }
+            Action::CreateMailbox { name } => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO mailboxes (account_id, name, delimiter) VALUES (?1, ?2,
+                     (SELECT delimiter FROM mailboxes WHERE account_id = ?1 AND delimiter IS NOT NULL LIMIT 1))",
+                    params![account.0, name],
+                )?;
+            }
+            Action::RenameMailbox { from, to } => {
+                let renamed = tx.execute(
+                    "UPDATE mailboxes SET name = ?3, role = NULL WHERE account_id = ?1 AND name = ?2",
+                    params![account.0, from, to],
+                );
+                if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
+                    && failure.code == rusqlite::ErrorCode::ConstraintViolation
+                {
+                    return Err(Error::NoSuchMailbox(format!("{to} exists")));
+                }
+                renamed?;
+                tx.execute(
+                    "UPDATE outbox SET mailbox = ?3 WHERE account_id = ?1 AND mailbox = ?2 AND uids IS NOT NULL",
+                    params![account.0, from, to],
+                )?;
+                tx.execute(
+                    "UPDATE outbox SET target = ?3 WHERE account_id = ?1 AND target = ?2 AND action = 'move'",
+                    params![account.0, from, to],
+                )?;
+            }
+            Action::DeleteMailbox { name } => {
+                let id = mailbox_id(&tx, account, name)?;
+                empty_mailbox(&tx, id)?;
+                tx.execute("DELETE FROM mailboxes WHERE id = ?1", [id.0])?;
             }
             Action::AppendDraft { draft, replaces, .. } => {
                 tx.execute(
@@ -404,6 +436,9 @@ fn put_back(tx: &Transaction, account: AccountId, from: (&str, u32), to: &str, m
 
 fn insert(tx: &Transaction, account: AccountId, action: &Action, moved: Option<String>) -> Result<()> {
     let (kind, messages, mode, flags, target, draft, message) = match action {
+        Action::CreateMailbox { name } => ("create", None, None, None, Some(name), None, None),
+        Action::RenameMailbox { to, .. } => ("rename", None, None, None, Some(to), None, None),
+        Action::DeleteMailbox { name } => ("remove", None, None, None, Some(name), None, None),
         Action::Flag {
             messages,
             mode,
@@ -425,7 +460,10 @@ fn insert(tx: &Transaction, account: AccountId, action: &Action, moved: Option<S
         params![
             account.0,
             kind,
-            messages.map(|m| &m.mailbox),
+            messages.map(|m| &m.mailbox).or(match action {
+                Action::RenameMailbox { from, .. } => Some(from),
+                _ => None,
+            }),
             messages.map(|m| m.uid_validity.get()),
             uids,
             mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
@@ -448,6 +486,17 @@ fn queued(row: &Row) -> rusqlite::Result<Action> {
             message: row.get(10)?,
             replaces: Vec::new(),
         });
+    }
+    match kind.as_str() {
+        "create" => return Ok(Action::CreateMailbox { name: row.get(8)? }),
+        "remove" => return Ok(Action::DeleteMailbox { name: row.get(8)? }),
+        "rename" => {
+            return Ok(Action::RenameMailbox {
+                from: row.get(2)?,
+                to: row.get(8)?,
+            });
+        }
+        _ => {}
     }
     let uids: String = row.get(4)?;
     let messages = Messages {

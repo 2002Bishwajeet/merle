@@ -5,9 +5,12 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use engine::{MailboxId, ThreadId};
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
-use gpui_kit::{App, Context, Entity, IntoElement, Window};
+use gpui_kit::component::{ActiveTheme as _, IndexPath};
+use gpui_kit::{
+    App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
@@ -18,6 +21,29 @@ use crate::{dates, labels};
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
 const PAGES_KEPT: usize = 4;
+
+/// Messages carried from the list to a mailbox in the sidebar.
+pub(crate) struct Dragged {
+    pub(crate) rows: Vec<ThreadRow>,
+}
+
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        div()
+            .px(space.md)
+            .py(space.sm)
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .child(self.0.clone())
+    }
+}
 
 type ClearSearch = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -35,6 +61,10 @@ pub(crate) struct ThreadList {
     clear_search: ClearSearch,
     rows: Rows,
     pages: Vec<(usize, Vec<Option<ThreadRow>>)>,
+    /// Rows marked for an action on several at once, in the order they were marked.
+    checked: Vec<ThreadRow>,
+    /// Where a range of marks starts: the row last clicked, marked or moved to.
+    pub(crate) anchor: Option<usize>,
     zone: TimeZone,
     now: SystemTime,
 }
@@ -46,6 +76,8 @@ impl ThreadList {
             clear_search: Rc::new(clear_search),
             rows: Rows::Nothing,
             pages: Vec::new(),
+            checked: Vec::new(),
+            anchor: None,
             zone: TimeZone::system(),
             now: SystemTime::now(),
         }
@@ -55,6 +87,67 @@ impl ThreadList {
         self.rows = rows;
         self.pages.clear();
         self.now = SystemTime::now();
+        let mut checked = std::mem::take(&mut self.checked);
+        checked.retain(|row| self.index_of(row).is_some());
+        self.checked = checked;
+    }
+
+    pub(crate) fn checked_count(&self) -> usize {
+        self.checked.len()
+    }
+
+    pub(crate) fn any_checked(&self) -> bool {
+        !self.checked.is_empty()
+    }
+
+    pub(crate) fn clear_checked(&mut self) {
+        self.checked.clear();
+    }
+
+    /// The marked rows as the list has them now, those no longer listed left out.
+    pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
+        let checked = std::mem::take(&mut self.checked);
+        let fresh: Vec<ThreadRow> = checked
+            .iter()
+            .filter_map(|row| {
+                let index = self.index_of(row)?;
+                self.row(index, cx).cloned()
+            })
+            .collect();
+        self.checked = fresh.clone();
+        fresh
+    }
+
+    fn is_checked(&self, row: &ThreadRow) -> bool {
+        self.checked.iter().any(|checked| checked.message == row.message)
+    }
+
+    /// Marks the row at `index`, or unmarks it.
+    pub(crate) fn toggle_checked(&mut self, index: usize, cx: &App) {
+        self.anchor = Some(index);
+        let Some(row) = self.row(index, cx).cloned() else {
+            return;
+        };
+        match self
+            .checked
+            .iter()
+            .position(|checked| checked.message == row.message)
+        {
+            Some(at) => drop(self.checked.remove(at)),
+            None => self.checked.push(row),
+        }
+    }
+
+    /// Marks the rows from the anchor to `index`, both included.
+    pub(crate) fn check_through(&mut self, index: usize, cx: &App) {
+        let from = self.anchor.unwrap_or(index);
+        for at in from.min(index)..=from.max(index) {
+            if let Some(row) = self.row(at, cx).cloned()
+                && !self.is_checked(&row)
+            {
+                self.checked.push(row);
+            }
+        }
     }
 
     pub(crate) fn searching(&self) -> bool {
@@ -152,7 +245,18 @@ impl ListDelegate for ThreadList {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let (zone, now) = (self.zone.clone(), self.now);
-        let row = self.row(index.row, cx)?;
+        let at = index.row;
+        let row = self.row(at, cx)?.clone();
+        let checked = self.is_checked(&row);
+        let dragged = match checked {
+            true => self.checked.clone(),
+            false => vec![row.clone()],
+        };
+        let preview = match dragged.as_slice() {
+            [only] => labels::subject(only.subject.as_deref()),
+            many => format!("{} messages", many.len()),
+        };
+        let row = &row;
         let date = row
             .date
             .map(|date| dates::short(date, now, &zone))
@@ -160,8 +264,29 @@ impl ListDelegate for ThreadList {
         let id = row.message.0;
         let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
             .unread(row.unread)
-            .flagged(row.flagged);
-        Some(message.list_item(("message", id), cx))
+            .flagged(row.flagged)
+            .checked(checked);
+        let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
+            let modifiers = event.modifiers();
+            let list = state.delegate_mut();
+            if modifiers.shift {
+                list.check_through(at, cx);
+            } else if modifiers.secondary(cx) {
+                list.toggle_checked(at, cx);
+            } else {
+                list.clear_checked();
+                list.anchor = Some(at);
+            }
+            cx.notify();
+        });
+        Some(
+            message
+                .list_item(("message", id), cx)
+                .on_click(on_click)
+                .on_drag(Dragged { rows: dragged }, move |_, _, _, cx| {
+                    cx.new(|_| DragPreview(preview.clone().into()))
+                }),
+        )
     }
 
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) -> impl IntoElement {

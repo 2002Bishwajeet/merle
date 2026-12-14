@@ -499,6 +499,18 @@ impl ImapSession for Imap {
         self.session.move_messages(uids, to).await
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.create_mailbox(name).await
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.session.rename_mailbox(from, to).await
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.delete_mailbox(name).await
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.session.expunge(uids).await
     }

@@ -434,6 +434,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         Ok(())
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.conn.create(mailbox_arg(name)?).await.map_err(error)
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.conn
+            .rename(mailbox_arg(from)?, mailbox_arg(to)?)
+            .await
+            .map_err(error)
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.conn.delete(mailbox_arg(name)?).await.map_err(error)
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         let Some(set) = convert::uid_set(uids) else {
             return Ok(());

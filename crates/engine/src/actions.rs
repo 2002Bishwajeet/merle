@@ -35,6 +35,17 @@ pub enum Action {
     Delete {
         messages: Messages,
     },
+    CreateMailbox {
+        name: String,
+    },
+    RenameMailbox {
+        from: String,
+        to: String,
+    },
+    /// Deletes a mailbox with the messages in it.
+    DeleteMailbox {
+        name: String,
+    },
     /// Saves a version of a draft in the Drafts mailbox and deletes the versions it supersedes,
     /// as [`save_draft`] does.
     AppendDraft {
@@ -52,13 +63,16 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes; `None` for a draft save.
+    /// The messages the action changes; `None` for a draft save or a change to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. } | Self::Move { messages, .. } | Self::Delete { messages } => {
                 Some(messages)
             }
-            Self::AppendDraft { .. } => None,
+            Self::AppendDraft { .. }
+            | Self::CreateMailbox { .. }
+            | Self::RenameMailbox { .. }
+            | Self::DeleteMailbox { .. } => None,
         }
     }
 
@@ -83,6 +97,9 @@ impl Action {
             Self::Move { messages, to } => format!("move {} to {to}", count(messages)),
             Self::Delete { messages } => format!("delete {}", count(messages)),
             Self::AppendDraft { .. } => "save the draft".to_owned(),
+            Self::CreateMailbox { name } => format!("create the folder {name}"),
+            Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
+            Self::DeleteMailbox { name } => format!("delete the folder {name}"),
         };
         format!("Couldn't {what}: {}", reason(error))
     }
@@ -96,7 +113,9 @@ fn count(messages: &Messages) -> String {
 }
 
 /// The RFC 5530 response codes a refusal names, in words.
-const REASONS: [(&str, &str); 7] = [
+const REASONS: [(&str, &str); 9] = [
+    ("[ALREADYEXISTS]", "a folder with that name exists"),
+    ("[CANNOT]", "the server doesn't allow that name"),
     ("[OVERQUOTA]", "mailbox is over quota"),
     ("[NOPERM]", "no permission"),
     ("[INUSE]", "mailbox is in use"),
@@ -139,6 +158,8 @@ pub struct Replay {
     /// [`sync_mailbox`](crate::sync_mailbox), they hold those messages without a UID, so a body
     /// not yet stored can't be fetched.
     pub moved_to: Vec<String>,
+    /// A mailbox was created, renamed or deleted: the server's list of mailboxes has changed.
+    pub relist: bool,
     /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded:
     /// call [`cancel_draft`] with each to retry.
     pub undeleted: Vec<u64>,
@@ -200,6 +221,8 @@ async fn replay_into(
             Err(error) => {
                 if let Some(messages) = action.messages() {
                     forget_sync_state(store, account, &messages.mailbox)?;
+                } else if !matches!(action, Action::AppendDraft { .. }) {
+                    done.relist = true;
                 }
                 store.give_up(id, &error)?;
                 done.refused.push((action, error));
@@ -221,6 +244,13 @@ async fn replay_into(
                 if !done.moved_to.contains(&to) {
                     done.moved_to.push(to);
                 }
+            }
+            (
+                Action::CreateMailbox { .. } | Action::RenameMailbox { .. } | Action::DeleteMailbox { .. },
+                _,
+            ) => {
+                store.dequeue(id)?;
+                done.relist = true;
             }
             _ => store.dequeue(id)?,
         }
@@ -275,6 +305,9 @@ async fn perform(imap: &mut impl ImapSession, action: &Action) -> Result<Option<
             select(imap, messages).await?;
             delete_messages(imap, &messages.uids).await
         }
+        Action::CreateMailbox { name } => imap.create_mailbox(name).await,
+        Action::RenameMailbox { from, to } => imap.rename_mailbox(from, to).await,
+        Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
         Action::AppendDraft {
             message, replaces, ..
         } => return save_draft(imap, message, replaces).await.map(Some),

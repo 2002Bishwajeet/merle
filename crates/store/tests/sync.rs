@@ -2422,3 +2422,101 @@ async fn replay_reports_the_cancelled_draft_whose_copy_it_could_not_delete() {
         .unwrap();
     assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
 }
+
+fn stored_names(store: &Store) -> Vec<String> {
+    let mut names: Vec<String> = store
+        .mailboxes(ACCOUNT)
+        .unwrap()
+        .into_iter()
+        .map(|(_, m)| m.name)
+        .collect();
+    names.sort();
+    names
+}
+
+async fn names_on_server(server: &FakeServer) -> Vec<String> {
+    let mut names: Vec<String> = session(server)
+        .await
+        .list_mailboxes()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_created_folder_is_listed_at_once_and_made_on_the_server_by_replay() {
+    let server = server();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store
+        .queue(
+            ACCOUNT,
+            &Action::CreateMailbox {
+                name: "Receipts".into(),
+            },
+        )
+        .unwrap();
+    assert!(stored_names(&store).contains(&"Receipts".to_owned()));
+    let done = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!((done.stopped, done.relist), (None, true));
+    assert!(names_on_server(&server).await.contains(&"Receipts".to_owned()));
+    sync(&server, &mut store).await;
+    assert_eq!(stored_names(&store), names_on_server(&server).await);
+}
+
+#[tokio::test]
+async fn a_renamed_folder_keeps_its_messages() {
+    let server = server();
+    server.add_mailbox("Old", None);
+    deliver(&server, "Old", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let rename = Action::RenameMailbox {
+        from: "Old".into(),
+        to: "New".into(),
+    };
+    store.queue(ACCOUNT, &rename).unwrap();
+    assert_eq!(uids(&store, "New"), [1]);
+    let done = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!((done.stopped, done.relist), (None, true));
+    sync(&server, &mut store).await;
+    assert_eq!(
+        (stored_names(&store), uids(&store, "New")),
+        (names_on_server(&server).await, vec![1])
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_folder_leaves_the_store_at_once_and_the_server_by_replay() {
+    let server = server();
+    server.add_mailbox("Old", None);
+    deliver(&server, "Old", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store
+        .queue(ACCOUNT, &Action::DeleteMailbox { name: "Old".into() })
+        .unwrap();
+    assert!(!stored_names(&store).contains(&"Old".to_owned()));
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert!(!names_on_server(&server).await.contains(&"Old".to_owned()));
+}
+
+#[tokio::test]
+async fn a_refused_folder_change_is_reported_and_the_folder_comes_back_at_the_next_listing() {
+    let server = server();
+    server.add_mailbox("Old", None);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store
+        .queue(ACCOUNT, &Action::DeleteMailbox { name: "Old".into() })
+        .unwrap();
+    server.fail_next("delete_mailbox", Error::Protocol("DELETE: NO [NOPERM] no".into()));
+    let done = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!((done.refused.len(), done.relist), (1, true));
+    sync(&server, &mut store).await;
+    assert!(stored_names(&store).contains(&"Old".to_owned()));
+}

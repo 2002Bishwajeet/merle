@@ -575,9 +575,14 @@ where
     let (mut pass, mut inbox_changed) = (0_u32, false);
     let (mut history, mut backfilling) = (Vec::new(), false);
     loop {
-        let (refused, retry_at) = replay_reporting(imap, store, account, on_event).await?;
-        let inbox = if pass.is_multiple_of(SWEEP_EVERY) && !backfilling {
-            let compare = if pass == 0 { Compare::All } else { Compare::Recent };
+        let (refused, retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
+        let sweep = pass.is_multiple_of(SWEEP_EVERY) && !backfilling;
+        let inbox = if sweep || relist {
+            let compare = if pass == 0 && sweep {
+                Compare::All
+            } else {
+                Compare::Recent
+            };
             sync_listed(imap, store, account, compare, &refused, on_event).await?;
             Compare::IfChanged
         } else {
@@ -689,7 +694,7 @@ async fn replay_reporting(
     store: &mut impl LocalStore,
     account: AccountId,
     on_event: &mut impl FnMut(SyncEvent),
-) -> Result<(Vec<String>, Option<SystemTime>)> {
+) -> Result<(Vec<String>, Option<SystemTime>, bool)> {
     let replayed = replay(imap, store, account).await;
     let mut mailboxes = Vec::new();
     for (action, error) in replayed.refused {
@@ -703,7 +708,7 @@ async fn replay_reporting(
     }
     match replayed.stopped {
         Some(error) => Err(error),
-        None => Ok((mailboxes, replayed.retry_at)),
+        None => Ok((mailboxes, replayed.retry_at, replayed.relist)),
     }
 }
 

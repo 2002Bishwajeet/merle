@@ -1,0 +1,77 @@
+# Folders and bulk actions (#54) over a demo account of 200 generated messages (#13): x marks
+# threads, v picks the mailbox to move them to, a drag from the list drops them on a mailbox in
+# the sidebar, a folder is created, renamed and deleted, and the Inbox is marked all read.
+seed 200
+wait-idle
+appearance light
+key x
+key j
+key x
+key j
+key x
+wait-idle
+screenshot folders-marked-light.png
+appearance dark
+screenshot folders-marked-dark.png
+key v
+wait 500
+screenshot folders-move-picker-dark.png
+appearance light
+wait 300
+screenshot folders-move-picker-light.png
+type Archive
+key enter
+wait-idle
+screenshot folders-moved-light.png
+key x
+key j
+key x
+drag row:2 demo1@example.org/Trash
+wait-idle
+screenshot folders-dropped-light.png
+appearance dark
+screenshot folders-dropped-dark.png
+key ctrl-k
+type New folder
+key enter
+wait 500
+screenshot folders-new-dark.png
+type Receipts
+key enter
+wait 500
+screenshot folders-created-dark.png
+appearance light
+wait 300
+screenshot folders-created-light.png
+key ctrl-k
+type Rename this
+key enter
+wait 500
+key ctrl-a
+type Bills
+wait 300
+screenshot folders-rename-light.png
+key enter
+wait 500
+screenshot folders-renamed-light.png
+key ctrl-k
+type Delete this
+key enter
+wait 500
+screenshot folders-delete-light.png
+appearance dark
+wait 300
+screenshot folders-delete-dark.png
+key tab
+key enter
+wait 500
+screenshot folders-deleted-dark.png
+click demo1@example.org/Inbox
+wait-idle
+key ctrl-k
+type Mark all
+key enter
+wait-idle
+screenshot folders-all-read-dark.png
+appearance light
+screenshot folders-all-read-light.png

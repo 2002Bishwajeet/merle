@@ -2,6 +2,7 @@
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
 //! (SPEC §3.3–3.6).
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -10,6 +11,7 @@ use engine::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
@@ -22,6 +24,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
+use crate::bulk;
 use crate::components::{MailboxRow, ToolbarButton};
 use crate::compose::{self, Closed, Compose};
 use crate::mail::{BodyState, Mail, MailEvent};
@@ -32,7 +35,7 @@ use crate::reader::{
 };
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::thread_list::{self, Rows, ThreadList};
+use crate::thread_list::{self, Dragged, Rows, ThreadList};
 use crate::{dates, labels};
 
 actions!(
@@ -44,6 +47,15 @@ actions!(
         Delete,
         ToggleFlag,
         ToggleRead,
+        /// Marks or unmarks the selected thread, to act on several at once.
+        ToggleCheck,
+        /// Picks the mailbox to move the marked threads, or the selected one, to.
+        MoveTo,
+        /// Marks every message of the shown mailbox as read.
+        MarkAllRead,
+        NewFolder,
+        RenameFolder,
+        DeleteFolder,
         FocusSearch,
         OpenPalette,
         AddAccount,
@@ -75,12 +87,14 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("k", SelectUp, Some(LIST_KEY_CONTEXT)),
         KeyBinding::new("i", ToggleRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-i", RetryRemoteContent, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("n", NextInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("p", PreviousInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("#", Delete, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("s", ToggleFlag, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("x", ToggleCheck, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("v", MoveTo, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("u", ToggleRead, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("/", FocusSearch, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("c", NewMessage, Some(TYPING_FREE_CONTEXT)),
@@ -98,6 +112,19 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
+/// What the dialog asking for a folder name shows, and the names of `account`'s other folders it
+/// can't take.
+struct FolderPrompt {
+    title: &'static str,
+    ok: &'static str,
+    initial: String,
+    account: AccountId,
+    taken: Vec<String>,
+}
+
+/// A thread to act on, with the account and messages it has in its mailbox.
+type Target = (ThreadRow, AccountId, Messages);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Listing {
     Nothing,
@@ -111,6 +138,7 @@ struct MailboxEntry {
     id: MailboxId,
     name: String,
     role: Option<MailboxRole>,
+    delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
     unread: usize,
 }
@@ -188,6 +216,7 @@ impl Inbox {
             cx.subscribe_in(&list, window, Self::on_list_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
             cx.subscribe_in(&reader, window, Self::on_reader_event),
+            cx.observe(&list, |_, _, cx| cx.notify()),
             theme::follow_system_appearance(window, cx),
         ];
         let mut inbox = Self {
@@ -235,6 +264,13 @@ impl Inbox {
     /// Row of the selected message, if any.
     pub fn selected_row(&self, cx: &App) -> Option<usize> {
         self.list.read(cx).selected_index().map(|index| index.row)
+    }
+
+    /// The newest message of the thread at `row`, for the driver to drag.
+    pub fn message_at_row(&self, row: usize, cx: &mut App) -> Option<MessageId> {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().row(row, cx).map(|row| row.message)
+        })
     }
 
     /// Rows in the list.
@@ -329,6 +365,9 @@ impl Inbox {
         self.list.update(cx, |list, cx| {
             let before = list.selected_index().map(|index| index.row);
             let selected = before.and_then(|row| list.delegate_mut().row(row, cx).cloned());
+            if !unchanged {
+                list.delegate_mut().clear_checked();
+            }
             list.delegate_mut().set_rows(rows);
             let rows = list.delegate().len();
             let kept = selected
@@ -555,7 +594,9 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListEvent::Select(_) => {
+            ListEvent::Select(index) => {
+                self.list
+                    .update(cx, |list, _| list.delegate_mut().anchor = Some(index.row));
                 self.show_selected(cx);
                 self.mark_shown_read_soon(window, cx);
             }
@@ -622,16 +663,31 @@ impl Inbox {
         self.list.update(cx, |list, cx| list.focus(window, cx));
     }
 
-    fn selected_messages(&mut self, cx: &mut Context<Self>) -> Option<(ThreadRow, AccountId, Messages)> {
-        let row = self.selected(cx)?;
-        let uids = if self.list.read(cx).delegate().searching() {
-            row.uid.into_iter().collect()
-        } else {
-            let thread = self.thread_messages(&row, cx);
-            thread.iter().filter_map(|message| message.uid).collect()
-        };
-        let (account, messages) = self.messages(row.mailbox, uids)?;
-        Some((row, account, messages))
+    /// The marked threads, or the selected one, with the messages of each in its mailbox.
+    fn targets(&mut self, cx: &mut Context<Self>) -> Vec<Target> {
+        let mut rows = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().checked_rows(cx));
+        if rows.is_empty() {
+            rows.extend(self.selected(cx));
+        }
+        self.targets_of(rows, cx)
+    }
+
+    fn targets_of(&self, rows: Vec<ThreadRow>, cx: &App) -> Vec<Target> {
+        let searching = self.list.read(cx).delegate().searching();
+        rows.into_iter()
+            .filter_map(|row| {
+                let uids = if searching {
+                    row.uid.into_iter().collect()
+                } else {
+                    let thread = self.thread_messages(&row, cx);
+                    thread.iter().filter_map(|message| message.uid).collect()
+                };
+                let (account, messages) = self.messages(row.mailbox, uids)?;
+                Some((row, account, messages))
+            })
+            .collect()
     }
 
     fn messages(&self, mailbox: MailboxId, uids: Vec<Uid>) -> Option<(AccountId, Messages)> {
@@ -654,36 +710,152 @@ impl Inbox {
         }
     }
 
+    /// Queues a move of each batch of `targets` to the mailbox `destination` names for its
+    /// account, or says why it can't be made.
+    fn move_targets(
+        &mut self,
+        targets: Vec<Target>,
+        destination: impl Fn(&Self, AccountId) -> Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let batches = bulk::grouped(
+            targets
+                .into_iter()
+                .map(|(_, account, messages)| (account, messages)),
+        );
+        let mut problems: Vec<String> = Vec::new();
+        for (account, messages) in batches {
+            match destination(self, account) {
+                Ok(to) if to == messages.mailbox => {}
+                Ok(to) => self.queue(account, MailAction::Move { messages, to }, window, cx),
+                Err(problem) if problems.contains(&problem) => {}
+                Err(problem) => problems.push(problem),
+            }
+        }
+        for problem in problems {
+            window.push_notification(problem, cx);
+        }
+    }
+
     fn move_to(&mut self, role: MailboxRole, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, account, messages)) = self.selected_messages(cx) else {
+        let targets = self.targets(cx);
+        let destination = |this: &Self, account| {
+            this.mailboxes
+                .iter()
+                .find(|mailbox| mailbox.account == account && mailbox.role == Some(role))
+                .map(|mailbox| mailbox.name.clone())
+                .ok_or_else(|| format!("This account has no {} mailbox.", role_name(role)))
+        };
+        self.move_targets(targets, destination, window, cx);
+    }
+
+    /// Moves the marked threads, or the selected one, to `to`.
+    pub(crate) fn move_selection_to(&mut self, to: MailboxId, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.targets(cx);
+        self.move_to_mailbox(targets, to, window, cx);
+    }
+
+    fn move_dragged(
+        &mut self,
+        rows: Vec<ThreadRow>,
+        to: MailboxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.targets_of(rows, cx);
+        self.move_to_mailbox(targets, to, window, cx);
+    }
+
+    fn move_to_mailbox(
+        &mut self,
+        targets: Vec<Target>,
+        to: MailboxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(to) = self.account_of(to).cloned() else {
             return;
         };
-        let Some(to) = self
-            .mailboxes
-            .iter()
-            .find(|mailbox| mailbox.account == account && mailbox.role == Some(role))
-        else {
-            window.push_notification(format!("This account has no {} mailbox.", role_name(role)), cx);
-            return;
+        let destination = |_: &Self, account| match account == to.account {
+            true => Ok(to.name.clone()),
+            false => Err("Mail can't move to another account.".to_owned()),
         };
-        if to.id == row.mailbox {
+        self.move_targets(targets, destination, window, cx);
+    }
+
+    fn open_move_picker(&mut self, _: &MoveTo, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
             return;
         }
-        let to = to.name.clone();
-        self.queue(account, MailAction::Move { messages, to }, window, cx);
+        let targets = self.targets(cx);
+        let Some((first, account, _)) = targets.first() else {
+            return;
+        };
+        let entries: Vec<_> = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == *account && mailbox.id != first.mailbox)
+            .map(|mailbox| Entry {
+                label: mailbox.label().into(),
+                run: Run::Move(mailbox.id),
+            })
+            .collect();
+        let list = self.list.read(cx).focus_handle(cx);
+        palette::open(
+            "Move to a mailbox",
+            entries,
+            cx.entity().downgrade(),
+            list,
+            window,
+            cx,
+        );
+    }
+
+    fn toggle_check(&mut self, _: &ToggleCheck, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row(cx) else {
+            return;
+        };
+        self.list
+            .update(cx, |list, cx| list.delegate_mut().toggle_checked(row, cx));
+    }
+
+    fn mark_all_read(&mut self, _: &MarkAllRead, window: &mut Window, cx: &mut Context<Self>) {
+        let Listing::Mailbox(mailbox) = self.listing else {
+            return;
+        };
+        let uids = self
+            .mail
+            .read(cx)
+            .store()
+            .unread_uids(mailbox)
+            .unwrap_or_default();
+        if let Some((account, messages)) = self.messages(mailbox, uids) {
+            let action = MailAction::Flag {
+                messages,
+                mode: StoreMode::Add,
+                flags: seen(),
+            };
+            self.queue(account, action, window, cx);
+        }
     }
 
     fn set_flag(
         &mut self,
         flags: Flags,
-        mode: impl FnOnce(&ThreadRow) -> Option<StoreMode>,
+        mode: impl FnOnce(&[Target]) -> StoreMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((row, account, messages)) = self.selected_messages(cx) else {
-            return;
-        };
-        if let Some(mode) = mode(&row) {
+        let targets = self.targets(cx);
+        let mode = mode(&targets);
+        let batches = bulk::grouped(
+            targets
+                .into_iter()
+                .map(|(_, account, messages)| (account, messages)),
+        );
+        for (account, messages) in batches {
+            let flags = flags.clone();
             self.queue(
                 account,
                 MailAction::Flag {
@@ -710,34 +882,14 @@ impl Inbox {
             flagged: true,
             ..Flags::default()
         };
-        self.set_flag(
-            flagged,
-            |row| {
-                Some(if row.flagged {
-                    StoreMode::Remove
-                } else {
-                    StoreMode::Add
-                })
-            },
-            window,
-            cx,
-        );
+        let mode = |targets: &[Target]| bulk::flag_mode(targets.iter().map(|(row, ..)| row.flagged));
+        self.set_flag(flagged, mode, window, cx);
     }
 
     fn toggle_read(&mut self, _: &ToggleRead, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
-        self.set_flag(
-            seen(),
-            |row| {
-                Some(if row.unread {
-                    StoreMode::Add
-                } else {
-                    StoreMode::Remove
-                })
-            },
-            window,
-            cx,
-        );
+        let mode = |targets: &[Target]| bulk::read_mode(targets.iter().map(|(row, ..)| row.unread));
+        self.set_flag(seen(), mode, window, cx);
     }
 
     fn mark_shown_read_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -897,6 +1049,184 @@ impl Inbox {
         }
     }
 
+    /// The shown mailbox when it is one the user made: a special one can't be renamed or deleted.
+    fn current_folder(&self) -> Option<&MailboxEntry> {
+        let current = self.current?;
+        self.account_of(current)
+            .filter(|mailbox| mailbox.role.is_none() && mailbox.name != "INBOX")
+    }
+
+    /// Asks for a folder name in a dialog and, once it is acceptable, hands it to `done`.
+    fn ask_folder_name(
+        &mut self,
+        prompt: FolderPrompt,
+        done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let FolderPrompt {
+            title,
+            ok,
+            initial,
+            account,
+            taken: taken_by_others,
+        } = prompt;
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let delimiter = self
+            .mailboxes
+            .iter()
+            .find(|mailbox| mailbox.account == account)
+            .and_then(|mailbox| mailbox.delimiter);
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        let (this, done) = (cx.weak_entity(), Rc::new(done));
+        let field = input.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, done, input) = (this.clone(), done.clone(), field.clone());
+            let taken = taken_by_others.clone();
+            alert
+                .title(title)
+                .description(Input::new(&field).aria_label("Folder name"))
+                .ok_text(ok)
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let name = input.read(cx).value().trim().to_owned();
+                    let taken = taken.iter().map(String::as_str);
+                    if let Some(problem) = bulk::name_problem(&name, delimiter, taken) {
+                        window.push_notification(problem, cx);
+                        return false;
+                    }
+                    let (this, done) = (this.clone(), done.clone());
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| done(this, name, window, cx)).ok();
+                    });
+                    true
+                })
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn folder_names(&self, account: AccountId) -> Vec<String> {
+        self.mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.account == account)
+            .map(|mailbox| mailbox.name.clone())
+            .collect()
+    }
+
+    fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.sending_account(cx) else {
+            return;
+        };
+        let taken = self.folder_names(account);
+        let create = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
+            this.queue(
+                account,
+                MailAction::CreateMailbox { name: name.clone() },
+                window,
+                cx,
+            );
+            this.reload(window, cx);
+            let created = this
+                .mailboxes
+                .iter()
+                .find(|mailbox| mailbox.account == account && mailbox.name == name)
+                .map(|mailbox| mailbox.id);
+            if let Some(created) = created {
+                this.select_mailbox(created, window, cx);
+            }
+        };
+        let prompt = FolderPrompt {
+            title: "New folder",
+            ok: "Create",
+            initial: String::new(),
+            account,
+            taken,
+        };
+        self.ask_folder_name(prompt, create, window, cx);
+    }
+
+    fn rename_folder(&mut self, _: &RenameFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.current_folder().cloned() else {
+            return;
+        };
+        let (account, from) = (folder.account, folder.name.clone());
+        let taken: Vec<_> = self
+            .folder_names(account)
+            .into_iter()
+            .filter(|name| *name != from)
+            .collect();
+        let delimiter = folder.delimiter;
+        let rename = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
+            let to = bulk::renamed(&from, delimiter, &name);
+            if to != from {
+                this.queue(
+                    account,
+                    MailAction::RenameMailbox {
+                        from: from.clone(),
+                        to,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        };
+        let last = folder
+            .delimiter
+            .and_then(|delimiter| folder.name.rsplit(delimiter).next())
+            .unwrap_or(&folder.name)
+            .to_owned();
+        let prompt = FolderPrompt {
+            title: "Rename folder",
+            ok: "Rename",
+            initial: last,
+            account,
+            taken,
+        };
+        self.ask_folder_name(prompt, rename, window, cx);
+    }
+
+    fn delete_folder(&mut self, _: &DeleteFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.current_folder().cloned() else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let count = self
+            .mail
+            .read(cx)
+            .store()
+            .uids(folder.id)
+            .map_or(0, |uids| uids.len());
+        let description =
+            format!("The folder and its {count} messages are deleted from the server. This can't be undone.");
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, name) = (this.clone(), folder.name.clone());
+            let account = folder.account;
+            alert
+                .title(format!("Delete {}?", folder.label()))
+                .description(description.clone())
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep it")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let (this, name) = (this.clone(), name.clone());
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.queue(account, MailAction::DeleteMailbox { name }, window, cx);
+                        })
+                        .ok();
+                    });
+                    true
+                })
+        });
+    }
+
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
@@ -905,6 +1235,10 @@ impl Inbox {
         let mut entries = vec![
             Entry::action("Archive", Archive),
             Entry::action("Delete", Delete),
+            Entry::action("Move to a mailbox", MoveTo),
+            Entry::action("Select or unselect", ToggleCheck),
+            Entry::action("Mark all as read", MarkAllRead),
+            Entry::action("New folder", NewFolder),
             Entry::action("Flag or unflag", ToggleFlag),
             Entry::action("Mark as read or unread", ToggleRead),
             Entry::action("Search", FocusSearch),
@@ -918,6 +1252,10 @@ impl Inbox {
             Entry::action("Load or block remote content", ToggleRemoteContent),
             Entry::action("Add an account", AddAccount),
         ];
+        if self.current_folder().is_some() {
+            entries.push(Entry::action("Rename this folder", RenameFolder));
+            entries.push(Entry::action("Delete this folder", DeleteFolder));
+        }
         let accounts = self.mail.read(cx).accounts();
         entries.extend(self.mailboxes.iter().map(|mailbox| {
             let label = match accounts.iter().find(|state| state.account.id == mailbox.account) {
@@ -930,7 +1268,14 @@ impl Inbox {
             }
         }));
         let list = self.list.read(cx).focus_handle(cx);
-        palette::open(entries, cx.entity().downgrade(), list, window, cx);
+        palette::open(
+            "Type a command or a mailbox",
+            entries,
+            cx.entity().downgrade(),
+            list,
+            window,
+            cx,
+        );
     }
 
     fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -948,11 +1293,15 @@ impl Inbox {
                     .map(|mailbox| {
                         let id = mailbox.id;
                         let label = mailbox.label();
+                        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+                            this.move_dragged(dragged.rows.clone(), id, window, cx);
+                        });
                         SidebarMenuItem::from(
                             MailboxRow::new(label.clone(), mailbox.icon())
                                 .id(SharedString::from(format!("{email}/{label}")))
                                 .unread(mailbox.unread)
-                                .active(!searching && self.current == Some(id)),
+                                .active(!searching && self.current == Some(id))
+                                .on_drop(drop),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| this.select_mailbox(id, window, cx)))
                     });
@@ -983,6 +1332,16 @@ impl Inbox {
                     })
                     .child(
                         ToolbarButton::new(
+                            "new-folder",
+                            IconName::FolderPlus,
+                            "New folder",
+                            &NewFolder,
+                            WINDOW_KEY_CONTEXT,
+                        )
+                        .when(compact, ToolbarButton::icon_only),
+                    )
+                    .child(
+                        ToolbarButton::new(
                             "add-account",
                             IconName::Plus,
                             "Add account",
@@ -1009,7 +1368,9 @@ impl Inbox {
             .and_then(|current| self.account_of(current))
             .map_or(0, |mailbox| mailbox.unread);
         let rows = self.list.read(cx).delegate().len();
+        let checked = self.list.read(cx).delegate().checked_count();
         let count = match (searching, rows, unread) {
+            _ if checked > 0 => format!("{checked} selected"),
             (true, 1, _) => "1 message".to_owned(),
             (true, rows, _) => format!("{rows} messages"),
             (false, _, unread) => format!("{unread} unread"),
@@ -1036,7 +1397,21 @@ impl Inbox {
                                     .text_role(TextRole::Chrome)
                                     .text_color(theme.muted_foreground)
                                     .child(count),
-                            ),
+                            )
+                            .child(div().flex_1())
+                            .when(!searching, |header| {
+                                header.child(
+                                    ToolbarButton::new(
+                                        "mark-all-read",
+                                        IconName::MailCheck,
+                                        "Mark all as read",
+                                        &MarkAllRead,
+                                        WINDOW_KEY_CONTEXT,
+                                    )
+                                    .icon_only()
+                                    .disabled(unread == 0),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1078,7 +1453,7 @@ impl Inbox {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected_row(cx).is_some();
+        let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
         let space = cx.theme().spacing_tokens();
         let button = |id: &'static str, icon, label: &'static str, action: &dyn gpui_kit::Action| {
             ToolbarButton::new(id, icon, label, action, WINDOW_KEY_CONTEXT)
@@ -1091,6 +1466,12 @@ impl Inbox {
             .gap(space.xs)
             .child(button("archive", IconName::Archive, "Archive", &Archive))
             .child(button("delete", IconName::Trash, "Delete", &Delete))
+            .child(button(
+                "move",
+                IconName::FolderInput,
+                "Move to a mailbox",
+                &MoveTo,
+            ))
             .child(button("flag", IconName::Flag, "Flag or unflag", &ToggleFlag))
             .child(button(
                 "read",
@@ -1164,6 +1545,12 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::toggle_flag))
             .on_action(cx.listener(Self::toggle_read))
+            .on_action(cx.listener(Self::toggle_check))
+            .on_action(cx.listener(Self::open_move_picker))
+            .on_action(cx.listener(Self::mark_all_read))
+            .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::rename_folder))
+            .on_action(cx.listener(Self::delete_folder))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
@@ -1174,7 +1561,10 @@ impl Render for Inbox {
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
-                this.list.update(cx, |list, cx| list.focus(window, cx));
+                this.list.update(cx, |list, cx| {
+                    list.delegate_mut().clear_checked();
+                    list.focus(window, cx);
+                });
             }))
             .items_stretch()
             .size_full()
@@ -1225,6 +1615,7 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 account,
                 id,
                 role: mailbox.role,
+                delimiter: mailbox.delimiter,
                 uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
                 unread,
                 name: mailbox.name,
@@ -1302,7 +1693,7 @@ mod tests {
             cx.update_window(window, |_, window, cx| {
                 window.focus(&focus(probe.read(cx)), cx);
                 window.render_frame(cx);
-                window.press("v", cx);
+                window.press("shift-v", cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -1452,6 +1843,7 @@ mod tests {
             id: MailboxId(1),
             name: name.into(),
             role,
+            delimiter: Some('/'),
             uid_validity: None,
             unread: 0,
         }

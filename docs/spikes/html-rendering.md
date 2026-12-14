@@ -110,7 +110,7 @@ To check that switching messages frees the old page, the headless driver went th
   - the page is as wide as the body's content box, and is rendered again when the window is resized;
   - clicking a link opens its URL;
   - scrolling moves the links with the page;
-  - `v` switches to the simplified text and back;
+  - `shift-v` switches to the simplified text and back;
   - `i` toggles remote content;
   - the next message is blocked again.
 

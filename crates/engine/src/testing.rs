@@ -593,6 +593,35 @@ impl ImapSession for FakeSession {
         Ok(())
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.server.injected_failure("create_mailbox")?;
+        let state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == name) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+        }
+        drop(state);
+        self.server.add_mailbox(name, None);
+        Ok(())
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.server.injected_failure("rename_mailbox")?;
+        let mut state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == to) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {to} exists")));
+        }
+        state.mailbox_mut(from)?.name = to.to_owned();
+        Ok(())
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.server.injected_failure("delete_mailbox")?;
+        let mut state = self.authenticated()?;
+        state.mailbox_mut(name)?;
+        state.mailboxes.retain(|m| m.name != name);
+        Ok(())
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.server.injected_failure("expunge")?;
         self.with_selected(|mailbox| {
