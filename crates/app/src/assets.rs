@@ -26,7 +26,10 @@ icon_assets!(
         MailOpen,
         OctagonAlert,
         MailX,
-        TextQuote
+        TextQuote,
+        FolderInput,
+        FolderPlus,
+        MailCheck
     ]
 );
 

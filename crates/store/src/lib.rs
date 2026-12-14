@@ -9,6 +9,7 @@ mod local;
 mod messages;
 mod outbox;
 mod search;
+mod settings;
 mod thread;
 
 use std::fs::File;
@@ -39,6 +40,8 @@ pub enum Error {
     NoSuchMessage(u64),
     #[error("no stored mailbox {0:?}")]
     NoSuchMailbox(String),
+    #[error("a mailbox named {0:?} exists already")]
+    MailboxExists(String),
     #[error("UIDVALIDITY of {0:?} is not the one the action was made under")]
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
@@ -64,7 +67,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_outbox_refusals.sql"),
     include_str!("../migrations/0009_drafts_and_contacts.sql"),
     include_str!("../migrations/0010_undo.sql"),
-    include_str!("../migrations/0011_remote_content.sql"),
+    include_str!("../migrations/0011_settings.sql"),
+    include_str!("../migrations/0012_remote_content.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

@@ -235,3 +235,18 @@ fn lists_and_pages_ten_thousand_messages_quickly() {
         "listing took {listed:?}, a page {paged:?}"
     );
 }
+
+#[test]
+fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
+    let mut fixture = open();
+    let mut seen = at(2, "Read", 200);
+    seen.flags.seen = true;
+    add(
+        &mut fixture,
+        &[at(1, "Unread", 100), seen, at(3, "Unread too", 300)],
+    );
+    assert_eq!(
+        fixture.store.unread_uids(fixture.inbox).unwrap(),
+        [uid(1), uid(3)]
+    );
+}
