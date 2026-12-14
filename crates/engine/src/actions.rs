@@ -44,6 +44,17 @@ pub enum Action {
     Delete {
         messages: Messages,
     },
+    CreateMailbox {
+        name: String,
+    },
+    RenameMailbox {
+        from: String,
+        to: String,
+    },
+    /// Deletes a mailbox with the messages in it.
+    DeleteMailbox {
+        name: String,
+    },
     /// Moves the messages to the mailbox with the `\Trash` role, or to a "Trash" mailbox it
     /// creates when the server has none. Messages already in Trash are deleted for good.
     Trash {
@@ -71,7 +82,8 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes by UID; `None` for a move back or a draft save.
+    /// The messages the action changes by UID; `None` for a move back, a draft save or a change
+    /// to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. }
@@ -79,7 +91,11 @@ impl Action {
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages } => Some(messages),
-            Self::MoveBack { .. } | Self::AppendDraft { .. } => None,
+            Self::MoveBack { .. }
+            | Self::AppendDraft { .. }
+            | Self::CreateMailbox { .. }
+            | Self::RenameMailbox { .. }
+            | Self::DeleteMailbox { .. } => None,
         }
     }
 
@@ -92,7 +108,10 @@ impl Action {
             | Self::Archive { messages } => vec![messages.mailbox.as_str()],
             Self::Move { messages, to } => vec![messages.mailbox.as_str(), to.as_str()],
             Self::MoveBack { from, to, .. } => vec![from.as_str(), to.as_str()],
-            Self::AppendDraft { .. } => Vec::new(),
+            Self::AppendDraft { .. }
+            | Self::CreateMailbox { .. }
+            | Self::RenameMailbox { .. }
+            | Self::DeleteMailbox { .. } => Vec::new(),
         }
     }
 
@@ -122,6 +141,9 @@ impl Action {
             Self::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
             Self::Archive { messages } => format!("archive {}", count(messages.uids.len())),
             Self::AppendDraft { .. } => "save the draft".to_owned(),
+            Self::CreateMailbox { name } => format!("create the folder {name}"),
+            Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
+            Self::DeleteMailbox { name } => format!("delete the folder {name}"),
         };
         format!("Couldn't {what}: {}", reason(error))
     }
@@ -135,7 +157,9 @@ fn count(messages: usize) -> String {
 }
 
 /// The RFC 5530 response codes a refusal names, in words.
-const REASONS: [(&str, &str); 7] = [
+const REASONS: [(&str, &str); 9] = [
+    ("[ALREADYEXISTS]", "a folder with that name exists"),
+    ("[CANNOT]", "the server doesn't allow that name"),
     ("[OVERQUOTA]", "mailbox is over quota"),
     ("[NOPERM]", "no permission"),
     ("[INUSE]", "mailbox is in use"),
@@ -201,6 +225,8 @@ pub struct Replay {
     /// [`sync_mailbox`](crate::sync_mailbox), they hold those messages without a UID, so a body
     /// not yet stored can't be fetched.
     pub moved_to: Vec<String>,
+    /// A mailbox was created, renamed or deleted: the server's list of mailboxes has changed.
+    pub relist: bool,
     /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded:
     /// call [`cancel_draft`] with each to retry.
     pub undeleted: Vec<u64>,
@@ -274,6 +300,14 @@ async fn replay_into(
                 for mailbox in action.mailboxes() {
                     forget_sync_state(store, account, mailbox)?;
                 }
+                if matches!(
+                    action,
+                    Action::CreateMailbox { .. }
+                        | Action::RenameMailbox { .. }
+                        | Action::DeleteMailbox { .. }
+                ) {
+                    done.relist = true;
+                }
                 store.give_up(id, &error)?;
                 done.refused.push((action, error));
                 continue;
@@ -288,6 +322,13 @@ async fn replay_into(
                         return Err(error);
                     }
                 }
+            }
+            (
+                Action::CreateMailbox { .. } | Action::RenameMailbox { .. } | Action::DeleteMailbox { .. },
+                _,
+            ) => {
+                store.dequeue(id)?;
+                done.relist = true;
             }
             _ => store.dequeue(id)?,
         }
@@ -374,6 +415,9 @@ async fn perform(
             select(imap, messages).await?;
             delete_messages(imap, &messages.uids).await
         }
+        Action::CreateMailbox { name } => imap.create_mailbox(name).await,
+        Action::RenameMailbox { from, to } => imap.rename_mailbox(from, to).await,
+        Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
         Action::Trash { messages } => file_under(imap, messages, MailboxRole::Trash, done).await,
         Action::Archive { messages } => file_under(imap, messages, MailboxRole::Archive, done).await,
         Action::AppendDraft {

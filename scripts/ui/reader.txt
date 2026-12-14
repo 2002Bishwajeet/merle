@@ -6,38 +6,38 @@ seed 0
 wait-idle
 appearance light
 screenshot reader-01-original.png
-key v
+key shift-v
 wait-idle
 screenshot reader-01-simplified.png
-key v
+key shift-v
 key j
 wait-idle
 screenshot reader-29-original.png
-key v
+key shift-v
 wait-idle
 screenshot reader-29-simplified.png
-key v
+key shift-v
 key j
 wait-idle
 screenshot reader-30-original.png
-key v
+key shift-v
 wait-idle
 screenshot reader-30-simplified.png
-key v
+key shift-v
 key j
 wait-idle
 screenshot reader-31-original.png
-key v
+key shift-v
 wait-idle
 screenshot reader-31-simplified.png
-key v
+key shift-v
 key j
 wait-idle
 screenshot reader-32-original.png
-key v
+key shift-v
 wait-idle
 screenshot reader-32-simplified.png
-key v
+key shift-v
 wait-idle
 appearance dark
 screenshot reader-32-original-dark.png

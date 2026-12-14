@@ -2,6 +2,7 @@
 
 mod assets;
 mod autoconfig;
+mod bulk;
 pub mod components;
 mod compose;
 mod dates;
@@ -31,7 +32,8 @@ use gpui_kit::{
 
 pub use assets::AppAssets;
 pub use inbox::{
-    AddAccount, Archive, Delete, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag, ToggleRead,
+    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
+    ToggleRead,
 };
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;

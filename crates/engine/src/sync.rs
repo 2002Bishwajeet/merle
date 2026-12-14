@@ -599,7 +599,7 @@ where
     let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
     let (mut history, mut backfilling, mut woke) = (Vec::new(), false, None);
     loop {
-        let (refused, retry_at) = replay_reporting(imap, store, account, on_event).await?;
+        let (refused, retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
         let opened = match &woke {
             Some(Wake::Mailbox(name)) => Some(name.as_str()),
             _ => None,
@@ -610,9 +610,13 @@ where
         }
         let sweep = woke == Some(Wake::Everything)
             || !backfilling && (pass.is_multiple_of(SWEEP_EVERY) || Clock::now() >= sweep_at);
-        let inbox = if sweep {
+        let inbox = if sweep || relist {
             sweep_at = Clock::now() + SWEEP_INTERVAL;
-            let compare = if pass == 0 { Compare::All } else { Compare::Recent };
+            let compare = if pass == 0 && sweep {
+                Compare::All
+            } else {
+                Compare::Recent
+            };
             sync_listed(imap, store, account, compare, &refused, on_event).await?;
             Compare::IfChanged
         } else {
@@ -759,7 +763,7 @@ async fn replay_reporting(
     store: &mut impl LocalStore,
     account: AccountId,
     on_event: &mut impl FnMut(SyncEvent),
-) -> Result<(Vec<String>, Option<SystemTime>)> {
+) -> Result<(Vec<String>, Option<SystemTime>, bool)> {
     let replayed = replay(imap, store, account).await;
     let mut mailboxes = Vec::new();
     for (action, error) in replayed.refused {
@@ -773,7 +777,7 @@ async fn replay_reporting(
     }
     match replayed.stopped {
         Some(error) => Err(error),
-        None => Ok((mailboxes, replayed.retry_at)),
+        None => Ok((mailboxes, replayed.retry_at, replayed.relist)),
     }
 }
 

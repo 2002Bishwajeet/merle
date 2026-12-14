@@ -8,8 +8,8 @@ use engine::{
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Role, ScrollDelta, TestAppContext, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta,
+    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use mail_store::{Order, Store, ThreadRow};
 use tempfile::TempDir;
@@ -228,9 +228,9 @@ async fn the_body_scrolls(cx: &mut TestAppContext) {
 async fn pressing_v_switches_to_the_simplified_text_and_back(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let reader = reader(cx, inbox);
-    press(cx, *window, "v");
+    press(cx, *window, "shift-v");
     let simplified = cx.update(|cx| reader.read(cx).view());
-    press(cx, *window, "v");
+    press(cx, *window, "shift-v");
     settle(cx, *window);
     let original = cx.update(|cx| (reader.read(cx).view(), reader.read(cx).shows_page()));
     assert_eq!(
@@ -242,7 +242,7 @@ async fn pressing_v_switches_to_the_simplified_text_and_back(cx: &mut TestAppCon
 #[gpui_kit::test]
 async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
     let opened = open_inbox(cx).await;
-    press(cx, opened.window, "v");
+    press(cx, opened.window, "shift-v");
     settle(cx, opened.window);
     let markdown = cx
         .update_window(opened.window, |_, window, _| {
@@ -256,9 +256,9 @@ async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
 async fn pressing_i_does_nothing_while_the_remote_bar_is_hidden(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let reader = reader(cx, inbox);
-    press(cx, *window, "v");
+    press(cx, *window, "shift-v");
     press(cx, *window, "i");
-    press(cx, *window, "v");
+    press(cx, *window, "shift-v");
     assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
 }
 
@@ -1163,7 +1163,7 @@ async fn switching_to_simplified_text_from_a_link_keeps_the_keys_working(cx: &mu
     press(cx, *window, "enter");
     press(cx, *window, "tab");
     let link_focused = focused(cx, *window, ("link", 0));
-    press(cx, *window, "v");
+    press(cx, *window, "shift-v");
     settle(cx, *window);
     let reader_focused = focused(cx, *window, ("message-body", NEWEST_NEWSLETTER));
     press(cx, *window, "escape");
@@ -1263,4 +1263,208 @@ async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store
         )
     });
     assert_eq!((shown, kept, open), (Density::Compact, Density::Compact, false));
+}
+
+fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
+    rows(cx, inbox, mailbox)[row].message.0
+}
+
+fn ask(cx: &mut TestAppContext, window: AnyWindowHandle, command: &str) {
+    press(cx, window, PALETTE_KEY);
+    cx.update_window(window, |_, window, cx| window.input(command, cx))
+        .unwrap();
+    cx.run_until_parked();
+    press(cx, window, "enter");
+    settle(cx, window);
+}
+
+fn type_in_focus(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn names(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<String> {
+    cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        let account = mail.accounts()[0].account.id;
+        let mut names: Vec<String> = mail
+            .store()
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .map(|(_, mailbox)| mailbox.name)
+            .collect();
+        names.sort();
+        names
+    })
+}
+
+#[gpui_kit::test]
+async fn x_marks_threads_and_archive_moves_all_of_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    press(cx, *window, "e");
+    assert_eq!(rows(cx, inbox, archive).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn shift_click_marks_a_range_and_ctrl_click_toggles_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let ids: Vec<u64> = (0..4).map(|row| message_id(cx, inbox, inbox_id, row)).collect();
+    let click = |cx: &mut TestAppContext, id: u64, modifiers: fn(&gpui_kit::App) -> Modifiers| {
+        cx.update_window(*window, |_, window, cx| {
+            let modifiers = modifiers(cx);
+            window.click_with_modifiers(("message", id), modifiers, cx)
+        })
+        .unwrap();
+        settle(cx, *window);
+    };
+    click(cx, ids[0], |_| Modifiers::default());
+    click(cx, ids[2], |_| Modifiers::shift());
+    click(cx, ids[1], Modifiers::secondary_key);
+    press(cx, *window, "e");
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
+    let archived: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
+    let mut archived_sorted = archived.clone();
+    archived_sorted.sort_unstable();
+    let mut expected = vec![ids[0], ids[2]];
+    expected.sort_unstable();
+    assert_eq!(archived_sorted, expected);
+}
+
+#[gpui_kit::test]
+async fn marking_several_threads_read_and_unread_acts_on_all_of_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    press(cx, *window, "u");
+    let read: Vec<bool> = rows(cx, inbox, inbox_id)[..3]
+        .iter()
+        .map(|row| row.unread)
+        .collect();
+    press(cx, *window, "u");
+    let unread: Vec<bool> = rows(cx, inbox, inbox_id)[..3]
+        .iter()
+        .map(|row| row.unread)
+        .collect();
+    assert_eq!(
+        (read[..2].to_vec(), unread[..2].to_vec()),
+        (vec![false; 2], vec![true; 2])
+    );
+}
+
+#[gpui_kit::test]
+async fn v_picks_a_mailbox_to_move_the_selected_thread_to(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let trash = mailbox(cx, inbox, MailboxRole::Trash);
+    press(cx, *window, "v");
+    type_in_focus(cx, *window, "Trash");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(rows(cx, inbox, trash).len(), 1);
+}
+
+#[gpui_kit::test]
+async fn dragging_marked_threads_onto_a_mailbox_moves_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let (inbox_id, archive) = (
+        mailbox(cx, inbox, MailboxRole::Inbox),
+        mailbox(cx, inbox, MailboxRole::Archive),
+    );
+    let first = message_id(cx, inbox, inbox_id, 0);
+    let second = message_id(cx, inbox, inbox_id, 1);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    cx.update_window(*window, |_, window, cx| {
+        let (target, _) = sidebar_item(window, "demo1@example.org", "Archive");
+        window.drag_to(("message", first), target, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let mut moved: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
+    moved.sort_unstable();
+    let mut expected = vec![first, second];
+    expected.sort_unstable();
+    assert_eq!(moved, expected);
+}
+
+#[gpui_kit::test]
+async fn mark_all_read_reads_every_message_of_the_mailbox(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    ask(cx, *window, "Mark all");
+    let unread = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        store.unread_uids(inbox_id).unwrap().len()
+    });
+    assert_eq!(unread, 0);
+}
+
+#[gpui_kit::test]
+async fn a_new_folder_is_listed_and_shown(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    let receipts = cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        let account = mail.accounts()[0].account.id;
+        let mailboxes = mail.store().mailboxes(account).unwrap();
+        mailboxes
+            .into_iter()
+            .find(|(_, m)| m.name == "Receipts")
+            .map(|(id, _)| id)
+    });
+    assert_eq!((receipts.is_some(), shown == receipts), (true, true));
+}
+
+#[gpui_kit::test]
+async fn a_folder_is_renamed(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    ask(cx, *window, "Rename this folder");
+    press(cx, *window, "ctrl-a");
+    type_in_focus(cx, *window, "Bills");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let renamed = names(cx, inbox);
+    assert_eq!(
+        (
+            renamed.contains(&"Bills".to_owned()),
+            renamed.contains(&"Receipts".to_owned()),
+        ),
+        (true, false)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    ask(cx, *window, "Delete this folder");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    assert_eq!(
+        (names(cx, inbox).contains(&"Receipts".to_owned()), shown),
+        (false, Some(inbox_id))
+    );
 }
