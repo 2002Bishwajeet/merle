@@ -276,6 +276,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         uids.sort();
         Ok(uids)
     }
+
+    /// Up to `max_len` bytes of `section` from `offset` (BODY.PEEK[section]<offset.max_len>).
+    async fn chunk(&mut self, uid: Uid, section: &Section, offset: u64, max_len: u32) -> Result<Vec<u8>> {
+        let offset = u32::try_from(offset)
+            .map_err(|_| Error::Protocol("IMAP partial fetch offsets stop at 4 GiB".into()))?;
+        let Some(len) = NonZeroU32::new(max_len) else {
+            return Ok(Vec::new());
+        };
+        let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
+        let items = vec![
+            MessageDataItemName::Uid,
+            MessageDataItemName::BodyExt {
+                section: convert::imap_section(section)?,
+                partial: Some((offset, len)),
+                peek: true,
+            },
+        ];
+        let fetched = self.fetch(set, items, Vec::new()).await?;
+        fetched
+            .iter()
+            .map(|items| Fetched::new(items.as_ref()))
+            .find(|f| f.uid == Some(uid))
+            .and_then(|f| f.body.map(<[u8]>::to_vec))
+            .ok_or_else(|| Error::NotFound(uid_label(uid)))
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
@@ -412,27 +437,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
     }
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
-        let offset = u32::try_from(offset)
-            .map_err(|_| Error::Protocol("IMAP partial fetch offsets stop at 4 GiB".into()))?;
-        let Some(len) = NonZeroU32::new(max_len) else {
-            return Ok(Vec::new());
-        };
-        let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
-        let items = vec![
-            MessageDataItemName::Uid,
-            MessageDataItemName::BodyExt {
-                section: None,
-                partial: Some((offset, len)),
-                peek: true,
-            },
-        ];
-        let fetched = self.fetch(set, items, Vec::new()).await?;
-        fetched
-            .iter()
-            .map(|items| Fetched::new(items.as_ref()))
-            .find(|f| f.uid == Some(uid))
-            .and_then(|f| f.body.map(<[u8]>::to_vec))
-            .ok_or_else(|| Error::NotFound(uid_label(uid)))
+        self.chunk(uid, &Section::Full, offset, max_len).await
+    }
+
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+    ) -> Result<Vec<u8>> {
+        self.chunk(uid, &Section::Part(part.to_vec()), offset, max_len)
+            .await
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {

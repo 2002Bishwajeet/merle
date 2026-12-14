@@ -178,6 +178,10 @@ impl ImapSession for Imap {
             .unwrap_or_default())
     }
 
+    async fn fetch_part_chunk(&mut self, _: Uid, _: &[u32], _: u64, _: u32) -> Result<Vec<u8>> {
+        not_needed()
+    }
+
     async fn fetch_structures(&mut self, _uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         not_needed()
     }

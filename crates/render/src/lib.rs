@@ -18,6 +18,7 @@ use blitz_dom::util::Color;
 use blitz_dom::{DocumentConfig, FontContext, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
+pub use blitz_traits::net::Bytes;
 use blitz_traits::net::{AbortController, AbortSignal};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use mail_mime::SanitizedHtml;
@@ -174,20 +175,30 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Lays out and paints `html` `width` logical pixels wide at `scale` physical pixels per
-/// logical one, or `None` once `session` is cancelled. Blocking and CPU-bound, and with
+/// logical one, or `None` once `session` is cancelled. `images` are what its `attachment:N`
+/// URLs load, by N, `None` for one the message doesn't hold. Blocking and CPU-bound, and with
 /// [`Remote::Allowed`] it waits on the network: call it off the UI thread. Fetches still
 /// waiting when it returns are dropped.
 pub fn render(
     html: &SanitizedHtml,
+    images: &[Option<Bytes>],
     width: f32,
     scale: f32,
     remote: Remote,
     session: &Session,
 ) -> Result<Option<Page>, Error> {
     let fetches = AbortController::default();
-    let page = on_render_thread(|| render_page(html, width, scale, remote, session, &fetches.signal));
+    let content = Content { html, images, remote };
+    let page = on_render_thread(|| render_page(&content, width, scale, session, &fetches.signal));
     fetches.abort();
     page
+}
+
+/// What a render lays out and may load.
+struct Content<'a> {
+    html: &'a SanitizedHtml,
+    images: &'a [Option<Bytes>],
+    remote: Remote,
 }
 
 fn on_render_thread<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
@@ -203,24 +214,24 @@ fn on_render_thread<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
 }
 
 fn render_page(
-    html: &SanitizedHtml,
+    content: &Content,
     width: f32,
     scale: f32,
-    remote: Remote,
     session: &Session,
     fetches: &AbortSignal,
 ) -> Option<Page> {
     let width_px = (width * scale).ceil().max(1.) as u32;
-    let net = (remote == Remote::Allowed).then(|| {
+    let loads = content.remote == Remote::Allowed || content.images.iter().any(Option::is_some);
+    let net = loads.then(|| {
         Arc::new(net::RemoteNet::new(
-            &html.remote_resources,
+            content,
             Arc::clone(&session.fetched),
             fetches.clone(),
         ))
     });
     let mut doc = {
         let _styles = net.as_deref().map(net::RemoteNet::styles);
-        document(&html.html, width_px, scale, net.clone())
+        document(&content.html.html, width_px, scale, net.clone())
     };
     if let Some(net) = &net {
         let started = Instant::now();
@@ -387,9 +398,9 @@ mod tests {
     fn page(html: &str, width: f32, scale: f32) -> Page {
         let html = SanitizedHtml {
             html: html.to_owned(),
-            remote_resources: Vec::new(),
+            ..SanitizedHtml::default()
         };
-        render(&html, width, scale, Remote::Blocked, &Session::default())
+        render(&html, &[], width, scale, Remote::Blocked, &Session::default())
             .expect("renders")
             .expect("not cancelled")
     }
@@ -406,7 +417,7 @@ mod tests {
         let depth = 10_000;
         let body = format!("{}deep{}", "<div>".repeat(depth), "</div>".repeat(depth));
         let html = mail_mime::sanitize_html(&body, &[]);
-        let page = render(&html, 320., 1., Remote::Blocked, &Session::default())
+        let page = render(&html, &[], 320., 1., Remote::Blocked, &Session::default())
             .expect("renders")
             .expect("not cancelled");
         assert!(!page.bands.is_empty());
@@ -636,9 +647,9 @@ mod tests {
         session.cancel();
         let html = SanitizedHtml {
             html: "<p>Hello</p>".to_owned(),
-            remote_resources: Vec::new(),
+            ..SanitizedHtml::default()
         };
-        assert_eq!(render(&html, 100., 1., Remote::Blocked, &session), Ok(None));
+        assert_eq!(render(&html, &[], 100., 1., Remote::Blocked, &session), Ok(None));
     }
 
     #[test]

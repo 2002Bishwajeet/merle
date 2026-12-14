@@ -25,15 +25,15 @@ fn main() {
     let started = Instant::now();
     let tiny = SanitizedHtml {
         html: "<p>warm-up</p>".to_owned(),
-        remote_resources: Vec::new(),
+        ..SanitizedHtml::default()
     };
-    render(&tiny, width, scale, Remote::Blocked, &Session::default()).expect("renders");
+    render(&tiny, &[], width, scale, Remote::Blocked, &Session::default()).expect("renders");
     let warm_up = started.elapsed();
 
     std::fs::write("/proc/self/clear_refs", "5").expect("reset VmHWM");
     let base = kib("VmRSS");
     let started = Instant::now();
-    let page = render(&html, width, scale, Remote::Blocked, &Session::default())
+    let page = render(&html, &[], width, scale, Remote::Blocked, &Session::default())
         .expect("renders")
         .expect("not cancelled");
     let first = started.elapsed();
@@ -46,7 +46,7 @@ fn main() {
     let mut warm: Vec<Duration> = (0..RUNS)
         .map(|_| {
             let started = Instant::now();
-            render(&html, width, scale, Remote::Blocked, &Session::default()).expect("renders");
+            render(&html, &[], width, scale, Remote::Blocked, &Session::default()).expect("renders");
             started.elapsed()
         })
         .collect();

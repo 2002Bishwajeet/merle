@@ -262,6 +262,32 @@ async fn body_streams_in_chunks_that_add_up_to_the_message() {
     assert_eq!(body, corpus("INBOX/22-attachments.eml"));
 }
 
+#[tokio::test]
+async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (mut session, _) = inbox(fixture::ALICE).await;
+    let whole = session
+        .fetch_sections(&[uid(22)], &[Section::Part(vec![3])])
+        .await
+        .unwrap()
+        .remove(0)
+        .1
+        .remove(0);
+    let mut body = Vec::new();
+    loop {
+        let offset = u64::try_from(body.len()).unwrap();
+        let chunk = session.fetch_part_chunk(uid(22), &[3], offset, 16).await.unwrap();
+        let last = chunk.len() < 16;
+        body.extend_from_slice(&chunk);
+        if last {
+            break;
+        }
+    }
+    assert!(whole.len() > 16 && body == whole, "{body:?} {whole:?}");
+}
+
 fn part(content_type: &str, attachment: bool) -> (String, bool) {
     (content_type.to_owned(), attachment)
 }

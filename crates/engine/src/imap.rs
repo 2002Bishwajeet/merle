@@ -75,6 +75,17 @@ pub trait ImapSession: Send {
         max_len: u32,
     ) -> impl Future<Output = Result<Vec<u8>>> + Send;
 
+    /// Up to `max_len` bytes from `offset` of the body of the part at `part`, numbered from 1 as
+    /// in `1.2`, in its transfer encoding (BODY.PEEK[part]<offset.max_len>), as
+    /// [`fetch_body_chunk`](Self::fetch_body_chunk) reads the whole message.
+    fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send;
+
     /// Size and BODYSTRUCTURE of the messages in `uids` that still exist, in one FETCH.
     fn fetch_structures(
         &mut self,

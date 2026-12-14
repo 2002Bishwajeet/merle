@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ammonia::{Builder, UrlRelative};
@@ -20,6 +20,9 @@ pub struct SanitizedHtml {
     pub html: String,
     /// Blocked remote URLs (images, CSS `url()`, stylesheets), for "load remote content".
     pub remote_resources: Vec<String>,
+    /// The attachments an `attachment:N` URL points at, by index, ascending: the message's
+    /// inline images.
+    pub inline: Vec<usize>,
 }
 
 /// The Markdown converter, html2text and Blitz recurse per level, so a hostile body could overflow the stack.
@@ -39,6 +42,7 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
     let resolver = Arc::new(Resolver {
         content_ids: attachments.iter().map(|a| a.content_id.clone()).collect(),
         remote: Mutex::default(),
+        inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
     let html = Builder::default()
@@ -70,9 +74,11 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
+    let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
     SanitizedHtml {
         html,
         remote_resources,
+        inline,
     }
 }
 
@@ -193,6 +199,7 @@ pub fn html_to_text(html: &str) -> String {
 struct Resolver {
     content_ids: Vec<Option<String>>,
     remote: Mutex<HashMap<String, usize>>,
+    inline: Mutex<BTreeSet<usize>>,
 }
 
 impl Resolver {
@@ -220,6 +227,7 @@ impl Resolver {
                 .content_ids
                 .iter()
                 .position(|id| id.as_deref() == Some(cid))?;
+            lock(&self.inline).insert(index);
             return Some(format!("attachment:{index}"));
         }
         if !["http://", "https://", "//"].iter().any(|p| lower.starts_with(p)) {
@@ -232,8 +240,12 @@ impl Resolver {
     }
 
     fn remote(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
-        self.remote.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.remote)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Replaces every `url(...)` in a CSS declaration list with `url(<resolve(url)>)`. Returns `None`,
@@ -341,6 +353,9 @@ mod tests {
             content_type: "image/png".into(),
             size: 1,
             content_id: Some(content_id.into()),
+            part: vec![1],
+            encoding: crate::TransferEncoding::Plain,
+            stored: true,
         }
     }
 
@@ -498,6 +513,15 @@ mod tests {
             &[image("other@x"), image("logo@x")],
         );
         assert_eq!(out.html, r#"<img src="attachment:1"><img>"#);
+    }
+
+    #[test]
+    fn lists_the_attachments_shown_inline_once_each() {
+        let out = sanitize_html(
+            r#"<img src="cid:b@x"><p style="background: url(cid:a@x)"></p><img src="cid:b@x">"#,
+            &[image("a@x"), image("unused@x"), image("b@x")],
+        );
+        assert_eq!(out.inline, [0, 2]);
     }
 
     #[test]

@@ -490,6 +490,16 @@ impl ImapSession for Imap {
         self.session.fetch_body_chunk(uid, offset, max_len).await
     }
 
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+    ) -> Result<Vec<u8>> {
+        self.session.fetch_part_chunk(uid, part, offset, max_len).await
+    }
+
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.session.fetch_structures(uids).await
     }

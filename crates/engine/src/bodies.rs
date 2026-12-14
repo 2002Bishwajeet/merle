@@ -20,6 +20,9 @@ const PGP_IN_BACKGROUND_UP_TO: u64 = BATCH_BYTES;
 const PAGE: usize = 200;
 /// Estimate for a header section, whose size BODYSTRUCTURE doesn't give.
 const HEADER_BYTES: u64 = 2 * 1024;
+/// Largest image of a `multipart/related` fetched with the text of a message over 2 MiB, in its
+/// transfer encoding.
+const INLINE_IMAGE_UP_TO: u64 = 2 * 1024 * 1024;
 const BODY_CHUNK: u32 = 1024 * 1024;
 const MIME_FIELDS: [&str; 4] = [
     "Content-Type",
@@ -98,8 +101,9 @@ impl Drop for Reservation<'_> {
 /// newest first. Run it on a connection of its own, so the Inbox watcher stays free.
 ///
 /// Each message is planned from its BODYSTRUCTURE. One up to 2 MiB, or signed or encrypted with
-/// OpenPGP (RFC 3156), which needs every byte, is fetched whole; a larger one only its header and
-/// text parts, its attachments left for [`fetch_source`] and stored as their MIME header with the
+/// OpenPGP (RFC 3156), which needs every byte, is fetched whole; a larger one only its header,
+/// text parts and the images of a `multipart/related` up to 2 MiB, its attachments left for
+/// [`fetch_part`] and [`fetch_source`] and stored as their MIME header with the
 /// size the RFC 2183 `size` parameter of their Content-Disposition gives. Messages with the same plan share a
 /// FETCH of up to 8 MiB, which first waits for its bytes in `budget`. An OpenPGP message over
 /// 8 MiB is left for [`fetch_body`] and looked at again a day later. A message removed from the
@@ -229,7 +233,7 @@ fn save(
 }
 
 /// The message to read: from the store, or else fetched and stored. A message over 2 MiB comes
-/// with its text parts only, its attachments left on the server for [`fetch_source`] and listed
+/// with its text parts and inline images only, its attachments left on the server and listed
 /// as in [`fetch_bodies`], unless it is signed or encrypted with OpenPGP. Unlike [`fetch_bodies`] it tries at once, however often
 /// the message failed before, and fetches the whole message when its structure can't be read.
 ///
@@ -271,7 +275,7 @@ async fn stored_readable(
     Ok(raw)
 }
 
-/// The whole raw message, for View source, saving attachments and verifying a signature again:
+/// The whole raw message, for View source and verifying a signature again:
 /// from the store, or else fetched and stored in place of the text parts [`fetch_body`] or
 /// [`fetch_bodies`] stored. Copies the server no longer has go as in [`fetch_body`].
 pub async fn fetch_source(
@@ -292,6 +296,40 @@ pub async fn fetch_source(
         .await;
         if let Some(raw) = unless_gone(store, message, copy, fetched)? {
             return Ok(raw);
+        }
+    }
+}
+
+/// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
+/// at most 1 MiB and in its transfer encoding, as for saving an attachment the store doesn't
+/// hold. Copies the server no longer has go as in [`fetch_body`], as long as nothing was written
+/// yet; an error from `write` stops the download.
+pub async fn fetch_part(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    message: MessageId,
+    part: &[u32],
+    mut write: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    loop {
+        let copy = select_copy(imap, store, message).await?;
+        let mut offset = 0;
+        let fetched = async {
+            loop {
+                let chunk = imap.fetch_part_chunk(copy.1, part, offset, BODY_CHUNK).await?;
+                offset += chunk.len() as u64;
+                write(&chunk)?;
+                if chunk.len() < BODY_CHUNK as usize {
+                    return Ok(());
+                }
+            }
+        }
+        .await;
+        if offset > 0 {
+            return fetched;
+        }
+        if unless_gone(store, message, copy, fetched)?.is_some() {
+            return Ok(());
         }
     }
 }
@@ -401,7 +439,7 @@ fn retry_after(failures: u32) -> Duration {
 }
 
 /// What to fetch of a message: all of it, or its header, the MIME header of each part and the
-/// content of its text parts.
+/// content of its text parts and inline images.
 fn plan(structure: &MessageStructure) -> Vec<Section> {
     let body = &structure.body;
     if structure.size <= WHOLE_UP_TO || is_pgp(body) {
@@ -435,7 +473,7 @@ fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>) 
         if child.parts.is_empty() {
             plan.push(Section::Mime(path.clone()));
         }
-        if is_text(child) {
+        if readable_part(part, child) {
             plan.push(Section::Part(path.clone()));
         }
         part_sections(child, path, plan);
@@ -445,6 +483,16 @@ fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>) 
 
 fn is_text(part: &BodyPart) -> bool {
     part.parts.is_empty() && part.content_type.starts_with("text/") && !part.attachment
+}
+
+/// Whether `child` of `parent` is fetched with the text: a text part, or an image the HTML of a
+/// `multipart/related` shows (RFC 2387) up to [`INLINE_IMAGE_UP_TO`].
+fn readable_part(parent: &BodyPart, child: &BodyPart) -> bool {
+    let inline_image = parent.content_type == "multipart/related"
+        && child.parts.is_empty()
+        && child.content_type.starts_with("image/")
+        && child.size <= INLINE_IMAGE_UP_TO;
+    is_text(child) || inline_image
 }
 
 struct Batch<'a> {
@@ -542,7 +590,7 @@ fn write_multipart<'a>(
         let mime = fetched(&Section::Mime(path.clone()));
         if !child.parts.is_empty() {
             write_multipart(child, path, fetched, base, out);
-        } else if is_text(child) {
+        } else if readable_part(part, child) {
             let mime = mime.trim_ascii_end();
             out.extend_from_slice(mime);
             out.extend_from_slice(if mime.is_empty() { b"\r\n" } else { b"\r\n\r\n" });
@@ -737,6 +785,73 @@ mod tests {
                 Section::Part(vec![1, 2]),
                 Section::Mime(vec![2]),
             ]
+        );
+    }
+
+    /// multipart/mixed: HTML with a logo and a photo it shows, then a 5 MiB PDF.
+    fn newsletter(photo: u64) -> BodyPart {
+        multipart(
+            "mixed",
+            vec![
+                multipart(
+                    "related",
+                    vec![
+                        leaf("text/html", 20),
+                        leaf("image/png", 900),
+                        leaf("image/jpeg", photo),
+                    ],
+                ),
+                attachment("application/pdf", 5 * MIB),
+            ],
+        )
+    }
+
+    #[test]
+    fn large_message_fetches_the_images_its_html_shows() {
+        let plan = plan(&structure(1, 6 * MIB, newsletter(MIB)));
+        let fetched: Vec<_> = plan.iter().filter(|s| matches!(s, Section::Part(_))).collect();
+        assert_eq!(
+            fetched,
+            [
+                &Section::Part(vec![1, 1]),
+                &Section::Part(vec![1, 2]),
+                &Section::Part(vec![1, 3])
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_image_over_two_mib_is_left_out() {
+        let plan = plan(&structure(1, 9 * MIB, newsletter(3 * MIB)));
+        assert!(!plan.contains(&Section::Part(vec![1, 3])), "{plan:?}");
+    }
+
+    #[test]
+    fn image_attached_outside_a_related_is_left_out() {
+        let body = multipart("mixed", vec![leaf("text/plain", 10), leaf("image/png", 900)]);
+        let plan = plan(&structure(1, 3 * MIB, body));
+        assert!(!plan.contains(&Section::Part(vec![2])), "{plan:?}");
+    }
+
+    #[test]
+    fn readable_message_keeps_the_inline_image() {
+        let body = multipart("related", vec![leaf("text/html", 20), leaf("image/png", 4)]);
+        let plan = plan(&structure(1, 3 * MIB, body.clone()));
+        let sections = vec![
+            b"Subject: Logo\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n".to_vec(),
+            b"Content-Type: text/html\r\n\r\n".to_vec(),
+            b"<img src=\"cid:logo\">".to_vec(),
+            b"Content-Type: image/png\r\nContent-ID: <logo>\r\n\
+              Content-Transfer-Encoding: base64\r\n\r\n"
+                .to_vec(),
+            b"iVBO".to_vec(),
+        ];
+        let readable = readable(&body, &plan, &sections);
+        let message = MessageParser::new().parse(&readable).unwrap();
+        let image = message.parts().find(|p| p.content_id() == Some("logo"));
+        assert_eq!(
+            image.map(|p| p.decoded().into_owned()),
+            Some(vec![0x89, 0x50, 0x4e])
         );
     }
 

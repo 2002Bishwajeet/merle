@@ -547,6 +547,29 @@ impl ImapSession for FakeSession {
         .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))
     }
 
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+    ) -> Result<Vec<u8>> {
+        self.server.injected_failure("fetch_part_chunk")?;
+        let raw = self
+            .with_selected(|mailbox| {
+                mailbox
+                    .messages
+                    .iter()
+                    .find(|m| m.uid == uid.get())
+                    .map(|m| m.raw.clone())
+            })?
+            .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))?;
+        let body = section(&raw, &Section::Part(part.to_vec())).unwrap_or_default();
+        let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
+        let end = start.saturating_add(max_len as usize).min(body.len());
+        Ok(body[start..end].to_vec())
+    }
+
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.server.injected_failure("fetch_structures")?;
         let fetched = self.raw_messages(uids).map(|messages| {
