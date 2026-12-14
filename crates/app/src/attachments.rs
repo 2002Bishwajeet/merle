@@ -90,9 +90,11 @@ impl Attachments {
                 .then(|| mail_mime::part_content(raw, &attachment.part))
                 .flatten()
         };
-        let images = (0..message.attachments.len())
-            .map(|index| {
-                let attachment = &message.attachments[index];
+        let images = message
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, attachment)| {
                 inline
                     .contains(&index)
                     .then(|| content(attachment))
