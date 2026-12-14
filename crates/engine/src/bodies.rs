@@ -20,9 +20,9 @@ const PGP_IN_BACKGROUND_UP_TO: u64 = BATCH_BYTES;
 const PAGE: usize = 200;
 /// Estimate for a header section, whose size BODYSTRUCTURE doesn't give.
 const HEADER_BYTES: u64 = 2 * 1024;
-/// Largest image of a `multipart/related` fetched with the text of a message over 2 MiB, in its
-/// transfer encoding.
-const INLINE_IMAGE_UP_TO: u64 = 2 * 1024 * 1024;
+/// Most bytes of `multipart/related` images fetched with the text of a message over 2 MiB, in
+/// their transfer encoding.
+const INLINE_IMAGES_UP_TO: u64 = 2 * 1024 * 1024;
 const BODY_CHUNK: u32 = 1024 * 1024;
 const MIME_FIELDS: [&str; 4] = [
     "Content-Type",
@@ -102,7 +102,7 @@ impl Drop for Reservation<'_> {
 ///
 /// Each message is planned from its BODYSTRUCTURE. One up to 2 MiB, or signed or encrypted with
 /// OpenPGP (RFC 3156), which needs every byte, is fetched whole; a larger one only its header,
-/// text parts and the images of a `multipart/related` up to 2 MiB, its attachments left for
+/// text parts and the images of its `multipart/related` parts up to 2 MiB in all, its attachments left for
 /// [`fetch_part`] and [`fetch_source`] and stored as their MIME header with the
 /// size the RFC 2183 `size` parameter of their Content-Disposition gives. Messages with the same plan share a
 /// FETCH of up to 8 MiB, which first waits for its bytes in `budget`. An OpenPGP message over
@@ -449,7 +449,7 @@ fn plan(structure: &MessageStructure) -> Vec<Section> {
     if is_text(body) {
         plan.push(Section::Text);
     }
-    part_sections(body, &mut Vec::new(), &mut plan);
+    part_sections(body, &mut Vec::new(), &mut plan, &mut 0);
     plan
 }
 
@@ -467,16 +467,23 @@ fn left_for_open(structure: &MessageStructure) -> bool {
     is_pgp(&structure.body) && structure.size > PGP_IN_BACKGROUND_UP_TO
 }
 
-fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>) {
+/// Adds the sections of the parts of `part` to `plan`, with the images of a `multipart/related`
+/// (RFC 2387) its HTML shows while `images`, their bytes so far, stays within
+/// [`INLINE_IMAGES_UP_TO`].
+fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>, images: &mut u64) {
     for (n, child) in (1..).zip(&part.parts) {
         path.push(n);
         if child.parts.is_empty() {
             plan.push(Section::Mime(path.clone()));
         }
-        if readable_part(part, child) {
+        let image = is_inline_image(part, child) && *images + child.size <= INLINE_IMAGES_UP_TO;
+        if image {
+            *images += child.size;
+        }
+        if is_text(child) || image {
             plan.push(Section::Part(path.clone()));
         }
-        part_sections(child, path, plan);
+        part_sections(child, path, plan, images);
         path.pop();
     }
 }
@@ -485,14 +492,10 @@ fn is_text(part: &BodyPart) -> bool {
     part.parts.is_empty() && part.content_type.starts_with("text/") && !part.attachment
 }
 
-/// Whether `child` of `parent` is fetched with the text: a text part, or an image the HTML of a
-/// `multipart/related` shows (RFC 2387) up to [`INLINE_IMAGE_UP_TO`].
-fn readable_part(parent: &BodyPart, child: &BodyPart) -> bool {
-    let inline_image = parent.content_type == "multipart/related"
+fn is_inline_image(parent: &BodyPart, child: &BodyPart) -> bool {
+    parent.content_type == "multipart/related"
         && child.parts.is_empty()
         && child.content_type.starts_with("image/")
-        && child.size <= INLINE_IMAGE_UP_TO;
-    is_text(child) || inline_image
 }
 
 struct Batch<'a> {
@@ -564,13 +567,14 @@ fn readable(body: &BodyPart, plan: &[Section], sections: &[Vec<u8>]) -> Vec<u8> 
     let mut out = without_mime_fields(header);
     out.extend_from_slice(b"MIME-Version: 1.0\r\n");
     let boundary = unused_boundary(sections);
-    write_multipart(body, &mut Vec::new(), &fetched, &boundary, &mut out);
+    write_multipart(body, &mut Vec::new(), plan, &fetched, &boundary, &mut out);
     out
 }
 
 fn write_multipart<'a>(
     part: &BodyPart,
     path: &mut Vec<u32>,
+    plan: &[Section],
     fetched: &impl Fn(&Section) -> &'a [u8],
     base: &str,
     out: &mut Vec<u8>,
@@ -589,8 +593,8 @@ fn write_multipart<'a>(
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         let mime = fetched(&Section::Mime(path.clone()));
         if !child.parts.is_empty() {
-            write_multipart(child, path, fetched, base, out);
-        } else if readable_part(part, child) {
+            write_multipart(child, path, plan, fetched, base, out);
+        } else if plan.contains(&Section::Part(path.clone())) {
             let mime = mime.trim_ascii_end();
             out.extend_from_slice(mime);
             out.extend_from_slice(if mime.is_empty() { b"\r\n" } else { b"\r\n\r\n" });
@@ -817,6 +821,24 @@ mod tests {
                 &Section::Part(vec![1, 2]),
                 &Section::Part(vec![1, 3])
             ]
+        );
+    }
+
+    #[test]
+    fn inline_images_past_two_mib_in_all_are_left_out() {
+        let photos = (0..30).map(|_| leaf("image/jpeg", 300 * 1024));
+        let body = multipart("related", std::iter::once(leaf("text/html", 20)).chain(photos).collect());
+        let plan = plan(&structure(1, 9 * MIB, body.clone()));
+        let fetched: u64 = plan
+            .iter()
+            .filter_map(|section| match section {
+                Section::Part(path) if path != &[1] => part_at(&body, path).map(|p| p.size),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            (fetched, plan.contains(&Section::Mime(vec![31]))),
+            (6 * 300 * 1024, true)
         );
     }
 

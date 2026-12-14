@@ -225,15 +225,25 @@ fn path(part: &MessagePart<'_>) -> Vec<u32> {
 
 /// The decoded content of the part at `path` of a raw message, as [`Attachment::part`] names it.
 pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
-    let message = MessageParser::new().parse(raw)?;
-    let root = message.root_part();
-    let part = match (root.is_multipart(), path) {
-        (false, [1]) => root,
-        _ => path.iter().try_fold(root, |part, &n| {
-            part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
-        })?,
-    };
-    Some(part.decoded().into_owned())
+    let mut content = None;
+    with_part_contents(raw, &[path], |part| content = part.map(<[u8]>::to_vec));
+    content
+}
+
+/// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
+/// `None` for a part it lacks, parsing the message once.
+pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<&[u8]>)) {
+    let message = MessageParser::new().parse(raw);
+    let root = message.as_ref().map(Message::root_part);
+    for path in paths {
+        let part = root.and_then(|root| match (root.is_multipart(), path) {
+            (false, [1]) => Some(root),
+            _ => path.iter().try_fold(root, |part, &n| {
+                part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
+            }),
+        });
+        each(part.as_ref().map(MessagePart::decoded).as_deref());
+    }
 }
 
 /// The RFC 2183 `size` parameter of the part's Content-Disposition.
@@ -547,6 +557,30 @@ mod tests {
             "AAECAwQF",
         ]);
         assert_eq!(part_content(&raw, &[1]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_contents_are_handed_over_in_the_order_asked() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let mut contents = Vec::new();
+        with_part_contents(&raw, &[&[2], &[3], &[1]], |part| contents.push(part.map(<[u8]>::to_vec)));
+        assert_eq!(
+            contents,
+            [Some(vec![0, 1, 2, 3, 4, 5]), None, Some(b"see attached".to_vec())]
+        );
     }
 
     #[test]

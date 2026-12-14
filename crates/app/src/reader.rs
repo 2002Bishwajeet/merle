@@ -87,7 +87,7 @@ pub enum Body {
 
 impl Body {
     /// The readable part of a raw message, its HTML sanitised or else its plain text, and its
-    /// attachments. Decodes image previews: call it off the UI thread.
+    /// attachments, without previews. Parses the message: call it off the UI thread.
     pub fn parse(raw: &[u8]) -> (Body, Attachments) {
         let message = mail_mime::parse(raw);
         if let Some(html) = message.html.as_deref() {
@@ -337,6 +337,29 @@ impl Reader {
             }
             None => drop_previews(attachments, cx),
         }
+    }
+
+    /// Gives the attachments of `message` under `key` the previews [`attachments::previews`]
+    /// decoded, if it is still shown.
+    pub fn set_previews(
+        &mut self,
+        key: MailKey,
+        message: MessageId,
+        previews: Vec<(usize, Arc<RenderImage>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut files = self
+            .message
+            .as_mut()
+            .filter(|shown| shown.id() == (key, message))
+            .map(|shown| &mut shown.attachments.files);
+        for (index, preview) in previews {
+            match files.as_mut().and_then(|files| files.get_mut(index)) {
+                Some(file) if file.preview.is_none() => file.preview = Some(preview),
+                _ => cx.drop_image(preview, None),
+            }
+        }
+        cx.notify();
     }
 
     /// Shows no message, just `placeholder`.
@@ -813,7 +836,14 @@ impl Reader {
     /// The image previews in one row and the other attachments in another, each with Save and,
     /// unless it is a program, Open.
     fn render_attachments(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let files = &message.attachments.files;
+        let laid_out = self.view == BodyView::Original && self.failure.is_none();
+        let files: Vec<_> = message
+            .attachments
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| !(file.inline && laid_out))
+            .collect();
         if files.is_empty() {
             return None;
         }
@@ -866,8 +896,7 @@ impl Reader {
                 )
         };
         let (previews, others): (Vec<_>, Vec<_>) = files
-            .iter()
-            .enumerate()
+            .into_iter()
             .partition(|(_, file)| file.preview.is_some());
         let id = message.message.0;
         let row = |name: &'static str, files: Vec<(usize, &File)>| {
@@ -1870,20 +1899,25 @@ mod tests {
         assert_eq!(opened.get(), Some(ReaderEvent::Open(MessageId(1))));
     }
 
+    /// `demo::PHOTOS` as message 3, its previews decoded.
+    fn photos_message() -> OpenMessage {
+        let raw = crate::demo::PHOTOS;
+        let (body, mut attachments) = Body::parse(raw);
+        for (index, preview) in attachments::previews(raw, &attachments.to_preview()) {
+            attachments.files[index].preview = Some(preview);
+        }
+        OpenMessage {
+            attachments,
+            ..message(3, body)
+        }
+    }
+
     /// The reader on `demo::PHOTOS`, with a downloader that writes `CSV` to the file asked for,
     /// and the downloads it was asked for.
     async fn photos(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<RefCell<Vec<Download>>>) {
         const CSV: &[u8] = b"day,place\n";
         cx.update(gpui_kit::init);
-        let (body, attachments) = Body::parse(crate::demo::PHOTOS);
-        let (window, reader) = open_reader(
-            cx,
-            OpenMessage {
-                attachments,
-                ..message(3, body)
-            },
-        )
-        .await;
+        let (window, reader) = open_reader(cx, photos_message()).await;
         let asked = Rc::new(RefCell::new(Vec::new()));
         let downloads = asked.clone();
         reader.update(cx, |reader, _| {
@@ -1922,25 +1956,66 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_inline_banner_is_not_listed_and_the_photos_have_previews(cx: &mut TestAppContext) {
-        let (body, attachments) = Body::parse(crate::demo::PHOTOS);
+    async fn the_inline_banner_is_listed_last_and_the_photos_have_previews(cx: &mut TestAppContext) {
+        let OpenMessage {
+            body, attachments, ..
+        } = photos_message();
         let listed: Vec<_> = attachments
             .files
             .iter()
-            .map(|file| (file.name(), file.preview.is_some()))
+            .map(|file| (file.name(), file.inline, file.preview.is_some()))
             .collect();
         let expected = [
-            ("lisbon-sunset.jpg", true),
-            ("harbour.png", true),
-            ("weekend-plan.csv", false),
-            ("agenda.pdf", false),
-            ("sync-photos.sh", false),
+            ("lisbon-sunset.jpg", false, true),
+            ("harbour.png", false, true),
+            ("weekend-plan.csv", false, false),
+            ("agenda.pdf", false, false),
+            ("sync-photos.sh", false, false),
         ]
-        .map(|(name, preview)| (name.to_owned(), preview));
-        assert_eq!(listed, expected);
+        .map(|(name, inline, preview)| (name.to_owned(), inline, preview));
+        assert_eq!(listed[..5], expected);
+        assert!(listed[5].1 && listed.len() == 6, "{listed:?}");
         assert!(matches!(body, Body::Html(_)));
         assert!(attachments.images[0].is_some());
         cx.update(|cx| drop_previews(attachments, cx));
+    }
+
+    #[gpui_kit::test]
+    async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, reader) = open_reader(cx, photos_message()).await;
+        let banner_listed = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, _| {
+                window.try_find(SharedString::from("attachment-5")).is_some()
+            })
+            .unwrap()
+        };
+        let laid_out = banner_listed(cx);
+        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        cx.run_until_parked();
+        assert_eq!((laid_out, banner_listed(cx)), (false, true));
+    }
+
+    #[gpui_kit::test]
+    async fn previews_of_a_message_no_longer_shown_are_dropped(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let raw = crate::demo::PHOTOS;
+        let (body, attachments) = Body::parse(raw);
+        let previews = attachments::previews(raw, &attachments.to_preview());
+        let (_, reader) = open_reader(
+            cx,
+            OpenMessage {
+                attachments,
+                ..message(3, body)
+            },
+        )
+        .await;
+        reader.update(cx, |reader, cx| {
+            reader.set_previews(key(4), MessageId(4), previews.clone(), cx);
+            assert!(reader.file(0).is_some_and(|file| file.preview.is_none()));
+            reader.set_previews(key(3), MessageId(3), previews, cx);
+            assert!(reader.file(0).is_some_and(|file| file.preview.is_some()));
+        });
     }
 
     #[gpui_kit::test]

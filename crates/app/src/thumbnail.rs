@@ -1,9 +1,11 @@
 //! Image previews decoded at thumbnail size, so a 20 MB photo costs a few hundred kilobytes:
-//! PNG row by row, JPEG at an eighth of its size or less, other formats only when small.
+//! PNG row by row, JPEG at an eighth of its size or less, other formats only when small. Each
+//! is turned the way its EXIF orientation says, as a phone photo stored on its side asks.
 
 use std::io::{BufRead, Seek, SeekFrom};
 
-use image::{ImageFormat, ImageReader, RgbaImage, imageops};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage, imageops};
 use jpeg_decoder::{CodingProcess, PixelFormat};
 
 /// What decoding may hold at once beside the thumbnail.
@@ -17,11 +19,14 @@ pub fn thumbnail(mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage>
         .ok()?
         .format()?;
     source.seek(SeekFrom::Start(0)).ok()?;
-    match format {
+    let (image, orientation) = match format {
         ImageFormat::Png => png(source, max),
         ImageFormat::Jpeg => jpeg(source, max),
         format => small_image(source, format, max),
-    }
+    }?;
+    let mut image = DynamicImage::ImageRgba8(image);
+    image.apply_orientation(orientation.unwrap_or(Orientation::NoTransforms));
+    Some(image.into_rgba8())
 }
 
 /// `width` × `height` scaled to fit `max` × `max`, at least 1 × 1.
@@ -42,25 +47,30 @@ fn fit(image: RgbaImage, max: u32) -> RgbaImage {
     imageops::thumbnail(&image, width, height)
 }
 
-fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<RgbaImage> {
+/// A decoded thumbnail and the EXIF orientation it is still to be turned by.
+type Unturned = (RgbaImage, Option<Orientation>);
+
+fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
     let mut reader = ImageReader::with_format(source, format);
     reader.no_limits();
-    let decoder = reader.into_decoder().ok()?;
-    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) * 8 > DECODE_BUDGET {
         return None;
     }
-    let image = image::DynamicImage::from_decoder(decoder).ok()?;
-    Some(fit(image.into_rgba8(), max))
+    let orientation = decoder.orientation().ok();
+    let image = DynamicImage::from_decoder(decoder).ok()?;
+    Some((fit(image.into_rgba8(), max), orientation))
 }
 
 /// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
-fn png(mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = png::Decoder::new(&mut source);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
+    let orientation = info.exif_metadata.as_deref().and_then(Orientation::from_exif_chunk);
     if info.interlaced {
         drop(reader);
         source.seek(SeekFrom::Start(0)).ok()?;
@@ -101,7 +111,7 @@ fn png(mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
         }
     }
     flush(&mut out, out_row, &mut sums, &mut counts);
-    Some(out)
+    Some((out, orientation))
 }
 
 /// Writes the averages in `sums` to `row` of `out` and clears them.
@@ -119,7 +129,7 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
 
 /// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`. A progressive
 /// one holds all its coefficients while it decodes, so it must fit the budget whole.
-fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
@@ -156,7 +166,8 @@ fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
             .collect(),
     };
     let image = RgbaImage::from_raw(u32::from(width), u32::from(height), rgba)?;
-    Some(fit(image, max))
+    let orientation = decoder.exif_data().and_then(Orientation::from_exif_chunk);
+    Some((fit(image, max), orientation))
 }
 
 #[cfg(test)]
@@ -239,6 +250,27 @@ mod tests {
         assert!(
             thumbnail.dimensions() == (100, 50) && close(left, [255, 0, 0]) && close(right, [0, 0, 255]),
             "{:?} {left:?} {right:?}",
+            thumbnail.dimensions()
+        );
+    }
+
+    /// `jpeg` with an EXIF APP1 segment after its SOI marker giving `orientation`.
+    fn with_exif_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        tiff.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let segment = [b"Exif\0\0".as_slice(), &tiff].concat();
+        let length = u16::try_from(segment.len() + 2).unwrap().to_be_bytes();
+        [&jpeg[..2], &[0xff, 0xe1], &length, &segment, &jpeg[2..]].concat()
+    }
+
+    #[test]
+    fn a_photo_stored_on_its_side_is_turned_upright() {
+        let rotated = with_exif_orientation(&jpeg_of(&halves(800, 400)), 6);
+        let thumbnail = thumbnail(Cursor::new(rotated), 100).unwrap();
+        let (top, bottom) = (colour_at(&thumbnail, 25, 10), colour_at(&thumbnail, 25, 90));
+        assert!(
+            thumbnail.dimensions() == (50, 100) && close(top, [255, 0, 0]) && close(bottom, [0, 0, 255]),
+            "{:?} {top:?} {bottom:?}",
             thumbnail.dimensions()
         );
     }

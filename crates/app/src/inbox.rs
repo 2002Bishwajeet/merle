@@ -23,7 +23,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
-use crate::attachments::Attachments;
+use crate::attachments::{self, Attachments};
 use crate::components::{MailboxRow, ToolbarButton};
 use crate::compose::{self, Closed, Compose};
 use crate::mail::{BodyState, Mail, MailEvent};
@@ -472,19 +472,29 @@ impl Inbox {
         let parsing = cx.background_spawn(async move {
             let failed = |error: String| (Body::Failed(error.into()), Attachments::default());
             match bodies.read(message) {
-                Ok(Some(raw)) => Body::parse(&raw),
-                Ok(None) => failed("the downloaded copy is missing".into()),
-                Err(error) => failed(error),
+                Ok(Some(raw)) => (Body::parse(&raw), raw),
+                Ok(None) => (failed("the downloaded copy is missing".into()), Vec::new()),
+                Err(error) => (failed(error), Vec::new()),
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let body = parsing.await;
-            this.update(cx, |this, cx| {
-                this.parsing = None;
+            let (body, raw) = parsing.await;
+            let wanted = body.1.to_preview();
+            let shown = this.update(cx, |this, cx| {
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, body, cx));
-            })
-            .ok();
+            });
+            if shown.is_ok() && !wanted.is_empty() {
+                let previews = cx
+                    .background_spawn(async move { attachments::previews(&raw, &wanted) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.reader
+                        .update(cx, |reader, cx| reader.set_previews(key, message, previews, cx));
+                })
+                .ok();
+            }
+            this.update(cx, |this, _| this.parsing = None).ok();
         });
         self.parsing = Some(((key, message), task));
     }

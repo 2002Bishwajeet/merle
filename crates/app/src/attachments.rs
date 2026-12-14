@@ -23,7 +23,7 @@ const THUMBNAILS: usize = 16;
 /// What the reader shows of a message's attachments.
 #[derive(Debug, Clone, Default)]
 pub struct Attachments {
-    /// Listed under the header: all but the stored images the HTML body shows.
+    /// Listed under the header, the stored images the HTML body shows last.
     pub files: Vec<File>,
     /// What each `attachment:N` URL of the body loads: a stored inline image's bytes.
     pub images: Arc<[Option<Bytes>]>,
@@ -32,6 +32,8 @@ pub struct Attachments {
 #[derive(Debug, Clone)]
 pub struct File {
     pub attachment: Attachment,
+    /// Stored and shown by the HTML body, so listed only while the body isn't laid out as sent.
+    pub inline: bool,
     pub preview: Option<Arc<RenderImage>>,
 }
 
@@ -80,48 +82,65 @@ impl File {
 }
 
 impl Attachments {
-    /// The attachments of `message`, parsed from `raw`, with previews of its stored images decoded
-    /// at thumbnail size. Decodes images: call it off the UI thread.
+    /// The attachments of `message`, parsed from `raw`, without previews.
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
         let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
-        let content = |attachment: &Attachment| {
-            attachment
-                .stored
-                .then(|| mail_mime::part_content(raw, &attachment.part))
-                .flatten()
-        };
-        let images = message
+        let is_inline = |index: usize| inline.contains(&index) && message.attachments[index].stored;
+        let shown: Vec<usize> = (0..message.attachments.len()).filter(|&i| is_inline(i)).collect();
+        let paths: Vec<&[u32]> = shown
+            .iter()
+            .map(|&index| message.attachments[index].part.as_slice())
+            .collect();
+        let mut images = vec![None; message.attachments.len()];
+        let mut at = shown.iter();
+        mail_mime::with_part_contents(raw, &paths, |content| {
+            if let Some(&index) = at.next() {
+                images[index] = content.map(Bytes::copy_from_slice);
+            }
+        });
+        let (mut files, inline): (Vec<File>, Vec<File>) = message
             .attachments
             .iter()
             .enumerate()
-            .map(|(index, attachment)| {
-                inline
-                    .contains(&index)
-                    .then(|| content(attachment))
-                    .flatten()
-                    .map(Bytes::from)
+            .map(|(index, attachment)| File {
+                attachment: attachment.clone(),
+                inline: is_inline(index),
+                preview: None,
             })
-            .collect();
-        let mut previews = 0;
-        let files = message
-            .attachments
-            .iter()
-            .enumerate()
-            .filter(|(index, attachment)| !(inline.contains(index) && attachment.stored))
-            .map(|(_, attachment)| {
-                let mut file = File {
-                    attachment: attachment.clone(),
-                    preview: None,
-                };
-                if file.is_image() && previews < THUMBNAILS {
-                    file.preview = content(attachment).and_then(|bytes| preview(Cursor::new(bytes)));
-                    previews += usize::from(file.preview.is_some());
-                }
-                file
-            })
-            .collect();
-        Attachments { files, images }
+            .partition(|file| !file.inline);
+        files.extend(inline);
+        Attachments {
+            files,
+            images: images.into(),
+        }
     }
+
+    /// The parts of up to [`THUMBNAILS`] stored image attachments to preview, by index in
+    /// `files`.
+    pub fn to_preview(&self) -> Vec<(usize, Vec<u32>)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.is_image() && file.attachment.stored && !file.inline)
+            .take(THUMBNAILS)
+            .map(|(index, file)| (index, file.attachment.part.clone()))
+            .collect()
+    }
+}
+
+/// Previews of the parts of `raw` [`Attachments::to_preview`] picked, by the same index. Decodes
+/// images: call it off the UI thread.
+pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<RenderImage>)> {
+    let paths: Vec<&[u32]> = wanted.iter().map(|(_, path)| path.as_slice()).collect();
+    let mut indexes = wanted.iter().map(|(index, _)| *index);
+    let mut previews = Vec::new();
+    mail_mime::with_part_contents(raw, &paths, |content| {
+        let index = indexes.next();
+        if let (Some(index), Some(preview)) = (index, content.and_then(|bytes| preview(Cursor::new(bytes)))) {
+            previews.push((index, preview));
+        }
+    });
+    previews
 }
 
 /// An image decoded to fit a reader tile, as GPUI draws it.
@@ -350,10 +369,16 @@ mod tests {
     }
 
     #[test]
-    fn an_image_the_body_shows_is_loaded_for_it_and_not_listed() {
+    fn an_image_the_body_shows_is_loaded_for_it_and_listed_last_as_inline() {
         let attachments = read(&newsletter());
-        let names: Vec<_> = attachments.files.iter().map(File::name).collect();
-        assert_eq!(names, ["photo.png", "agenda.pdf"]);
+        let listed: Vec<_> = attachments
+            .files
+            .iter()
+            .map(|file| (file.name(), file.inline))
+            .collect();
+        let expected = [("photo.png", false), ("agenda.pdf", false), ("attachment", true)]
+            .map(|(name, inline)| (name.to_owned(), inline));
+        assert_eq!(listed, expected);
         assert!(
             attachments.images[0]
                 .as_ref()
@@ -363,19 +388,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_image_attachment_has_a_preview_and_other_files_none() {
-        let attachments = read(&newsletter());
-        let previews: Vec<_> = attachments
-            .files
-            .iter()
-            .map(|file| {
-                file.preview.as_ref().map(|image| {
-                    let size = image.size(0);
-                    (size.width.0, size.height.0)
-                })
+    fn only_a_stored_image_attachment_is_previewed() {
+        let raw = newsletter();
+        let attachments = read(&raw);
+        let previews: Vec<_> = previews(&raw, &attachments.to_preview())
+            .into_iter()
+            .map(|(index, image)| {
+                let size = image.size(0);
+                (index, (size.width.0, size.height.0))
             })
             .collect();
-        assert_eq!(previews, [Some((1, 1)), None]);
+        assert_eq!(previews, [(0, (1, 1))]);
     }
 
     #[test]

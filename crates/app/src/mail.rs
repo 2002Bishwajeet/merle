@@ -32,6 +32,8 @@ use crate::profile::Profile;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long enough for a 25 MB message at 1 Mbit/s.
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
+/// Long enough for a 1 MiB chunk of an attachment at 150 kbit/s.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// A body connection unused for longer is closed rather than reused: sleep or a NAT may have cut
 /// it without either end noticing, and the next download would wait out `BODY_TIMEOUT` on it.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
@@ -860,7 +862,25 @@ async fn answer_within<T>(
 ) -> engine::Result<T> {
     tokio::time::timeout(limit, work)
         .await
-        .unwrap_or_else(|_| Err(Error::Network(format!("no answer within {limit:?}"))))
+        .unwrap_or_else(|_| Err(no_answer(limit)))
+}
+
+/// `work`, or a network error once `limit` has passed since it started or `answered` was last
+/// notified: a long download keeps going as long as its chunks keep coming.
+async fn answer_while_answering<T>(
+    limit: Duration,
+    answered: &Notify,
+    work: impl Future<Output = engine::Result<T>>,
+) -> engine::Result<T> {
+    let stalled = async { while tokio::time::timeout(limit, answered.notified()).await.is_ok() {} };
+    tokio::select! {
+        result = work => result,
+        () = stalled => Err(no_answer(limit)),
+    }
+}
+
+fn no_answer(limit: Duration) -> Error {
+    Error::Network(format!("no answer within {limit:?}"))
 }
 
 async fn run(
@@ -943,12 +963,14 @@ async fn stream_attachment(
     let mut decoder = TransferDecoder::new(download.attachment.encoding);
     let mut decoded = Vec::new();
     let part = &download.attachment.part;
+    let answered = Notify::new();
     let streaming = fetch_part(&mut imap, store, download.message, part, |chunk| {
+        answered.notify_one();
         decoded.clear();
         decoder.decode(chunk, &mut decoded);
         file.write_all(&decoded).map_err(unwritten)
     });
-    answer_within(BODY_TIMEOUT, streaming).await
+    answer_while_answering(CHUNK_TIMEOUT, &answered, streaming).await
 }
 
 /// Where and how an account submits mail.
@@ -1674,6 +1696,28 @@ mod tests {
             .unwrap();
         let silent = std::future::pending::<engine::Result<()>>();
         let result = runtime.block_on(answer_within(Duration::from_millis(10), silent));
+        assert!(matches!(result, Err(Error::Network(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_download_runs_past_its_limit_while_chunks_keep_coming() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let answered = Notify::new();
+        let chunks = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                answered.notify_one();
+            }
+            Ok(())
+        };
+        let limit = Duration::from_millis(100);
+        let result = runtime.block_on(answer_while_answering(limit, &answered, chunks));
+        assert!(result.is_ok(), "{result:?}");
+        let stalled = std::future::pending::<engine::Result<()>>();
+        let result = runtime.block_on(answer_while_answering(limit, &answered, stalled));
         assert!(matches!(result, Err(Error::Network(_))), "{result:?}");
     }
 
