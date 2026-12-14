@@ -1,13 +1,16 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ammonia::{Builder, UrlRelative};
 use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::{
-    BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+use html5ever::tokenizer::{BufferQueue, Tokenizer, TokenizerOpts};
+use html5ever::tree_builder::{
+    Attribute, ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeBuilderOpts, TreeSink,
 };
+use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
 
@@ -24,15 +27,22 @@ pub struct SanitizedHtml {
 
 /// The Markdown converter, html2text and Blitz recurse per level, so a hostile body could overflow the stack.
 const MAX_DEPTH: usize = 256;
+/// Bytes of HTML the nesting check reads at a time.
+const DEPTH_PIECE: usize = 4 * 1024;
+/// Open elements [`flatten`] searches for the one an end tag closes.
+const FLAT_WINDOW: usize = 32;
 
 /// Longest HTML body converted to text or Markdown, which would otherwise take seconds.
 pub const MAX_HTML_BYTES: usize = 2 << 20;
 
-const VOID_ELEMENTS: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
-];
+/// Levels a cut body keeps: [`flatten`] does not count the elements html5ever implies, such as
+/// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
+const FLAT_DEPTH: usize = MAX_DEPTH / 2;
 
-const IMPLICITLY_CLOSED: &[&str] = &["p", "li", "dt", "dd", "tr", "td", "th", "option"];
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
+    "link", "meta", "param", "source", "track", "wbr",
+];
 
 /// Sanitises an HTML body. `attachments` are the message's, to resolve `cid:` images.
 pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
@@ -41,6 +51,7 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
         remote: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
+    let shallow_input = shallow(html);
     let html = Builder::default()
         .add_tags(&["font", "link", "tfoot", "caption"])
         .add_clean_content_tags(&["title", "iframe"])
@@ -64,9 +75,9 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
         .add_url_schemes(&["cid"])
         .url_relative(UrlRelative::Deny)
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
-        .clean(html)
+        .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
-    let html = flatten_deep_nesting(&html);
+    let html = flatten(&html, MAX_DEPTH);
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
@@ -76,110 +87,364 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
     }
 }
 
-fn flatten_deep_nesting(html: &str) -> String {
+/// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
+/// html5ever is quadratic in nesting depth, so a hostile body would take minutes; a body the cut
+/// cannot make shallow keeps only its text.
+fn shallow(html: &str) -> Option<String> {
+    if !may_nest_too_deep(html) {
+        return None;
+    }
+    let flat = flatten(html, FLAT_DEPTH);
+    Some(if may_nest_too_deep(&flat) {
+        flatten(html, 0)
+    } else {
+        flat
+    })
+}
+
+fn may_nest_too_deep(html: &str) -> bool {
+    too_deep_after(html).is_some()
+}
+
+/// The bytes read by the time html5ever nested `html` deeper than [`MAX_DEPTH`], or `None` if it
+/// never does. Fed a piece at a time, so hostile nesting is caught within its first piece or two.
+fn too_deep_after(html: &str) -> Option<usize> {
+    let tokenizer = Tokenizer::new(
+        TreeBuilder::new(Depth::new(), TreeBuilderOpts::default()),
+        TokenizerOpts::default(),
+    );
+    let too_deep = || tokenizer.sink.sink.too_deep.get();
+    let input = BufferQueue::default();
+    let mut rest = html;
+    while !rest.is_empty() && !too_deep() {
+        let (piece, after) = rest.split_at(rest.floor_char_boundary(DEPTH_PIECE));
+        input.push_back(StrTendril::from_slice(piece));
+        while let TokenizerResult::Script(_) = tokenizer.feed(&input) {}
+        rest = after;
+    }
+    tokenizer.end();
+    too_deep().then_some(html.len() - rest.len())
+}
+
+/// A tree sink that keeps only each node's parent, to measure how deep html5ever nests a body.
+struct Depth {
+    document: Rc<Node>,
+    /// The parent of each slot. A node's slot holds its children.
+    parents: RefCell<Vec<Option<usize>>>,
+    too_deep: Cell<bool>,
+}
+
+struct Node {
+    name: QualName,
+    slot: Cell<usize>,
+    template_contents: Option<Rc<Node>>,
+}
+
+impl Node {
+    fn new(name: QualName, slot: usize) -> Rc<Self> {
+        Rc::new(Self {
+            name,
+            slot: Cell::new(slot),
+            template_contents: None,
+        })
+    }
+}
+
+impl Depth {
+    fn new() -> Self {
+        Self {
+            document: Node::new(QualName::new(None, ns!(), local_name!("")), 0),
+            parents: RefCell::new(vec![None]),
+            too_deep: Cell::new(false),
+        }
+    }
+
+    fn slot(&self, parent: Option<usize>) -> usize {
+        let mut parents = self.parents.borrow_mut();
+        parents.push(parent);
+        parents.len() - 1
+    }
+
+    fn parent(&self, node: &Rc<Node>) -> Option<usize> {
+        self.parents.borrow()[node.slot.get()]
+    }
+
+    fn place(&self, child: NodeOrText<Rc<Node>>, parent: Option<usize>) {
+        let NodeOrText::AppendNode(child) = child else {
+            return;
+        };
+        let mut parents = self.parents.borrow_mut();
+        parents[child.slot.get()] = parent;
+        let mut depth = 0;
+        let mut slot = parent;
+        while let Some(above) = slot
+            && depth <= MAX_DEPTH
+        {
+            depth += 1;
+            slot = parents[above];
+        }
+        if depth > MAX_DEPTH {
+            self.too_deep.set(true);
+        }
+    }
+}
+
+impl TreeSink for Depth {
+    type Handle = Rc<Node>;
+    type Output = ();
+    type ElemName<'a> = &'a QualName;
+
+    fn finish(self) {}
+
+    fn parse_error(&self, _: Cow<'static, str>) {}
+
+    fn get_document(&self) -> Rc<Node> {
+        Rc::clone(&self.document)
+    }
+
+    fn elem_name<'a>(&'a self, target: &'a Rc<Node>) -> &'a QualName {
+        &target.name
+    }
+
+    fn create_element(&self, name: QualName, _: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
+        let slot = self.slot(None);
+        let template_contents = (name.ns == ns!(html) && name.local == local_name!("template"))
+            .then(|| Node::new(QualName::new(None, ns!(), local_name!("")), self.slot(Some(slot))));
+        Rc::new(Node {
+            name,
+            slot: Cell::new(slot),
+            template_contents,
+        })
+    }
+
+    fn create_comment(&self, _: StrTendril) -> Rc<Node> {
+        Node::new(QualName::new(None, ns!(), local_name!("")), self.slot(None))
+    }
+
+    fn create_pi(&self, _: StrTendril, _: StrTendril) -> Rc<Node> {
+        self.create_comment(StrTendril::new())
+    }
+
+    fn append(&self, parent: &Rc<Node>, child: NodeOrText<Rc<Node>>) {
+        self.place(child, Some(parent.slot.get()));
+    }
+
+    fn append_based_on_parent_node(
+        &self,
+        element: &Rc<Node>,
+        prev_element: &Rc<Node>,
+        child: NodeOrText<Rc<Node>>,
+    ) {
+        if self.parent(element).is_some() {
+            self.append_before_sibling(element, child);
+        } else {
+            self.append(prev_element, child);
+        }
+    }
+
+    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
+
+    fn get_template_contents(&self, target: &Rc<Node>) -> Rc<Node> {
+        Rc::clone(target.template_contents.as_ref().unwrap_or(target))
+    }
+
+    fn same_node(&self, x: &Rc<Node>, y: &Rc<Node>) -> bool {
+        Rc::ptr_eq(x, y)
+    }
+
+    fn set_quirks_mode(&self, _: QuirksMode) {}
+
+    fn append_before_sibling(&self, sibling: &Rc<Node>, new_node: NodeOrText<Rc<Node>>) {
+        self.place(new_node, self.parent(sibling));
+    }
+
+    fn add_attrs_if_missing(&self, _: &Rc<Node>, _: Vec<Attribute>) {}
+
+    fn remove_from_parent(&self, target: &Rc<Node>) {
+        self.parents.borrow_mut()[target.slot.get()] = None;
+    }
+
+    /// Hands `node`'s slot, children and all, to `new_parent`, and gives `node` a fresh one.
+    fn reparent_children(&self, node: &Rc<Node>, new_parent: &Rc<Node>) {
+        let mut parents = self.parents.borrow_mut();
+        let children = node.slot.get();
+        let parent = parents[children];
+        parents[children] = parents[new_parent.slot.get()];
+        new_parent.slot.set(children);
+        parents.push(parent);
+        node.slot.set(parents.len() - 1);
+    }
+}
+
+/// `html` with only the elements that open fewer than `keep` levels deep, by a rough model of
+/// html5ever's stack, and the text of the rest. Comments and doctypes go, and so does the text of
+/// a dropped `<style>`, `<script>` or `<title>`.
+fn flatten(html: &str, keep: usize) -> String {
+    let [svg, math] = ["svg", "math"].map(name_key);
     let mut out = String::with_capacity(html.len());
-    let mut kept = Vec::new();
+    let mut open = Vec::new();
+    let mut lower = String::new();
     let mut rest = html;
     while let Some(start) = rest.find('<') {
         out.push_str(&rest[..start]);
-        let tag_len = tag_len(&rest[start..]);
-        let tag = &rest[start..start + tag_len];
-        rest = &rest[start + tag_len..];
-        let name = tag_name(tag.trim_start_matches(['<', '/']));
-        if tag.starts_with("</") {
-            if kept.pop().unwrap_or(true) {
-                out.push_str(tag);
-            }
-        } else if VOID_ELEMENTS.iter().any(|void| name.eq_ignore_ascii_case(void)) {
-            out.push_str(tag);
-        } else {
-            let keep = kept.len() < MAX_DEPTH;
-            kept.push(keep);
-            if keep {
-                out.push_str(tag);
-            }
+        rest = &rest[start..];
+        let end_tag = rest[1..].starts_with('/');
+        let name_at = 1 + usize::from(end_tag);
+        if !rest[name_at..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let len = if rest[1..].starts_with("!--") {
+                rest.find("-->").map_or(rest.len(), |end| end + 3)
+            } else if rest[1..].starts_with(['!', '?', '/']) {
+                rest.find('>').map_or(rest.len(), |end| end + 1)
+            } else {
+                out.push_str("&lt;");
+                1
+            };
+            rest = &rest[len..];
+            continue;
         }
+        let (tag, after) = rest.split_at(tag_len(rest));
+        rest = after;
+        lower.clear();
+        lower.push_str(tag_name(&tag[name_at..]));
+        lower.make_ascii_lowercase();
+        let key = name_key(&lower);
+        let window = open.len().saturating_sub(FLAT_WINDOW);
+        if end_tag {
+            if let Some(index) = open[window..].iter().rposition(|&open| open == key) {
+                open.truncate(window + index);
+                if window + index < keep {
+                    out.push_str(tag);
+                }
+            }
+            continue;
+        }
+        let self_closing = tag.ends_with("/>");
+        let raw = raw_text(&lower);
+        let foreign =
+            (self_closing || raw.is_some()) && open[window..].iter().any(|&open| open == svg || open == math);
+        let index = if VOID_ELEMENTS.contains(&lower.as_str()) || (self_closing && foreign) {
+            None
+        } else {
+            if let Some((closes, stops)) = implied_end(&lower) {
+                let (closes, stops) = (closes.map(name_key), stops.map(name_key));
+                let found = open[window..]
+                    .iter()
+                    .rposition(|open| closes.contains(open) || stops.contains(open))
+                    .map(|index| window + index);
+                if let Some(index) = found.filter(|&index| closes.contains(&open[index])) {
+                    open.truncate(index);
+                }
+            }
+            open.push(key);
+            Some(open.len() - 1)
+        };
+        let kept = keep > 0 && index.is_none_or(|index| index < keep);
+        if kept {
+            out.push_str(tag);
+        }
+        let Some(escape_if_dropped) = raw.filter(|_| !foreign) else {
+            continue;
+        };
+        let len = if lower == "plaintext" {
+            rest.len()
+        } else {
+            raw_text_len(rest, &lower)
+        };
+        let (text, after) = rest.split_at(len);
+        if kept {
+            out.push_str(text);
+        } else if escape_if_dropped {
+            out.push_str(&text.replace('<', "&lt;"));
+        }
+        rest = after;
     }
     out.push_str(rest);
     out
 }
 
-fn may_nest_too_deep(html: &str) -> bool {
-    let tokenizer = Tokenizer::new(DepthSink::default(), TokenizerOpts::default());
-    let input = BufferQueue::default();
-    input.push_back(StrTendril::from_slice(html));
-    let _ = tokenizer.feed(&input);
-    tokenizer.end();
-    tokenizer.sink.too_deep.get()
+/// A lowercase tag name as a number, so the model's stack compares cheaply.
+fn name_key(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
-#[derive(Default)]
-struct DepthSink {
-    open: RefCell<Vec<String>>,
-    too_deep: Cell<bool>,
+/// The elements a start tag `name` closes, and those a search for them stops at.
+fn implied_end(name: &str) -> Option<([&'static str; 2], [&'static str; 4])> {
+    Some(match name {
+        "td" | "th" => (["td", "th"], ["table", "", "", ""]),
+        "tr" => (["tr", ""], ["table", "", "", ""]),
+        "li" => (["li", ""], ["ul", "ol", "", ""]),
+        "dd" | "dt" => (["dd", "dt"], ["dl", "", "", ""]),
+        "p" => (["p", ""], ["table", "td", "th", "button"]),
+        "option" => (["option", ""], ["select", "", "", ""]),
+        _ => return None,
+    })
 }
 
-impl TokenSink for DepthSink {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line_number: u64) -> TokenSinkResult<()> {
-        let Token::TagToken(tag) = token else {
-            return TokenSinkResult::Continue;
-        };
-        let name: &str = &tag.name;
-        if VOID_ELEMENTS
-            .iter()
-            .chain(IMPLICITLY_CLOSED)
-            .any(|flat| name == *flat)
-        {
-            return TokenSinkResult::Continue;
-        }
-        let mut open = self.open.borrow_mut();
-        match tag.kind {
-            TagKind::StartTag => {
-                open.push(name.to_owned());
-                if open.len() > MAX_DEPTH {
-                    self.too_deep.set(true);
-                }
-            }
-            TagKind::EndTag => {
-                if open.last().is_some_and(|last| last == name) {
-                    open.pop();
-                }
-            }
-        }
-        TokenSinkResult::Continue
+/// For an element whose content html5ever reads as text up to its end tag: whether that text
+/// shows when the element is dropped.
+fn raw_text(name: &str) -> Option<bool> {
+    match name {
+        "style" | "script" | "title" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" => Some(false),
+        "textarea" | "plaintext" => Some(true),
+        _ => None,
     }
 }
 
+/// Bytes of `html` before the end tag of raw-text element `name`.
+fn raw_text_len(html: &str, name: &str) -> usize {
+    let mut from = 0;
+    while let Some(found) = html[from..].find("</") {
+        let at = from + found + 2;
+        if html
+            .get(at..at + name.len())
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
+            && (html.len() == at + name.len()
+                || html[at + name.len()..].starts_with(['\t', '\n', '\x0c', '\r', ' ', '/', '>']))
+        {
+            return at - 2;
+        }
+        from = at;
+    }
+    html.len()
+}
+
 fn tag_name(tag: &str) -> &str {
-    tag.split(['\t', '\n', '\x0c', '\r', ' ', '>', '/'])
+    tag.split(['\t', '\n', '\x0c', '\r', ' ', '/', '>'])
         .next()
         .unwrap_or_default()
 }
 
+/// Bytes of the tag `html` starts with, `>` included. Quotes count only around attribute values.
 fn tag_len(html: &str) -> usize {
-    let mut quoted = false;
-    for (i, c) in html.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            '>' if !quoted => return i + 1,
-            _ => {}
+    let bytes = html.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'>' => return i + 1,
+            b'=' => {
+                i += 1;
+                while bytes.get(i).is_some_and(|b| b" \t\n\r\x0c".contains(b)) {
+                    i += 1;
+                }
+                if let Some(&quote @ (b'"' | b'\'')) = bytes.get(i) {
+                    i = html[i + 1..]
+                        .find(char::from(quote))
+                        .map_or(bytes.len(), |end| i + end + 2);
+                }
+            }
+            _ => i += 1,
         }
     }
-    html.len()
+    bytes.len()
 }
 
 /// Plain text of an HTML body, for previews, search and the fallback reader.
 pub fn html_to_text(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
-    let sanitised;
-    let html = if may_nest_too_deep(html) {
-        sanitised = sanitize_html(html, &[]).html;
-        &sanitised
-    } else {
-        html
-    };
+    let shallow = shallow(html);
+    let html = shallow.as_deref().unwrap_or(html);
     let text = html2text::config::plain_no_decorate()
         .raw_mode(true)
         .allow_width_overflow()
@@ -277,6 +542,28 @@ mod tests {
     }
 
     #[test]
+    fn hostile_nesting_is_caught_within_its_first_piece() {
+        let depth = 100_000;
+        let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
+        assert_eq!(too_deep_after(&body), Some(DEPTH_PIECE));
+    }
+
+    #[test]
+    fn hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
+        let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 100 });
+        for unit in ["<div></span>", "<div>"] {
+            let body = format!("{}deep text", unit.repeat((MAX_HTML_BYTES - 16) / unit.len()));
+            for convert in [|html: &str| clean(html).html, html_to_text] {
+                let start = std::time::Instant::now();
+                let out = convert(&body);
+                let took = start.elapsed();
+                assert!(out.contains("deep text"), "{unit}");
+                assert!(took < budget, "{unit}: {took:?}");
+            }
+        }
+    }
+
+    #[test]
     fn deeply_nested_html_converts_to_text() {
         let depth = 10_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
@@ -333,6 +620,48 @@ mod tests {
         assert!(!body.is_char_boundary(MAX_HTML_BYTES));
         let text = html_to_text(&body);
         assert!(text.contains("early") && !text.contains("late"));
+    }
+
+    #[test]
+    fn a_sloppy_newsletter_keeps_its_markup() {
+        let cell = r#"<!--[if mso]><table><![endif]--><td><font face="Arial">x</td><!-- cell -->"#;
+        let body = format!(
+            r#"<!DOCTYPE html><title>Weekly title</title><style>p{{color:red}}</style><table><tr>{}</tr></table><a href="https://x.test/">link</a>"#,
+            cell.repeat(300)
+        );
+        assert!(!may_nest_too_deep(&body));
+        let html = clean(&body).html;
+        assert_eq!(
+            (
+                html.matches("<td>").count(),
+                html.contains(r#"<a href="https://x.test/""#)
+            ),
+            (300, true)
+        );
+        assert!(!html_to_text(&body).contains("color:red"));
+    }
+
+    #[test]
+    fn a_deep_body_keeps_its_links_and_hides_its_style() {
+        let body = format!(
+            r#"<!DOCTYPE html><style>p{{color:red}}</style><!-- note --><a href="https://x.test/">link</a>{}deep text{}"#,
+            "<div>".repeat(300),
+            "</div>".repeat(300)
+        );
+        let html = clean(&body).html;
+        assert!(html.contains(r#"<a href="https://x.test/""#), "{html}");
+        let text = html_to_text(&body);
+        assert!(text.contains("link") && text.contains("deep text"), "{text}");
+        assert!(!text.contains("color:red") && !text.contains("note"), "{text}");
+    }
+
+    #[test]
+    fn a_body_the_cut_cannot_flatten_keeps_only_its_text() {
+        let reopened: String = (0..1000).map(|i| format!("<div><b id={i}></div>")).collect();
+        let body = format!("<title>Weekly title</title><style>p{{color:red}}</style>{reopened}deep text");
+        assert!(may_nest_too_deep(&flatten(&body, FLAT_DEPTH)));
+        let text = shallow(&body).unwrap();
+        assert_eq!(text, "deep text");
     }
 
     fn image(content_id: &str) -> Attachment {

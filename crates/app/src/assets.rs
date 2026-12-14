@@ -25,6 +25,8 @@ icon_assets!(
         Flag,
         MailOpen,
         OctagonAlert,
+        MailX,
+        TextQuote,
         FolderInput,
         FolderPlus,
         MailCheck

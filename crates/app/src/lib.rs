@@ -23,6 +23,7 @@ pub mod settings;
 pub mod setup;
 pub mod theme;
 mod thread_list;
+mod unsubscribe;
 
 use engine::MailKey;
 use gpui_kit::{

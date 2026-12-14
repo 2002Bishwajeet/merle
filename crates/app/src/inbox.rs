@@ -30,13 +30,15 @@ use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
-    self, Body, LineDown, LineUp, NextInThread, OpenMessage, PageDown, PageUp, PreviousInThread, Reader,
-    ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
+    OpenMessage, PageDown, PageUp, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent, ThreadEntry,
+    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};
+use crate::unsubscribe;
 use crate::{dates, labels};
 
 actions!(
@@ -90,6 +92,16 @@ const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-enter"
 };
+pub(crate) const COPY_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+const FIND_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
 const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-,"
 } else {
@@ -113,6 +125,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("i", ToggleRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-i", RetryRemoteContent, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("q", ToggleQuoted, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("n", NextInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("p", PreviousInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
@@ -127,6 +140,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
@@ -531,6 +546,11 @@ impl Inbox {
             mailbox: shown.mailbox,
             uid,
         };
+        let sender_email = shown.from.first().map(|from| from.email.clone());
+        let loads_remote_content = sender_email.as_deref().is_some_and(|email| {
+            let store = self.mail.read(cx).store();
+            store.loads_remote_content(email).unwrap_or(false)
+        });
         let mut message = OpenMessage {
             key,
             message: shown.message,
@@ -546,6 +566,9 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             body: Body::Preparing,
+            sender_email: sender_email.map(Into::into),
+            loads_remote_content,
+            unsubscribe: None,
             thread: self.thread_entries(&messages),
         };
         let id = (key, shown.message);
@@ -595,16 +618,16 @@ impl Inbox {
         let parsing = cx.background_spawn(async move {
             match bodies.read(message) {
                 Ok(Some(raw)) => Body::parse(&raw),
-                Ok(None) => Body::Failed("the downloaded copy is missing".into()),
-                Err(error) => Body::Failed(error.into()),
+                Ok(None) => Body::Failed("the downloaded copy is missing".into()).into(),
+                Err(error) => Body::Failed(error.into()).into(),
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let body = parsing.await;
+            let parsed = parsing.await;
             this.update(cx, |this, cx| {
                 this.parsing = None;
                 this.reader
-                    .update(cx, |reader, cx| reader.set_body(key, message, body, cx));
+                    .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
             })
             .ok();
         });
@@ -776,15 +799,26 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match *event {
-            ReaderEvent::Retry { account, message } => {
+        match event {
+            &ReaderEvent::Retry { account, message } => {
                 self.mail.update(cx, |mail, _| mail.retry(account, message));
                 self.show_selected(cx);
             }
-            ReaderEvent::Open(message) => {
+            &ReaderEvent::Open(message) => {
                 self.opened = Some(message);
                 self.show_selected(cx);
                 self.mark_shown_read(window, cx);
+            }
+            ReaderEvent::LoadRemoteContentFrom { sender, load } => {
+                let saved = self
+                    .mail
+                    .update(cx, |mail, _| mail.set_loads_remote_content(sender, *load));
+                if let Err(error) = saved {
+                    window.push_notification(format!("The choice for {sender} wasn't saved: {error}"), cx);
+                }
+            }
+            ReaderEvent::Unsubscribe { key, sender, how } => {
+                unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
             }
         }
     }
@@ -1598,6 +1632,13 @@ impl Inbox {
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
             Entry::action("Load or block remote content", ToggleRemoteContent),
+            Entry::action(
+                "Always load remote content from this sender",
+                AlwaysLoadRemoteContent,
+            ),
+            Entry::action("Show or hide quoted text", ToggleQuoted),
+            Entry::action("Find in message", FindInMessage),
+            Entry::action("Unsubscribe", Unsubscribe),
             Entry::action("Undo", UndoLast),
             Entry::action("Add an account", AddAccount),
             Entry::action("Settings", OpenSettings),
@@ -1962,6 +2003,19 @@ impl Render for Inbox {
             }))
             .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
                 this.reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuoted, _, cx| {
+                this.reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+            }))
+            .on_action(cx.listener(|this, _: &AlwaysLoadRemoteContent, _, cx| {
+                this.reader
+                    .update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
+                this.reader.update(cx, |reader, cx| reader.unsubscribe(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
+                this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NextInThread, _, cx| {
                 this.reader
@@ -2425,6 +2479,96 @@ mod tests {
         assert_eq!(
             (reopened.id, reopened.subject.as_str(), reopened.sending),
             (draft.id, "Lunch on Friday", false)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn always_loading_from_a_sender_loads_their_next_message_too(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (inbox, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let from_news = |uid: u32, subject: &str, minutes_ahead: u64| engine::MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: engine::Envelope {
+                from: vec![engine::Address {
+                    name: Some("News Desk".into()),
+                    email: "News@Lists.Example".into(),
+                }],
+                subject: Some(subject.into()),
+                date: Some(SystemTime::now() + Duration::from_secs(minutes_ahead * 60)),
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        let ids = store
+            .add_messages(
+                inbox,
+                &[
+                    from_news(100, "Monday edition", 2),
+                    from_news(101, "Sunday edition", 1),
+                ],
+            )
+            .unwrap();
+        for id in ids {
+            store
+                .set_body(id, b"Content-Type: text/plain\r\n\r\nNews.\r\n", "News.")
+                .unwrap();
+        }
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let reader = cx.update(|cx| view.read(cx).reader().clone());
+        let open = |cx: &mut TestAppContext, row: usize| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    inbox.list.update(cx, |list, cx| {
+                        list.set_selected_index(Some(IndexPath::new(row)), window, cx)
+                    });
+                    inbox.show_selected(cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let reader = reader.read(cx);
+                (reader.shown().map(|(key, _)| key.uid.get()), reader.remote())
+            })
+        };
+        let first = open(cx, 0);
+        reader.update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
+        cx.run_until_parked();
+        let next = open(cx, 1);
+        let saved = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .loads_remote_content("news@lists.example")
+                .unwrap()
+        });
+        assert_eq!(
+            (first, next, saved),
+            (
+                (Some(100), mail_render::Remote::Blocked),
+                (Some(101), mail_render::Remote::Allowed),
+                true
+            )
         );
     }
 

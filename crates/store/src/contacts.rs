@@ -75,6 +75,25 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    /// Whether mail from `email` loads its remote content without asking.
+    pub fn loads_remote_content(&self, email: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM remote_content_senders WHERE address = ?1")?
+            .exists([email.trim().to_lowercase()])?)
+    }
+
+    /// Loads remote content in mail from `email` from now on, or with `load` false asks again.
+    pub fn set_loads_remote_content(&mut self, email: &str, load: bool) -> Result<()> {
+        let sql = if load {
+            "INSERT OR IGNORE INTO remote_content_senders (address) VALUES (?1)"
+        } else {
+            "DELETE FROM remote_content_senders WHERE address = ?1"
+        };
+        self.conn.execute(sql, [email.trim().to_lowercase()])?;
+        Ok(())
+    }
 }
 
 /// Brings the contacts of a store from before their [`rank`] and bulk mark up to date: moves
@@ -337,6 +356,27 @@ mod tests {
             name: (!name.is_empty()).then(|| name.to_owned()),
             email: email.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_sender_loads_remote_content_once_allowed_whatever_the_case() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let before = store.loads_remote_content("news@example.com").unwrap();
+        store.set_loads_remote_content("News@Example.com", true).unwrap();
+        assert_eq!(
+            (before, store.loads_remote_content(" news@example.COM").unwrap()),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn a_sender_asks_again_once_disallowed() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.set_loads_remote_content("news@example.com", true).unwrap();
+        store.set_loads_remote_content("news@example.com", false).unwrap();
+        assert!(!store.loads_remote_content("news@example.com").unwrap());
     }
 
     fn emails(found: Vec<Address>) -> Vec<String> {

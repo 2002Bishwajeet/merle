@@ -1,0 +1,43 @@
+# Against the local mail fixture, after alice.txt added alice's account to this profile: the
+# seeded newsletter (the Inbox's last row, reached by wrapping up from the top) with its remote
+# image blocked behind the quiet bar, its Unsubscribe confirmation and Ctrl-F finding text on the
+# page; then the "Lisbon in March?" thread above it, open as a conversation with its earlier
+# messages collapsed above the newest and the quoted history folded away until Q shows it (#55).
+# Light and dark at each step. Nothing here loads remote content.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+key k
+wait-idle 60000
+screenshot reader-55-01-newsletter-light.png
+appearance dark
+screenshot reader-55-01-newsletter-dark.png
+click unsubscribe
+# The dialog fades in.
+wait 500
+screenshot reader-55-02-unsubscribe-dark.png
+appearance light
+screenshot reader-55-02-unsubscribe-light.png
+key escape
+wait 500
+key ctrl-f
+type 30%
+wait-idle 60000
+screenshot reader-55-03-find-light.png
+appearance dark
+screenshot reader-55-03-find-dark.png
+key escape
+key escape
+key k
+wait-idle 60000
+screenshot reader-55-04-thread-dark.png
+appearance light
+screenshot reader-55-04-thread-light.png
+key q
+wait-idle 60000
+screenshot reader-55-05-quoted-light.png
+appearance dark
+screenshot reader-55-05-quoted-dark.png
+appearance light

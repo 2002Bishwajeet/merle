@@ -68,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_drafts_and_contacts.sql"),
     include_str!("../migrations/0010_undo.sql"),
     include_str!("../migrations/0011_settings.sql"),
+    include_str!("../migrations/0012_remote_content.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

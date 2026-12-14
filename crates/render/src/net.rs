@@ -1,11 +1,17 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, Url};
 use image::{ColorType, ImageDecoder as _, ImageReader};
+use ureq::config::{Config, ConfigBuilder};
+use ureq::http::Uri;
+use ureq::typestate::AgentScope;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::FailedRemote;
 
@@ -118,12 +124,100 @@ impl FailedRemote {
     }
 }
 
+/// Resolves names to public addresses only, so mail can't make the app reach the machine
+/// itself, the local network or a cloud metadata service. The connection goes to the addresses
+/// checked here, so a second lookup can't rebind the name to a private one.
+#[derive(Debug, Default)]
+struct PublicResolver(DefaultResolver);
+
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut public = self.empty();
+        for address in &self.0.resolve(uri, config, timeout)? {
+            if reachable(address.ip()) {
+                public.push(*address);
+            }
+        }
+        if public.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(public)
+    }
+}
+
+fn reachable(ip: IpAddr) -> bool {
+    is_public(ip) || (cfg!(any(test, feature = "testing")) && ip.is_loopback())
+}
+
+/// Not loopback, private, shared (CGNAT), link-local, documentation, multicast, broadcast or
+/// otherwise reserved, as IANA's special-purpose registries list them.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_unspecified()
+                || ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_documentation()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (18..20).contains(&b)))
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_public(IpAddr::V4(v4)),
+            None => {
+                let [first, second, ..] = ip.segments();
+                !(ip.is_multicast()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || (first == 0x2001 && second == 0x0db8)
+                    || (first == 0x0064 && second == 0xff9b)
+                    || first == 0)
+            }
+        },
+    }
+}
+
+/// An HTTP client that only reaches public addresses (see [`PublicResolver`]). It ignores the
+/// environment's proxy: a proxy resolves the target itself, past the resolver's check.
+fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+    ureq::Agent::with_parts(
+        config.proxy(None).build(),
+        DefaultConnector::default(),
+        PublicResolver::default(),
+    )
+}
+
+/// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
+/// public address, with no cookies or credentials, and follows no redirect. Blocking.
+pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .max_redirects(0);
+    public_agent(config)
+        .post(url)
+        .send_form([("List-Unsubscribe", "One-Click")])
+        .map(drop)
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(status) => format!("the list's server answered {status}"),
+            ureq::Error::HostNotFound => "the list's server could not be found".to_owned(),
+            error => error.to_string(),
+        })
+}
+
 impl RemoteNet {
     pub(crate) fn new(urls: &[String], fetched: Arc<Fetched>, aborted: AbortSignal) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(8)))
-            .build()
-            .into();
+        let agent = public_agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))));
         Self {
             urls: urls.to_vec(),
             fetcher: Arc::new(Fetcher {
@@ -328,8 +422,8 @@ mod tests {
     use mail_mime::SanitizedHtml;
 
     use super::*;
-    use crate::tests::pixel;
-    use crate::{FailedRemote, Page, REMOTE_TIMEOUT, Remote, Session, render};
+    use crate::tests::{painted, pixel};
+    use crate::{FailedRemote, REMOTE_TIMEOUT, Remote, Session, Tile, open};
 
     const GREEN_PNG: [u8; 69] = [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
@@ -395,10 +489,17 @@ mod tests {
         (origin, requests)
     }
 
-    fn paint(html: &SanitizedHtml, width: f32, remote: Remote, session: &Session) -> Page {
-        render(html, width, 1., remote, session)
-            .expect("renders")
-            .expect("not cancelled")
+    struct Painted {
+        failed_remote: FailedRemote,
+        tiles: Vec<Tile>,
+    }
+
+    fn paint(html: &SanitizedHtml, width: f32, remote: Remote, session: &Session) -> Painted {
+        let (page, tiles) = painted(html, width, 1., remote, session);
+        Painted {
+            failed_remote: page.failed_remote,
+            tiles,
+        }
     }
 
     fn fetch_all(net: &RemoteNet, count: usize, handler: impl Fn() -> Box<dyn NetHandler>) {
@@ -484,6 +585,112 @@ mod tests {
     }
 
     #[test]
+    fn only_public_addresses_are_reachable() {
+        let reachable: Vec<bool> = [
+            "93.184.215.14",
+            "2606:4700::6810:84e5",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ]
+        .iter()
+        .map(|ip| is_public(ip.parse().unwrap()))
+        .collect();
+        assert_eq!(
+            reachable,
+            [
+                true, true, false, false, false, false, false, false, false, false, false, false, false,
+                false
+            ]
+        );
+    }
+
+    #[test]
+    fn a_proxy_does_not_reach_private_addresses_for_the_page() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxied = format!("http://{}", proxy.local_addr().unwrap());
+        proxy.set_nonblocking(true).unwrap();
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .proxy(Some(ureq::Proxy::new(&proxied).unwrap()));
+        let result = public_agent(config)
+            .get("http://169.254.169.254/latest/meta-data/")
+            .call();
+        assert_eq!(
+            (
+                matches!(result, Err(ureq::Error::HostNotFound)),
+                proxy.accept().is_err()
+            ),
+            (true, true),
+            "{result:?}"
+        );
+    }
+
+    /// Answers one request with `status` and hands over what was asked, head and body.
+    fn one_request_server(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/u?id=1", listener.local_addr().unwrap());
+        let (sent, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+            request.push_str(&String::from_utf8_lossy(&body));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            sent.send(request).unwrap();
+        });
+        (url, asked)
+    }
+
+    #[test]
+    fn one_click_unsubscribe_posts_the_rfc_8058_form() {
+        let (url, asked) = one_request_server("200 OK");
+        let result = unsubscribe_one_click(&url);
+        let request = asked.recv().unwrap();
+        assert_eq!(
+            (
+                result,
+                request.starts_with("POST /u?id=1 "),
+                request.ends_with("\r\nList-Unsubscribe=One-Click")
+            ),
+            (Ok(()), true, true),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn one_click_unsubscribe_reports_a_refusal() {
+        let (url, _asked) = one_request_server("404 Not Found");
+        assert_eq!(
+            unsubscribe_one_click(&url),
+            Err("the list's server answered 404".to_owned())
+        );
+    }
+
+    #[test]
     fn blocked_remote_content_is_not_fetched() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
         let page = paint(
@@ -493,7 +700,7 @@ mod tests {
             &Session::default(),
         );
         assert_eq!(
-            (requests.served.load(Ordering::SeqCst), pixel(&page, 20, 20)),
+            (requests.served.load(Ordering::SeqCst), pixel(&page.tiles, 20, 20)),
             (0, [255, 255, 255])
         );
     }
@@ -510,7 +717,7 @@ mod tests {
         assert_eq!(
             (
                 requests.served.load(Ordering::SeqCst),
-                pixel(&page, 20, 20),
+                pixel(&page.tiles, 20, 20),
                 page.failed_remote
             ),
             (1, [0, 128, 0], FailedRemote::default())
@@ -742,8 +949,8 @@ mod tests {
         assert_eq!(
             (
                 requests.served.load(Ordering::SeqCst),
-                pixel(&wide, 20, 20),
-                pixel(&narrow, 20, 20)
+                pixel(&wide.tiles, 20, 20),
+                pixel(&narrow.tiles, 20, 20)
             ),
             (1, [0, 128, 0], [0, 128, 0])
         );
@@ -759,10 +966,13 @@ mod tests {
             selection_changes.cancel();
         });
         let started = Instant::now();
-        let page = render(&remote_images(1, &url), 100., 1., Remote::Allowed, &session);
+        let opened = open(&remote_images(1, &url), 100., 1., Remote::Allowed, &session);
         assert_eq!(
-            (page, started.elapsed() < Duration::from_secs(3)),
-            (Ok(None), true)
+            (
+                matches!(opened, Ok(None)),
+                started.elapsed() < Duration::from_secs(3)
+            ),
+            (true, true)
         );
     }
 
@@ -796,7 +1006,7 @@ mod tests {
             Remote::Allowed,
             &Session::default(),
         );
-        assert_eq!(pixel(&page, 20, 20), [255, 255, 255]);
+        assert_eq!(pixel(&page.tiles, 20, 20), [255, 255, 255]);
     }
 
     #[test]
