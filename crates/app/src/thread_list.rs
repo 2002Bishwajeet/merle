@@ -1,10 +1,11 @@
 //! The message list: the threads of one mailbox, or search results. A mailbox's rows load from
 //! the store a page at a time as the list draws them, so only a few pages are ever in memory.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use engine::{MailboxId, ThreadId};
+use engine::{MailboxId, MessageId, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
@@ -24,7 +25,9 @@ const PAGES_KEPT: usize = 4;
 
 /// Messages carried from the list to a mailbox in the sidebar.
 pub(crate) struct Dragged {
-    pub(crate) rows: Vec<ThreadRow>,
+    /// The row dragged; with `marked`, the marked rows go along with it.
+    pub(crate) row: ThreadRow,
+    pub(crate) marked: bool,
 }
 
 struct DragPreview(SharedString);
@@ -56,13 +59,51 @@ pub(crate) enum Rows {
     Found(Vec<ThreadRow>),
 }
 
+/// What a mark is kept under: the thread in a mailbox, whose newest message changes as mail
+/// arrives, or the message among search results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Mark {
+    Thread(ThreadId),
+    Message(MessageId),
+}
+
+impl Rows {
+    fn mark_at(&self, index: usize) -> Option<Mark> {
+        match self {
+            Rows::Nothing => None,
+            Rows::Mailbox(_, threads) => threads.get(index).copied().map(Mark::Thread),
+            Rows::Found(rows) => rows.get(index).map(|row| Mark::Message(row.message)),
+        }
+    }
+
+    /// The marks of `checked` that are listed.
+    fn listed(&self, checked: &HashSet<Mark>) -> HashSet<Mark> {
+        self.marks().filter(|mark| checked.contains(mark)).collect()
+    }
+
+    fn marks(&self) -> Box<dyn Iterator<Item = Mark> + '_> {
+        match self {
+            Rows::Nothing => Box::new(std::iter::empty()),
+            Rows::Mailbox(_, threads) => Box::new(threads.iter().copied().map(Mark::Thread)),
+            Rows::Found(rows) => Box::new(rows.iter().map(|row| Mark::Message(row.message))),
+        }
+    }
+
+    fn mark_of(&self, row: &ThreadRow) -> Mark {
+        match self {
+            Rows::Found(_) => Mark::Message(row.message),
+            Rows::Nothing | Rows::Mailbox(..) => Mark::Thread(row.thread),
+        }
+    }
+}
+
 pub(crate) struct ThreadList {
     mail: Entity<Mail>,
     clear_search: ClearSearch,
     rows: Rows,
     pages: Vec<(usize, Vec<Option<ThreadRow>>)>,
-    /// Rows marked for an action on several at once, in the order they were marked.
-    checked: Vec<ThreadRow>,
+    /// Rows marked for an action on several at once.
+    checked: HashSet<Mark>,
     /// Where a range of marks starts: the row last clicked, marked or moved to.
     pub(crate) anchor: Option<usize>,
     zone: TimeZone,
@@ -76,7 +117,7 @@ impl ThreadList {
             clear_search: Rc::new(clear_search),
             rows: Rows::Nothing,
             pages: Vec::new(),
-            checked: Vec::new(),
+            checked: HashSet::new(),
             anchor: None,
             zone: TimeZone::system(),
             now: SystemTime::now(),
@@ -87,9 +128,9 @@ impl ThreadList {
         self.rows = rows;
         self.pages.clear();
         self.now = SystemTime::now();
-        let mut checked = std::mem::take(&mut self.checked);
-        checked.retain(|row| self.index_of(row).is_some());
-        self.checked = checked;
+        if !self.checked.is_empty() {
+            self.checked = self.rows.listed(&self.checked);
+        }
     }
 
     pub(crate) fn checked_count(&self) -> usize {
@@ -104,48 +145,41 @@ impl ThreadList {
         self.checked.clear();
     }
 
-    /// The marked rows as the list has them now, those no longer listed left out.
+    /// The marked rows as the list has them now, in list order, those no longer listed left out.
     pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
-        let checked = std::mem::take(&mut self.checked);
-        let fresh: Vec<ThreadRow> = checked
-            .iter()
-            .filter_map(|row| {
-                let index = self.index_of(row)?;
-                self.row(index, cx).cloned()
-            })
+        let at: Vec<usize> = self
+            .rows
+            .marks()
+            .enumerate()
+            .filter(|(_, mark)| self.checked.contains(mark))
+            .map(|(index, _)| index)
             .collect();
-        self.checked = fresh.clone();
-        fresh
+        at.into_iter()
+            .filter_map(|index| self.row(index, cx).cloned())
+            .collect()
     }
 
     fn is_checked(&self, row: &ThreadRow) -> bool {
-        self.checked.iter().any(|checked| checked.message == row.message)
+        self.checked.contains(&self.rows.mark_of(row))
     }
 
     /// Marks the row at `index`, or unmarks it.
-    pub(crate) fn toggle_checked(&mut self, index: usize, cx: &App) {
+    pub(crate) fn toggle_checked(&mut self, index: usize) {
         self.anchor = Some(index);
-        let Some(row) = self.row(index, cx).cloned() else {
+        let Some(mark) = self.rows.mark_at(index) else {
             return;
         };
-        match self
-            .checked
-            .iter()
-            .position(|checked| checked.message == row.message)
-        {
-            Some(at) => drop(self.checked.remove(at)),
-            None => self.checked.push(row),
+        if !self.checked.remove(&mark) {
+            self.checked.insert(mark);
         }
     }
 
     /// Marks the rows from the anchor to `index`, both included.
-    pub(crate) fn check_through(&mut self, index: usize, cx: &App) {
+    pub(crate) fn check_through(&mut self, index: usize) {
         let from = self.anchor.unwrap_or(index);
         for at in from.min(index)..=from.max(index) {
-            if let Some(row) = self.row(at, cx).cloned()
-                && !self.is_checked(&row)
-            {
-                self.checked.push(row);
+            if let Some(mark) = self.rows.mark_at(at) {
+                self.checked.insert(mark);
             }
         }
     }
@@ -248,13 +282,14 @@ impl ListDelegate for ThreadList {
         let at = index.row;
         let row = self.row(at, cx)?.clone();
         let checked = self.is_checked(&row);
-        let dragged = match checked {
-            true => self.checked.clone(),
-            false => vec![row.clone()],
+        let marked = checked && self.checked.len() > 1;
+        let preview = match marked {
+            true => format!("{} messages", self.checked.len()),
+            false => labels::subject(row.subject.as_deref()),
         };
-        let preview = match dragged.as_slice() {
-            [only] => labels::subject(only.subject.as_deref()),
-            many => format!("{} messages", many.len()),
+        let dragged = Dragged {
+            row: row.clone(),
+            marked: checked,
         };
         let row = &row;
         let date = row
@@ -270,9 +305,9 @@ impl ListDelegate for ThreadList {
             let modifiers = event.modifiers();
             let list = state.delegate_mut();
             if modifiers.shift {
-                list.check_through(at, cx);
+                list.check_through(at);
             } else if modifiers.secondary(cx) {
-                list.toggle_checked(at, cx);
+                list.toggle_checked(at);
             } else {
                 list.clear_checked();
                 list.anchor = Some(at);
@@ -283,7 +318,7 @@ impl ListDelegate for ThreadList {
             message
                 .list_item(("message", id), cx)
                 .on_click(on_click)
-                .on_drag(Dragged { rows: dragged }, move |_, _, _, cx| {
+                .on_drag(dragged, move |_, _, _, cx| {
                     cx.new(|_| DragPreview(preview.clone().into()))
                 }),
         )
@@ -329,6 +364,17 @@ mod tests {
             name: name.map(Into::into),
             email: "ada@example.org".into(),
         }]
+    }
+
+    #[test]
+    fn a_new_newest_message_keeps_the_thread_marked() {
+        let rows = Rows::Mailbox(MailboxId(1), vec![ThreadId(1), ThreadId(2)]);
+        let mut newer = row(1, Vec::new());
+        newer.message = MessageId(9);
+        assert_eq!(rows.mark_of(&row(1, Vec::new())), rows.mark_of(&newer));
+        let checked: HashSet<Mark> = rows.mark_at(0).into_iter().collect();
+        let reloaded = Rows::Mailbox(MailboxId(1), vec![ThreadId(3), ThreadId(1)]);
+        assert_eq!(reloaded.listed(&checked), checked);
     }
 
     #[test]

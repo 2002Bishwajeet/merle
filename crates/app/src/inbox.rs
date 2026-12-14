@@ -119,6 +119,8 @@ struct FolderPrompt {
     ok: &'static str,
     initial: String,
     account: AccountId,
+    /// The path a folder of this name goes under, up to and with the last separator.
+    parent: String,
     taken: Vec<String>,
 }
 
@@ -817,7 +819,7 @@ impl Inbox {
             return;
         };
         self.list
-            .update(cx, |list, cx| list.delegate_mut().toggle_checked(row, cx));
+            .update(cx, |list, _| list.delegate_mut().toggle_checked(row));
     }
 
     fn mark_all_read(&mut self, _: &MarkAllRead, window: &mut Window, cx: &mut Context<Self>) {
@@ -1069,6 +1071,7 @@ impl Inbox {
             ok,
             initial,
             account,
+            parent,
             taken: taken_by_others,
         } = prompt;
         if window.has_active_dialog(cx) {
@@ -1085,6 +1088,7 @@ impl Inbox {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, done, input) = (this.clone(), done.clone(), field.clone());
             let taken = taken_by_others.clone();
+            let parent = parent.clone();
             alert
                 .title(title)
                 .description(Input::new(&field).aria_label("Folder name"))
@@ -1094,7 +1098,7 @@ impl Inbox {
                 .on_ok(move |_, window, cx| {
                     let name = input.read(cx).value().trim().to_owned();
                     let taken = taken.iter().map(String::as_str);
-                    if let Some(problem) = bulk::name_problem(&name, delimiter, taken) {
+                    if let Some(problem) = bulk::name_problem(&name, &parent, delimiter, taken) {
                         window.push_notification(problem, cx);
                         return false;
                     }
@@ -1143,6 +1147,7 @@ impl Inbox {
             ok: "Create",
             initial: String::new(),
             account,
+            parent: String::new(),
             taken,
         };
         self.ask_folder_name(prompt, create, window, cx);
@@ -1183,6 +1188,7 @@ impl Inbox {
             ok: "Rename",
             initial: last,
             account,
+            parent: bulk::renamed(&folder.name, folder.delimiter, ""),
             taken,
         };
         self.ask_folder_name(prompt, rename, window, cx);
@@ -1294,7 +1300,13 @@ impl Inbox {
                         let id = mailbox.id;
                         let label = mailbox.label();
                         let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                            this.move_dragged(dragged.rows.clone(), id, window, cx);
+                            let rows = match dragged.marked {
+                                true => this
+                                    .list
+                                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                                false => vec![dragged.row.clone()],
+                            };
+                            this.move_dragged(rows, id, window, cx);
                         });
                         SidebarMenuItem::from(
                             MailboxRow::new(label.clone(), mailbox.icon())

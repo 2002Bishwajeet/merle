@@ -17,7 +17,7 @@ Measured on the G14 (Ryzen, 12 threads, 16 GB), Rust 1.100.0, release builds, Me
 - **The reader in `crates/app`** (`src/reader.rs`) shows the selected message's header, the remote content bar and the body.
   - An absolutely positioned `canvas` measures the body's width and scale factor. A render runs on the background executor whenever the message, width, scale or remote setting changes; at most one runs at a time, and when it finishes the next starts if the target moved on.
   - Bands are shown as `img(Arc<RenderImage>)`, and the previous page's images are dropped from GPUI's atlas when it is replaced. Link hotspots are `div`s with `Role::Link`, the link text as their accessible label, a tooltip with the URL and `cx.open_url` on click.
-  - `v` or the "Simplified" button switch to the Markdown in GPUI Kit's `TextView::markdown`. If Blitz fails, the reader falls back to it with a note.
+  - `shift-v` or the "Simplified" button switch to the Markdown in GPUI Kit's `TextView::markdown`. If Blitz fails, the reader falls back to it with a note.
   - `i` or the bar's button loads or blocks remote content. Opening another message blocks it again. When some of it fails, the bar says why (unreachable, refused by the server, or over the message's limits) and `shift-i` or Retry fetches it again (#90).
   - Scrolling uses the kit's `overflow_y_scrollbar`, keyed by message so each message opens at the top.
 - **Five newsletters** were added to the mime corpus (`crates/mime/tests/corpus/`), with snapshots:

@@ -380,6 +380,58 @@ async fn move_takes_messages_out_of_the_mailbox() {
 }
 
 #[tokio::test]
+async fn folders_are_created_renamed_and_deleted() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut session = login(fixture::ALICE).await;
+    let names = |mut session: Session| async move {
+        let mut names: Vec<String> = session
+            .list_mailboxes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        names.sort();
+        names
+    };
+    session.create_mailbox("Re\u{e7}us 2024").await.unwrap();
+    assert!(
+        names(login(fixture::ALICE).await)
+            .await
+            .contains(&"Re\u{e7}us 2024".to_owned())
+    );
+    let refused = session.create_mailbox("Re\u{e7}us 2024").await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    session
+        .append("Re\u{e7}us 2024", &message(1), &flagged())
+        .await
+        .unwrap();
+    let before = session.select("Re\u{e7}us 2024").await.unwrap();
+    session.rename_mailbox("Re\u{e7}us 2024", "Bills").await.unwrap();
+    let after = session.select("Bills").await.unwrap();
+    assert_eq!(
+        (
+            before.uid_validity,
+            before.message_count,
+            session.list_uids().await.unwrap()
+        ),
+        (after.uid_validity, after.message_count, vec![uid(1)])
+    );
+    let listed = names(login(fixture::ALICE).await).await;
+    assert!(listed.contains(&"Bills".to_owned()) && !listed.contains(&"Re\u{e7}us 2024".to_owned()));
+
+    session.delete_mailbox("Bills").await.unwrap();
+    assert!(
+        !names(login(fixture::ALICE).await)
+            .await
+            .contains(&"Bills".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn expunge_removes_only_the_named_deleted_messages() {
     if !fresh_fixture() {
         return;

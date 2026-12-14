@@ -39,6 +39,8 @@ pub enum Error {
     NoSuchMessage(u64),
     #[error("no stored mailbox {0:?}")]
     NoSuchMailbox(String),
+    #[error("a mailbox named {0:?} exists already")]
+    MailboxExists(String),
     #[error("UIDVALIDITY of {0:?} is not the one the action was made under")]
     StaleUidValidity(String),
 }

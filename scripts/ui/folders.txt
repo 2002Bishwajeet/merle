@@ -22,6 +22,7 @@ screenshot folders-move-picker-light.png
 type Archive
 key enter
 wait-idle
+wait 300
 screenshot folders-moved-light.png
 key x
 key j

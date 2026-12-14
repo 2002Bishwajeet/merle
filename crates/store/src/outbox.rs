@@ -74,17 +74,9 @@ impl Store {
                 if let Err(rusqlite::Error::SqliteFailure(failure, _)) = &renamed
                     && failure.code == rusqlite::ErrorCode::ConstraintViolation
                 {
-                    return Err(Error::NoSuchMailbox(format!("{to} exists")));
+                    return Err(Error::MailboxExists(to.clone()));
                 }
                 renamed?;
-                tx.execute(
-                    "UPDATE outbox SET mailbox = ?3 WHERE account_id = ?1 AND mailbox = ?2 AND uids IS NOT NULL",
-                    params![account.0, from, to],
-                )?;
-                tx.execute(
-                    "UPDATE outbox SET target = ?3 WHERE account_id = ?1 AND target = ?2 AND action = 'move'",
-                    params![account.0, from, to],
-                )?;
             }
             Action::DeleteMailbox { name } => {
                 let id = mailbox_id(&tx, account, name)?;

@@ -39,12 +39,14 @@ pub(crate) fn flag_mode(flagged: impl IntoIterator<Item = bool>) -> StoreMode {
     }
 }
 
-/// Why `name` can't name a folder next to `siblings`, or `None`. `delimiter` is what the server
-/// separates a folder from its parent with, which a new top-level folder's name can't hold.
+/// Why `name` can't name a folder under `parent` (the path up to and with the last separator),
+/// or `None`. `others` are the full names of the account's other folders. `delimiter` is what the
+/// server separates a folder from its parent with, which the name can't hold.
 pub(crate) fn name_problem<'a>(
     name: &str,
+    parent: &str,
     delimiter: Option<char>,
-    siblings: impl IntoIterator<Item = &'a str>,
+    others: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'static str> {
     let name = name.trim();
     if name.is_empty() {
@@ -53,9 +55,8 @@ pub(crate) fn name_problem<'a>(
     if delimiter.is_some_and(|delimiter| name.contains(delimiter)) {
         return Some("A folder name can't hold that separator.");
     }
-    let taken = siblings
-        .into_iter()
-        .any(|sibling| sibling.eq_ignore_ascii_case(name));
+    let full = format!("{parent}{name}");
+    let taken = others.into_iter().any(|other| other.eq_ignore_ascii_case(&full));
     taken.then_some("A folder with that name exists.")
 }
 
@@ -116,18 +117,29 @@ mod tests {
     fn a_folder_needs_a_name_that_is_free_and_without_the_separator() {
         let siblings = ["INBOX", "Receipts"];
         assert_eq!(
-            name_problem("  ", Some('/'), siblings),
+            name_problem("  ", "", Some('/'), siblings),
             Some("Give the folder a name.")
         );
         assert_eq!(
-            name_problem("a/b", Some('/'), siblings),
+            name_problem("a/b", "", Some('/'), siblings),
             Some("A folder name can't hold that separator.")
         );
         assert_eq!(
-            name_problem("receipts", Some('/'), siblings),
+            name_problem("receipts", "", Some('/'), siblings),
             Some("A folder with that name exists.")
         );
-        assert_eq!(name_problem(" Taxes ", Some('/'), siblings), None);
+        assert_eq!(name_problem(" Taxes ", "", Some('/'), siblings), None);
+    }
+
+    #[test]
+    fn a_nested_rename_is_checked_against_its_own_parent() {
+        let others = ["Bills", "Work/Bills"];
+        assert_eq!(
+            name_problem("Bills", "Work/", Some('/'), others),
+            Some("A folder with that name exists.")
+        );
+        assert_eq!(name_problem("Taxes", "Work/", Some('/'), others), None);
+        assert_eq!(name_problem("Bills", "Home/", Some('/'), others), None);
     }
 
     #[test]

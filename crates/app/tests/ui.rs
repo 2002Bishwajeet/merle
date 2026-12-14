@@ -1374,3 +1374,21 @@ async fn a_folder_is_renamed(cx: &mut TestAppContext) {
         (true, false)
     );
 }
+
+#[gpui_kit::test]
+async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    ask(cx, *window, "Delete this folder");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    assert_eq!(
+        (names(cx, inbox).contains(&"Receipts".to_owned()), shown),
+        (false, Some(inbox_id))
+    );
+}

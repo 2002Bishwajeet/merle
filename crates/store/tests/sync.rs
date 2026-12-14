@@ -2520,3 +2520,57 @@ async fn a_refused_folder_change_is_reported_and_the_folder_comes_back_at_the_ne
     sync(&server, &mut store).await;
     assert!(stored_names(&store).contains(&"Old".to_owned()));
 }
+
+#[tokio::test]
+async fn actions_queued_before_a_rename_reach_the_server_under_the_old_name() {
+    let server = server();
+    server.add_mailbox("Old", None);
+    deliver(&server, "Old", [1, 2]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let messages = |uids: &[u32]| Messages {
+        mailbox: "Old".into(),
+        uid_validity: UidValidity::new(1).unwrap(),
+        uids: uids.iter().copied().map(uid).collect(),
+    };
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Flag {
+                messages: messages(&[1]),
+                mode: StoreMode::Add,
+                flags: flagged(),
+            },
+        )
+        .unwrap();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Move {
+                messages: messages(&[2]),
+                to: "Archive".into(),
+            },
+        )
+        .unwrap();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::RenameMailbox {
+                from: "Old".into(),
+                to: "New".into(),
+            },
+        )
+        .unwrap();
+    let done = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert!(done.refused.is_empty(), "{:?}", done.refused);
+    sync(&server, &mut store).await;
+    assert_eq!(
+        (
+            stored_names(&store),
+            uids(&store, "New"),
+            uids(&store, "Archive"),
+            at(&store, "New", 1).flags
+        ),
+        (names_on_server(&server).await, vec![1], vec![1], flagged())
+    );
+}
