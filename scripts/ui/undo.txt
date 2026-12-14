@@ -20,12 +20,14 @@ screenshot undo-02-restored-light.png
 key s
 wait 500
 screenshot undo-03-flagged-light.png
+appearance dark
+screenshot undo-03-flagged-dark.png
 click undo
 wait-idle
 wait 500
-screenshot undo-04-unflagged-light.png
-appearance dark
 screenshot undo-04-unflagged-dark.png
+appearance light
+screenshot undo-04-unflagged-light.png
 key c
 wait-idle
 type grace
@@ -37,12 +39,12 @@ type Shall we try the new place by the station at noon?
 key ctrl-enter
 wait-idle
 wait 500
-screenshot undo-05-sending-dark.png
-appearance light
 screenshot undo-05-sending-light.png
+appearance dark
+screenshot undo-05-sending-dark.png
 key ctrl-z
 wait-idle
 wait 500
-screenshot undo-06-unsent-light.png
-appearance dark
 screenshot undo-06-unsent-dark.png
+appearance light
+screenshot undo-06-unsent-light.png

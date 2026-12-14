@@ -8,7 +8,8 @@ use gpui_kit::{Anchor, App, SharedString, Window};
 struct UndoToast;
 
 /// The toast after an undoable action such as Archive: `message` and an Undo button for five
-/// seconds (docs/DESIGN.md, "Motion"), at the bottom left so it never covers the reader header.
+/// seconds (docs/DESIGN.md, "Motion"), or until closed after `.autohide(false)`, at the bottom
+/// left so it never covers the reader header.
 /// Undo closes the toast and then runs `on_undo`, which may close it too; a newer undo toast
 /// replaces an older one.
 /// Show it with `window.push_notification(undo_toast(…), cx)`.
