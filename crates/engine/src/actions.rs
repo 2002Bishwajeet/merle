@@ -31,6 +31,14 @@ pub enum Action {
         messages: Messages,
         to: String,
     },
+    /// Moves the messages with these Message-IDs from `from` to `to`: undoes a move the server
+    /// made, whose UIDs in `from` aren't known until it syncs. Refused with [`Error::NotFound`]
+    /// when one is among the newest messages of neither mailbox.
+    MoveBack {
+        from: String,
+        message_ids: Vec<String>,
+        to: String,
+    },
     /// Removes the messages for good: `\Deleted`, then UID EXPUNGE (RFC 4315). Use [`Action::Trash`]
     /// for a user's delete; this is for "delete forever".
     Delete {
@@ -74,7 +82,8 @@ pub enum Action {
 }
 
 impl Action {
-    /// The messages the action changes; `None` for a draft save or a change to a mailbox.
+    /// The messages the action changes by UID; `None` for a move back, a draft save or a change
+    /// to a mailbox.
     pub fn messages(&self) -> Option<&Messages> {
         match self {
             Self::Flag { messages, .. }
@@ -82,10 +91,27 @@ impl Action {
             | Self::Delete { messages }
             | Self::Trash { messages }
             | Self::Archive { messages } => Some(messages),
-            Self::AppendDraft { .. }
+            Self::MoveBack { .. }
+            | Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
             | Self::RenameMailbox { .. }
             | Self::DeleteMailbox { .. } => None,
+        }
+    }
+
+    /// The mailboxes the action changes, a draft save's Drafts mailbox aside.
+    pub fn mailboxes(&self) -> Vec<&str> {
+        match self {
+            Self::Flag { messages, .. }
+            | Self::Delete { messages }
+            | Self::Trash { messages }
+            | Self::Archive { messages } => vec![messages.mailbox.as_str()],
+            Self::Move { messages, to } => vec![messages.mailbox.as_str(), to.as_str()],
+            Self::MoveBack { from, to, .. } => vec![from.as_str(), to.as_str()],
+            Self::AppendDraft { .. }
+            | Self::CreateMailbox { .. }
+            | Self::RenameMailbox { .. }
+            | Self::DeleteMailbox { .. } => Vec::new(),
         }
     }
 
@@ -98,7 +124,7 @@ impl Action {
                 mode,
                 flags,
             } => {
-                let n = count(messages);
+                let n = count(messages.uids.len());
                 match (mode, flags.seen, flags.flagged) {
                     (StoreMode::Add, true, false) => format!("mark {n} as read"),
                     (StoreMode::Remove, true, false) => format!("mark {n} as unread"),
@@ -107,10 +133,13 @@ impl Action {
                     _ => format!("change the flags of {n}"),
                 }
             }
-            Self::Move { messages, to } => format!("move {} to {to}", count(messages)),
-            Self::Delete { messages } => format!("delete {}", count(messages)),
-            Self::Trash { messages } => format!("move {} to Trash", count(messages)),
-            Self::Archive { messages } => format!("archive {}", count(messages)),
+            Self::Move { messages, to } => format!("move {} to {to}", count(messages.uids.len())),
+            Self::MoveBack { message_ids, to, .. } => {
+                format!("move {} back to {to}", count(message_ids.len()))
+            }
+            Self::Delete { messages } => format!("delete {}", count(messages.uids.len())),
+            Self::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
+            Self::Archive { messages } => format!("archive {}", count(messages.uids.len())),
             Self::AppendDraft { .. } => "save the draft".to_owned(),
             Self::CreateMailbox { name } => format!("create the folder {name}"),
             Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
@@ -120,8 +149,8 @@ impl Action {
     }
 }
 
-fn count(messages: &Messages) -> String {
-    match messages.uids.len() {
+fn count(messages: usize) -> String {
+    match messages {
         1 => "1 message".to_owned(),
         n => format!("{n} messages"),
     }
@@ -147,9 +176,32 @@ fn reason(error: &Error) -> &'static str {
     }
     match error {
         Error::UidValidityChanged { .. } => "the mailbox changed on the server",
-        Error::NotFound(_) => "mailbox not found",
+        Error::NotFound(_) => "not found on the server",
         _ => "the server refused",
     }
+}
+
+/// Takes back a change the store applied and queued: what its `queue` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undo {
+    pub account: AccountId,
+    /// The queued action. Until [`replay`] claims it, undo drops it and the local change, where
+    /// the store can take that back.
+    pub queued: u64,
+    /// What undo does once the action is claimed or made.
+    pub reverse: Reverse,
+}
+
+/// How [`Undo`] takes back an action the server may have made already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reverse {
+    /// Queue the opposite change.
+    Queue(Action),
+    /// The action changed nothing there is to take back.
+    Nothing,
+    /// The server's change can't be taken back, or only for some of the messages: a delete, a
+    /// flag replace, or a move of a message without a Message-ID to find it by.
+    Impossible,
 }
 
 /// An action waiting in the queue.
@@ -233,6 +285,9 @@ async fn replay_into(
             deferrals,
             ..
         } = queued;
+        if !store.claim(id)? {
+            continue;
+        }
         let saved = match perform(imap, &action, done).await {
             Ok(saved) => saved,
             Err(error) if error.ends_session() => return Err(error),
@@ -242,9 +297,15 @@ async fn replay_into(
                 return store.defer(id, deferrals + 1, retry_at);
             }
             Err(error) => {
-                if let Some(messages) = action.messages() {
-                    forget_sync_state(store, account, &messages.mailbox)?;
-                } else if !matches!(action, Action::AppendDraft { .. }) {
+                for mailbox in action.mailboxes() {
+                    forget_sync_state(store, account, mailbox)?;
+                }
+                if matches!(
+                    action,
+                    Action::CreateMailbox { .. }
+                        | Action::RenameMailbox { .. }
+                        | Action::DeleteMailbox { .. }
+                ) {
                     done.relist = true;
                 }
                 store.give_up(id, &error)?;
@@ -324,6 +385,32 @@ async fn perform(
             done.note_moved_to(to);
             Ok(())
         }
+        Action::MoveBack {
+            from,
+            message_ids,
+            to,
+        } => {
+            imap.select(from).await?;
+            let found = find(imap, message_ids).await?;
+            if !found.is_empty() {
+                let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
+                imap.move_messages(&uids, to).await?;
+                done.note_moved_to(to);
+            }
+            let missing: Vec<String> = message_ids
+                .iter()
+                .filter(|id| !found.iter().any(|(_, found)| found == *id))
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                return Ok(None);
+            }
+            imap.select(to).await?;
+            if find(imap, &missing).await?.len() < missing.len() {
+                return Err(Error::NotFound(format!("{} in {from}", count(missing.len()))));
+            }
+            Ok(())
+        }
         Action::Delete { messages } => {
             select(imap, messages).await?;
             delete_messages(imap, &messages.uids).await
@@ -388,6 +475,28 @@ fn role_folder_name(role: MailboxRole) -> &'static str {
         MailboxRole::Archive => "Archive",
         MailboxRole::Junk => "Junk",
     }
+}
+
+/// Mail a move put in a mailbox has its highest UIDs, unless more came in after it.
+const MOVE_BACK_SCAN: usize = 100;
+
+/// The messages with `message_ids` among the newest in the selected mailbox, by UID and
+/// Message-ID.
+// ponytail: a scan of the newest UIDs; SEARCH HEADER Message-ID would find older ones too.
+async fn find(imap: &mut impl ImapSession, message_ids: &[String]) -> Result<Vec<(Uid, String)>> {
+    let uids = imap.list_uids().await?;
+    let newest = &uids[uids.len().saturating_sub(MOVE_BACK_SCAN + message_ids.len())..];
+    if newest.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = imap.fetch_summaries_of(newest).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|summary| {
+            let id = summary.envelope.message_id?;
+            message_ids.contains(&id).then_some((summary.uid, id))
+        })
+        .collect())
 }
 
 /// After a UIDVALIDITY change the UIDs of `messages` name other messages, or none.

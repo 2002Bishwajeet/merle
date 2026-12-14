@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use app::components::{EmptyState, ReaderHeader, ToolbarButton, Trust, undo_toast};
+use app::components::{EmptyState, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast};
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_flex};
@@ -170,22 +170,25 @@ async fn the_blocked_content_bar_loads_remote_content(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn undo_runs_the_handler(cx: &mut TestAppContext) {
+async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     let undone = Rc::new(Cell::new(0));
     let on_undo = undone.clone();
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(
-            undo_toast("Message archived.", move |_, _| on_undo.set(on_undo.get() + 1)),
-            cx,
-        );
+        let toast = undo_toast("Message archived.", move |window, cx| {
+            on_undo.set(on_undo.get() + 1);
+            dismiss_undo_toast(window, cx);
+        });
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     render(cx, window);
     click(cx, window, "undo");
-    assert_eq!(undone.get(), 1);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!((undone.get(), notification_count(cx, window)), (1, 0));
 }
 
 #[gpui_kit::test]

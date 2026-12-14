@@ -20,6 +20,8 @@ pub(crate) enum Run {
     Mailbox(MailboxId),
     /// Moves the selected threads there.
     Move(MailboxId),
+    /// Sets the undo-send window to this many seconds.
+    UndoSend(u32),
 }
 
 pub(crate) struct Entry {
@@ -80,6 +82,14 @@ pub(crate) fn open(
                                     .ok();
                             });
                         }
+                        Some(Run::UndoSend(seconds)) => {
+                            let (seconds, inbox) = (*seconds, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.set_undo_send(seconds, window, cx))
+                                    .ok();
+                            });
+                        }
                         None => {}
                     }
                 }),
@@ -94,7 +104,7 @@ fn item(entry: &Entry) -> CommandItem {
     let label = entry.label.clone();
     let action = match &entry.run {
         Run::Action(action) => Some(action.boxed_clone()),
-        Run::Mailbox(_) | Run::Move(_) => None,
+        Run::Mailbox(_) | Run::Move(_) | Run::UndoSend(_) => None,
     };
     CommandItem::new().label(label.clone()).child(move |window, _| {
         let key = action

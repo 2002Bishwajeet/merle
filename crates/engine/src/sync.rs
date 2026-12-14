@@ -110,6 +110,10 @@ pub trait LocalStore {
     /// The oldest action queued for `account`, leaving out draft saves kept as failed.
     fn next_action(&self, account: AccountId) -> Result<Option<Queued>>;
 
+    /// Marks `id` as being made on the server, so an undo reverses it from then on rather than
+    /// dropping it. `false` when it is no longer queued: it was undone.
+    fn claim(&mut self, id: u64) -> Result<bool>;
+
     fn dequeue(&mut self, id: u64) -> Result<()>;
 
     /// Records that the server turned `id` away for now `deferrals` times, and holds it back
@@ -763,7 +767,7 @@ async fn replay_reporting(
     let replayed = replay(imap, store, account).await;
     let mut mailboxes = Vec::new();
     for (action, error) in replayed.refused {
-        mailboxes.extend(action.messages().map(|m| m.mailbox.clone()));
+        mailboxes.extend(action.mailboxes().into_iter().map(str::to_owned));
         let summary = action.refusal(&error);
         on_event(SyncEvent::Refused {
             action,

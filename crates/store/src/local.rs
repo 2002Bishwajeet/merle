@@ -91,6 +91,10 @@ impl LocalStore for Store {
         Ok(Store::next_action(self, account)?)
     }
 
+    fn claim(&mut self, id: u64) -> engine::Result<bool> {
+        Ok(Store::claim(self, id)?)
+    }
+
     fn dequeue(&mut self, id: u64) -> engine::Result<()> {
         Ok(Store::dequeue(self, id)?)
     }
