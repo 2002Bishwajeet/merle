@@ -70,7 +70,10 @@ fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
-    let orientation = info.exif_metadata.as_deref().and_then(Orientation::from_exif_chunk);
+    let orientation = info
+        .exif_metadata
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk);
     if info.interlaced {
         drop(reader);
         source.seek(SeekFrom::Start(0)).ok()?;

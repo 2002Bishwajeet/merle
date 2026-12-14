@@ -895,9 +895,8 @@ impl Reader {
                         .children(open),
                 )
         };
-        let (previews, others): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|(_, file)| file.preview.is_some());
+        let (previews, others): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|(_, file)| file.preview.is_some());
         let id = message.message.0;
         let row = |name: &'static str, files: Vec<(usize, &File)>| {
             (!files.is_empty()).then(|| {

@@ -576,7 +576,9 @@ mod tests {
             "--b--",
         ]);
         let mut contents = Vec::new();
-        with_part_contents(&raw, &[&[2], &[3], &[1]], |part| contents.push(part.map(<[u8]>::to_vec)));
+        with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
+            contents.push(part.map(<[u8]>::to_vec))
+        });
         assert_eq!(
             contents,
             [Some(vec![0, 1, 2, 3, 4, 5]), None, Some(b"see attached".to_vec())]

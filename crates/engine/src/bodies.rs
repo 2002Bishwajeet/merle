@@ -827,7 +827,10 @@ mod tests {
     #[test]
     fn inline_images_past_two_mib_in_all_are_left_out() {
         let photos = (0..30).map(|_| leaf("image/jpeg", 300 * 1024));
-        let body = multipart("related", std::iter::once(leaf("text/html", 20)).chain(photos).collect());
+        let body = multipart(
+            "related",
+            std::iter::once(leaf("text/html", 20)).chain(photos).collect(),
+        );
         let plan = plan(&structure(1, 9 * MIB, body.clone()));
         let fetched: u64 = plan
             .iter()
