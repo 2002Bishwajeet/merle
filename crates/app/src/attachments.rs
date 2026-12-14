@@ -163,14 +163,25 @@ pub fn download_dir() -> PathBuf {
 
 /// A directory only this user can read, removed with everything staged in it when dropped.
 pub fn staging() -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new().prefix("rust-mail-").tempdir()
+    private_dir().prefix("rust-mail-").tempdir()
 }
 
 /// A path for `name` in a new directory under `staging`, for the system's default app to open: a
 /// shared, guessable path would let another local user read it or swap it.
 pub fn staged(staging: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let directory = tempfile::tempdir_in(staging)?.keep();
+    let directory = private_dir().tempdir_in(staging)?.keep();
     Ok(directory.join(sanitize_filename(name)))
+}
+
+/// tempfile creates directories with the umask's permissions, often readable by everyone.
+fn private_dir() -> tempfile::Builder<'static, 'static> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
 }
 
 // Adapted from Aviary's `src/ui/attachments.rs` (`sanitize_filename_for`,
