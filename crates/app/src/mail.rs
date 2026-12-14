@@ -13,10 +13,11 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
-    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, StoreMode,
-    SyncEvent, TlsMode, Transport, UidValidity, Wake, fetch_body, fetch_part, watch_inbox,
+    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, ServerHit,
+    ServerSearch, StoreMode, SyncEvent, TlsMode, Transport, UidValidity, Undo, Wake, fetch_body, fetch_part,
+    watch_inbox,
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
 use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, build_message};
 use mail_smtp::{Smtp, SmtpServer, outgoing, server_saves_sent};
@@ -34,6 +35,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 /// Long enough for a 1 MiB chunk of an attachment at 150 kbit/s.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Long enough for a server to search a large mailbox.
+const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// A body connection unused for longer is closed rather than reused: sleep or a NAT may have cut
 /// it without either end noticing, and the next download would wait out `BODY_TIMEOUT` on it.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
@@ -44,6 +47,12 @@ const SEND_RETRY: Duration = Duration::from_secs(60);
 /// one may keep turning a message away.
 const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
+/// How long quitting waits for mail sent in its undo window to go.
+const QUIT_SEND: Duration = Duration::from_secs(30);
+
+/// A page of a server search, with the search to go on with, or `None` if the mail runtime
+/// stopped before it answered.
+pub type ServerPage = Option<(ServerSearch, engine::Result<Vec<ServerHit>>)>;
 
 /// Where an account's sync stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,9 +97,14 @@ impl AccountState {
     }
 }
 
+/// Asks a worker for a send round, answered once one that started after the asking is over.
+type RoundAsked = oneshot::Sender<()>;
+
 struct Worker {
+    login: Login,
     wake: Arc<Notify>,
     send: Arc<Notify>,
+    rounds: UnboundedSender<RoundAsked>,
     bodies: UnboundedSender<MessageId>,
     downloads: UnboundedSender<(Download, Done)>,
     task: tokio::task::JoinHandle<()>,
@@ -209,7 +223,12 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     runtime: Option<Runtime>,
     reports: UnboundedSender<Report>,
+    /// Every account's server search goes to this server instead, logged in as `ada` with the
+    /// password `secret`.
+    #[cfg(test)]
+    pub(crate) fake_imap: Option<engine::testing::FakeServer>,
     _listening: Task<()>,
+    _quitting: Subscription,
 }
 
 impl EventEmitter<MailEvent> for Mail {}
@@ -250,7 +269,10 @@ impl Mail {
                 announced_waiting: HashSet::new(),
                 runtime: None,
                 reports,
+                #[cfg(test)]
+                fake_imap: None,
                 _listening: listening,
+                _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
             };
             mail.load_accounts();
             mail
@@ -332,44 +354,61 @@ impl Mail {
         };
         let wake = Arc::new(Notify::new());
         let send = Arc::new(Notify::new());
+        let (rounds, asked) = unbounded_channel();
         let (bodies, requests) = unbounded_channel();
         let (downloads, wanted) = unbounded_channel();
         let work = run(
-            login,
+            login.clone(),
             submission,
             self.profile.database.clone(),
             self.profile.key.clone(),
-            (wake.clone(), send.clone()),
+            (wake.clone(), (send.clone(), asked)),
             (requests, wanted),
             self.reports.clone(),
         );
         let task = self.runtime.get_or_insert_with(runtime).spawn(work);
         state.status = Status::Syncing;
         state.worker = Some(Worker {
+            login,
             wake,
             send,
+            rounds,
             bodies,
             downloads,
             task,
         });
     }
 
-    /// Applies `action` to the store at once and queues it for the server.
+    /// Applies `action` to the store at once and queues it for the server. [`Mail::undo`] takes
+    /// it back with what this returns.
     pub fn queue(
         &mut self,
         account: AccountId,
         action: &Action,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        self.store
+    ) -> Result<Undo, String> {
+        let undo = self
+            .store
             .queue(account, action)
             .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        Ok(undo)
+    }
+
+    /// Takes back a change made with [`Mail::queue`], on the server too if it got there.
+    pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
+        self.store.undo(undo).map_err(|error| error.to_string())?;
+        self.changed(undo.account, cx);
+        Ok(())
+    }
+
+    /// Wakes `account`'s worker to replay the queue, and tells the UI.
+    fn changed(&mut self, account: AccountId, cx: &mut Context<Self>) {
         if let Some(worker) = self.worker(account) {
             worker.wake.notify_one();
         }
         cx.emit(MailEvent::Changed);
         cx.notify();
-        Ok(())
     }
 
     /// A few known addresses or names starting with `prefix`, the most written to first.
@@ -448,10 +487,16 @@ impl Mail {
         self.delete_saved_draft(account, draft, cx);
     }
 
-    /// Hands `draft` over to its account's worker to send.
-    pub fn send(&mut self, mut draft: LocalDraft, cx: &mut Context<Self>) -> Result<(), String> {
-        draft.sending = true;
+    /// Hands `draft` over to its account's worker to send once the undo-send window is over, and
+    /// returns how long that is: until then [`Mail::unsend`] takes it back.
+    pub fn send(&mut self, mut draft: LocalDraft, cx: &mut Context<Self>) -> Result<Duration, String> {
+        draft.sending = false;
         self.keep_draft(&draft)?;
+        let hold = Duration::from_secs(self.store.undo_send_seconds().unwrap_or(0).into());
+        let until = (!hold.is_zero()).then(|| SystemTime::now() + hold);
+        self.store
+            .hand_over(draft.id, until)
+            .map_err(|error| error.to_string())?;
         match self.worker(draft.account) {
             Some(worker) => {
                 worker.send.notify_one();
@@ -465,7 +510,50 @@ impl Mail {
             }
         }
         cx.notify();
-        Ok(())
+        Ok(hold)
+    }
+
+    /// Holds mail sent from now on for `seconds` before it goes, 0 for none.
+    pub fn set_undo_send(&mut self, seconds: u32) -> Result<(), String> {
+        self.store
+            .set_undo_send_seconds(seconds)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Takes `draft` back from being sent, while its undo-send window lasts: the draft to write
+    /// on, or `None` once it is on its way.
+    pub fn unsend(&mut self, draft: u64, cx: &mut Context<Self>) -> Result<Option<LocalDraft>, String> {
+        if !self.store.unsend(draft).map_err(|error| error.to_string())? {
+            return Ok(None);
+        }
+        self.sending.remove(&draft);
+        cx.notify();
+        self.store.draft(draft).map_err(|error| error.to_string())
+    }
+
+    /// Sends at once the mail waiting out its undo-send window, as quitting asks. The future
+    /// waits up to [`QUIT_SEND`] for each account's worker to finish a send round with it,
+    /// blocking: GPUI polls it only once it has dropped the windows.
+    fn send_held_now(&mut self) -> impl Future<Output = ()> + use<> {
+        let held = self.store.send_held_now().is_ok_and(|held| held > 0);
+        let rounds: Vec<_> = self
+            .accounts
+            .iter()
+            .filter_map(|state| state.worker.as_ref())
+            .filter(|_| held)
+            .filter_map(|worker| {
+                let (done, round) = oneshot::channel();
+                worker.rounds.send(done).ok()?;
+                worker.send.notify_one();
+                Some(round)
+            })
+            .collect();
+        let runtime = self.runtime.as_ref().map(|runtime| runtime.handle().clone());
+        async move {
+            if let Some(runtime) = runtime.filter(|_| !rounds.is_empty()) {
+                runtime.block_on(wait_for_rounds(rounds, QUIT_SEND));
+            }
+        }
     }
 
     /// Cancels the saves of `draft` to the Drafts mailbox still queued and queues deleting the
@@ -569,7 +657,38 @@ impl Mail {
         self.body(account, message)
     }
 
-    fn online(&self, account: AccountId) -> bool {
+    /// The next page of `search`, `account`'s "Search on server", on a connection of its own.
+    pub fn search_server(&mut self, account: AccountId, search: ServerSearch, cx: &App) -> Task<ServerPage> {
+        #[cfg(test)]
+        if let Some(server) = self.fake_imap.clone() {
+            let connecting = async move {
+                let mut imap = server.session();
+                imap.login("ada", "secret").await?;
+                Ok(imap)
+            };
+            let page = self
+                .runtime
+                .get_or_insert_with(runtime)
+                .block_on(next_page(search, connecting));
+            return Task::ready(Some(page));
+        }
+        let login = self
+            .worker(account)
+            .filter(|_| self.online(account))
+            .map(|worker| worker.login.clone());
+        let Some(login) = login else {
+            let offline = Error::Network("the account is offline".into());
+            return Task::ready(Some((search, Err(offline))));
+        };
+        let page = self
+            .runtime
+            .get_or_insert_with(runtime)
+            .spawn(next_page(search, async move { login.connect().await }));
+        cx.background_spawn(async move { page.await.ok() })
+    }
+
+    /// Whether `account` syncs: its server was reached and may be again.
+    pub fn online(&self, account: AccountId) -> bool {
         self.accounts
             .iter()
             .find(|state| state.account.id == account)
@@ -750,7 +869,7 @@ impl Mail {
         Some(state.email())
     }
 
-    fn set_status(&mut self, account: AccountId, status: Status) {
+    pub(crate) fn set_status(&mut self, account: AccountId, status: Status) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
             state.status = status;
         }
@@ -769,21 +888,24 @@ impl Mail {
 }
 
 fn refusal(action: &Action, error: &Error) -> String {
-    let count = |messages: &Messages| match messages.uids.len() {
+    let count = |messages: usize| match messages {
         1 => "1 message".to_owned(),
         count => format!("{count} messages"),
     };
     let asked = match action {
-        Action::Move { messages, to } => format!("move {} to {to}", count(messages)),
-        Action::Delete { messages } => format!("delete {} for good", count(messages)),
-        Action::Trash { messages } => format!("move {} to Trash", count(messages)),
-        Action::Archive { messages } => format!("archive {}", count(messages)),
+        Action::Move { messages, to } => format!("move {} to {to}", count(messages.uids.len())),
+        Action::MoveBack { message_ids, to, .. } => {
+            format!("move {} back to {to}", count(message_ids.len()))
+        }
+        Action::Delete { messages } => format!("delete {} for good", count(messages.uids.len())),
+        Action::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
+        Action::Archive { messages } => format!("archive {}", count(messages.uids.len())),
         Action::Flag {
             messages,
             mode,
             flags,
         } => {
-            let messages = count(messages);
+            let messages = count(messages.uids.len());
             match (mode, flags.seen, flags.flagged) {
                 (StoreMode::Add, true, false) => format!("mark {messages} as read"),
                 (StoreMode::Remove, true, false) => format!("mark {messages} as unread"),
@@ -825,6 +947,7 @@ fn explain(error: &Error, account: &Account) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Login {
     host: String,
     port: u16,
@@ -883,12 +1006,24 @@ fn no_answer(limit: Duration) -> Error {
     Error::Network(format!("no answer within {limit:?}"))
 }
 
+async fn next_page<S: ImapSession>(
+    mut search: ServerSearch,
+    connecting: impl Future<Output = engine::Result<S>>,
+) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
+    let page = async {
+        let mut imap = connecting.await?;
+        answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(&mut imap)).await
+    }
+    .await;
+    (search, page)
+}
+
 async fn run(
     login: Login,
     submission: Submission,
     database: PathBuf,
     key: Key,
-    (wake, send): (Arc<Notify>, Arc<Notify>),
+    (wake, send): (Arc<Notify>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
     (requests, downloads): (UnboundedReceiver<MessageId>, UnboundedReceiver<(Download, Done)>),
     reports: UnboundedSender<Report>,
 ) {
@@ -925,7 +1060,7 @@ async fn run(
         sync,
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_attachments(&login, &database, &key, downloads),
-        send_drafts(&login, &submission, &database, &key, &send, &reports)
+        send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)
     );
 }
 
@@ -980,16 +1115,18 @@ struct Submission {
     connect: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
 }
 
-/// Sends the account's drafts handed over to be sent, each time it is woken and, while some
-/// wait for the server, every [`SEND_RETRY`].
+/// Sends the account's drafts handed over to be sent, each time it is woken, once the undo-send
+/// window of each is over and, while some wait for the server, every [`SEND_RETRY`]. Each round
+/// answers the requests for one in `asked` that came before it started.
 async fn send_drafts(
     login: &Login,
     submission: &Submission,
     database: &Path,
     key: &Key,
-    wake: &Notify,
+    (wake, mut asked): (&Notify, UnboundedReceiver<RoundAsked>),
     reports: &UnboundedSender<Report>,
 ) {
+    let account = submission.account.id;
     let mut store = None;
     let mut sender = Sender::default();
     loop {
@@ -998,21 +1135,39 @@ async fn send_drafts(
                 .inspect_err(|error| log::warn!("the outbox can't open the store: {error}"))
                 .ok();
         }
+        let answers: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
         let outcomes = match &mut store {
             Some(store) => sender.round(store, login, submission).await,
             None => Vec::new(),
         };
+        for answer in answers {
+            let _ = answer.send(());
+        }
         let waiting = !sender.sent_copies.is_empty()
             || outcomes.iter().any(|(_, outcome)| *outcome == Sending::Waiting);
         if !outcomes.is_empty() {
-            drop(reports.send(Report::Sending(submission.account.id, outcomes)));
+            drop(reports.send(Report::Sending(account, outcomes)));
         }
-        if waiting {
-            drop(tokio::time::timeout(SEND_RETRY, wake.notified()).await);
-        } else {
-            wake.notified().await;
+        let held = store
+            .as_ref()
+            .and_then(|store| store.next_send_at(account).ok().flatten())
+            .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default());
+        let retry = waiting.then_some(SEND_RETRY);
+        match held.into_iter().chain(retry).min() {
+            Some(wait) => drop(tokio::time::timeout(wait, wake.notified()).await),
+            None => wake.notified().await,
         }
     }
+}
+
+/// Waits until each of `rounds` is answered, or its worker gone, for at most `limit`.
+async fn wait_for_rounds(rounds: Vec<oneshot::Receiver<()>>, limit: Duration) {
+    let all = async {
+        for round in rounds {
+            drop(round.await);
+        }
+    };
+    drop(tokio::time::timeout(limit, all).await);
 }
 
 #[derive(Default)]
@@ -1037,9 +1192,18 @@ impl Sender {
         login: &Login,
         submission: &Submission,
     ) -> Vec<(u64, Sending)> {
-        let drafts = store.drafts_to_send(submission.account.id).unwrap_or_default();
+        let account = submission.account.id;
+        let mut uncertain: Vec<_> = store
+            .uncertain_drafts(account)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|draft| (draft.id, maybe_sent(store, draft)))
+            .collect();
+        let drafts = store
+            .take_drafts_due(account, SystemTime::now())
+            .unwrap_or_default();
         if drafts.is_empty() && self.sent_copies.is_empty() {
-            return Vec::new();
+            return uncertain;
         }
         let handed_over: HashSet<u64> = drafts.iter().map(|draft| draft.id).collect();
         let outcomes = match login.connect().await {
@@ -1059,7 +1223,8 @@ impl Sender {
                     .iter()
                     .any(|(id, outcome)| id == draft && *outcome != Sending::Waiting)
         });
-        outcomes
+        uncertain.extend(outcomes);
+        uncertain
     }
 
     /// Keeps `drafts` waiting while the server can't be reached, counting their recipients.
@@ -1109,13 +1274,23 @@ impl Sender {
                 }
             };
             let mut outbox = Outbox::new(server_saves_sent(&server.host));
-            let outcome = match outbox.send(imap, smtp, message.clone()).await {
+            let mut uncertain = |_: &Outgoing| {
+                if let Err(error) = store.set_uncertain(draft.id, true) {
+                    log::warn!("draft {} may be sent twice after a crash: {error}", draft.id);
+                }
+            };
+            let sent = outbox.send(imap, smtp, message.clone(), &mut uncertain).await;
+            let outcome = match sent {
                 Ok(Delivery::Sent) => Sending::Sent,
                 Ok(Delivery::Queued | Delivery::Held(_)) => Sending::Waiting,
+                Err(Error::Uncertain(_)) => maybe_sent(store, draft.clone()),
                 Err(error) => not_sent(store, draft.clone(), &error.to_string()),
             };
             let outcome = match outcome {
                 Sending::Waiting => {
+                    if let Err(error) = store.set_uncertain(draft.id, false) {
+                        log::warn!("draft {} won't be sent again: {error}", draft.id);
+                    }
                     let waiting = self.counted(store, &draft, message);
                     waiting.tries += 1;
                     if waiting.tries < SEND_TRIES {
@@ -1172,18 +1347,39 @@ impl Sender {
 }
 
 /// Puts `draft` back among the drafts being written, as not sent because of `problem`.
-fn not_sent(store: &mut Store, mut draft: LocalDraft, problem: &str) -> Sending {
+fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> Sending {
+    let subject = back_in_drafts(store, draft);
+    Sending::Failed(format!(
+        "Couldn't send {subject}: {problem}. It's in your drafts."
+    ))
+}
+
+/// Puts `draft` back among the drafts being written, as possibly sent: the SMTP server had the
+/// whole message when the connection or its answer was lost, so it isn't sent again by itself.
+fn maybe_sent(store: &mut Store, draft: LocalDraft) -> Sending {
+    let subject = back_in_drafts(store, draft);
+    let mut letters = subject.chars();
+    let subject: String = letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect();
+    Sending::Failed(format!(
+        "{subject} may have gone out: the server didn't confirm it. Check Sent before sending it again; it's in your drafts."
+    ))
+}
+
+/// Puts `draft` back among the drafts being written, and names it.
+fn back_in_drafts(store: &mut Store, mut draft: LocalDraft) -> String {
     draft.sending = false;
     if let Err(error) = store.put_draft(&draft) {
         log::warn!("draft {} stays handed over: {error}", draft.id);
     }
-    let subject = match draft.subject.trim() {
+    match draft.subject.trim() {
         "" => "the message".to_owned(),
         subject => format!("\u{201c}{subject}\u{201d}"),
-    };
-    Sending::Failed(format!(
-        "Couldn't send {subject}: {problem}. It's in your drafts."
-    ))
+    }
 }
 
 fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<(u64, Sending)> {
@@ -1848,10 +2044,18 @@ mod tests {
     }
 
     impl Transport for FakeSmtp {
-        async fn send(&mut self, message: &engine::Outgoing) -> engine::Result<()> {
+        async fn send(
+            &mut self,
+            message: &engine::Outgoing,
+            point_of_no_return: &mut (dyn FnMut() + Send),
+        ) -> engine::Result<()> {
             self.given
                 .push(engine::message_id(&message.message).unwrap_or_default());
-            self.answers.pop_front().unwrap_or(Ok(()))
+            let answer = self.answers.pop_front().unwrap_or(Ok(()));
+            if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
+                point_of_no_return();
+            }
+            answer
         }
     }
 
@@ -1959,6 +2163,61 @@ mod tests {
         );
     }
 
+    const MAYBE_SENT: &str = "\u{201c}Notes\u{201d} may have gone out: the server didn't confirm it. \
+        Check Sent before sending it again; it's in your drafts.";
+
+    #[test]
+    fn mail_whose_answer_was_lost_goes_back_to_the_drafts_and_is_not_sent_again() {
+        let lost = Err(Error::Uncertain("connection reset".into()));
+        let (_directory, store, outcomes, given) = delivered(vec![lost, Ok(())]);
+        assert_eq!(
+            (outcomes, given.len(), afterwards(&store).0),
+            (vec![Sending::Failed(MAYBE_SENT.into())], 1, Some(false))
+        );
+    }
+
+    #[test]
+    fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_again() {
+        let (_directory, profile, mut store, submission) = handed_over();
+        store
+            .take_drafts_due(submission.account.id, SystemTime::now())
+            .unwrap();
+        store.set_uncertain(41, true).unwrap();
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let outcomes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(Sender::default().round(&mut store, &login, &submission));
+        assert_eq!(
+            (outcomes, afterwards(&store).0),
+            (vec![(41, Sending::Failed(MAYBE_SENT.into()))], Some(false))
+        );
+    }
+
+    #[test]
+    fn quitting_stops_waiting_once_a_worker_without_a_store_ends_its_round_or_a_worker_is_gone() {
+        let (directory, profile, _store, submission) = handed_over();
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let wake = Notify::new();
+        let (reports, _heard) = unbounded_channel();
+        let (rounds, asked) = unbounded_channel();
+        let (done, round) = oneshot::channel();
+        rounds.send(done).unwrap();
+        let (gone, never) = oneshot::channel();
+        drop(gone);
+        let no_store = directory.path().join("missing").join("mail.db");
+        let waited = runtime().block_on(async {
+            let started = Instant::now();
+            tokio::select! {
+                () = send_drafts(&login, &submission, &no_store, &profile.key, (&wake, asked), &reports) => {
+                    unreachable!("the sender runs until dropped")
+                }
+                () = wait_for_rounds(vec![round, never], QUIT_SEND) => started.elapsed(),
+            }
+        });
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
     #[test]
     fn mail_the_smtp_server_keeps_not_taking_waits_counted_then_goes_back_to_the_drafts() {
         let deferred = Err(Error::Deferred("452 too many recipients".into()));
@@ -2054,6 +2313,43 @@ mod tests {
             heard.take(),
             ["The message will be sent once demo1@example.org syncs."]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn mail_unsent_in_its_window_is_back_in_the_drafts(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let back = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            let window = mail.send(draft.clone(), cx).unwrap();
+            let unsent = mail.unsend(draft.id, cx).unwrap().map(|draft| draft.id);
+            let again = mail.unsend(draft.id, cx).unwrap();
+            let resumed = mail.draft_for(account, None).map(|draft| draft.id);
+            (window, unsent, again, resumed)
+        });
+        assert_eq!(back, (Duration::from_secs(10), Some(41), None, Some(41)));
+    }
+
+    #[gpui_kit::test]
+    async fn mail_sent_with_undo_send_off_is_due_at_once_and_quitting_ends_every_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let due = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            mail.send(local_draft(account, "demo1@example.org", Vec::new()), cx)
+                .unwrap();
+            let mut draft = local_draft(account, "demo1@example.org", Vec::new());
+            draft.id = 42;
+            mail.store.set_undo_send_seconds(0).unwrap();
+            let window = mail.send(draft, cx).unwrap();
+            let held = mail.store.next_send_at(account).unwrap().is_some();
+            drop(mail.send_held_now());
+            (window, held, mail.store.next_send_at(account).unwrap())
+        });
+        assert_eq!(due, (Duration::ZERO, true, None));
     }
 
     #[gpui_kit::test]

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Flags, MailKey, MailboxId, MailboxRole, MessageId, Messages,
-    Query, StoreMode, Uid, UidValidity,
+    AccountId, Action as MailAction, Answer, Error, Flags, MailKey, MailboxId, MailboxRole, MessageId,
+    Messages, Query, ServerHit, ServerSearch, StoreMode, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
@@ -24,9 +24,9 @@ use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
 use crate::attachments::{self, Attachments};
-use crate::components::{MailboxRow, ToolbarButton};
-use crate::compose::{self, Closed, Compose};
-use crate::mail::{BodyState, Mail, MailEvent};
+use crate::components::{MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
+use crate::compose::{self, Closed, Compose, Sent};
+use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, Body, LineDown, LineUp, NextInThread, OpenMessage, PageDown, PageUp, PreviousInThread, Reader,
@@ -47,13 +47,18 @@ actions!(
         ToggleFlag,
         ToggleRead,
         FocusSearch,
+        /// Asks each account's server for more messages matching the search, 25 at a time.
+        SearchOnServer,
         OpenPalette,
         AddAccount,
         FocusMessageList,
         NewMessage,
         Reply,
         ReplyAll,
-        Forward
+        Forward,
+        /// Takes back the last archive, delete, flag or read change, or the send still in its
+        /// undo-send window.
+        UndoLast
     ]
 );
 
@@ -67,6 +72,19 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-k"
 };
+/// The input sends the same keys as a secondary Enter, so they search the server from there too.
+const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
+const UNDO_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+/// The undo-send windows the palette offers, in seconds: off, or 5 to 30 (SPEC §3.7).
+const UNDO_SEND_CHOICES: [u32; 5] = [0, 5, 10, 20, 30];
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
 
@@ -89,7 +107,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("down", LineDown, Some(reader::KEY_CONTEXT)),
@@ -150,6 +170,25 @@ impl MailboxEntry {
     }
 }
 
+/// "Search on server" for the search typed: what the servers found so far, and each account's
+/// search to go on with.
+struct ServerResults {
+    text: String,
+    /// Out of here while a page of them is fetched.
+    searches: Vec<(AccountId, ServerSearch)>,
+    hits: Vec<ServerHit>,
+    /// No server could be reached the last time.
+    offline: bool,
+    fetching: Option<Task<()>>,
+}
+
+/// What [`UndoLast`] takes back.
+enum Undoable {
+    Change(Undo),
+    /// The draft waiting out its undo-send window.
+    Send(u64),
+}
+
 /// The main window: mailboxes, the message list and the selected message.
 pub struct Inbox {
     mail: Entity<Mail>,
@@ -161,6 +200,7 @@ pub struct Inbox {
     list: Entity<ListState<ThreadList>>,
     reader: Entity<Reader>,
     search: Entity<InputState>,
+    server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
@@ -170,9 +210,12 @@ pub struct Inbox {
     marking_read: Option<Task<()>>,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
-    compose_closed: Option<Subscription>,
+    compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
+    last_undo: Option<Undoable>,
+    /// Ends the undo-send window of the last send.
+    send_window: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -210,14 +253,17 @@ impl Inbox {
             list,
             reader,
             search,
+            server: None,
             setup: None,
             zone: TimeZone::system(),
             parsing: None,
             opened: None,
             marking_read: None,
             compose: None,
-            compose_closed: None,
+            compose_events: Vec::new(),
             opening: None,
+            last_undo: None,
+            send_window: None,
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
@@ -253,10 +299,15 @@ impl Inbox {
         self.list.read(cx).delegate().len()
     }
 
-    /// Whether nothing is loading or about to change: no sync or download under way, no account
-    /// being checked, the shown message parsed and rendered, and not waiting to mark it read.
+    /// Whether nothing is loading or about to change: no sync, download or server search under
+    /// way, no account being checked, the shown message parsed and rendered, and not waiting to
+    /// mark it read.
     pub fn settled(&self, cx: &App) -> bool {
         !self.mail.read(cx).busy()
+            && !self
+                .server
+                .as_ref()
+                .is_some_and(|server| server.fetching.is_some())
             && self.parsing.is_none()
             && self.marking_read.is_none()
             && self.opening.is_none()
@@ -300,10 +351,13 @@ impl Inbox {
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.search.read(cx).value();
+        let text = self.search.read(cx).value().trim().to_owned();
         let query = Query::parse(&text);
+        if self.server.as_ref().is_some_and(|server| server.text != text) {
+            self.server = None;
+        }
         let listing = match self.current {
-            _ if !query.is_empty() => Listing::Search(text.trim().to_owned()),
+            _ if !query.is_empty() => Listing::Search(text),
             Some(mailbox) => Listing::Mailbox(mailbox),
             None => Listing::Nothing,
         };
@@ -318,19 +372,27 @@ impl Inbox {
         let mut any_word = false;
         let rows = match listing {
             Listing::Search(_) => {
-                let found = store
+                let mut found = store
                     .search(&query, Order::Relevance, SEARCH_RESULTS)
                     .unwrap_or_default();
                 let any_word_ended = self.any_word && !found.any_word;
                 any_word = found.any_word;
+                let local = found.messages.len();
+                if let Some(server) = &self.server
+                    && let Err(error) = store.widen(&query, &mut found, server.hits.clone())
+                {
+                    log::warn!("the server's results weren't added: {error}");
+                }
+                let limit = SEARCH_RESULTS + found.messages.len() - local;
                 let mut rows = found.messages.into_iter().map(thread_list::found).collect();
                 if unchanged && !any_word_ended {
                     let list = self.list.read(cx);
                     let listed = list.delegate().found_rows();
                     let down_to_selected = list.selected_index().map_or(0, |index| index.row + 1);
-                    keep_listed(store, &mut rows, &listed[..down_to_selected.min(listed.len())]);
+                    let listed = &listed[..down_to_selected.min(listed.len())];
+                    keep_listed(store, &mut rows, listed, limit);
                 }
-                Rows::Found(rows)
+                Rows::Found(rows, found.server)
             }
             Listing::Mailbox(mailbox) => Rows::Mailbox(mailbox, store.threads(mailbox).unwrap_or_default()),
             Listing::Nothing => Rows::Nothing,
@@ -380,8 +442,18 @@ impl Inbox {
 
     fn show_selected(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.selected(cx) else {
-            self.reader
-                .update(cx, |reader, cx| reader.clear("No message selected.", cx));
+            let list = self.list.read(cx);
+            let hit = list
+                .selected_index()
+                .and_then(|index| list.delegate().server_hit(index.row));
+            let notice = match hit {
+                Some(hit) => format!(
+                    "This message is only on the server. It opens once {} syncs.",
+                    hit.mailbox
+                ),
+                None => "No message selected.".to_owned(),
+            };
+            self.reader.update(cx, |reader, cx| reader.clear(notice, cx));
             return;
         };
         let Some(account) = self.account_of(row.mailbox).map(|mailbox| mailbox.account) else {
@@ -599,6 +671,7 @@ impl Inbox {
     ) {
         match event {
             InputEvent::Change => self.refresh(window, cx),
+            InputEvent::PressEnter { secondary: true, .. } => self.search_on_server(window, cx),
             InputEvent::PressEnter { .. } => self.open_first_result(window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
         }
@@ -638,6 +711,95 @@ impl Inbox {
         }
     }
 
+    /// Fetches the next page of the search from every server that can be reached and has more,
+    /// starting the search on each when it is new.
+    fn search_on_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().trim().to_owned();
+        let query = Query::parse(&text);
+        if query.is_empty() {
+            self.search.update(cx, |search, cx| search.focus(window, cx));
+            return;
+        }
+        let mail = self.mail.read(cx);
+        let server = self.server.get_or_insert_with(|| ServerResults {
+            searches: mail
+                .accounts()
+                .iter()
+                .map(|state| {
+                    let account = state.account.id;
+                    let mailboxes: Vec<_> = (mail.store().mailboxes(account).unwrap_or_default())
+                        .into_iter()
+                        .map(|(_, mailbox)| mailbox)
+                        .collect();
+                    (account, ServerSearch::new(account, &query, &mailboxes))
+                })
+                .collect(),
+            text,
+            hits: Vec::new(),
+            offline: false,
+            fetching: None,
+        });
+        if server.fetching.is_some() {
+            return;
+        }
+        server.searches.retain(|(_, search)| !search.is_done());
+        let (reachable, unreachable): (Vec<_>, Vec<_>) = std::mem::take(&mut server.searches)
+            .into_iter()
+            .partition(|(account, _)| mail.online(*account));
+        server.offline = reachable.is_empty() && !unreachable.is_empty();
+        server.searches = unreachable;
+        if reachable.is_empty() {
+            cx.notify();
+            return;
+        }
+        let pages: Vec<_> = reachable
+            .into_iter()
+            .map(|(account, search)| {
+                let page = self
+                    .mail
+                    .update(cx, |mail, cx| mail.search_server(account, search, cx));
+                (account, page)
+            })
+            .collect();
+        let fetching = cx.spawn_in(window, async move |this, cx| {
+            let mut answers = Vec::new();
+            for (account, page) in pages {
+                answers.push((account, page.await));
+            }
+            this.update_in(cx, |this, window, cx| this.add_server_pages(answers, window, cx))
+                .ok();
+        });
+        if let Some(server) = &mut self.server {
+            server.fetching = Some(fetching);
+        }
+        cx.notify();
+    }
+
+    fn add_server_pages(
+        &mut self,
+        answers: Vec<(AccountId, ServerPage)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        server.fetching = None;
+        server.offline = false;
+        for (account, answer) in answers {
+            let Some((search, page)) = answer else {
+                continue;
+            };
+            server.searches.push((account, search));
+            match page {
+                Ok(hits) => server.hits.extend(hits),
+                Err(Error::Network(_)) => server.offline = true,
+                Err(error) => window.push_notification(format!("The server search failed: {error}"), cx),
+            }
+        }
+        self.refresh(window, cx);
+    }
+
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -670,11 +832,101 @@ impl Inbox {
         Some((mailbox.account, messages))
     }
 
-    fn queue(&mut self, account: AccountId, action: MailAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn queue(
+        &mut self,
+        account: AccountId,
+        action: MailAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Undo> {
         let queued = self.mail.update(cx, |mail, cx| mail.queue(account, &action, cx));
-        if let Err(error) = queued {
-            window.push_notification(format!("That didn't work: {error}"), cx);
+        queued
+            .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
+            .ok()
+    }
+
+    /// Queues `action` and offers to undo it with a toast saying `done`.
+    fn queue_undoable(
+        &mut self,
+        account: AccountId,
+        action: MailAction,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(undo) = self.queue(account, action, window, cx) {
+            self.offer_undo(Undoable::Change(undo), done, window, cx);
         }
+    }
+
+    fn offer_undo(
+        &mut self,
+        undoable: Undoable,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A send's toast stays for its whole undo window, which `on_sent` ends.
+        let autohide = matches!(undoable, Undoable::Change(_));
+        self.last_undo = Some(undoable);
+        self.send_window = None;
+        let inbox = cx.weak_entity();
+        let toast = undo_toast(done, move |window, cx| {
+            inbox
+                .update(cx, |inbox, cx| inbox.undo_last(&UndoLast, window, cx))
+                .ok();
+        });
+        window.push_notification(toast.autohide(autohide), cx);
+    }
+
+    fn undo_last(&mut self, _: &UndoLast, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.last_undo.take() else {
+            return;
+        };
+        self.send_window = None;
+        dismiss_undo_toast(window, cx);
+        let undone = match last {
+            Undoable::Change(undo) => self.mail.update(cx, |mail, cx| mail.undo(&undo, cx)),
+            Undoable::Send(draft) => match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
+                Ok(Some(draft)) => {
+                    self.open_compose(draft, window, cx);
+                    Ok(())
+                }
+                Ok(None) => Err("the message is already on its way".into()),
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = undone {
+            window.push_notification(format!("That couldn't be undone: {error}."), cx);
+        }
+    }
+
+    /// Offers to take back the draft just sent until its undo-send window ends.
+    fn on_sent(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        if sent.window.is_zero() {
+            return;
+        }
+        self.offer_undo(Undoable::Send(sent.draft), "Sending\u{2026}", window, cx);
+        self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(sent.window).await;
+            this.update_in(cx, |this, window, cx| {
+                this.send_window = None;
+                if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                    this.last_undo = None;
+                    dismiss_undo_toast(window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub(crate) fn set_undo_send(&mut self, seconds: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let set = self.mail.update(cx, |mail, _| mail.set_undo_send(seconds));
+        let note = match set {
+            Ok(()) => undo_send_label(seconds),
+            Err(error) => format!("That didn't work: {error}"),
+        };
+        window.push_notification(note, cx);
     }
 
     fn move_to(&mut self, role: MailboxRole, window: &mut Window, cx: &mut Context<Self>) {
@@ -693,31 +945,37 @@ impl Inbox {
             return;
         }
         let to = to.name.clone();
-        self.queue(account, MailAction::Move { messages, to }, window, cx);
+        let done = match role {
+            MailboxRole::Archive => "Archived.",
+            _ => "Moved to Trash.",
+        };
+        self.queue_undoable(account, MailAction::Move { messages, to }, done, window, cx);
     }
 
+    /// Adds `flags` to the selected thread if `add` says so for its row, else removes them, and
+    /// says which it did with `done`'s first or second toast.
     fn set_flag(
         &mut self,
         flags: Flags,
-        mode: impl FnOnce(&ThreadRow) -> Option<StoreMode>,
+        add: impl FnOnce(&ThreadRow) -> bool,
+        done: [&'static str; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((row, account, messages)) = self.selected_messages(cx) else {
             return;
         };
-        if let Some(mode) = mode(&row) {
-            self.queue(
-                account,
-                MailAction::Flag {
-                    messages,
-                    mode,
-                    flags,
-                },
-                window,
-                cx,
-            );
-        }
+        let (mode, done) = if add(&row) {
+            (StoreMode::Add, done[0])
+        } else {
+            (StoreMode::Remove, done[1])
+        };
+        let action = MailAction::Flag {
+            messages,
+            mode,
+            flags,
+        };
+        self.queue_undoable(account, action, done, window, cx);
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,13 +993,8 @@ impl Inbox {
         };
         self.set_flag(
             flagged,
-            |row| {
-                Some(if row.flagged {
-                    StoreMode::Remove
-                } else {
-                    StoreMode::Add
-                })
-            },
+            |row| !row.flagged,
+            ["Flagged.", "Unflagged."],
             window,
             cx,
         );
@@ -751,13 +1004,8 @@ impl Inbox {
         self.marking_read = None;
         self.set_flag(
             seen(),
-            |row| {
-                Some(if row.unread {
-                    StoreMode::Add
-                } else {
-                    StoreMode::Remove
-                })
-            },
+            |row| row.unread,
+            ["Marked as read.", "Marked as unread."],
             window,
             cx,
         );
@@ -898,14 +1146,17 @@ impl Inbox {
         self.close_compose(cx);
         let mail = self.mail.clone();
         let compose = cx.new(|cx| Compose::new(mail, draft, window, cx));
-        self.compose_closed = Some(
+        self.compose_events = vec![
+            cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
+                this.on_sent(*sent, window, cx);
+            }),
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
-                this.compose_closed = None;
+                this.compose_events.clear();
                 this.list.update(cx, |list, cx| list.focus(window, cx));
                 cx.notify();
             }),
-        );
+        ];
         self.compose = Some(compose);
         cx.notify();
     }
@@ -931,6 +1182,7 @@ impl Inbox {
             Entry::action("Flag or unflag", ToggleFlag),
             Entry::action("Mark as read or unread", ToggleRead),
             Entry::action("Search", FocusSearch),
+            Entry::action("Search on server", SearchOnServer),
             Entry::action("New message", NewMessage),
             Entry::action("Reply", Reply),
             Entry::action("Reply all", ReplyAll),
@@ -939,8 +1191,21 @@ impl Inbox {
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
             Entry::action("Load or block remote content", ToggleRemoteContent),
+            Entry::action("Undo", UndoLast),
             Entry::action("Add an account", AddAccount),
         ];
+        let undo_send = self.mail.read(cx).store().undo_send_seconds().ok();
+        entries.extend(UNDO_SEND_CHOICES.into_iter().map(|seconds| {
+            let label = undo_send_label(seconds);
+            Entry {
+                label: if undo_send == Some(seconds) {
+                    format!("{label} (current)").into()
+                } else {
+                    label.into()
+                },
+                run: Run::UndoSend(seconds),
+            }
+        }));
         let accounts = self.mail.read(cx).accounts();
         entries.extend(self.mailboxes.iter().map(|mailbox| {
             let label = match accounts.iter().find(|state| state.account.id == mailbox.account) {
@@ -1084,7 +1349,8 @@ impl Inbox {
                                 )
                                 .test_support(),
                         )
-                    }),
+                    })
+                    .when(searching, |header| header.child(self.render_server_search(cx))),
             )
             .child(
                 div()
@@ -1098,6 +1364,48 @@ impl Inbox {
                     .min_h_0()
                     .child(List::new(&self.list).scrollbar_visible(rows > 0).size_full()),
             )
+    }
+
+    /// Where "Search on server" stands for the search typed, unless it hasn't been asked for.
+    pub fn server_search_status(&self) -> Option<&'static str> {
+        let server = self.server.as_ref()?;
+        if server.fetching.is_some() {
+            Some("Searching the server…")
+        } else if server.offline {
+            Some("Server search needs a connection.")
+        } else if server.searches.iter().all(|(_, search)| search.is_done()) {
+            Some("The server has no more matches.")
+        } else {
+            None
+        }
+    }
+
+    fn render_server_search(&self, cx: &App) -> impl IntoElement {
+        let status = self.server_search_status();
+        let searching_or_done =
+            status.is_some() && !self.server.as_ref().is_some_and(|server| server.offline);
+        let theme = cx.theme();
+        h_flex()
+            .flex_wrap()
+            .gap(theme.spacing_tokens().sm)
+            .child(
+                ToolbarButton::new(
+                    "search-on-server",
+                    IconName::Search,
+                    "Search on server",
+                    &SearchOnServer,
+                    WINDOW_KEY_CONTEXT,
+                )
+                .disabled(searching_or_done),
+            )
+            .children(status.map(|status| {
+                div()
+                    .id("server-search-status")
+                    .text_role(TextRole::Chrome)
+                    .text_color(theme.muted_foreground)
+                    .child(status)
+                    .test_support()
+            }))
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1187,7 +1495,9 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::toggle_flag))
             .on_action(cx.listener(Self::toggle_read))
+            .on_action(cx.listener(Self::undo_last))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
             .on_action(cx.listener(Self::new_message))
@@ -1221,6 +1531,13 @@ fn seen() -> Flags {
     Flags {
         seen: true,
         ..Flags::default()
+    }
+}
+
+fn undo_send_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Undo send: off".into(),
+        seconds => format!("Undo send: {seconds} seconds"),
     }
 }
 
@@ -1263,8 +1580,8 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
 /// finds back where they were, as they are now, so acting on one (opening it in an `is:unread`
 /// search marks it read) neither swaps the message on screen for another nor shifts the rows
 /// above it until the search changes. Rows below the selection that it no longer finds leave, and
-/// the list keeps to [`SEARCH_RESULTS`], so mail arriving while a search is open doesn't grow it.
-fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow]) {
+/// the list keeps to `limit`, so mail arriving while a search is open doesn't grow it.
+fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], limit: usize) {
     for (index, row) in listed.iter().enumerate() {
         if rows.iter().any(|found| found.message == row.message) {
             continue;
@@ -1273,7 +1590,7 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow]) {
             rows.insert(index.min(rows.len()), thread_list::found(message));
         }
     }
-    rows.truncate(SEARCH_RESULTS);
+    rows.truncate(limit);
 }
 
 #[cfg(test)]
@@ -1466,6 +1783,157 @@ mod tests {
                 name: None,
                 email: "grace@example.org".into()
             }]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn search_on_server_adds_25_messages_from_each_account_at_a_time_after_the_local_ones(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let first = crate::demo::seed(&mut store, 0).unwrap();
+        let second = crate::demo::seed(&mut store, 0).unwrap();
+        let (inbox, _) = store
+            .mailboxes(first)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let local = engine::MessageSummary {
+            uid: Uid::new(100).unwrap(),
+            flags: Flags::default(),
+            envelope: engine::Envelope {
+                subject: Some("Zebra crossing".into()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        store.add_messages(inbox, &[local]).unwrap();
+        drop(store);
+        let server = engine::testing::FakeServer::new("ada", "secret");
+        server.add_mailbox("Archive", Some(MailboxRole::Archive));
+        for n in 1..=30 {
+            let raw = format!("From: ada@example.org\r\nSubject: Zebra {n}\r\n\r\nStripes.\r\n");
+            server.deliver("Archive", raw.as_bytes()).unwrap();
+        }
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(server);
+            mail.set_status(first, crate::mail::Status::UpToDate);
+            mail.set_status(second, crate::mail::Status::UpToDate);
+        });
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let listed = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let list = view.read(cx).list.read(cx).delegate();
+                let first = list.found_rows().first().and_then(|row| row.subject.clone());
+                (list.len(), first)
+            })
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "/");
+        cx.update_window(window, |_, window, cx| window.input("zebra", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let before = listed(cx);
+        press(cx, "ctrl-enter");
+        let first_page = listed(cx);
+        press(cx, "ctrl-enter");
+        let zebra = Some("Zebra crossing".to_owned());
+        assert_eq!(
+            (before, first_page, listed(cx)),
+            ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn undo_takes_back_an_archive_and_a_send_in_its_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 3).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            let mail = mail.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let run = |cx: &mut TestAppContext, step: &dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>)| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| step(inbox, window, cx));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| view.read(cx).row_count(cx))
+        };
+        let listed = run(cx, &|inbox, window, cx| {
+            inbox.list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(0)), window, cx)
+            });
+        });
+        let archived = run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        let undone = run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        assert_eq!((archived, undone), (listed - 1, listed));
+
+        let draft = mail.update(cx, |mail, _| {
+            let identity = mail.accounts()[0].account.identities.default_identity();
+            let mut draft = mail_mime::Draft::new(&identity);
+            draft.subject = "Lunch on Friday".into();
+            compose::local_draft(mail.new_draft_id(), account, None, draft)
+        });
+        let window_left = mail.update(cx, |mail, cx| mail.send(draft.clone(), cx)).unwrap();
+        run(cx, &|inbox, window, cx| {
+            inbox.on_sent(
+                Sent {
+                    draft: draft.id,
+                    window: window_left,
+                },
+                window,
+                cx,
+            )
+        });
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        let toasts = cx
+            .update_window(window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        assert_eq!((window_left, toasts), (Duration::from_secs(10), 1));
+        run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        let reopened = cx.update(|cx| {
+            let compose = view.read(cx).compose().expect("the compose pane is open again");
+            compose.read(cx).draft(cx)
+        });
+        assert_eq!(
+            (reopened.id, reopened.subject.as_str(), reopened.sending),
+            (draft.id, "Lunch on Friday", false)
         );
     }
 

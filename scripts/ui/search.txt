@@ -1,7 +1,8 @@
 # Search (#86) over a demo account of 200 generated messages (#13): "/" focuses the search box and
-# the list narrows as you type. A query no message fully matches falls back to messages with any
-# of its words and says so; Enter opens the first result; Escape clears the search and goes back
-# to the Inbox; a search that finds nothing offers to clear it.
+# the list narrows as you type. "Search on server" (Ctrl-Enter) says it needs a connection, since
+# the demo account doesn't sync (#117). A query no message fully matches falls back to messages
+# with any of its words and says so; Enter opens the first result; Escape clears the search and
+# goes back to the Inbox; a search that finds nothing offers to clear it.
 seed 200
 wait-idle
 appearance light
@@ -11,6 +12,12 @@ wait-idle
 screenshot search-operators-light.png
 appearance dark
 screenshot search-operators-dark.png
+key ctrl-enter
+wait-idle
+screenshot search-server-offline-dark.png
+appearance light
+screenshot search-server-offline-light.png
+appearance dark
 key escape
 key /
 type invoice shipped

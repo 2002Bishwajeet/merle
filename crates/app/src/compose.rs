@@ -85,6 +85,13 @@ pub(crate) fn init(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// The draft was handed over to be sent once `window` is over; until then it can be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    pub draft: u64,
+    pub window: Duration,
+}
+
 /// What to ask before sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
@@ -196,6 +203,7 @@ pub struct Compose {
 }
 
 impl EventEmitter<Closed> for Compose {}
+impl EventEmitter<Sent> for Compose {}
 
 impl Focusable for Compose {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -379,8 +387,12 @@ impl Compose {
             self.ask(check, confirmed, window, cx);
             return;
         }
+        let id = draft.id;
         match self.mail.update(cx, |mail, cx| mail.send(draft, cx)) {
-            Ok(()) => cx.emit(Closed),
+            Ok(window) => {
+                cx.emit(Sent { draft: id, window });
+                cx.emit(Closed);
+            }
             Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
         }
     }

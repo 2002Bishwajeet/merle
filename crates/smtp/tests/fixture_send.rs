@@ -331,6 +331,7 @@ async fn fixture_bob_receives_alices_message_with_its_attachment() {
             &mut alice,
             &mut smtp(&ALICE, SMTPS_PORT),
             outgoing(&letter("Quarterly figures"), &[]),
+            &mut |_| {},
         )
         .await
         .expect("send");
@@ -352,7 +353,7 @@ async fn fixture_sent_message_is_copied_to_alices_sent() {
     let mut alice = Imap::connect(&ALICE);
     let message = outgoing(&letter("Quarterly figures"), &[]);
     Outbox::new(false)
-        .send(&mut alice, &mut smtp(&ALICE, SMTPS_PORT), message)
+        .send(&mut alice, &mut smtp(&ALICE, SMTPS_PORT), message, &mut |_| {})
         .await
         .expect("send");
     let copy = find(&mut alice, "Sent Items", "Quarterly figures")
@@ -378,6 +379,7 @@ async fn fixture_mail_queued_offline_is_sent_on_reconnect() {
             &mut alice,
             &mut smtp(&ALICE, unreachable),
             outgoing(&letter("Written offline"), &[]),
+            &mut |_| {},
         )
         .await
         .expect("queued");
