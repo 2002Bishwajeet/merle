@@ -116,12 +116,12 @@ impl Attachments {
     }
 
     /// The parts of up to [`THUMBNAILS`] stored image attachments to preview, by index in
-    /// `files`.
+    /// `files`: inline ones too, for when the body isn't laid out and they are listed instead.
     pub fn to_preview(&self) -> Vec<(usize, Vec<u32>)> {
         self.files
             .iter()
             .enumerate()
-            .filter(|(_, file)| file.is_image() && file.attachment.stored && !file.inline)
+            .filter(|(_, file)| file.is_image() && file.attachment.stored)
             .take(THUMBNAILS)
             .map(|(index, file)| (index, file.attachment.part.clone()))
             .collect()
@@ -157,10 +157,15 @@ pub fn download_dir() -> PathBuf {
     dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default()
 }
 
-/// A path for `name` in a new directory only this user can read, for the system's default app to
-/// open: a shared, guessable path would let another local user read it or swap it.
-pub fn staged(name: &str) -> std::io::Result<PathBuf> {
-    let directory = tempfile::Builder::new().prefix("rust-mail-").tempdir()?.keep();
+/// A directory only this user can read, removed with everything staged in it when dropped.
+pub fn staging() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix("rust-mail-").tempdir()
+}
+
+/// A path for `name` in a new directory under `staging`, for the system's default app to open: a
+/// shared, guessable path would let another local user read it or swap it.
+pub fn staged(staging: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let directory = tempfile::tempdir_in(staging)?.keep();
     Ok(directory.join(sanitize_filename(name)))
 }
 
@@ -388,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_stored_image_attachment_is_previewed() {
+    fn stored_images_inline_ones_included_are_previewed() {
         let raw = newsletter();
         let attachments = read(&raw);
         let previews: Vec<_> = previews(&raw, &attachments.to_preview())
@@ -398,7 +403,7 @@ mod tests {
                 (index, (size.width.0, size.height.0))
             })
             .collect();
-        assert_eq!(previews, [(0, (1, 1))]);
+        assert_eq!(previews, [(0, (1, 1)), (2, (1, 1))]);
     }
 
     #[test]
@@ -454,20 +459,18 @@ mod tests {
 
     #[test]
     fn staged_files_never_collide_and_their_directory_is_private() {
-        let (first, second) = (staged("a.pdf").unwrap(), staged("a.pdf").unwrap());
+        let staging = staging().unwrap();
+        let stage = || staged(staging.path(), "a.pdf").unwrap();
+        let (first, second) = (stage(), stage());
         assert_ne!(first, second);
         assert_eq!(first.file_name(), second.file_name());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(first.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o077, 0);
-        }
-        for path in [first, second] {
-            std::fs::remove_dir(path.parent().unwrap()).unwrap();
+            for directory in [staging.path(), first.parent().unwrap()] {
+                let mode = std::fs::metadata(directory).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0);
+            }
         }
     }
 }

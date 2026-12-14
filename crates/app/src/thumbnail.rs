@@ -130,8 +130,9 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
     sums.fill(0);
 }
 
-/// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`. A progressive
-/// one holds all its coefficients while it decodes, so it must fit the budget whole.
+/// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`, its planes, the
+/// decoded pixels and their RGBA copy within the budget. A progressive one holds all its
+/// coefficients while it decodes, so it must fit the budget whole.
 fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
@@ -143,6 +144,12 @@ fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     }
     let side = u16::try_from(max).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
+    let scaled = u64::from(width) * u64::from(height);
+    let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
+    if scaled * (pixel_bytes * 2 + 4) > DECODE_BUDGET {
+        return None;
+    }
+    decoder.set_max_decoding_buffer_size(DECODE_BUDGET as usize);
     let decoded = decoder.decode().ok()?;
     let rgba: Vec<u8> = match info.pixel_format {
         PixelFormat::L8 => decoded.iter().flat_map(|&l| [l, l, l, 255]).collect(),
@@ -282,6 +289,15 @@ mod tests {
     fn a_small_image_is_not_enlarged() {
         let thumbnail = thumbnail(Cursor::new(png_of(&halves(40, 30))), 100).unwrap();
         assert_eq!(thumbnail.dimensions(), (40, 30));
+    }
+
+    #[test]
+    fn a_tiny_jpeg_claiming_to_be_huge_is_not_decoded() {
+        let mut jpeg = jpeg_of(&halves(16, 16));
+        let frame = jpeg.windows(2).position(|marker| marker == [0xff, 0xc0]).unwrap();
+        jpeg[frame + 5..frame + 9].copy_from_slice(&[0xff; 4]);
+        assert!(jpeg.len() < 2048);
+        assert_eq!(thumbnail(Cursor::new(jpeg), 100), None);
     }
 
     #[test]

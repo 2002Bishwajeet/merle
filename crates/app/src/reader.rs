@@ -28,8 +28,8 @@ use gpui_kit::{
     AnyElement, App, Axis, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState, ObjectFit,
     ParentElement as _, Pixels, Render, RenderImage, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, TestSupportExt as _, Window,
-    actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px,
 };
 use image::{Frame, RgbaImage};
 use mail_mime::SanitizedHtml;
@@ -244,6 +244,9 @@ pub struct Reader {
     downloader: Option<Downloader>,
     /// The attachments of the shown message being saved or opened, by index.
     downloading: HashSet<usize>,
+    /// Where opened attachments are written, removed on quit.
+    staging: Option<tempfile::TempDir>,
+    _quitting: Subscription,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -272,6 +275,11 @@ impl Reader {
             revealed_link: None,
             downloader: None,
             downloading: HashSet::new(),
+            staging: None,
+            _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
+                reader.staging.take();
+                async {}
+            }),
         }
     }
 
@@ -720,10 +728,21 @@ impl Reader {
         let Some(name) = self.file(index).filter(|file| file.opens()).map(File::name) else {
             return;
         };
-        match attachments::staged(&name) {
+        if self.downloading.contains(&index) {
+            return;
+        }
+        match self.stage(&name) {
             Ok(to) => self.download(index, to, true, window, cx),
             Err(error) => window.push_notification(format!("{name} can't be opened: {error}"), cx),
         }
+    }
+
+    fn stage(&mut self, name: &str) -> std::io::Result<PathBuf> {
+        let staging = match self.staging.take() {
+            Some(staging) => staging,
+            None => attachments::staging()?,
+        };
+        attachments::staged(self.staging.insert(staging).path(), name)
     }
 
     fn download(
@@ -1992,7 +2011,13 @@ mod tests {
         let laid_out = banner_listed(cx);
         reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
         cx.run_until_parked();
-        assert_eq!((laid_out, banner_listed(cx)), (false, true));
+        let previewed = cx.update(|cx| {
+            reader
+                .read(cx)
+                .file(5)
+                .is_some_and(|file| file.inline && file.preview.is_some())
+        });
+        assert_eq!((laid_out, banner_listed(cx), previewed), (false, true, true));
     }
 
     #[gpui_kit::test]
@@ -2046,7 +2071,24 @@ mod tests {
                 asked.borrow().first().map(|download| &download.to)
             )
         );
-        std::fs::remove_dir_all(opened.parent().unwrap()).unwrap();
+        let staged = opened.exists();
+        cx.quit();
+        assert_eq!((staged, opened.parent().unwrap().exists()), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, reader) = open_reader(cx, photos_message()).await;
+        reader.update(cx, |reader, _| {
+            reader.set_downloader(Rc::new(|_: Download, cx: &mut App| {
+                cx.background_executor().spawn(std::future::pending())
+            }));
+        });
+        click(cx, window, "open-attachment-3");
+        click(cx, window, "open-attachment-3");
+        let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
+        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 1);
     }
 
     #[gpui_kit::test]
