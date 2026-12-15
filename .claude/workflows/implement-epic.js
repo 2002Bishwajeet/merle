@@ -15,7 +15,7 @@ const REPO = '2002Bishwajeet/rust-mail'
 const MAX_FIX_ROUNDS = 5 // hard cap; the loop stops earlier once fixing stops making progress
 const MAX_SHOULD_FIX_ROUNDS = 2
 const MAX_FAILS_IN_A_ROW = 3
-const LANES = 3 // 16 GB machine: agents mostly think, and serial.sh runs one memory-capped (8 GB) build at a time
+const LANES = 5 // the full gate runs on GitHub CI (ci-gate.sh); locally agents mostly think and run targeted tests under serial.sh
 const { issues = [], repoRoot, deadline, epic } = args || {}
 
 const EFFORT = { S: 'medium', M: 'high', L: 'xhigh' }
