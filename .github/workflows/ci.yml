@@ -39,10 +39,21 @@ jobs:
       # PRs check only the crates they affect (scripts/affected.sh); main gets the full gate after each merge.
       - name: Count lints (probe only)
         run: |
-          cargo clippy --workspace --all-targets --locked --message-format short 2>&1 | tee /tmp/clippy.txt | tail -3
-          echo "=== LINT COUNTS ==="; grep -oE '#\[warn\(clippy::[a-z_]+|clippy::[a-z_]+' /tmp/clippy.txt | sed 's/.*clippy:://' | sort | uniq -c | sort -rn
-          echo "=== BY CRATE ==="; grep -E '^crates/[a-z]+/' /tmp/clippy.txt | grep -E ': (warning|error)' | cut -d/ -f2 | sort | uniq -c
-          echo "=== PER LINT PER CRATE ==="; grep -E '^crates/' /tmp/clippy.txt | grep -E ': warning' | head -400
+          cargo clippy --workspace --all-targets --locked --message-format json > /tmp/clippy.json 2>/dev/null || true
+          python3 - <<'PY'
+          import json, collections
+          by = collections.Counter(); per = collections.defaultdict(collections.Counter); seen = set()
+          for line in open('/tmp/clippy.json'):
+              m = json.loads(line)
+              if m.get('reason') != 'compiler-message': continue
+              msg = m['message']; code = (msg.get('code') or {}).get('code') or ''
+              if not code.startswith('clippy::') or not msg['spans']: continue
+              sp = msg['spans'][0]; key = (code, sp['file_name'], sp['line_start'])
+              if key in seen: continue
+              seen.add(key); by[code] += 1; per[code][sp['file_name'].split('/')[1]] += 1
+          print('=== LINT COUNTS ===')
+          for c, n in by.most_common(): print(f"{n:5d} {c}  {dict(per[c])}")
+          PY
 
   ui:
     name: ui
