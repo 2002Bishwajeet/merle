@@ -1816,6 +1816,9 @@ mod tests {
     const BOB_KEY: &str = include_str!("../../pgp/tests/fixtures/bob.pub.asc");
     const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\
                            jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+    const BOB_DIRECT_WKD: &str =
+        "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+    const BOB_KEYSERVER: &str = "/keys.openpgp.org/vks/v1/by-email/bob%40example.org";
 
     fn bob() -> Address {
         Address {
@@ -1897,23 +1900,41 @@ mod tests {
         );
     }
 
+    /// Looks bob@ up twice in a row with the fixture answering `routes`: whether each looked him
+    /// up, and how many requests were sent in all.
+    async fn bob_looked_up_twice(cx: &mut TestAppContext, routes: &[(&str, u16)]) -> (Vec<bool>, usize) {
+        let server = fixture::HttpServer::start(
+            routes
+                .iter()
+                .map(|(path, status)| ((*path).to_owned(), *status, Vec::new()))
+                .collect(),
+        );
+        let (_directory, mail, _window, _compose) = composing(cx, &server, true, Vec::new()).await;
+        let mut looked_up = Vec::new();
+        for _ in 0..2 {
+            let finding = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
+            looked_up.push(finding.await);
+        }
+        (looked_up, server.requested().len())
+    }
+
     #[gpui_kit::test]
     async fn an_address_without_a_key_online_is_not_looked_up_again_the_same_day(cx: &mut TestAppContext) {
-        let server = fixture::HttpServer::start(Vec::new());
-        let (_directory, mail, _window, _compose) = to_bob(cx, &server, true).await;
-        wait_until(cx, |_| server.requested().len() == 3);
-        let again = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
-        assert_eq!((again.await, server.requested().len()), (false, 3));
+        assert_eq!(bob_looked_up_twice(cx, &[]).await, (vec![true, false], 3));
     }
 
     #[gpui_kit::test]
     async fn a_domain_that_redirects_its_wkd_counts_as_no_key_for_the_day(cx: &mut TestAppContext) {
-        let direct = "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
-        let server = fixture::HttpServer::start(vec![(direct.to_owned(), 302, Vec::new())]);
-        let (_directory, mail, _window, _compose) = to_bob(cx, &server, true).await;
-        wait_until(cx, |_| server.requested().len() == 3);
-        let again = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
-        assert_eq!((again.await, server.requested().len()), (false, 3));
+        let routes = [(BOB_DIRECT_WKD, 302)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
+    }
+
+    #[gpui_kit::test]
+    async fn a_domain_refusing_its_wkd_with_no_key_on_the_keyserver_counts_as_no_key_for_the_day(
+        cx: &mut TestAppContext,
+    ) {
+        let routes = [(BOB_WKD, 403), (BOB_DIRECT_WKD, 403), (BOB_KEYSERVER, 404)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
     }
 
     #[gpui_kit::test]
@@ -1937,24 +1958,8 @@ mod tests {
 
     #[gpui_kit::test]
     async fn an_address_whose_lookup_failed_is_looked_up_again(cx: &mut TestAppContext) {
-        let failing = [
-            BOB_WKD,
-            "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob",
-            "/keys.openpgp.org/vks/v1/by-email/bob%40example.org",
-        ];
-        let server = fixture::HttpServer::start(
-            failing
-                .iter()
-                .map(|path| ((*path).to_owned(), 500, Vec::new()))
-                .collect(),
-        );
-        let (_directory, mail, _window, _compose) = composing(cx, &server, true, Vec::new()).await;
-        let mut looked_up = Vec::new();
-        for _ in 0..2 {
-            let finding = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
-            looked_up.push(finding.await);
-        }
-        assert_eq!((looked_up, server.requested().len()), (vec![true, true], 6));
+        let routes = [(BOB_WKD, 500), (BOB_DIRECT_WKD, 500), (BOB_KEYSERVER, 500)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, true], 6));
     }
 
     #[gpui_kit::test]

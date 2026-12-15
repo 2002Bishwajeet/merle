@@ -79,8 +79,9 @@ impl KeyClient for HttpsKeys {
 
 /// Finds the public key for `email` online, as Thunderbird does: in its domain's Web Key
 /// Directory, then on keys.openpgp.org. Only `email` is sent, and only to its domain and
-/// keys.openpgp.org. `None` when neither publishes a valid key with that address; an error when
-/// either couldn't be asked and the other had no key, so a failed lookup isn't taken for no key.
+/// keys.openpgp.org. `None` when neither publishes a valid key with that address, or when the
+/// domain couldn't be asked but keys.openpgp.org answered without one; an error when
+/// keys.openpgp.org couldn't be asked and the domain had no key.
 pub fn find_key(email: &str, client: &dyn KeyClient) -> Result<Option<(PublicKey, KeyOrigin)>> {
     if wkd_urls(email).is_none() {
         return Err(Error::Lookup(format!("not an address: {email}")));
@@ -89,13 +90,10 @@ pub fn find_key(email: &str, client: &dyn KeyClient) -> Result<Option<(PublicKey
     if let Ok(Some(key)) = wkd {
         return Ok(Some((key, KeyOrigin::Wkd)));
     }
-    match client.get(&format!("{VKS}{}", percent_encode(email))) {
-        Ok(found) => match found.and_then(|body| key_for(&body, email)) {
-            Some(key) => Ok(Some((key, KeyOrigin::Keyserver))),
-            None => wkd.map(|_| None),
-        },
-        Err(error) => wkd.and(Err(error)),
-    }
+    let found = client.get(&format!("{VKS}{}", percent_encode(email)))?;
+    Ok(found
+        .and_then(|body| key_for(&body, email))
+        .map(|key| (key, KeyOrigin::Keyserver)))
 }
 
 /// Looks up the public key for `email` in its domain's Web Key Directory, trying the advanced

@@ -128,9 +128,9 @@ fn a_failing_keyserver_after_no_wkd_key_is_an_error() {
 }
 
 #[test]
-fn a_failing_wkd_with_no_key_on_the_keyserver_is_an_error() {
-    let (_server, client) = serve(&[(ADVANCED, 500, Vec::new()), (DIRECT, 500, Vec::new())]);
-    assert!(find_key("bob@example.org", &client).is_err());
+fn a_failing_wkd_with_no_key_on_the_keyserver_is_no_key() {
+    let (_server, client) = serve(&[(ADVANCED, 403, Vec::new()), (DIRECT, 403, Vec::new())]);
+    assert!(find_key("bob@example.org", &client).unwrap().is_none());
 }
 
 #[test]
