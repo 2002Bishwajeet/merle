@@ -296,6 +296,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn accounts_from_before_smtp_servers_submit_to_the_server_named_like_their_imap_one() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..15] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'imap.example.org', 993, 'implicit', 'a');
+             INSERT INTO accounts (id, host, port, tls, username) VALUES (2, 'mail.example.org', 993, 'implicit', 'b');
+             INSERT INTO identities (account_id, position, email, signature, is_default) VALUES (1, 0, 'a@example.org', '', 1);
+             INSERT INTO identities (account_id, position, email, signature, is_default) VALUES (2, 0, 'b@example.org', '', 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let smtp: Vec<_> = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|account| (account.smtp.host, account.smtp.port, account.smtp.tls))
+            .collect();
+        assert_eq!(
+            smtp,
+            [
+                ("smtp.example.org".to_owned(), 465, engine::TlsMode::Implicit),
+                ("mail.example.org".to_owned(), 465, engine::TlsMode::Implicit)
+            ]
+        );
+    }
+
     /// A store from before contacts were ranked, holding `sql`'s rows, opened and upgraded.
     fn upgraded_from_before_contact_ranking(dir: &TempDir, sql: &str) -> Store {
         let path = dir.path().join("mail.db");

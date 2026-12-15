@@ -1511,7 +1511,7 @@ impl Inbox {
             let saved = bodies
                 .open(message)?
                 .ok_or("Open the message once it has downloaded to edit it.")?;
-            Ok::<_, String>(mail_mime::Draft::edit(&saved.message, &identities))
+            mail_mime::Draft::edit(&saved.message, &identities)
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
@@ -2546,6 +2546,135 @@ mod tests {
                 name: None,
                 email: "grace@example.org".into()
             }]
+        );
+    }
+
+    fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
+        engine::LocalDraft {
+            id,
+            account,
+            answers: None,
+            from: engine::Address {
+                name: None,
+                email: "demo1@example.org".into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: subject.into(),
+            text: String::new(),
+            quoted: String::new(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            sending: false,
+            encrypt: false,
+            sign: false,
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_older_of_two_failed_drafts_opens_from_drafts_and_one_written_elsewhere_replaces_its_copy(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (drafts, mailbox) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+            .unwrap();
+        let uid_validity = mailbox.sync.unwrap().uid_validity;
+        let summary = |uid: u32, subject: &str| engine::MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: engine::Envelope {
+                subject: Some(subject.into()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        let ids = store
+            .add_messages(
+                drafts,
+                &[summary(1, "First"), summary(2, "Second"), summary(3, "Elsewhere")],
+            )
+            .unwrap();
+        for (draft, uid) in [(41, 1), (42, 2)] {
+            store
+                .put_draft(&kept_draft(draft, account, &format!("Draft {draft}")))
+                .unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity,
+                uid: Uid::new(uid).unwrap(),
+            };
+            store.draft_saved(account, 0, draft, &[saved]).unwrap();
+        }
+        store
+            .save_body(
+                ids[2],
+                b"From: demo1@example.org\r\nSubject: Elsewhere\r\n\r\nWritten in another client.\r\n",
+            )
+            .unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let edit = |cx: &mut TestAppContext, uid: u32| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    let key = MailKey {
+                        account,
+                        mailbox: drafts,
+                        uid: Uid::new(uid).unwrap(),
+                    };
+                    inbox.open_message(key, window, cx);
+                    inbox.edit_draft(&EditDraft, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                view.read(cx)
+                    .compose()
+                    .map(|compose| compose.read(cx).draft(cx).id)
+            })
+        };
+        let older = edit(cx, 1);
+        let adopted = edit(cx, 3);
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |inbox, cx| inbox.close_compose(cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let mut queued = Vec::new();
+        mail.update(cx, |mail, _| {
+            while let Some(next) = mail.store().next_action(account).unwrap() {
+                mail.store_mut().dequeue(next.id).unwrap();
+                queued.push(match next.action {
+                    engine::Action::Delete { messages } => format!("delete {:?}", messages.uids.len()),
+                    engine::Action::AppendDraft { replaces, .. } => format!("append {}", replaces.len()),
+                    _ => "other".to_owned(),
+                });
+            }
+        });
+        assert_eq!(
+            (older, adopted.is_some_and(|id| id != 41 && id != 42), queued),
+            (Some(41), true, vec!["delete 1".to_owned(), "append 0".to_owned()])
         );
     }
 

@@ -682,14 +682,15 @@ impl Mail {
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
     /// built off the UI thread, unless it was sent, discarded or set to be encrypted meanwhile. A
     /// draft to be encrypted stays on this computer, and the saves made before it was are deleted.
-    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
+    /// The task is done once the save is queued; dropping it cancels the save.
+    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) -> Task<()> {
         // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
         if draft.encrypt {
             self.delete_saved_draft(draft.account, draft.id, cx);
-            return;
+            return Task::ready(());
         }
         let Some(account) = self.account(draft.account).cloned() else {
-            return;
+            return Task::ready(());
         };
         let building = cx.background_spawn(async move {
             let message = mime_draft(&account.identities, &draft).map(|built| build_message(&built));
@@ -718,7 +719,6 @@ impl Mail {
             .and_then(Result::err)
             .inspect(|error| log::warn!("draft {} wasn't saved to the server: {error}", draft.id));
         })
-        .detach();
     }
 
     /// Drops `draft` from the store and deletes its saves from the Drafts mailbox.
@@ -1359,7 +1359,7 @@ impl Mail {
             Sending::Failed(problem) => {
                 self.announced_waiting.remove(&draft);
                 if let Ok(Some(back)) = self.store.draft(draft) {
-                    self.save_draft_to_server(back, cx);
+                    self.save_draft_to_server(back, cx).detach();
                 }
                 cx.emit(MailEvent::Problem(problem));
             }
@@ -3154,6 +3154,27 @@ mod tests {
     }
 
     #[test]
+    fn an_adopted_draft_is_sent_with_the_signature_once_above_its_quote() {
+        let identities = Identities::new(Identity {
+            name: None,
+            email: "ada@example.org".into(),
+            reply_to: None,
+            signature: "Ada".into(),
+        });
+        let saved = mail_mime::parse(
+            b"From: ada@example.org\r\nTo: grace@example.org\r\nSubject: Notes\r\n\r\nHi\r\n-- \r\nAda\r\n\r\n> quoted\r\n",
+        );
+        let edited = mail_mime::Draft::edit(&saved, &identities).unwrap();
+        let draft = crate::compose::local_draft(1, AccountId(1), None, edited);
+        let body = mime_draft(&identities, &draft).unwrap().body();
+        assert_eq!(body.matches("-- ").count(), 1);
+        assert!(
+            body.find("Ada").unwrap() < body.find("> quoted").unwrap(),
+            "{body:?}"
+        );
+    }
+
+    #[test]
     fn a_draft_whose_file_is_gone_is_not_built() {
         let identities = Identities::new(Identity {
             name: None,
@@ -3581,7 +3602,7 @@ mod tests {
                 encrypt: true,
                 ..draft
             };
-            mail.save_draft_to_server(encrypted, cx);
+            mail.save_draft_to_server(encrypted, cx).detach();
             mail.store
                 .next_action(account)
                 .unwrap()
@@ -3617,13 +3638,13 @@ mod tests {
                 replaces: vec![saved],
             };
             mail.store.queue(account, &save).unwrap();
-            mail.save_draft_to_server(draft.clone(), cx);
+            mail.save_draft_to_server(draft.clone(), cx).detach();
             let encrypted = LocalDraft {
                 encrypt: true,
                 ..draft
             };
             mail.keep_draft(&encrypted).unwrap();
-            mail.save_draft_to_server(encrypted, cx);
+            mail.save_draft_to_server(encrypted, cx).detach();
             account
         });
         cx.run_until_parked();

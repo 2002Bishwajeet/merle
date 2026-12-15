@@ -122,7 +122,30 @@ pub struct AccountSetup {
     _subscriptions: Vec<Subscription>,
 }
 
-type Servers = (String, String, String, bool);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Servers {
+    host: String,
+    port: String,
+    username: String,
+    starttls: bool,
+    smtp_host: String,
+    smtp_port: String,
+    smtp_starttls: bool,
+}
+
+impl Servers {
+    fn empty() -> Servers {
+        Servers {
+            host: String::new(),
+            port: IMAPS_PORT.to_owned(),
+            username: String::new(),
+            starttls: false,
+            smtp_host: String::new(),
+            smtp_port: SMTPS_PORT.to_owned(),
+            smtp_starttls: false,
+        }
+    }
+}
 
 impl EventEmitter<SetupEvent> for AccountSetup {}
 
@@ -237,19 +260,21 @@ impl AccountSetup {
 
     fn servers(&self, cx: &App) -> Servers {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        (
-            value(&self.host),
-            value(&self.port),
-            value(&self.username),
-            self.starttls,
-        )
+        Servers {
+            host: value(&self.host),
+            port: value(&self.port),
+            username: value(&self.username),
+            starttls: self.starttls,
+            smtp_host: value(&self.smtp_host),
+            smtp_port: value(&self.smtp_port),
+            smtp_starttls: self.smtp_starttls,
+        }
     }
 
     /// Whether the server fields hold nothing the user typed: empty, or as the lookup filled them.
     fn untouched(&self, cx: &App) -> bool {
         let servers = self.servers(cx);
-        servers == (String::new(), IMAPS_PORT.to_owned(), String::new(), false)
-            || self.filled.as_ref() == Some(&servers)
+        servers == Servers::empty() || self.filled.as_ref() == Some(&servers)
     }
 
     /// A server found over plain HTTP or by DNS, still in the form and not yet checked.
@@ -266,12 +291,7 @@ impl AccountSetup {
             return;
         }
         if self.filled.take().is_some() {
-            self.set_servers(
-                (String::new(), IMAPS_PORT.to_owned(), String::new(), false),
-                window,
-                cx,
-            );
-            self.set_smtp(None, window, cx);
+            self.set_servers(Servers::empty(), window, cx);
         }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
@@ -299,35 +319,33 @@ impl AccountSetup {
         } else {
             found.username.clone()
         };
-        let servers = (found.host, found.port.to_string(), username, found.starttls);
+        let smtp = found.smtp.as_ref();
+        let servers = Servers {
+            host: found.host.clone(),
+            port: found.port.to_string(),
+            username,
+            starttls: found.starttls,
+            smtp_host: smtp.map(|smtp| smtp.host.clone()).unwrap_or_default(),
+            smtp_port: smtp.map_or_else(|| SMTPS_PORT.to_owned(), |smtp| smtp.port.to_string()),
+            smtp_starttls: smtp.is_some_and(|smtp| smtp.tls == TlsMode::StartTls),
+        };
         self.set_servers(servers, window, cx);
-        self.set_smtp(found.smtp.as_ref(), window, cx);
         self.servers_checked = false;
         self.filled = Some(self.servers(cx));
     }
 
-    fn set_servers(
-        &mut self,
-        (host, port, username, starttls): Servers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        for (input, value) in [(&self.host, host), (&self.port, port), (&self.username, username)] {
+    fn set_servers(&mut self, servers: Servers, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, value) in [
+            (&self.host, servers.host),
+            (&self.port, servers.port),
+            (&self.username, servers.username),
+            (&self.smtp_host, servers.smtp_host),
+            (&self.smtp_port, servers.smtp_port),
+        ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
-        self.starttls = starttls;
-    }
-
-    /// Fills the SMTP fields with `smtp`, or empties them.
-    fn set_smtp(&mut self, smtp: Option<&SmtpEndpoint>, window: &mut Window, cx: &mut Context<Self>) {
-        let (host, port) = match smtp {
-            Some(smtp) => (smtp.host.clone(), smtp.port.to_string()),
-            None => (String::new(), SMTPS_PORT.to_owned()),
-        };
-        for (input, value) in [(&self.smtp_host, host), (&self.smtp_port, port)] {
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.smtp_starttls = smtp.is_some_and(|smtp| smtp.tls == TlsMode::StartTls);
+        self.starttls = servers.starttls;
+        self.smtp_starttls = servers.smtp_starttls;
     }
 
     /// The line under the address about its lookup, and whether it asks the user to check.
@@ -591,8 +609,9 @@ mod tests {
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
-                 </socketType><username>%EMAILADDRESS%</username></incomingServer></emailProvider>\
-                 </clientConfig>"
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                 type=\"smtp\"><hostname>smtp.example.com</hostname><port>587</port><socketType>\
+                 STARTTLS</socketType></outgoingServer></emailProvider></clientConfig>"
                     .to_owned()
             })
         }
@@ -673,6 +692,52 @@ mod tests {
             )
         })
         .unwrap()
+    }
+
+    fn servers_now(cx: &mut TestAppContext, setup: &Entity<AccountSetup>) -> Servers {
+        cx.update(|cx| setup.read(cx).servers(cx))
+    }
+
+    #[gpui_kit::test]
+    async fn a_looked_up_smtp_server_fills_the_fields_and_a_new_address_resets_them(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let found = servers_now(cx, &setup);
+        enter_address(cx, window, &setup, "grace@other.org");
+        wait_for_lookup(cx, &setup);
+        let reset = servers_now(cx, &setup);
+        assert_eq!(
+            (
+                (
+                    found.smtp_host.as_str(),
+                    found.smtp_port.as_str(),
+                    found.smtp_starttls
+                ),
+                reset
+            ),
+            (("smtp.example.com", "587", true), Servers::empty())
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_smtp_server_the_user_typed_survives_a_lookup(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup
+                    .smtp_host
+                    .update(cx, |input, cx| input.set_value("smtp.mine.net", window, cx));
+            });
+        })
+        .unwrap();
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let servers = servers_now(cx, &setup);
+        assert_eq!(
+            (servers.host, servers.smtp_host),
+            (String::new(), "smtp.mine.net".to_owned())
+        );
     }
 
     #[gpui_kit::test]

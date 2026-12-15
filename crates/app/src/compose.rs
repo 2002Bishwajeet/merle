@@ -381,11 +381,8 @@ impl Compose {
             _autosave: autosave,
             _subscriptions: subscriptions,
             _flush_on_exit: [
-                cx.on_release(|this, cx| this.flush(cx)),
-                cx.on_app_quit(|this, cx| {
-                    this.flush(cx);
-                    async {}
-                }),
+                cx.on_release(|this, cx| this.flush(cx).detach()),
+                cx.on_app_quit(|this, cx| this.flush(cx)),
             ],
         };
         compose.check_keys(cx);
@@ -468,7 +465,7 @@ impl Compose {
         } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
-                self.save_to_server(cx);
+                self.save_to_server(cx).detach();
             }
         }
     }
@@ -484,26 +481,29 @@ impl Compose {
         }
     }
 
-    fn save_to_server(&mut self, cx: &mut App) {
+    fn save_to_server(&mut self, cx: &mut App) -> Task<()> {
         self.unsaved_on_server = None;
         let draft = self.draft(cx);
         self.mail
-            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx));
+            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx))
     }
 
-    /// Keeps the draft, here and on the server, as far as it isn't already.
-    fn flush(&mut self, cx: &mut App) {
+    /// Keeps the draft here, and starts saving it to the server, as far as it isn't already: the
+    /// task is done once the save is queued.
+    fn flush(&mut self, cx: &mut App) -> Task<()> {
         if self.unkept {
             self.keep(cx);
         }
         if self.unsaved_on_server.is_some() {
-            self.save_to_server(cx);
+            self.save_to_server(cx)
+        } else {
+            Task::ready(())
         }
     }
 
     /// Keeps the draft, here and on the server, and closes the pane.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.flush(cx);
+        self.flush(cx).detach();
         cx.emit(Closed);
     }
 
@@ -1426,6 +1426,20 @@ mod tests {
         drop(compose);
         cx.update_window(window, |_, window, _| window.remove_window())
             .unwrap();
+        cx.run_until_parked();
+        let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
+        assert_eq!(
+            (kept.map(|kept| kept.to.len()), queued_save(&mail, account, cx)),
+            (Some(1), Some(1))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_keeps_the_draft_and_has_queued_its_save_to_the_server_when_the_app_goes(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
+        cx.update(|cx| cx.quit());
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(
