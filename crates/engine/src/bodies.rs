@@ -1272,70 +1272,70 @@ mod tests {
             Ok(())
         }
         fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn claim(&mut self, _: u64) -> Result<bool> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn dequeue(&mut self, _: u64) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
         fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
-            unimplemented!()
+            Err(Error::NotFound("unused".into()))
         }
     }
 
@@ -1356,7 +1356,9 @@ mod tests {
             saved: None,
         };
         let message = MessageId(1);
-        let err = fetch_body_up_to(&mut session, &mut store, message, 10).await.unwrap_err();
+        let err = fetch_body_up_to(&mut session, &mut store, message, 10)
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::TooLarge));
         assert_eq!(store.saved, None);
         let body = fetch_body_up_to(&mut session, &mut store, message, raw.len() as u64)
