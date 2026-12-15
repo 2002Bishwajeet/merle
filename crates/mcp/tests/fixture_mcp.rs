@@ -36,6 +36,7 @@ fn alice() -> Account {
         port: fixture::IMAPS_PORT,
         tls: TlsMode::Implicit,
         username: fixture::ALICE.email.into(),
+        smtp: engine::SmtpEndpoint::named_like("imap.example.org"),
         identities: Identities::new(Identity {
             name: Some("Alice".into()),
             email: fixture::ALICE.email.into(),

@@ -16,8 +16,8 @@ use engine::autoconfig::{self, Found};
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
     InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, PartBytes,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, TlsMode, Transport, UidValidity, Undo, Wake,
-    fetch_body, fetch_part, watch_inbox,
+    ServerHit, ServerSearch, Settings, SmtpEndpoint, StoreMode, SyncEvent, TlsMode, Transport, UidValidity,
+    Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -283,6 +283,7 @@ pub struct NewAccount {
     pub host: String,
     pub port: u16,
     pub username: String,
+    pub smtp: SmtpEndpoint,
 }
 
 pub struct Mail {
@@ -538,7 +539,7 @@ impl Mail {
         let login = Login::new(&state.account, password, self.profile.tls.clone());
         let submission = Submission {
             account: state.account.clone(),
-            server: (self.profile.smtp_server)(&state.account),
+            server: crate::profile::submission_server(&state.account),
             connect: self.profile.smtp,
         };
         let wake = Arc::new(Notify::new());
@@ -961,6 +962,7 @@ impl Mail {
             port: new.port,
             tls: TlsMode::Implicit,
             username: new.username.clone(),
+            smtp: new.smtp.clone(),
             identities: Identities::new(Identity {
                 name: None,
                 email: new.email.clone(),
@@ -1006,6 +1008,7 @@ impl Mail {
             port: edited.port,
             tls: TlsMode::Implicit,
             username: edited.username,
+            smtp: edited.smtp,
             identities,
         };
         self.check_and_save(account, password, Some(previous), cx)
@@ -2549,6 +2552,7 @@ mod tests {
             port,
             tls: TlsMode::Implicit,
             username: "ada".into(),
+            smtp: engine::SmtpEndpoint::named_like("imap.example.org"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.org".into(),
@@ -2635,6 +2639,7 @@ mod tests {
             host: account.host.clone(),
             port: account.port,
             username: username.into(),
+            smtp: account.smtp.clone(),
         }
     }
 
@@ -3008,6 +3013,7 @@ mod tests {
             port: 993,
             tls: TlsMode::Implicit,
             username: "ada".into(),
+            smtp: engine::SmtpEndpoint::named_like("imap.example.org"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.org".into(),

@@ -69,6 +69,20 @@ fn an_account_keeps_the_name_it_was_given() {
 }
 
 #[test]
+fn an_account_keeps_the_smtp_server_it_was_given() {
+    let mut fixture = open();
+    let mut office = account(1);
+    office.smtp = engine::SmtpEndpoint {
+        host: "smtp.office365.com".into(),
+        port: 587,
+        tls: engine::TlsMode::StartTls,
+    };
+    fixture.store.save_account(&office).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(reopened.accounts().unwrap(), [office]);
+}
+
+#[test]
 fn mailbox_keeps_its_sync_state() {
     let mut fixture = open();
     let mut sent = mailbox("Sent");

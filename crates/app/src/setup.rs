@@ -1,10 +1,10 @@
 //! The account setup screen: the address and app password, the IMAP server with its port and
-//! security, and the username. The server is looked up from the address while the user hasn't
-//! typed one (`engine::autoconfig`). The login is checked against the server before the account
+//! security, the username, and the SMTP server with its port and security. The servers are
+//! looked up from the address while the user hasn't typed one (`engine::autoconfig`). The login is checked against the server before the account
 //! is saved, with its password in the keyring (SPEC §3.1). The same form edits an account.
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId};
+use engine::{Account, AccountId, SmtpEndpoint, TlsMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
@@ -21,6 +21,7 @@ use crate::mail::{Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
+const SMTPS_PORT: &str = "465";
 
 /// What the user typed, before it is checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +31,10 @@ pub struct AccountForm {
     pub host: String,
     pub port: String,
     pub starttls: bool,
+    /// Empty for the SMTP server named like the IMAP one.
+    pub smtp_host: String,
+    pub smtp_port: String,
+    pub smtp_starttls: bool,
     /// Empty for the email address.
     pub username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
@@ -57,12 +62,29 @@ impl AccountForm {
         if self.starttls {
             return Err("STARTTLS isn't supported yet. Use the server's TLS port, usually 993.".into());
         }
+        let smtp_port = match self.smtp_port.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => return Err("The SMTP port is a number, usually 465 or 587.".into()),
+        };
+        let smtp_host = match self.smtp_host.trim() {
+            "" => SmtpEndpoint::named_like(host).host,
+            smtp_host => smtp_host.to_owned(),
+        };
         Ok(NewAccount {
             email: email.to_owned(),
             password: self.password.clone(),
             host: host.to_owned(),
             port,
             username: if username.is_empty() { email } else { username }.to_owned(),
+            smtp: SmtpEndpoint {
+                host: smtp_host,
+                port: smtp_port,
+                tls: if self.smtp_starttls {
+                    TlsMode::StartTls
+                } else {
+                    TlsMode::Implicit
+                },
+            },
         })
     }
 }
@@ -82,6 +104,9 @@ pub struct AccountSetup {
     port: Entity<InputState>,
     username: Entity<InputState>,
     starttls: bool,
+    smtp_host: Entity<InputState>,
+    smtp_port: Entity<InputState>,
+    smtp_starttls: bool,
     cancellable: bool,
     error: Option<SharedString>,
     checking: Option<Task<()>>,
@@ -117,16 +142,19 @@ impl AccountSetup {
         let host = input("imap.example.org", window, cx);
         let port = cx.new(|cx| InputState::new(window, cx).default_value(IMAPS_PORT));
         let username = input("Same as the email address", window, cx);
-        let mut subscriptions: Vec<Subscription> = [&email, &password, &host, &port, &username]
-            .into_iter()
-            .map(|input| {
-                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit(window, cx);
-                    }
+        let smtp_host = input("Same as the IMAP server, with smtp.", window, cx);
+        let smtp_port = cx.new(|cx| InputState::new(window, cx).default_value(SMTPS_PORT));
+        let mut subscriptions: Vec<Subscription> =
+            [&email, &password, &host, &port, &username, &smtp_host, &smtp_port]
+                .into_iter()
+                .map(|input| {
+                    cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.submit(window, cx);
+                        }
+                    })
                 })
-            })
-            .collect();
+                .collect();
         subscriptions.push(
             cx.subscribe_in(&email, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Blur = event {
@@ -144,6 +172,9 @@ impl AccountSetup {
             port,
             username,
             starttls: false,
+            smtp_host,
+            smtp_port,
+            smtp_starttls: false,
             cancellable,
             error: None,
             checking: None,
@@ -170,9 +201,12 @@ impl AccountSetup {
             (&setup.host, account.host.clone()),
             (&setup.port, account.port.to_string()),
             (&setup.username, username),
+            (&setup.smtp_host, account.smtp.host.clone()),
+            (&setup.smtp_port, account.smtp.port.to_string()),
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        setup.smtp_starttls = account.smtp.tls == TlsMode::StartTls;
         setup.password.update(cx, |password, cx| {
             password.set_placeholder("Leave empty to keep the saved password", window, cx);
         });
@@ -187,6 +221,9 @@ impl AccountSetup {
             host: value(&self.host),
             port: value(&self.port),
             starttls: self.starttls,
+            smtp_host: value(&self.smtp_host),
+            smtp_port: value(&self.smtp_port),
+            smtp_starttls: self.smtp_starttls,
             username: value(&self.username),
             editing: self.editing.is_some(),
         }
@@ -233,6 +270,7 @@ impl AccountSetup {
                 window,
                 cx,
             );
+            self.set_smtp(None, window, cx);
         }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
@@ -262,6 +300,7 @@ impl AccountSetup {
         };
         let servers = (found.host, found.port.to_string(), username, found.starttls);
         self.set_servers(servers, window, cx);
+        self.set_smtp(found.smtp.as_ref(), window, cx);
         self.servers_checked = false;
         self.filled = Some(self.servers(cx));
     }
@@ -276,6 +315,18 @@ impl AccountSetup {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.starttls = starttls;
+    }
+
+    /// Fills the SMTP fields with `smtp`, or empties them.
+    fn set_smtp(&mut self, smtp: Option<&SmtpEndpoint>, window: &mut Window, cx: &mut Context<Self>) {
+        let (host, port) = match smtp {
+            Some(smtp) => (smtp.host.clone(), smtp.port.to_string()),
+            None => (String::new(), SMTPS_PORT.to_owned()),
+        };
+        for (input, value) in [(&self.smtp_host, host), (&self.smtp_port, port)] {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.smtp_starttls = smtp.is_some_and(|smtp| smtp.tls == TlsMode::StartTls);
     }
 
     /// The line under the address about its lookup, and whether it asks the user to check.
@@ -444,6 +495,28 @@ impl Render for AccountSetup {
                                 ),
                             )
                             .child(field().label("Username").child(named("setup-username", Input::new(&self.username))))
+                            .child(
+                                field()
+                                    .label("SMTP server")
+                                    .child(named("setup-smtp-host", Input::new(&self.smtp_host))),
+                            )
+                            .child(
+                                field()
+                                    .label("SMTP port")
+                                    .child(named("setup-smtp-port", Input::new(&self.smtp_port))),
+                            )
+                            .child(
+                                field().label("SMTP security").child(
+                                    RadioGroup::horizontal("smtp-security")
+                                        .child(Radio::new("smtp-tls").label("TLS"))
+                                        .child(Radio::new("smtp-starttls").label("STARTTLS"))
+                                        .selected_index(Some(usize::from(self.smtp_starttls)))
+                                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                            this.smtp_starttls = *index == 1;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
                             .when(confirm, |form| {
                                 form.child(
                                     field().child(
@@ -643,6 +716,9 @@ mod tests {
             host: "imap.example.org".into(),
             port: "993".into(),
             starttls: false,
+            smtp_host: String::new(),
+            smtp_port: "465".into(),
+            smtp_starttls: false,
             username: String::new(),
             editing: false,
         }
@@ -668,7 +744,38 @@ mod tests {
                 host: "imap.example.org".into(),
                 port: 993,
                 username: "alice@example.org".into(),
+                smtp: SmtpEndpoint::named_like("imap.example.org"),
             })
+        );
+    }
+
+    #[test]
+    fn the_smtp_server_is_what_the_user_chose() {
+        let form = AccountForm {
+            smtp_host: " smtp.office365.com ".into(),
+            smtp_port: "587".into(),
+            smtp_starttls: true,
+            ..alice()
+        };
+        assert_eq!(
+            form.validate().map(|account| account.smtp),
+            Ok(SmtpEndpoint {
+                host: "smtp.office365.com".into(),
+                port: 587,
+                tls: TlsMode::StartTls
+            })
+        );
+    }
+
+    #[test]
+    fn the_smtp_port_must_be_a_number() {
+        let form = AccountForm {
+            smtp_port: "smtps".into(),
+            ..alice()
+        };
+        assert_eq!(
+            form.validate(),
+            Err("The SMTP port is a number, usually 465 or 587.".into())
         );
     }
 

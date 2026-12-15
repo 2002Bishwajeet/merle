@@ -10,6 +10,8 @@
 use std::sync::Arc;
 use std::sync::mpsc;
 
+use crate::{SmtpEndpoint, TlsMode};
+
 pub const ISPDB: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
 /// Where a [`Found`] came from.
@@ -34,6 +36,8 @@ pub struct Found {
     pub username: String,
     pub provider: Option<String>,
     pub source: Source,
+    /// Where the same document says to submit mail.
+    pub smtp: Option<SmtpEndpoint>,
 }
 
 impl Found {
@@ -171,12 +175,39 @@ pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
         .and_then(|port| port.parse().ok())
         .unwrap_or(if starttls { 143 } else { 993 });
     Some(Found {
+        smtp: smtp_server(xml),
         host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
         port,
         starttls,
         username: username(text_in(server, "username").as_deref(), email),
         provider: text_in(xml, "displayName").filter(|name| !name.is_empty()),
         source,
+    })
+}
+
+/// The SMTP server in a document: the first over TLS, else the first over STARTTLS.
+fn smtp_server(xml: &str) -> Option<SmtpEndpoint> {
+    let smtp: Vec<String> = elements(xml, "outgoingServer")
+        .into_iter()
+        .filter(|(attributes, _)| attributes.contains("type=\"smtp\""))
+        .map(|(_, server)| server)
+        .collect();
+    let over = |socket: &str| {
+        smtp.iter().find(|server| {
+            text_in(server, "socketType").is_some_and(|value| value.eq_ignore_ascii_case(socket))
+        })
+    };
+    let (server, tls) = match over("SSL") {
+        Some(server) => (server, TlsMode::Implicit),
+        None => (over("STARTTLS")?, TlsMode::StartTls),
+    };
+    let port = text_in(server, "port")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(if tls == TlsMode::StartTls { 587 } else { 465 });
+    Some(SmtpEndpoint {
+        host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
+        port,
+        tls,
     })
 }
 
@@ -315,6 +346,11 @@ mod tests {
                 username: "ada".into(),
                 provider: Some("Example & Co".into()),
                 source: Source::Ispdb,
+                smtp: Some(SmtpEndpoint {
+                    host: "smtp.example.org".into(),
+                    port: 465,
+                    tls: TlsMode::Implicit,
+                }),
             }
         );
     }
@@ -334,6 +370,23 @@ mod tests {
                 found.username.as_str()
             ),
             ("imap143.example.org", 143, true, "ada@example.org")
+        );
+    }
+
+    #[test]
+    fn the_smtp_server_over_starttls_is_taken_when_there_is_none_over_tls() {
+        let xml = CONFIG.replace(
+            "<port>465</port><socketType>SSL</socketType>",
+            "<port>587</port><socketType>STARTTLS</socketType>",
+        );
+        let found = parse(&xml, "ada@example.org", Source::Ispdb).unwrap();
+        assert_eq!(
+            found.smtp,
+            Some(SmtpEndpoint {
+                host: "smtp.example.org".into(),
+                port: 587,
+                tls: TlsMode::StartTls
+            })
         );
     }
 

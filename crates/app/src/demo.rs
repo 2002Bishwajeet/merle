@@ -93,6 +93,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
         port: 993,
         tls: TlsMode::Implicit,
         username: email.clone(),
+        smtp: engine::SmtpEndpoint::named_like("imap.example.org"),
         identities: Identities::new(Identity {
             name: Some("Ada Lovelace".into()),
             email: email.clone(),

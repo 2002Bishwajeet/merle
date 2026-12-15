@@ -15,6 +15,11 @@ fn alice(password: &str) -> NewAccount {
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
+        smtp: engine::SmtpEndpoint {
+            host: fixture::HOST.into(),
+            port: fixture::SMTPS_PORT,
+            tls: engine::TlsMode::Implicit,
+        },
     }
 }
 

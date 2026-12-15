@@ -280,6 +280,7 @@ mod tests {
                 port: 993,
                 tls: TlsMode::Implicit,
                 username: "me".into(),
+                smtp: engine::SmtpEndpoint::named_like("imap.example.org"),
                 identities: Identities::new(Identity {
                     name: None,
                     email: "me@example.com".into(),

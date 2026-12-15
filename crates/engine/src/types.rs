@@ -28,6 +28,31 @@ pub enum TlsMode {
     Plain,
 }
 
+/// The SMTP server an account submits mail to (SPEC §3.1). It logs in as the account does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub tls: TlsMode,
+}
+
+impl SmtpEndpoint {
+    /// The server providers name like their IMAP one, `imap.example.org` submitting to
+    /// `smtp.example.org`, over implicit TLS on port 465 (RFC 8314). For an address nothing
+    /// better is known for.
+    pub fn named_like(imap_host: &str) -> Self {
+        let host = match imap_host.strip_prefix("imap.") {
+            Some(domain) => format!("smtp.{domain}"),
+            None => imap_host.to_owned(),
+        };
+        Self {
+            host,
+            port: 465,
+            tls: TlsMode::Implicit,
+        }
+    }
+}
+
 /// An IMAP/SMTP account. The password lives in the OS keyring, never here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
@@ -38,6 +63,7 @@ pub struct Account {
     pub port: u16,
     pub tls: TlsMode,
     pub username: String,
+    pub smtp: SmtpEndpoint,
     pub identities: Identities,
 }
 

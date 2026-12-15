@@ -15,6 +15,11 @@ type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
+click setup-smtp-host
+type 127.0.0.1
+click setup-smtp-port
+key backspace 3
+type 31465
 click add-account
 wait-idle 60000
 click all/Inbox
