@@ -3,8 +3,10 @@ use std::collections::HashSet;
 use crate::ParsedMessage;
 use crate::sanitize::visible_text;
 
-/// A message body as an agent reads it. Surface reduction against hidden text, not a boundary:
-/// the full visible-text walker (G1) comes later.
+/// A message body as an agent reads it. Surface reduction against hidden text, never a boundary:
+/// the HTML part is sanitised, inline `display:none`, `visibility:hidden`, `opacity:0` and
+/// `font-size:0` are dropped, and tag, zero-width and bidi characters are stripped and counted.
+/// `parts_diverge` is information only. The full visible-text walker (G1) comes later.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentText {
     pub text: String,
@@ -22,10 +24,7 @@ impl ParsedMessage {
             Some(html) => {
                 let (html, before) = strip(html);
                 let (visible, after) = strip(&visible_text(&html, &self.attachments));
-                let diverge = self
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| diverges(text, &visible));
+                let diverge = self.text.as_deref().is_some_and(|text| diverges(text, &visible));
                 (visible, diverge, before + after)
             }
             None => {

@@ -461,8 +461,8 @@ pub fn html_to_text(html: &str) -> String {
     to_text(html)
 }
 
-/// Plain text of `html`, hiding what inline styles hide. The sanitised HTML has no `<style>`
-/// blocks, so only `style` attributes apply.
+/// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
+/// blocks, so only `style` attributes apply; on the `html_to_text` path raw `<style>` blocks apply too.
 fn to_text(html: &str) -> String {
     let text = html2text::config::plain_no_decorate()
         .use_doc_css()
@@ -514,13 +514,15 @@ impl Resolver {
             ("img", "src") | ("link", "href") | (_, "background")
         );
         if attribute == "style" {
-            let hidden = self.hide_invisible && hides_content(value);
-            rewrite_css_urls(value, |url| self.resolve(url)).map(|mut css| {
-                if hidden {
-                    css.push_str(";display:none");
-                }
-                Cow::Owned(css)
-            })
+            let rewritten = rewrite_css_urls(value, |url| self.resolve(url));
+            let hidden =
+                self.hide_invisible && (rewritten.is_none() || value.contains('\\') || hides_content(value));
+            if hidden {
+                let css = rewritten.map_or_else(|| "display:none".to_owned(), |css| css + ";display:none");
+                Some(Cow::Owned(css))
+            } else {
+                rewritten.map(Cow::Owned)
+            }
         } else if loads_resource {
             self.resolve(value).map(Cow::Owned)
         } else {
@@ -922,6 +924,20 @@ mod tests {
             let html = format!(
                 r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
             );
+            let text = visible_text(&html, &[]);
+            assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(!text.contains("secret"), "{style}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn visible_text_drops_content_whose_style_cannot_be_inspected() {
+        for style in [
+            r"display:none;font-family:\\",
+            r"d\69splay:none",
+            "display:none;background:image-set(x)",
+        ] {
+            let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
