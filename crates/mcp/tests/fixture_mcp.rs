@@ -31,6 +31,7 @@ impl Connect for Alice {
 fn alice() -> Account {
     Account {
         id: AccountId(1),
+        name: None,
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         tls: TlsMode::Implicit,

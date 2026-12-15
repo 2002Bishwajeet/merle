@@ -874,6 +874,7 @@ impl Mail {
     pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let account = Account {
             id: self.next_account_id(),
+            name: None,
             host: new.host.clone(),
             port: new.port,
             tls: TlsMode::Implicit,
@@ -918,6 +919,7 @@ impl Mail {
         }
         let account = Account {
             id: account,
+            name: previous.name.clone(),
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -2441,6 +2443,7 @@ mod tests {
         let port = server.local_addr().unwrap().port();
         Account {
             id: AccountId(7),
+            name: None,
             host: "127.0.0.1".into(),
             port,
             tls: TlsMode::Implicit,
@@ -2872,6 +2875,7 @@ mod tests {
     fn a_refused_login_is_explained_without_the_server_text() {
         let account = Account {
             id: AccountId(1),
+            name: None,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,
