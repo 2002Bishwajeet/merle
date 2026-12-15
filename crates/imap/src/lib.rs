@@ -117,7 +117,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
     }
 
     /// MOVE without MOVE: `\\Deleted` is set first so a replay after a failure can tell the copy
-    /// may exist already, and then copies only what `to` doesn't hold by Message-ID.
+    /// may exist already, and then copies only what `to` doesn't hold by Message-ID. The flag
+    /// stays only when the failed expunge will be retried ([`Error::is_retried`]).
     async fn copy_then_expunge(&mut self, uids: &[Uid], to: &str) -> Result<()> {
         let sources = self.fetch_summaries_of(uids).await?;
         let present = self.already_in(to, &sources).await?;
@@ -144,7 +145,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
                 return Err(e);
             }
         }
-        self.expunge(&live).await
+        if let Err(e) = self.expunge(&live).await {
+            if !e.is_retried() {
+                let _ = self.store_flags(&live, StoreMode::Remove, &deleted).await;
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// The `sources` already marked `\\Deleted` (an earlier move got that far) whose Message-ID
@@ -1214,23 +1221,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_whose_expunge_fails_keeps_deleted_so_a_replay_knows_the_copy_exists() {
+    async fn move_whose_expunge_is_deferred_keeps_deleted_so_a_replay_knows_the_copy_exists() {
         let fetch: &'static str = fetched("").leak();
         let replies = [
             fetch,
             "TAG OK stored\r\n",
             "TAG OK copied\r\n",
-            "TAG NO expunge failed\r\n",
+            "TAG NO [UNAVAILABLE] try later\r\n",
         ];
         let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
         assert_eq!(
-            (result.is_err(), kinds(&sent, 2)),
+            (matches!(result, Err(Error::Deferred(_))), kinds(&sent, 2)),
             (
                 true,
                 ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
                     .map(str::to_owned)
                     .to_vec()
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_whose_expunge_is_refused_clears_deleted_again() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG NO expunge failed\r\n",
+            "TAG OK stored\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (
+                matches!(result, Err(Error::Protocol(_))),
+                kinds(&sent, 4).last().cloned()
+            ),
+            (true, Some("UID STORE 1 -FLAGS.SILENT".to_owned()))
         );
     }
 

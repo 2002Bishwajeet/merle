@@ -3006,6 +3006,43 @@ async fn delete_without_uidplus_is_refused_and_leaves_the_message_unflagged() {
 }
 
 #[tokio::test]
+async fn delete_whose_expunge_is_refused_for_good_leaves_the_message_unflagged() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    server.fail_next("expunge", refusal());
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (_, replayed) = queue_and_replay(&server, &delete).await;
+    assert_eq!(
+        (replayed.refused.len(), on_server(&server, "INBOX").await),
+        (1, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn delete_whose_expunge_is_cut_off_stays_queued_and_finishes_on_the_retry() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    server.fail_next("expunge", Error::Network("connection reset".into()));
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (mut store, first) = queue_and_replay(&server, &delete).await;
+    let flagged = on_server(&server, "INBOX").await;
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            first.stopped.is_some(),
+            first.refused.len(),
+            flagged.iter().all(|(_, f)| f.deleted),
+            on_server(&server, "INBOX").await
+        ),
+        (true, 0, true, vec![])
+    );
+}
+
+#[tokio::test]
 async fn trash_from_trash_without_uidplus_is_refused_and_keeps_the_message() {
     let server = trash_role_server();
     server.without_uidplus();
