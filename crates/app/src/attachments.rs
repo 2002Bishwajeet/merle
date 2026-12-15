@@ -97,8 +97,12 @@ impl Attachments {
             let Some(encoded) = raw.get(attachment.body.clone()) else {
                 continue;
             };
-            let mut decoded = Vec::new();
+            let mut decoded = Vec::with_capacity(match attachment.encoding {
+                TransferEncoding::Base64 => encoded.len() / 4 * 3 + 3,
+                _ => encoded.len(),
+            });
             TransferDecoder::new(attachment.encoding).decode(encoded, &mut decoded);
+            decoded.shrink_to_fit();
             images[index] = Some(Bytes::from(decoded));
         }
         let (mut files, inline): (Vec<File>, Vec<File>) = message
@@ -606,24 +610,23 @@ mod tests {
     }
 
     fn base64_of(bytes: &[u8]) -> Vec<u8> {
-        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = Vec::new();
-        for (n, group) in bytes.chunks(3).enumerate() {
-            let [a, b, c] = [0, 1, 2].map(|i| u32::from(group.get(i).copied().unwrap_or(0)));
-            let bits = a << 16 | b << 8 | c;
-            for i in 0..4 {
-                let sextet = if i <= group.len() {
-                    ALPHABET[usize::try_from(bits >> (18 - 6 * i) & 63).unwrap()]
-                } else {
-                    b'='
-                };
-                out.push(sextet);
-            }
-            if n % 19 == 18 {
-                out.extend_from_slice(b"\r\n");
-            }
-        }
-        out
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        encoded
+            .as_bytes()
+            .chunks(76)
+            .flat_map(|line| line.iter().copied().chain(*b"\r\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_large_part_is_read_through_a_buffer_far_smaller_than_itself() {
+        let content: Vec<u8> = (0..6_000_000u32).map(|n| u8::try_from(n % 251).unwrap()).collect();
+        let encoded = base64_of(&content);
+        let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
+        let copied = std::io::copy(&mut part, &mut std::io::sink()).unwrap();
+        assert_eq!(copied, u64::try_from(content.len()).unwrap());
+        assert!(part.chunk.capacity() < content.len() / 8);
     }
 
     #[test]
