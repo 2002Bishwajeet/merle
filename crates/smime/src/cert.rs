@@ -8,8 +8,8 @@ use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use const_oid::db::rfc4519::CN;
 use const_oid::db::rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_EMAIL_PROTECTION};
 use const_oid::db::rfc5912::{
-    ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION,
-    SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
+    ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_256_WITH_RSA_ENCRYPTION,
+    SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
 };
 use der::asn1::{BitString, Ia5StringRef, PrintableStringRef, Utf8StringRef};
 use der::referenced::OwnedToRef;
@@ -219,10 +219,10 @@ pub(crate) fn certificates(der: &[u8]) -> Result<Vec<Certificate>> {
     Ok(certs)
 }
 
-/// A digest algorithm a signature is made with.
+/// A digest algorithm a signature may be made with. SHA-1 isn't one: RFC 8551 deprecates it,
+/// and Thunderbird rejects it too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hash {
-    Sha1,
     Sha256,
     Sha384,
     Sha512,
@@ -231,7 +231,6 @@ pub(crate) enum Hash {
 impl Hash {
     pub(crate) fn of_digest(oid: ObjectIdentifier) -> Option<Hash> {
         match oid {
-            ID_SHA_1 => Some(Hash::Sha1),
             ID_SHA_256 => Some(Hash::Sha256),
             ID_SHA_384 => Some(Hash::Sha384),
             ID_SHA_512 => Some(Hash::Sha512),
@@ -241,7 +240,6 @@ impl Hash {
 
     pub(crate) fn of_signature(oid: ObjectIdentifier) -> Option<Hash> {
         match oid {
-            SHA_1_WITH_RSA_ENCRYPTION => Some(Hash::Sha1),
             SHA_256_WITH_RSA_ENCRYPTION => Some(Hash::Sha256),
             SHA_384_WITH_RSA_ENCRYPTION => Some(Hash::Sha384),
             SHA_512_WITH_RSA_ENCRYPTION => Some(Hash::Sha512),
@@ -251,7 +249,6 @@ impl Hash {
 
     pub(crate) fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
-            Hash::Sha1 => sha1::Sha1::digest(data).to_vec(),
             Hash::Sha256 => Sha256::digest(data).to_vec(),
             Hash::Sha384 => Sha384::digest(data).to_vec(),
             Hash::Sha512 => Sha512::digest(data).to_vec(),
@@ -261,7 +258,6 @@ impl Hash {
     /// Whether `signature` is `key`'s RSASSA-PKCS1-v1_5 signature over `data`.
     pub(crate) fn verify(self, key: &RsaPublicKey, data: &[u8], signature: &[u8]) -> bool {
         let scheme = match self {
-            Hash::Sha1 => Pkcs1v15Sign::new::<sha1::Sha1>(),
             Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
             Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
             Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
@@ -403,7 +399,7 @@ impl fmt::Debug for Identity {
 
 impl Identity {
     /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its first RSA private key
-    /// and every certificate in it, the key's own first, so signatures carry its chain.
+    /// and the certificates in it, the key's own first, so signatures carry its chain.
     pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Identity> {
         let archive = p12_keystore::Pkcs12Archive::from_pkcs12(pkcs12, password)
             .map_err(|error| Error::Pkcs12(error.to_string()))?;
@@ -421,17 +417,24 @@ impl Identity {
         Identity::new(key, certificates(chain)?)
     }
 
-    /// `key` with `certs`, ordered with the key's own certificate first.
-    pub(crate) fn new(key: Vec<u8>, mut certs: Vec<Certificate>) -> Result<Identity> {
+    /// `key` with `certs`, each once, since a signature can't carry a certificate twice, and
+    /// ordered with the key's own certificate first.
+    pub(crate) fn new(key: Vec<u8>, certs: Vec<Certificate>) -> Result<Identity> {
         let public = RsaPrivateKey::from_pkcs8_der(&key)
             .map_err(|_| Error::Unsupported("a private key that isn't RSA".into()))?
             .to_public_key();
-        let own = certs
+        let mut chain: Vec<Certificate> = Vec::with_capacity(certs.len());
+        for cert in certs {
+            if !chain.contains(&cert) {
+                chain.push(cert);
+            }
+        }
+        let own = chain
             .iter()
             .position(|cert| cert.rsa_key().as_ref() == Some(&public))
             .ok_or(Error::NoCertificateForKey)?;
-        certs.swap(0, own);
-        Ok(Identity { key, chain: certs })
+        chain.swap(0, own);
+        Ok(Identity { key, chain })
     }
 
     pub fn certificate(&self) -> &Certificate {
@@ -477,6 +480,33 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             lines.join("\n")
         )
+    }
+
+    #[test]
+    fn sha1_is_no_digest_or_signature_algorithm() {
+        use const_oid::db::rfc5912::{ID_SHA_1, SHA_1_WITH_RSA_ENCRYPTION};
+        assert_eq!(
+            (
+                Hash::of_digest(ID_SHA_1),
+                Hash::of_signature(SHA_1_WITH_RSA_ENCRYPTION)
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn an_identity_given_a_certificate_twice_keeps_it_once_and_still_signs() {
+        let ann = crate::testing::Ca::new("Root")
+            .intermediate("Mid", None)
+            .issue("ann@example.org");
+        let doubled = Identity::new(ann.key_der().to_vec(), [ann.chain(), ann.chain()].concat()).unwrap();
+        assert_eq!(
+            (
+                doubled.chain(),
+                crate::protect::sign(b"hello", &doubled, false).is_ok()
+            ),
+            (ann.chain(), true)
+        );
     }
 
     #[test]

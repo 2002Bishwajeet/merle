@@ -12,9 +12,9 @@ use const_oid::db::rfc5911::{
     DES_EDE_3_CBC, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC, ID_ENVELOPED_DATA, ID_MESSAGE_DIGEST,
     ID_SIGNED_DATA,
 };
-use const_oid::db::rfc5912::{ID_RSAES_OAEP, RSA_ENCRYPTION};
+use const_oid::db::rfc5912::{ID_RSAES_OAEP, ID_SHA_1, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION};
 use der::asn1::OctetString;
-use der::{Decode, Encode};
+use der::{Any, Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use mail_mime::{ParsedMessage, SmimePayload, parse, smime_payload};
 use rsa::{Oaep, Pkcs1v15Encrypt};
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
@@ -49,7 +49,7 @@ pub enum SignatureStatus {
     Valid,
     /// The signature matches, but its certificate isn't trusted.
     Unverified(Distrust),
-    /// The signature doesn't match the message, or doesn't parse.
+    /// The signature doesn't match the message, doesn't parse, or is made with SHA-1.
     Invalid,
     /// The message doesn't carry the signer's certificate, or it is signed in a way this crate
     /// can't check.
@@ -140,7 +140,7 @@ fn verify(
     roots: &[Certificate],
     now: SystemTime,
 ) -> (Option<Vec<u8>>, SignatureCheck) {
-    let Ok(signed) = info.content.decode_as::<SignedData>() else {
+    let Ok(signed) = signed_data(&info.content) else {
         return (None, BROKEN);
     };
     let carried = signed
@@ -153,6 +153,36 @@ fn verify(
         .or(carried.as_deref())
         .map_or(BROKEN, |content| check(&signed, content, roots, now));
     (carried, check)
+}
+
+/// The `[0] IMPLICIT` certificate set of signed data.
+const CERTIFICATES: Tag = Tag::ContextSpecific {
+    constructed: true,
+    number: TagNumber::N0,
+};
+
+/// The signed data in `content`, read even when its certificate set lists a certificate twice,
+/// which DER forbids but some senders do.
+fn signed_data(content: &Any) -> der::Result<SignedData> {
+    content.decode_as().or_else(|_| {
+        let mut fields: Vec<Any> = content.decode_as()?;
+        for field in fields.iter_mut().filter(|field| field.tag() == CERTIFICATES) {
+            let mut reader = SliceReader::new(field.value())?;
+            let mut certs: Vec<Any> = Vec::new();
+            while !reader.is_finished() {
+                let cert = Any::decode(&mut reader)?;
+                if !certs.contains(&cert) {
+                    certs.push(cert);
+                }
+            }
+            let mut value = Vec::new();
+            for cert in &certs {
+                cert.encode_to_vec(&mut value)?;
+            }
+            *field = Any::new(CERTIFICATES, value)?;
+        }
+        SignedData::from_der(&fields.to_der()?)
+    })
 }
 
 fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: SystemTime) -> SignatureCheck {
@@ -183,6 +213,12 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
         signer: signer.clone(),
     };
     let algorithm = info.signature_algorithm.oid;
+    if info.digest_alg.oid == ID_SHA_1 || algorithm == SHA_1_WITH_RSA_ENCRYPTION {
+        return SignatureCheck {
+            status: SignatureStatus::Invalid,
+            signer,
+        };
+    }
     let pkcs1 = algorithm == RSA_ENCRYPTION || Hash::of_signature(algorithm).is_some();
     let (Some(cert), Some(hash), true) = (&signer, Hash::of_digest(info.digest_alg.oid), pkcs1) else {
         return uncheckable;
@@ -301,6 +337,30 @@ mod tests {
     use der::asn1::SetOfVec;
 
     use super::*;
+
+    #[test]
+    fn a_signature_whose_certificate_set_lists_a_certificate_twice_still_verifies() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let info = ContentInfo::from_der(
+            &crate::protect::sign(b"hello", &ca.issue("ann@example.org"), true).unwrap(),
+        )
+        .unwrap();
+        let mut fields: Vec<Any> = info.content.decode_as().unwrap();
+        let certs = fields
+            .iter_mut()
+            .find(|field| field.tag() == CERTIFICATES)
+            .unwrap();
+        *certs = Any::new(CERTIFICATES, [certs.value(), certs.value()].concat()).unwrap();
+        let doubled = ContentInfo {
+            content: Any::encode_from(&fields).unwrap(),
+            ..info
+        };
+        let (content, check) = verify(&doubled, None, &[ca.certificate], SystemTime::now());
+        assert_eq!(
+            (content.as_deref(), check.status),
+            (Some(&b"hello"[..]), SignatureStatus::Valid)
+        );
+    }
 
     #[test]
     fn a_signature_made_with_rsassa_pss_is_uncheckable_not_invalid() {
