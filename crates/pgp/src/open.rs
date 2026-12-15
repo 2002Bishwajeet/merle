@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use mail_mime::{ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
+use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
 use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Message};
 use pgp::packet::Signature;
 use pgp::types::{KeyDetails, Password};
@@ -11,15 +11,18 @@ use crate::{Error, Fingerprint, PublicKey, Result, SecretKeyStore};
 /// A received message with its OpenPGP protection removed and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
-    /// The decrypted content under the original envelope.
+    /// The decrypted content under the original envelope and List-Unsubscribe.
     pub message: ParsedMessage,
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
     /// The PGP/MIME entity `message` was read from: the decrypted one, or the signed part of a
     /// `multipart/signed` message. The part numbers of its attachments count within it. `None`
-    /// when `message` is the raw message itself, or inline PGP whose attachments aren't shown.
+    /// when `message` is the raw message itself, or inline PGP.
     pub entity: Option<Vec<u8>>,
+    /// The attachments beside an inline PGP block, which it neither signs nor encrypts, numbered
+    /// in the raw message. They are kept out of `message` so none shows under its protection.
+    pub unprotected_attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,10 +95,12 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
             encrypted: false,
             signature: None,
             entity: None,
+            unprotected_attachments: Vec::new(),
         },
     };
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
+    opened.message.unsubscribe = outer.unsubscribe;
     Ok(opened)
 }
 
@@ -117,6 +122,7 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
             encrypted: false,
             signature: None,
             entity: None,
+            unprotected_attachments: Vec::new(),
         }),
     }
 }
@@ -130,6 +136,7 @@ fn verify_mime(payload: Option<PgpPayload>, entity: Vec<u8>, keyring: &[PublicKe
             encrypted: false,
             signature: None,
             entity: Some(entity),
+            unprotected_attachments: Vec::new(),
         },
     }
 }
@@ -144,12 +151,13 @@ fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> O
         encrypted: false,
         signature: Some(check),
         entity: Some(content),
+        unprotected_attachments: Vec::new(),
     }
 }
 
 /// The message showing only `text` from the armored block: what surrounds the block, other
 /// body parts and attachments included, is neither signed nor encrypted, so it must not appear
-/// under the block's indicators.
+/// under the block's indicators. The attachments are listed apart, as unprotected.
 fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Option<SignatureCheck>) -> Opened {
     Opened {
         message: ParsedMessage {
@@ -160,6 +168,7 @@ fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Optio
         encrypted,
         signature,
         entity: None,
+        unprotected_attachments: outer.attachments.clone(),
     }
 }
 

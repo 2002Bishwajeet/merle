@@ -156,6 +156,15 @@ fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool
 /// The line about encryption under the headers, and whether it stops the draft being sent.
 fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
     let missing = keys.missing.join(", ");
+    if draft.encrypt && !keys.own {
+        return Some((
+            format!(
+                "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
+                draft.from.email
+            ),
+            true,
+        ));
+    }
     if draft.encrypt && !draft.bcc.is_empty() {
         return Some((
             "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
@@ -389,7 +398,8 @@ impl Compose {
     }
 
     /// Looks up the keys for the draft's addresses and, unless the user chose, encrypts and signs
-    /// it when they allow.
+    /// it when they allow. Without a key of the sender's it isn't signed, but a draft to be
+    /// encrypted stays so until the user turns Encrypt off, so it never goes out in the clear.
     fn check_keys(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
         let recipients = draft.recipients();
@@ -403,13 +413,12 @@ impl Compose {
             self.draft.sign = protect;
         }
         if !self.keys.own {
-            self.draft.encrypt = false;
             self.draft.sign = false;
         }
     }
 
     fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
-        if self.keys.own {
+        if self.keys.own || self.draft.encrypt {
             self.protection_chosen = true;
             self.draft.encrypt = !self.draft.encrypt;
             self.changed(cx);
@@ -629,7 +638,7 @@ impl Compose {
         };
         let toggle =
             |id: &'static str, icon: IconName, label: &'static str, on: bool, action: &dyn Action| {
-                let tooltip = if self.keys.own {
+                let tooltip = if self.keys.own || on {
                     label
                 } else {
                     "Generate a key in Settings to encrypt and sign"
@@ -641,7 +650,7 @@ impl Compose {
                     .label(label)
                     .selected(on)
                     .toggled(on)
-                    .disabled(!self.keys.own)
+                    .disabled(!self.keys.own && !on)
                     .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
             };
         h_flex()
@@ -1072,6 +1081,22 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_to_be_encrypted_from_a_sender_without_a_key_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..draft()
+        };
+        assert_eq!(
+            key_note(&encrypted, &keys(false, &[])),
+            Some((
+                "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
     fn a_complete_draft_is_sent_without_asking() {
         assert_eq!(before_sending(&draft()), Ok(Vec::new()));
     }
@@ -1229,6 +1254,25 @@ mod tests {
         })
         .await;
         assert_eq!(protection(&compose, cx), (true, true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_to_encrypted_mail_from_a_sender_without_a_key_stays_encrypted_and_unsent(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            answers: Some((MessageId(1), Answer::Reply)),
+            encrypt: true,
+            sign: true,
+            ..draft()
+        })
+        .await;
+        let blocked = cx.update(|cx| {
+            let compose = compose.read(cx);
+            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
+        });
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
     }
 
     /// The draft whose save to the server is queued, if any.

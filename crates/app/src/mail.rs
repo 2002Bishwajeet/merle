@@ -620,8 +620,8 @@ impl Mail {
     }
 
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
-    /// built off the UI thread, unless it was sent or discarded meanwhile. A draft to be encrypted
-    /// stays on this computer, and the saves made before it was are deleted.
+    /// built off the UI thread, unless it was sent, discarded or set to be encrypted meanwhile. A
+    /// draft to be encrypted stays on this computer, and the saves made before it was are deleted.
     pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
         // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
         if draft.encrypt {
@@ -643,7 +643,7 @@ impl Mail {
                     .draft(draft.id)
                     .ok()
                     .flatten()
-                    .is_some_and(|kept| !kept.sending);
+                    .is_some_and(|kept| !kept.sending && !kept.encrypt);
                 let save = Action::AppendDraft {
                     draft: draft.id,
                     message: message?,
@@ -3402,6 +3402,54 @@ mod tests {
                     uids: vec![engine::Uid::new(7).unwrap()],
                 }
             })
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_plaintext_save_built_while_the_draft_turned_encrypted_is_not_queued(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let account = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity: UidValidity::new(1).unwrap(),
+                uid: engine::Uid::new(7).unwrap(),
+            };
+            let save = Action::AppendDraft {
+                draft: draft.id,
+                message: b"Subject: plaintext\r\n\r\nHi".to_vec(),
+                replaces: vec![saved],
+            };
+            mail.store.queue(account, &save).unwrap();
+            mail.save_draft_to_server(draft.clone(), cx);
+            let encrypted = LocalDraft {
+                encrypt: true,
+                ..draft
+            };
+            mail.keep_draft(&encrypted).unwrap();
+            mail.save_draft_to_server(encrypted, cx);
+            account
+        });
+        cx.run_until_parked();
+        let queued = mail.update(cx, |mail, _| {
+            let mut queued = Vec::new();
+            while let Some(next) = mail.store.next_action(account).unwrap() {
+                mail.store.dequeue(next.id).unwrap();
+                queued.push(next.action);
+            }
+            queued
+        });
+        assert_eq!(
+            queued,
+            vec![Action::Delete {
+                messages: Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![engine::Uid::new(7).unwrap()],
+                }
+            }]
         );
     }
 

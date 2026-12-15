@@ -35,6 +35,8 @@ pub struct Trust {
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
     pub undecryptable: Option<SharedString>,
+    /// The message has attachments its protection doesn't cover, beside an inline PGP block.
+    pub unprotected_attachments: bool,
     pub remote_content_blocked: bool,
 }
 
@@ -61,7 +63,12 @@ impl Trust {
             }
             Signature::Bad => "Signature failed: it doesn't match the message".to_string(),
         };
-        format!("{encryption} · {signature}").into()
+        let attachments = if self.unprotected_attachments {
+            " · Attachments not protected"
+        } else {
+            ""
+        };
+        format!("{encryption} · {signature}{attachments}").into()
     }
 
     /// Whether the line warns: the signature failed or the message can't be read.
@@ -274,6 +281,19 @@ mod tests {
                 "Encrypted · Can't decrypt: none of your keys opens it".into(),
                 IconName::ShieldAlert
             )
+        );
+    }
+
+    #[test]
+    fn attachments_beside_a_signed_block_are_said_to_be_unprotected() {
+        let trust = Trust {
+            signature: Signature::Verified("Alice".into()),
+            unprotected_attachments: true,
+            ..Trust::default()
+        };
+        assert_eq!(
+            trust.summary(),
+            "Not encrypted · Signed by Alice \u{2713} · Attachments not protected"
         );
     }
 

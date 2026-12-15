@@ -43,7 +43,8 @@ pub struct Readable {
 /// header offers, so the message's own signature can be checked with it, then decrypts it and
 /// checks its signature with the keys in `store`. Only the user's own keys and the ones they
 /// imported verify a sender: an Autocrypt key, which anyone can offer, leaves the signature
-/// unverified. Mail that can't be decrypted is shown as it came, saying why. Decrypts and
+/// unverified. Attachments beside an inline PGP block are listed, and the trust line says they
+/// aren't protected. Mail that can't be decrypted is shown as it came, saying why. Decrypts and
 /// parses: call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, store: &mut Store) -> Readable {
     let own = own_keys(store)
@@ -56,8 +57,13 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
     let mut keyring = own.clone();
     keyring.extend(contact.iter().map(|(key, _)| key.clone()));
     match mail_pgp::open(&raw, &keyring, &Keys(store)) {
-        Ok(opened) => {
-            let trust = trust(&opened, from, &own, contact.as_ref());
+        Ok(mut opened) => {
+            let mut trust = trust(&opened, from, &own, contact.as_ref());
+            trust.unprotected_attachments = !opened.unprotected_attachments.is_empty();
+            opened
+                .message
+                .attachments
+                .append(&mut opened.unprotected_attachments);
             Readable {
                 raw: opened.entity.unwrap_or(raw),
                 message: opened.message,
@@ -533,6 +539,48 @@ mod tests {
         let raw = outgoing(&mut store, &built, &local).unwrap();
         let read = read(raw, Some(&ann()), None, &mut store);
         assert_eq!(read.message.text, Some("Meet at noon.".into()));
+    }
+
+    #[test]
+    fn signed_mail_from_a_list_keeps_its_unsubscribe() {
+        let (raw, mut bob_store, _, _dirs) = ann_to_bob(false, true);
+        let raw = [
+            b"List-Unsubscribe: <https://lists.example.org/leave>\r\n".to_vec(),
+            raw,
+        ]
+        .concat();
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        assert_eq!(
+            read.message.unsubscribe,
+            Some(mail_mime::Unsubscribe::Browser(
+                "https://lists.example.org/leave".into()
+            ))
+        );
+    }
+
+    /// GnuPG's clearsigned message from Bob, with nothing around the signed block.
+    const INLINE_SIGNED: &str = include_str!("../../pgp/tests/fixtures/inline-signed.eml");
+
+    #[test]
+    fn an_attachment_beside_an_inline_signed_block_is_listed_as_unprotected() {
+        let raw = INLINE_SIGNED.replace(
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n\
+             --mix\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
+        ) + "--mix\r\nContent-Type: application/pdf\r\n\
+             Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n";
+        let (_dir, mut store) = store();
+        let read = read(raw.clone().into_bytes(), Some(&bob()), None, &mut store);
+        let attachments: Vec<_> = read
+            .message
+            .attachments
+            .iter()
+            .map(|attachment| (attachment.name.as_deref(), attachment.part.clone()))
+            .collect();
+        assert_eq!(
+            (attachments, read.trust.unprotected_attachments, read.raw),
+            (vec![(Some("invoice.pdf"), vec![2])], true, raw.into_bytes())
+        );
     }
 
     #[test]
