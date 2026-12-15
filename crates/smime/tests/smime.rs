@@ -188,6 +188,22 @@ fn a_pkcs12_file_gives_its_key_and_certificate() {
 }
 
 #[test]
+fn a_pkcs12_file_keeps_the_chain_beside_the_key() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.issue(ANN);
+    let with_ca = Identity::from_parts(
+        ann.key_der().to_vec(),
+        &[ca.certificate.to_der().unwrap(), ann.chain_der().unwrap()].concat(),
+    )
+    .unwrap();
+    let imported = Identity::from_pkcs12(&pkcs12(&with_ca, "pw"), "pw").unwrap();
+    assert_eq!(
+        imported.chain(),
+        [ann.certificate().clone(), ca.certificate.clone()]
+    );
+}
+
+#[test]
 fn an_identity_reads_back_from_what_the_store_keeps() {
     let ann = Ca::new("Test CA").issue(ANN);
     let kept = Identity::from_parts(ann.key_der().to_vec(), &ann.chain_der().unwrap()).unwrap();

@@ -312,19 +312,18 @@ impl fmt::Debug for Identity {
 }
 
 impl Identity {
-    /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its RSA private key and
-    /// the certificates beside it, the key's own first.
+    /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its first RSA private key
+    /// and every certificate in it, the key's own first, so signatures carry its chain.
     pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Identity> {
-        let store =
-            p12_keystore::KeyStore::from_pkcs12(pkcs12, password, p12_keystore::Pkcs12ImportPolicy::Relaxed)
-                .map_err(|error| Error::Pkcs12(error.to_string()))?;
-        let (_, chain) = store.private_key_chain().ok_or(Error::NoPrivateKey)?;
-        let certs = chain
-            .certs()
+        let archive = p12_keystore::Pkcs12Archive::from_pkcs12(pkcs12, password)
+            .map_err(|error| Error::Pkcs12(error.to_string()))?;
+        let key = archive.keys.first().ok_or(Error::NoPrivateKey)?;
+        let certs = archive
+            .certs
             .iter()
-            .map(|cert| Certificate::from_der(cert.as_der()))
+            .map(|bag| Certificate::from_der(bag.cert.as_der()))
             .collect::<Result<Vec<_>>>()?;
-        Identity::new(chain.key().as_der().to_vec(), certs)
+        Identity::new(key.key.as_der().to_vec(), certs)
     }
 
     /// The identity [`Identity::key_der`] and [`Identity::chain_der`] wrote.
