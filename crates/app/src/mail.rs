@@ -439,7 +439,8 @@ impl Mail {
     }
 
     /// Looks up online the keys of `emails`, recipients just added without one: only when the
-    /// setting allows, and each address at most once a day. Resolves to whether any was looked up.
+    /// setting allows, and each address at most once a day unless its lookup failed. Resolves to
+    /// whether any was looked up.
     pub fn find_keys(&mut self, emails: Vec<String>, cx: &App) -> Task<bool> {
         if !self.settings.find_keys {
             return Task::ready(false);
@@ -461,6 +462,9 @@ impl Mail {
             for email in &due {
                 if let Err(error) = openpgp::find_key(store, client, email) {
                     log::warn!("{error}");
+                    if let Err(error) = store.release_key_lookup(email) {
+                        log::warn!("can't forget the failed key lookup of {email}: {error}");
+                    }
                 }
             }
             Ok(String::new())

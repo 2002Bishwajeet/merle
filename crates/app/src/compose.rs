@@ -296,7 +296,8 @@ pub struct Compose {
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     protection_chosen: bool,
-    /// The recipients whose keys were asked to be looked up online since the pane opened.
+    /// The recipients not to look up online: those the draft opened with, and those added since
+    /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
     focus_handle: FocusHandle,
     _autosave: Task<()>,
@@ -385,6 +386,11 @@ impl Compose {
         });
         let answering =
             matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll))) && !draft.to.is_empty();
+        let looked_up = draft
+            .recipients()
+            .into_iter()
+            .map(|address| address.email)
+            .collect();
         let mut compose = Self {
             mail,
             draft,
@@ -399,7 +405,7 @@ impl Compose {
             dragged_in: None,
             keys: KeyStatus::default(),
             protection_chosen,
-            looked_up: HashSet::new(),
+            looked_up,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
@@ -1393,12 +1399,13 @@ mod tests {
         }
     }
 
-    /// A compose pane on a draft to bob, whose keys are looked up on `server`, with the key
+    /// A compose pane on a draft to `to`, whose keys are looked up on `server`, with the key
     /// lookup setting `find_keys`.
-    async fn to_bob(
+    async fn composing(
         cx: &mut TestAppContext,
         server: &fixture::HttpServer,
         find_keys: bool,
+        to: Vec<Address>,
     ) -> (tempfile::TempDir, Entity<Mail>, AnyWindowHandle, Entity<Compose>) {
         cx.executor().allow_parking();
         let base = server.base();
@@ -1410,13 +1417,33 @@ mod tests {
                     .unwrap();
                 LocalDraft {
                     account,
-                    to: vec![bob()],
+                    to,
                     ..draft()
                 }
             },
         )
         .await;
         (directory, mail, window, compose)
+    }
+
+    /// Types `typed` in To, which the new draft starts in.
+    fn add(cx: &mut TestAppContext, window: AnyWindowHandle, typed: &str) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(typed, cx);
+        })
+        .unwrap();
+    }
+
+    /// A compose pane on a new draft with bob@ added to it.
+    async fn to_bob(
+        cx: &mut TestAppContext,
+        server: &fixture::HttpServer,
+        find_keys: bool,
+    ) -> (tempfile::TempDir, Entity<Mail>, AnyWindowHandle, Entity<Compose>) {
+        let opened = composing(cx, server, find_keys, Vec::new()).await;
+        add(cx, opened.2, "bob@example.org, ");
+        opened
     }
 
     fn wait_until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
@@ -1452,6 +1479,47 @@ mod tests {
         wait_until(cx, |_| server.requested().len() == 3);
         let again = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
         assert_eq!((again.await, server.requested().len()), (false, 3));
+    }
+
+    #[gpui_kit::test]
+    async fn only_a_recipient_being_added_is_looked_up_not_those_the_draft_opened_with(
+        cx: &mut TestAppContext,
+    ) {
+        let server = fixture::HttpServer::start(Vec::new());
+        let (_directory, _mail, window, _compose) = composing(cx, &server, true, vec![bob()]).await;
+        cx.run_until_parked();
+        assert_eq!(server.requested(), Vec::<String>::new());
+        add(cx, window, "carol@example.org, ");
+        wait_until(cx, |_| server.requested().len() == 3);
+        let requested = server.requested();
+        assert!(
+            requested
+                .iter()
+                .all(|path| path.contains("carol") && !path.contains("bob")),
+            "{requested:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_whose_lookup_failed_is_looked_up_again(cx: &mut TestAppContext) {
+        let failing = [
+            BOB_WKD,
+            "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob",
+            "/keys.openpgp.org/vks/v1/by-email/bob%40example.org",
+        ];
+        let server = fixture::HttpServer::start(
+            failing
+                .iter()
+                .map(|path| ((*path).to_owned(), 500, Vec::new()))
+                .collect(),
+        );
+        let (_directory, mail, _window, _compose) = composing(cx, &server, true, Vec::new()).await;
+        let mut looked_up = Vec::new();
+        for _ in 0..2 {
+            let finding = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
+            looked_up.push(finding.await);
+        }
+        assert_eq!((looked_up, server.requested().len()), (vec![true, true], 6));
     }
 
     #[gpui_kit::test]

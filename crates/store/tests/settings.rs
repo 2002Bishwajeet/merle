@@ -342,3 +342,12 @@ fn an_address_is_looked_up_at_most_once_a_day() {
     ];
     assert_eq!(claims, [true, false, true, true]);
 }
+
+#[test]
+fn an_address_whose_lookup_is_released_may_be_looked_up_again_at_once() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.claim_key_lookup("bob@example.org", at(1000)).unwrap();
+    store.release_key_lookup("Bob@example.org").unwrap();
+    assert!(store.claim_key_lookup("bob@example.org", at(1001)).unwrap());
+}

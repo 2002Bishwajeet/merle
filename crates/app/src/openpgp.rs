@@ -261,11 +261,20 @@ pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Resul
         .keep_found_key(&email, &bytes, origin)
         .map_err(|error| error.to_string())?;
     let from = origin_label(origin);
-    Ok(if kept {
-        format!("Found a key for {email} ({from}). Accept it to encrypt to them.")
-    } else {
-        format!("Found a key for {email} ({from}), but kept the one you already decided on.")
-    })
+    if kept {
+        return Ok(format!(
+            "Found a key for {email} ({from}). Accept it to encrypt to them."
+        ));
+    }
+    let had = store
+        .public_key(&email)
+        .map_err(|error| error.to_string())?
+        .filter(|had| had.acceptance == Acceptance::Undecided)
+        .map_or_else(
+            || "the one you already decided on".to_owned(),
+            |had| format!("the {} key you already have", origin_label(had.origin)),
+        );
+    Ok(format!("Found a key for {email} ({from}), but kept {had}."))
 }
 
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
@@ -885,6 +894,48 @@ mod tests {
                     ..contact("bob@example.org", &bob_key)
                 }]
             )
+        );
+    }
+
+    /// What Find key says of bob's key on WKD when `kept` already holds another key for him.
+    fn found_beside(kept: impl FnOnce(&mut Store)) -> String {
+        let (_dir, mut store) = store();
+        kept(&mut store);
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
+        find_key(
+            &mut store,
+            &mail_pgp::HttpsKeys::via(&server.base()),
+            "bob@example.org",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_key_found_beside_an_undecided_autocrypt_key_says_that_one_is_kept() {
+        let (_dir, _, other) = with_key(&bob());
+        let note = found_beside(|store| {
+            store
+                .collect_autocrypt_key(
+                    "bob@example.org",
+                    &other.to_bytes().unwrap(),
+                    SystemTime::UNIX_EPOCH,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            note,
+            "Found a key for bob@example.org (Web Key Directory), but kept the Autocrypt key you already have."
+        );
+    }
+
+    #[test]
+    fn a_key_found_beside_an_accepted_one_says_that_one_is_kept() {
+        let (_dir, _, other) = with_key(&bob());
+        let note = found_beside(|store| found(store, "bob@example.org", &other, Acceptance::Accepted));
+        assert_eq!(
+            note,
+            "Found a key for bob@example.org (Web Key Directory), but kept the one you already decided on."
         );
     }
 

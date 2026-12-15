@@ -243,6 +243,15 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Forgets that `address` was looked up, as when the lookup failed and found out nothing.
+    pub fn release_key_lookup(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM key_lookups WHERE address = ?1",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
     /// The OpenPGP public key of `address`, if one is kept.
     pub fn public_key(&self, address: &str) -> Result<Option<KeptKey>> {
         Ok(self
