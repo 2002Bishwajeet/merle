@@ -5,7 +5,8 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, Section, StoreMode, SyncState, Uid, UidRange,
+    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, PartBytes, Section, StoreMode, SyncState,
+    Uid, UidRange,
 };
 use fixture::Account;
 use imap::Session;
@@ -262,6 +263,62 @@ async fn body_streams_in_chunks_that_add_up_to_the_message() {
     assert_eq!(body, corpus("INBOX/22-attachments.eml"));
 }
 
+/// Part 3 of message 22, fetched 16 bytes at a time as `bytes`.
+async fn streamed_part(session: &mut Session, bytes: PartBytes) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let offset = u64::try_from(body.len()).unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(22), &[3], offset, 16, bytes)
+            .await
+            .unwrap();
+        let last = chunk.len() < 16;
+        body.extend_from_slice(&chunk);
+        if last {
+            return body;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (mut session, _) = inbox(fixture::ALICE).await;
+    let whole = session
+        .fetch_sections(&[uid(22)], &[Section::Part(vec![3])])
+        .await
+        .unwrap()
+        .remove(0)
+        .1
+        .remove(0);
+    let body = streamed_part(&mut session, PartBytes::Encoded).await;
+    assert!(whole.len() > 16 && body == whole, "{body:?} {whole:?}");
+}
+
+#[tokio::test]
+async fn a_part_streams_decoded_from_a_server_offering_binary() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (mut session, _) = inbox(fixture::ALICE).await;
+    if !session.can_decode() {
+        return;
+    }
+    let raw = corpus("INBOX/22-attachments.eml");
+    let message = mail_parser::MessageParser::new().parse(&raw).unwrap();
+    let decoded = message
+        .root_part()
+        .children()
+        .nth(2)
+        .unwrap()
+        .decoded()
+        .into_owned();
+    let body = streamed_part(&mut session, PartBytes::Decoded).await;
+    assert!(decoded.len() > 16 && body == decoded, "{body:?} {decoded:?}");
+}
+
 fn part(content_type: &str, attachment: bool) -> (String, bool) {
     (content_type.to_owned(), attachment)
 }
@@ -376,6 +433,58 @@ async fn move_takes_messages_out_of_the_mailbox() {
     assert_eq!(
         (left.first().copied(), archive.message_count),
         (Some(uid(3)), seeded + 2)
+    );
+}
+
+#[tokio::test]
+async fn folders_are_created_renamed_and_deleted() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut session = login(fixture::ALICE).await;
+    let names = |mut session: Session| async move {
+        let mut names: Vec<String> = session
+            .list_mailboxes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        names.sort();
+        names
+    };
+    session.create_mailbox("Re\u{e7}us 2024").await.unwrap();
+    assert!(
+        names(login(fixture::ALICE).await)
+            .await
+            .contains(&"Re\u{e7}us 2024".to_owned())
+    );
+    let refused = session.create_mailbox("Re\u{e7}us 2024").await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    session
+        .append("Re\u{e7}us 2024", &message(1), &flagged())
+        .await
+        .unwrap();
+    let before = session.select("Re\u{e7}us 2024").await.unwrap();
+    session.rename_mailbox("Re\u{e7}us 2024", "Bills").await.unwrap();
+    let after = session.select("Bills").await.unwrap();
+    assert_eq!(
+        (
+            before.uid_validity,
+            before.message_count,
+            session.list_uids().await.unwrap()
+        ),
+        (after.uid_validity, after.message_count, vec![uid(1)])
+    );
+    let listed = names(login(fixture::ALICE).await).await;
+    assert!(listed.contains(&"Bills".to_owned()) && !listed.contains(&"Re\u{e7}us 2024".to_owned()));
+
+    session.delete_mailbox("Bills").await.unwrap();
+    assert!(
+        !names(login(fixture::ALICE).await)
+            .await
+            .contains(&"Bills".to_owned())
     );
 }
 
@@ -545,4 +654,16 @@ async fn fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
     let growth_kib = peak.saturating_sub(baseline);
     eprintln!("1000 envelopes: peak RSS grew {growth_kib} KiB");
     assert!(growth_kib < 20 * 1024, "peak RSS grew {growth_kib} KiB");
+}
+
+#[tokio::test]
+async fn created_mailbox_receives_moved_messages() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (mut session, _) = inbox(fixture::ALICE).await;
+    session.create_mailbox("Receipts").await.unwrap();
+    session.move_messages(&[uid(1)], "Receipts").await.unwrap();
+    let receipts = session.select("Receipts").await.unwrap();
+    assert_eq!(receipts.message_count, 1);
 }

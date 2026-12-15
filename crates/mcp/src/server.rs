@@ -361,7 +361,7 @@ impl<C: Connect> MailServer<C> {
                     continue;
                 }
                 let places = places(&store).map_err(store_failed)?;
-                if let (Some(account), Some((mailbox, uid))) = (
+                if let (Some(account), Some((_, mailbox, uid))) = (
                     account_of(&message, &places),
                     store.copy_of(message.id).map_err(store_failed)?,
                 ) {

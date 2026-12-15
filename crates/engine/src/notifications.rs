@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
 use crate::{
-    AccountId, Action, Address, FlagUpdate, Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary,
+    AccountId, Address, Error, FlagUpdate, Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary,
     Result, SavedDraft, Uid, UidValidity, WantedBody, sync::LocalStore,
 };
 
@@ -136,7 +136,9 @@ impl Notifier {
             }
         }
         if let Some(first) = alerts.first_mut() {
-            first.sound = fresh.iter().any(|m| m.from.as_ref().is_some_and(from_person));
+            first.sound = fresh
+                .iter()
+                .any(|m| m.from.as_ref().is_some_and(|from| !is_automated(from)));
         }
         alerts
     }
@@ -270,14 +272,16 @@ fn message(mail: &NewMail) -> AlertKind {
     }
 }
 
-fn from_person(address: &Address) -> bool {
+/// Whether `address` belongs to a machine rather than a person, such as `no-reply@` or
+/// `newsletter@`, judged by its local part.
+pub fn is_automated(address: &Address) -> bool {
     let local_part = address.email.split('@').next().unwrap_or_default();
     let letters: String = local_part
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    !AUTOMATED_SENDERS
+    AUTOMATED_SENDERS
         .iter()
         .any(|automated| letters.starts_with(automated))
 }
@@ -488,7 +492,7 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.body(message)
     }
 
-    fn copy_of(&self, message: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+    fn copy_of(&self, message: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
         self.store.copy_of(message)
     }
 
@@ -512,12 +516,24 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.body_failed(message, failures, retry_at)
     }
 
-    fn next_action(&self, account: AccountId) -> Result<Option<(u64, Action)>> {
+    fn next_action(&self, account: AccountId) -> Result<Option<crate::Queued>> {
         self.store.next_action(account)
+    }
+
+    fn claim(&mut self, id: u64) -> Result<bool> {
+        self.store.claim(id)
     }
 
     fn dequeue(&mut self, id: u64) -> Result<()> {
         self.store.dequeue(id)
+    }
+
+    fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()> {
+        self.store.defer(id, deferrals, retry_at)
+    }
+
+    fn give_up(&mut self, id: u64, error: &Error) -> Result<()> {
+        self.store.give_up(id, error)
     }
 
     fn draft_saved(
@@ -545,7 +561,7 @@ mod tests {
     use crate::testing::FakeServer;
     use std::future::{pending, ready};
 
-    use crate::{Envelope, Error, Flags, ImapSession as _, Pacing, SyncEvent, sync_account, watch_inbox};
+    use crate::{Envelope, Flags, ImapSession as _, Pacing, SyncEvent, sync_account, watch_inbox};
 
     const ADA: AccountId = AccountId(1);
     const BOB: AccountId = AccountId(2);
@@ -877,7 +893,7 @@ mod tests {
         fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
             Ok(None)
         }
-        fn copy_of(&self, _: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
             Ok(None)
         }
         fn save_body(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
@@ -895,10 +911,19 @@ mod tests {
         fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
             Ok(())
         }
-        fn next_action(&self, _: AccountId) -> Result<Option<(u64, Action)>> {
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
             Ok(None)
         }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Ok(true)
+        }
         fn dequeue(&mut self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            Ok(())
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
             Ok(())
         }
         fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {

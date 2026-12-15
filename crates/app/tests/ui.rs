@@ -1,15 +1,45 @@
-use app::{BodyView, Inbox, Reader, Remote};
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, ScrollDelta, TestAppContext, WindowBounds,
-    WindowOptions, point, px, size,
-};
+use std::time::{Duration, SystemTime};
 
-async fn open_inbox(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Inbox>) {
+use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader, Remote};
+use engine::{
+    AccountId, Address, Density, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
+    MessageSummary, Query, Uid,
+};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, Role, ScrollDelta,
+    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+};
+use mail_store::{Order, Store, ThreadRow};
+use tempfile::TempDir;
+
+/// Generated messages under the five newsletters.
+const GENERATED: usize = 20;
+/// Stored ids, which name the reader's elements: the generated messages are stored newest first,
+/// then the newsletters.
+const NEWEST_GENERATED: u64 = 1;
+const NEWEST_NEWSLETTER: u64 = GENERATED as u64 + 1;
+/// The most messages a search lists.
+const SEARCH_RESULTS: usize = 200;
+
+struct Opened {
+    directory: TempDir,
+    window: AnyWindowHandle,
+    inbox: Entity<Inbox>,
+}
+
+async fn open_with(cx: &mut TestAppContext, prepare: impl FnOnce(&mut Store)) -> Opened {
     cx.update(|cx| {
         gpui_kit::init(cx);
         app::init(cx);
     });
+    let directory = tempfile::tempdir().unwrap();
+    let profile = Profile::scratch(directory.path());
+    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    prepare(&mut store);
+    drop(store);
+    let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             Default::default(),
@@ -17,12 +47,25 @@ async fn open_inbox(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Inbox>)
         ))),
         ..Default::default()
     };
-    let opening =
-        cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Inbox::new(window, cx))));
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| Inbox::new(mail, window, cx))
+        })
+    });
     let (window, inbox) = opening.await.expect("open the inbox window");
-    cx.update_window(window, |_, window, cx| window.render_frame(cx))
-        .unwrap();
-    (window, inbox)
+    settle(cx, window);
+    Opened {
+        directory,
+        window,
+        inbox,
+    }
+}
+
+async fn open_inbox(cx: &mut TestAppContext) -> Opened {
+    open_with(cx, |store| {
+        app::demo::seed(store, GENERATED).unwrap();
+    })
+    .await
 }
 
 fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
@@ -31,68 +74,101 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.run_until_parked();
 }
 
-fn selected_row(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<usize> {
-    cx.update(|cx| inbox.read(cx).selected_row(cx))
-}
-
-#[gpui_kit::test]
-async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
-    let (_, inbox) = open_inbox(cx).await;
-    assert_eq!(selected_row(cx, &inbox), Some(0));
-}
-
-#[gpui_kit::test]
-async fn pressing_j_moves_the_selection_down(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    press(cx, window, "j");
-    press(cx, window, "j");
-    assert_eq!(selected_row(cx, &inbox), Some(2));
-}
-
-#[gpui_kit::test]
-async fn pressing_k_moves_the_selection_up(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    press(cx, window, "j");
-    press(cx, window, "j");
-    press(cx, window, "k");
-    assert_eq!(selected_row(cx, &inbox), Some(1));
-}
-
-#[gpui_kit::test]
-async fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    press(cx, window, "down");
-    press(cx, window, "down");
-    press(cx, window, "up");
-    assert_eq!(selected_row(cx, &inbox), Some(1));
-}
-
 fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    for _ in 0..3 {
+    for _ in 0..4 {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .unwrap();
     }
 }
 
-const NEWEST_UID: u64 = 10_001;
+fn selected_row(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<usize> {
+    cx.update(|cx| inbox.read(cx).selected_row(cx))
+}
 
 fn reader(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Entity<Reader> {
     cx.update(|cx| inbox.read(cx).reader().clone())
 }
 
+fn mailbox(cx: &mut TestAppContext, inbox: &Entity<Inbox>, role: MailboxRole) -> MailboxId {
+    account_mailbox(cx, inbox, 0, role)
+}
+
+/// The mailbox with `role` of the `account`th account.
+fn account_mailbox(
+    cx: &mut TestAppContext,
+    inbox: &Entity<Inbox>,
+    account: usize,
+    role: MailboxRole,
+) -> MailboxId {
+    cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        let account = mail.accounts()[account].account.id;
+        let mailboxes = mail.store().mailboxes(account).unwrap();
+        mailboxes
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(role))
+            .map(|(id, _)| id)
+            .unwrap()
+    })
+}
+
+/// The rows of `mailbox`, newest thread first.
+fn rows(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId) -> Vec<ThreadRow> {
+    cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        let threads = store.threads(mailbox).unwrap();
+        store.thread_rows(mailbox, &threads).unwrap()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
+    let opened = open_inbox(cx).await;
+    assert_eq!(selected_row(cx, &opened.inbox), Some(0));
+}
+
+#[gpui_kit::test]
+async fn pressing_j_moves_the_selection_down(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    assert_eq!(selected_row(cx, inbox), Some(2));
+}
+
+#[gpui_kit::test]
+async fn pressing_k_moves_the_selection_up(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "k");
+    assert_eq!(selected_row(cx, inbox), Some(1));
+}
+
+#[gpui_kit::test]
+async fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "down");
+    press(cx, *window, "down");
+    press(cx, *window, "up");
+    assert_eq!(selected_row(cx, inbox), Some(1));
+}
+
 #[gpui_kit::test]
 async fn the_selected_newsletter_is_laid_out_by_blitz(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    settle(cx, window);
-    let reader = reader(cx, &inbox);
+    let opened = open_inbox(cx).await;
+    let reader = reader(cx, &opened.inbox);
     assert!(cx.update(|cx| reader.read(cx).shows_page()));
 }
 
 fn page_and_body_widths(cx: &mut TestAppContext, window: AnyWindowHandle) -> (f32, f32) {
     cx.update_window(window, |_, window, _| {
-        let page = window.find(("page", NEWEST_UID)).bounds().size.width;
-        let body = window.find(("message-content", NEWEST_UID)).bounds().size.width;
+        let page = window.find(("page", NEWEST_NEWSLETTER)).bounds().size.width;
+        let body = window
+            .find(("message-content", NEWEST_NEWSLETTER))
+            .bounds()
+            .size
+            .width;
         (f32::from(page), f32::from(body).floor())
     })
     .unwrap()
@@ -100,8 +176,8 @@ fn page_and_body_widths(cx: &mut TestAppContext, window: AnyWindowHandle) -> (f3
 
 #[gpui_kit::test]
 async fn the_page_is_rendered_at_the_reader_width_and_again_when_it_changes(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
-    settle(cx, window);
+    let opened = open_inbox(cx).await;
+    let window = opened.window;
     let (wide_page, wide_body) = page_and_body_widths(cx, window);
     cx.simulate_window_resize(window, size(px(1000.), px(800.)));
     settle(cx, window);
@@ -114,9 +190,8 @@ async fn the_page_is_rendered_at_the_reader_width_and_again_when_it_changes(cx: 
 
 #[gpui_kit::test]
 async fn clicking_a_link_opens_it_in_the_browser(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
-    settle(cx, window);
-    cx.update_window(window, |_, window, cx| window.click(("link", 0usize), cx))
+    let opened = open_inbox(cx).await;
+    cx.update_window(opened.window, |_, window, cx| window.click(("link", 0usize), cx))
         .unwrap();
     assert_eq!(
         cx.opened_url().as_deref(),
@@ -126,7 +201,8 @@ async fn clicking_a_link_opens_it_in_the_browser(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn the_body_scrolls(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
+    let opened = open_inbox(cx).await;
+    let window = opened.window;
     press(cx, window, "j");
     settle(cx, window);
     let link_top = |cx: &mut TestAppContext| {
@@ -150,13 +226,12 @@ async fn the_body_scrolls(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn pressing_v_switches_to_the_simplified_text_and_back(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    settle(cx, window);
-    let reader = reader(cx, &inbox);
-    press(cx, window, "v");
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let reader = reader(cx, inbox);
+    press(cx, *window, "shift-v");
     let simplified = cx.update(|cx| reader.read(cx).view());
-    press(cx, window, "v");
-    settle(cx, window);
+    press(cx, *window, "shift-v");
+    settle(cx, *window);
     let original = cx.update(|cx| (reader.read(cx).view(), reader.read(cx).shows_page()));
     assert_eq!(
         (simplified, original),
@@ -166,12 +241,12 @@ async fn pressing_v_switches_to_the_simplified_text_and_back(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
-    press(cx, window, "v");
-    settle(cx, window);
+    let opened = open_inbox(cx).await;
+    press(cx, opened.window, "shift-v");
+    settle(cx, opened.window);
     let markdown = cx
-        .update_window(window, |_, window, _| {
-            window.try_find(("simplified-text", NEWEST_UID))
+        .update_window(opened.window, |_, window, _| {
+            window.try_find(("simplified-text", NEWEST_NEWSLETTER))
         })
         .unwrap();
     assert!(markdown.is_some());
@@ -179,12 +254,801 @@ async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn pressing_i_does_nothing_while_the_remote_bar_is_hidden(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    let reader = reader(cx, &inbox);
-    press(cx, window, "v");
-    press(cx, window, "i");
-    press(cx, window, "v");
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let reader = reader(cx, inbox);
+    press(cx, *window, "shift-v");
+    press(cx, *window, "i");
+    press(cx, *window, "shift-v");
     assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
+}
+
+#[gpui_kit::test]
+async fn a_plain_text_message_shows_its_text(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    settle(cx, *window);
+    let reader = reader(cx, inbox);
+    let text = cx.update_window(*window, |_, window, _| {
+        window.try_find(("plain-text", NEWEST_GENERATED))
+    });
+    assert_eq!(
+        (text.unwrap().is_some(), cx.update(|cx| reader.read(cx).notice())),
+        (true, None)
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_e_moves_the_selected_thread_to_the_archive(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let (inbox_id, archive) = (
+        mailbox(cx, inbox, MailboxRole::Inbox),
+        mailbox(cx, inbox, MailboxRole::Archive),
+    );
+    let newest = rows(cx, inbox, inbox_id)[0].subject.clone();
+    let before = cx.update(|cx| inbox.read(cx).row_count(cx));
+    press(cx, *window, "e");
+    let after = cx.update(|cx| inbox.read(cx).row_count(cx));
+    let archived: Vec<_> = rows(cx, inbox, archive)
+        .into_iter()
+        .map(|row| row.subject)
+        .collect();
+    assert_eq!(
+        (after, archived, selected_row(cx, inbox)),
+        (before - 1, vec![newest], Some(0))
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_hash_moves_the_selected_thread_to_the_trash(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let trash = mailbox(cx, inbox, MailboxRole::Trash);
+    press(cx, *window, "#");
+    assert_eq!(rows(cx, inbox, trash).len(), 1);
+}
+
+#[gpui_kit::test]
+async fn pressing_s_flags_the_thread_and_again_unflags_it(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    press(cx, *window, "s");
+    let flagged = rows(cx, inbox, inbox_id)[0].flagged;
+    press(cx, *window, "s");
+    let unflagged = rows(cx, inbox, inbox_id)[0].flagged;
+    assert_eq!((flagged, unflagged), (true, false));
+}
+
+#[gpui_kit::test]
+async fn pressing_u_marks_the_thread_read_and_again_unread(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let unread = rows(cx, inbox, inbox_id)[0].unread;
+    press(cx, *window, "u");
+    let read = rows(cx, inbox, inbox_id)[0].unread;
+    press(cx, *window, "u");
+    let unread_again = rows(cx, inbox, inbox_id)[0].unread;
+    assert_eq!((unread, read, unread_again), (true, false, true));
+}
+
+/// The demo account with its generated messages, then a second one with only the newsletters.
+async fn open_two_accounts(cx: &mut TestAppContext) -> Opened {
+    open_with(cx, |store| {
+        app::demo::seed(store, GENERATED).unwrap();
+        app::demo::seed(store, 0).unwrap();
+    })
+    .await
+}
+
+/// The tree item of `account`'s `mailbox` in the sidebar, and the id of its row, which the sidebar
+/// names after the row's own id and its menu.
+fn sidebar_item(window: &Window, account: &str, mailbox: &str) -> (ElementId, ElementSnapshot) {
+    let own = ElementId::Name(format!("{account}/{mailbox}").into());
+    window
+        .find_all("sidebar-item")
+        .into_iter()
+        .find_map(|item| {
+            let row = item
+                .path()
+                .iter()
+                .find(|id| matches!(id, ElementId::NamedChild(named, _) if **named == own))?
+                .clone();
+            Some((row, item))
+        })
+        .unwrap_or_else(|| panic!("no sidebar row {own}"))
+}
+
+/// The sidebar row of `account`'s `mailbox`: the label of the group it is listed under, the name
+/// read aloud for it, and whether it is the active row.
+fn sidebar_row(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    account: &str,
+    mailbox: &str,
+) -> (String, String, bool) {
+    cx.update_window(window, |_, window, _| {
+        let (_, row) = sidebar_item(window, account, mailbox);
+        let group = window
+            .find_all_by_role(Role::Group)
+            .into_iter()
+            .filter(|group| group.label().is_some() && row.path().starts_with(group.path()))
+            .max_by_key(|group| group.path().len());
+        (
+            group
+                .and_then(|group| group.label().map(str::to_owned))
+                .unwrap_or_default(),
+            row.label().unwrap_or_default().to_owned(),
+            row.selected() == Some(true),
+        )
+    })
+    .unwrap()
+}
+
+fn sidebar_entry(group: &str, label: &str, active: bool) -> (String, String, bool) {
+    (group.to_owned(), label.to_owned(), active)
+}
+
+#[gpui_kit::test]
+async fn the_sidebar_lists_each_accounts_mailboxes_under_its_address_with_their_unread_counts(
+    cx: &mut TestAppContext,
+) {
+    let opened = open_two_accounts(cx).await;
+    let window = opened.window;
+    let listed = [
+        sidebar_row(cx, window, "demo1@example.org", "Inbox"),
+        sidebar_row(cx, window, "demo1@example.org", "Archive"),
+        sidebar_row(cx, window, "demo2@example.org", "Inbox"),
+    ];
+    assert_eq!(
+        listed,
+        [
+            sidebar_entry("demo1@example.org", "Inbox, 12 unread", true),
+            sidebar_entry("demo1@example.org", "Archive", false),
+            sidebar_entry("demo2@example.org", "Inbox, 5 unread", false),
+        ]
+    );
+}
+
+/// Clicks `account`'s `mailbox` in the sidebar; the mailbox listed then, its number of threads, and
+/// whether the second account's Inbox row is the active one.
+fn click_mailbox(
+    cx: &mut TestAppContext,
+    opened: &Opened,
+    account: &str,
+    mailbox: &str,
+) -> ((Option<MailboxId>, usize), bool) {
+    cx.update_window(opened.window, |_, window, cx| {
+        let (row, _) = sidebar_item(window, account, mailbox);
+        window.click(row, cx)
+    })
+    .unwrap();
+    settle(cx, opened.window);
+    let inbox = &opened.inbox;
+    let listed = cx.update(|cx| (inbox.read(cx).current_mailbox(), inbox.read(cx).row_count(cx)));
+    (
+        listed,
+        sidebar_row(cx, opened.window, "demo2@example.org", "Inbox").2,
+    )
+}
+
+#[gpui_kit::test]
+async fn clicking_a_mailbox_in_the_sidebar_lists_its_threads(cx: &mut TestAppContext) {
+    let opened = &open_two_accounts(cx).await;
+    let (second_inbox, archive) = (
+        account_mailbox(cx, &opened.inbox, 1, MailboxRole::Inbox),
+        account_mailbox(cx, &opened.inbox, 0, MailboxRole::Archive),
+    );
+    let newsletters = click_mailbox(cx, opened, "demo2@example.org", "Inbox");
+    let archived = click_mailbox(cx, opened, "demo1@example.org", "Archive");
+    assert_eq!(
+        (newsletters, archived),
+        (((Some(second_inbox), 5), true), ((Some(archive), 0), false))
+    );
+}
+
+/// The demo account with `messages`, unread, in its Inbox, newer than the demo's own.
+fn seed_with(store: &mut Store, messages: Vec<(u32, Envelope)>) -> Vec<MessageId> {
+    let account = app::demo::seed(store, 0).unwrap();
+    let (inbox, _) = store
+        .mailboxes(account)
+        .unwrap()
+        .into_iter()
+        .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+        .unwrap();
+    store.add_messages(inbox, &unread(messages)).unwrap()
+}
+
+fn unread(messages: Vec<(u32, Envelope)>) -> Vec<MessageSummary> {
+    messages
+        .into_iter()
+        .map(|(uid, envelope)| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope,
+            modseq: None,
+        })
+        .collect()
+}
+
+/// Changes the store as a sync does while the window is open, `change` getting the first
+/// account's Inbox.
+fn sync(cx: &mut TestAppContext, opened: &Opened, change: impl FnOnce(&mut Store, MailboxId)) {
+    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
+    let profile = Profile::scratch(opened.directory.path());
+    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    change(&mut store, inbox_id);
+    let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+    mail.update(cx, |_, cx| cx.emit(MailEvent::Changed));
+    settle(cx, opened.window);
+}
+
+fn envelope(subject: &str, date: SystemTime) -> Envelope {
+    Envelope {
+        from: vec![Address {
+            name: None,
+            email: "news@example.org".into(),
+        }],
+        subject: Some(subject.into()),
+        date: Some(date),
+        ..Envelope::default()
+    }
+}
+
+fn shown_uid(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<u32> {
+    let reader = reader(cx, inbox);
+    cx.update(|cx| reader.read(cx).key().map(|key| key.uid.get()))
+}
+
+fn seen(cx: &mut TestAppContext, inbox: &Entity<Inbox>, message: MessageId) -> bool {
+    cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        store.message(message).unwrap().unwrap().flags.seen
+    })
+}
+
+#[gpui_kit::test]
+async fn opening_a_thread_marks_only_the_message_shown_read_and_lists_the_others(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, question, answer) = &open_thread(cx).await;
+    let (question, answer) = (*question, *answer);
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let opened = (
+        shown_uid(cx, inbox),
+        seen(cx, inbox, question),
+        seen(cx, inbox, answer),
+    );
+    cx.update_window(*window, |_, window, cx| {
+        window.click(("thread-message", question.0), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let earlier = (shown_uid(cx, inbox), seen(cx, inbox, question));
+    assert_eq!((opened, earlier), ((Some(101), false, true), (Some(100), true)));
+}
+
+/// The demo account with a thread of a question and its answer, newer than the demo's own mail,
+/// with the answer shown; their stored ids.
+async fn open_thread(cx: &mut TestAppContext) -> (Opened, MessageId, MessageId) {
+    let now = SystemTime::now();
+    let mut question = envelope("Lunch?", now);
+    question.message_id = Some("lunch@example.org".into());
+    let mut answer = envelope("Re: Lunch?", now + Duration::from_secs(60));
+    answer.in_reply_to = Some("lunch@example.org".into());
+    let mut thread = Vec::new();
+    let opened = open_with(cx, |store| {
+        thread = seed_with(store, vec![(100, question), (101, answer)]);
+    })
+    .await;
+    (opened, thread[0], thread[1])
+}
+
+#[gpui_kit::test]
+async fn pressing_p_and_n_open_the_previous_and_next_message_of_the_thread(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, question, _) = &open_thread(cx).await;
+    let newest = shown_uid(cx, inbox);
+    press(cx, *window, "p");
+    let previous = (shown_uid(cx, inbox), seen(cx, inbox, *question));
+    press(cx, *window, "p");
+    let oldest_still = shown_uid(cx, inbox);
+    press(cx, *window, "n");
+    assert_eq!(
+        (newest, previous, oldest_still, shown_uid(cx, inbox)),
+        (Some(101), (Some(100), true), Some(100), Some(101))
+    );
+}
+
+#[gpui_kit::test]
+async fn the_command_palette_opens_the_previous_message_of_the_thread(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, _, _) = &open_thread(cx).await;
+    press(cx, *window, PALETTE_KEY);
+    cx.update_window(*window, |_, window, cx| window.input("Previous message", cx))
+        .unwrap();
+    cx.run_until_parked();
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(shown_uid(cx, inbox), Some(100));
+}
+
+#[gpui_kit::test]
+async fn a_notification_click_opens_its_message_in_its_mailbox_and_marks_it_read(cx: &mut TestAppContext) {
+    let yesterday = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    let mut question = envelope("Lunch?", yesterday);
+    question.message_id = Some("lunch@example.org".into());
+    let mut answer = envelope("Re: Lunch?", yesterday + Duration::from_secs(60));
+    answer.in_reply_to = Some("lunch@example.org".into());
+    let mut thread = Vec::new();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        thread = seed_with(store, vec![(100, question), (101, answer)]);
+    })
+    .await;
+    let (question, answer) = (thread[0], thread[1]);
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    press(cx, *window, "/");
+    cx.update_window(*window, |_, window, cx| window.input("Weekly", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let key = MailKey {
+        account: AccountId(1),
+        mailbox: inbox_id,
+        uid: Uid::new(100).unwrap(),
+    };
+    cx.update_window(*window, |_, window, cx| {
+        inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx))
+    })
+    .unwrap();
+    settle(cx, *window);
+    let listed = cx.update(|cx| (inbox.read(cx).current_mailbox(), inbox.read(cx).row_count(cx)));
+    assert_eq!(
+        (
+            listed,
+            selected_row(cx, inbox),
+            shown_uid(cx, inbox),
+            seen(cx, inbox, question),
+            seen(cx, inbox, answer)
+        ),
+        ((Some(inbox_id), 6), Some(5), Some(100), true, false)
+    );
+}
+
+#[gpui_kit::test]
+async fn opening_a_message_with_enter_marks_it_read(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    press(cx, *window, "enter");
+    assert!(!rows(cx, inbox, inbox_id)[0].unread);
+}
+
+#[gpui_kit::test]
+async fn searching_lists_the_matching_messages_as_you_type(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let everything = cx.update(|cx| inbox.read(cx).row_count(cx));
+    press(cx, *window, "/");
+    cx.update_window(*window, |_, window, cx| window.input("dentist", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let found = cx.update(|cx| inbox.read(cx).row_count(cx));
+    press(cx, *window, "escape");
+    let cleared = cx.update(|cx| inbox.read(cx).row_count(cx));
+    assert_eq!((found, cleared), (1, everything));
+}
+
+#[gpui_kit::test]
+async fn a_search_selects_its_best_match_and_clearing_it_shows_that_thread_in_the_mailbox(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 200).unwrap();
+    })
+    .await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    for _ in 0..5 {
+        press(cx, *window, "j");
+    }
+    press(cx, *window, "/");
+    cx.update_window(*window, |_, window, cx| window.input("planning", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let several = (
+        cx.update(|cx| inbox.read(cx).row_count(cx)) > 1,
+        selected_row(cx, inbox),
+    );
+    cx.update_window(*window, |_, window, cx| window.input(" 54", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let one = (
+        cx.update(|cx| inbox.read(cx).row_count(cx)),
+        selected_row(cx, inbox),
+    );
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    let listed = rows(cx, inbox, inbox_id);
+    let thread = listed
+        .iter()
+        .position(|row| row.subject.as_deref() == Some("Notes from the planning call (54)"))
+        .unwrap();
+    let on_screen = cx
+        .update_window(*window, |_, window, _| {
+            window.try_find(("message", listed[thread].message.0)).is_some()
+        })
+        .unwrap();
+    assert_eq!(
+        (several, one, selected_row(cx, inbox), thread > 20, on_screen),
+        ((true, Some(0)), (1, Some(0)), Some(thread), true, true)
+    );
+}
+
+fn row_count(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> usize {
+    cx.update(|cx| inbox.read(cx).row_count(cx))
+}
+
+fn type_text(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn any_word_notice_shown(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("any-word-notice").is_some()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn a_search_applies_its_operators(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "from:ada");
+    let from_ada = row_count(cx, inbox);
+    type_text(cx, *window, " is:unread");
+    assert_eq!((from_ada, row_count(cx, inbox)), (2, 1));
+}
+
+#[gpui_kit::test]
+async fn a_search_no_message_fully_matches_lists_those_with_any_word_and_says_so(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let every_word = (row_count(cx, inbox), any_word_notice_shown(cx, *window));
+    type_text(cx, *window, " shipped");
+    let any_word = (row_count(cx, inbox), any_word_notice_shown(cx, *window));
+    assert_eq!((every_word, any_word), ((1, false), (4, true)));
+}
+
+#[gpui_kit::test]
+async fn the_button_under_a_search_that_finds_nothing_clears_it(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let everything = row_count(cx, inbox);
+    press(cx, *window, "/");
+    type_text(cx, *window, "quarterly zebra");
+    let found = row_count(cx, inbox);
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("clear-search", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!((found, row_count(cx, inbox)), (0, everything));
+}
+
+fn shown_message(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<MessageId> {
+    let reader = reader(cx, inbox);
+    cx.update(|cx| reader.read(cx).shown().map(|(_, message)| message))
+}
+
+#[gpui_kit::test]
+async fn the_message_open_before_a_search_leaves_the_reader_when_the_search_does_not_find_it(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let before = shown_message(cx, inbox);
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let first_result = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        let found = store
+            .search(&Query::parse("dentist"), Order::Relevance, 1)
+            .unwrap();
+        found.messages[0].id
+    });
+    let found = shown_message(cx, inbox);
+    type_text(cx, *window, " from:nobody");
+    assert_eq!(
+        (
+            before.is_some_and(|before| before != first_result),
+            found,
+            shown_message(cx, inbox)
+        ),
+        (true, Some(first_result), None)
+    );
+}
+
+fn server_search_status(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<&'static str> {
+    cx.update(|cx| inbox.read(cx).server_search_status())
+}
+
+#[gpui_kit::test]
+async fn search_on_server_without_a_connection_says_it_needs_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let before = server_search_status(cx, inbox);
+    press(cx, *window, "ctrl-enter");
+    assert_eq!(
+        (before, server_search_status(cx, inbox), row_count(cx, inbox)),
+        (None, Some("Server search needs a connection."), 1)
+    );
+}
+
+#[gpui_kit::test]
+async fn enter_in_the_search_box_opens_the_first_result_and_marks_it_read(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let dentist = rows(cx, inbox, inbox_id)
+        .into_iter()
+        .find(|row| {
+            row.subject
+                .as_deref()
+                .is_some_and(|subject| subject.contains("dentist"))
+        })
+        .unwrap()
+        .message;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let before = seen(cx, inbox, dentist);
+    press(cx, *window, "enter");
+    assert_eq!(
+        (before, seen(cx, inbox, dentist), selected_row(cx, inbox)),
+        (false, true, Some(0))
+    );
+}
+
+/// What an `is:unread` search finds, in its order: each message's id and UID.
+fn unread_messages(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<(MessageId, Option<u32>)> {
+    cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        let found = store
+            .search(&Query::parse("is:unread"), Order::Relevance, SEARCH_RESULTS)
+            .unwrap();
+        found
+            .messages
+            .into_iter()
+            .map(|message| (message.id, message.uid.map(Uid::get)))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_first_result_an_unread_search_opens_stays_listed_and_shown_once_read(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let unread = unread_messages(cx, inbox);
+    press(cx, *window, "/");
+    type_text(cx, *window, "is:unread");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(
+        (
+            shown_uid(cx, inbox),
+            selected_row(cx, inbox),
+            seen(cx, inbox, unread[0].0),
+            row_count(cx, inbox)
+        ),
+        (unread[0].1, Some(0), true, unread.len())
+    );
+}
+
+#[gpui_kit::test]
+async fn stepping_down_an_unread_search_keeps_each_message_read_in_its_place(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let unread = unread_messages(cx, inbox);
+    press(cx, *window, "/");
+    type_text(cx, *window, "is:unread");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "j");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx, *window);
+    let second = (
+        shown_uid(cx, inbox),
+        selected_row(cx, inbox),
+        seen(cx, inbox, unread[1].0),
+    );
+    press(cx, *window, "j");
+    let third = (
+        shown_uid(cx, inbox),
+        selected_row(cx, inbox),
+        seen(cx, inbox, unread[2].0),
+    );
+    assert_eq!(
+        (second, third, row_count(cx, inbox)),
+        (
+            (unread[1].1, Some(1), true),
+            (unread[2].1, Some(2), false),
+            unread.len()
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn an_unread_search_left_open_lists_no_more_than_it_finds_as_unread_mail_arrives(
+    cx: &mut TestAppContext,
+) {
+    let opened = &open_inbox(cx).await;
+    press(cx, opened.window, "/");
+    type_text(cx, opened.window, "is:unread");
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    for batch in 0..3 {
+        let arriving = (0..100)
+            .map(|index| {
+                let uid = 1000 + batch * 100 + index;
+                let date = later + Duration::from_secs(uid.into());
+                (uid, envelope(&format!("Arrival {uid}"), date))
+            })
+            .collect();
+        sync(cx, opened, |store, inbox| {
+            store.add_messages(inbox, &unread(arriving)).unwrap();
+        });
+    }
+    assert_eq!(row_count(cx, &opened.inbox), SEARCH_RESULTS);
+}
+
+#[gpui_kit::test]
+async fn a_message_below_the_selection_read_elsewhere_leaves_an_unread_search(cx: &mut TestAppContext) {
+    let now = SystemTime::now();
+    let opened = &open_with(cx, |store| {
+        seed_with(
+            store,
+            vec![
+                (100, envelope("One", now + Duration::from_secs(60))),
+                (101, envelope("Two", now + Duration::from_secs(120))),
+            ],
+        );
+    })
+    .await;
+    let Opened { window, inbox, .. } = opened;
+    press(cx, *window, "/");
+    type_text(cx, *window, "is:unread");
+    let unread = (row_count(cx, inbox), shown_uid(cx, inbox));
+    sync(cx, opened, |store, inbox| {
+        let read = FlagUpdate {
+            uid: Uid::new(100).unwrap(),
+            flags: Flags {
+                seen: true,
+                ..Flags::default()
+            },
+            modseq: None,
+        };
+        store.update_flags(inbox, &[read]).unwrap();
+    });
+    assert_eq!(
+        (row_count(cx, inbox), shown_uid(cx, inbox)),
+        (unread.0 - 1, unread.1)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_search_listing_any_word_lists_only_the_message_with_every_word_once_one_arrives(
+    cx: &mut TestAppContext,
+) {
+    let opened = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist shipped");
+    let any_word = (row_count(cx, inbox), any_word_notice_shown(cx, *window));
+    let both = envelope("The dentist shipped your retainer", SystemTime::now());
+    sync(cx, opened, |store, inbox| {
+        store.add_messages(inbox, &unread(vec![(1000, both)])).unwrap();
+    });
+    let every_word = (row_count(cx, inbox), any_word_notice_shown(cx, *window));
+    assert_eq!((any_word, every_word), ((4, true), (1, false)));
+}
+
+#[gpui_kit::test]
+async fn the_only_message_an_unread_search_fully_matches_stays_shown_once_read(cx: &mut TestAppContext) {
+    let now = SystemTime::now();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        seed_with(
+            store,
+            vec![
+                (100, envelope("Dentist reminder", now + Duration::from_secs(60))),
+                (101, envelope("Parcel shipped", now + Duration::from_secs(120))),
+                (
+                    102,
+                    envelope("Dentist kit shipped", now + Duration::from_secs(180)),
+                ),
+            ],
+        );
+    })
+    .await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "is:unread dentist shipped");
+    let every_word = row_count(cx, inbox);
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(
+        (
+            every_word,
+            shown_uid(cx, inbox),
+            selected_row(cx, inbox),
+            any_word_notice_shown(cx, *window)
+        ),
+        (1, Some(102), Some(0), true)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_problem_on_the_server_is_shown_as_a_notification(cx: &mut TestAppContext) {
+    let opened = open_inbox(cx).await;
+    let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+    let refused = "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA]";
+    mail.update(cx, |_, cx| cx.emit(MailEvent::Problem(refused.into())));
+    let shown = cx
+        .update_window(opened.window, |_, window, cx| window.notifications(cx).len())
+        .unwrap();
+    assert_eq!(shown, 1);
+}
+
+const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+
+#[gpui_kit::test]
+async fn the_command_palette_opens_with_its_key(cx: &mut TestAppContext) {
+    let opened = open_inbox(cx).await;
+    press(cx, opened.window, PALETTE_KEY);
+    let open = cx
+        .update_window(opened.window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
+    assert!(open);
+}
+
+#[gpui_kit::test]
+async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_arrives(
+    cx: &mut TestAppContext,
+) {
+    let newest = envelope("Not downloaded yet", SystemTime::now() + Duration::from_secs(60));
+    let mut added = Vec::new();
+    let opened = open_with(cx, |store| added = seed_with(store, vec![(100, newest)])).await;
+    let message = added[0];
+    let reader = reader(cx, &opened.inbox);
+    let offline = cx.update(|cx| reader.read(cx).notice());
+    let profile = Profile::scratch(opened.directory.path());
+    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    store
+        .save_body(message, b"Content-Type: text/plain\r\n\r\nHere at last.\r\n")
+        .unwrap();
+    let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+    mail.update(cx, |_, cx| cx.emit(MailEvent::Body(message)));
+    settle(cx, opened.window);
+    let text = cx
+        .update_window(opened.window, |_, window, _| {
+            window.try_find(("plain-text", message.0)).is_some()
+        })
+        .unwrap();
+    assert_eq!(
+        (offline.as_deref(), cx.update(|cx| reader.read(cx).notice()), text),
+        (Some("Not downloaded – you're offline."), None, true)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_profile_without_accounts_opens_the_account_setup(cx: &mut TestAppContext) {
+    let opened = open_with(cx, |_| {}).await;
+    let setup = cx
+        .update_window(opened.window, |_, window, _| window.try_find("add-account"))
+        .unwrap();
+    assert_eq!(
+        (
+            cx.update(|cx| opened.inbox.read(cx).setup().is_some()),
+            setup.is_some()
+        ),
+        (true, true)
+    );
 }
 
 fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: (&'static str, u64)) -> Option<bool> {
@@ -194,16 +1058,15 @@ fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: (&'static str, 
 
 #[gpui_kit::test]
 async fn enter_moves_the_focus_to_the_reader_and_escape_back_to_the_list(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    settle(cx, window);
-    press(cx, window, "enter");
-    let reader_focused = focused(cx, window, ("message-body", NEWEST_UID));
-    press(cx, window, "j");
-    let row_in_reader = selected_row(cx, &inbox);
-    press(cx, window, "escape");
-    press(cx, window, "j");
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "enter");
+    let reader_focused = focused(cx, *window, ("message-body", NEWEST_NEWSLETTER));
+    press(cx, *window, "j");
+    let row_in_reader = selected_row(cx, inbox);
+    press(cx, *window, "escape");
+    press(cx, *window, "j");
     assert_eq!(
-        (reader_focused, row_in_reader, selected_row(cx, &inbox)),
+        (reader_focused, row_in_reader, selected_row(cx, inbox)),
         (Some(true), Some(0), Some(1))
     );
 }
@@ -229,7 +1092,7 @@ fn scrolled_by_each(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &[&s
 
 #[gpui_kit::test]
 async fn the_arrow_keys_scroll_the_reader_a_line_and_the_page_keys_a_page(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
+    let window = open_inbox(cx).await.window;
     press(cx, window, "j");
     settle(cx, window);
     press(cx, window, "enter");
@@ -246,9 +1109,35 @@ async fn the_arrow_keys_scroll_the_reader_a_line_and_the_page_keys_a_page(cx: &m
 }
 
 #[gpui_kit::test]
+async fn the_page_keys_scroll_a_plain_text_body(cx: &mut TestAppContext) {
+    let mut added = Vec::new();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        added = seed_with(
+            store,
+            vec![(100, envelope("Long", SystemTime::now() + Duration::from_secs(60)))],
+        );
+        let long = "A line of the message\r\n".repeat(400);
+        let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
+        store.save_body(added[0], raw.as_bytes()).unwrap();
+    })
+    .await;
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let text_top = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, _| {
+            f32::from(window.find(("text-piece", 0usize)).bounds().top())
+        })
+        .unwrap()
+    };
+    let before = text_top(cx);
+    press(cx, *window, "pagedown");
+    settle(cx, *window);
+    assert!(text_top(cx) < before);
+}
+
+#[gpui_kit::test]
 async fn tab_and_shift_tab_move_through_the_links_and_enter_opens_one(cx: &mut TestAppContext) {
-    let (window, _) = open_inbox(cx).await;
-    settle(cx, window);
+    let window = open_inbox(cx).await.window;
     press(cx, window, "enter");
     press(cx, window, "tab");
     let first = focused(cx, window, ("link", 0));
@@ -270,18 +1159,312 @@ async fn tab_and_shift_tab_move_through_the_links_and_enter_opens_one(cx: &mut T
 
 #[gpui_kit::test]
 async fn switching_to_simplified_text_from_a_link_keeps_the_keys_working(cx: &mut TestAppContext) {
-    let (window, inbox) = open_inbox(cx).await;
-    settle(cx, window);
-    press(cx, window, "enter");
-    press(cx, window, "tab");
-    let link_focused = focused(cx, window, ("link", 0));
-    press(cx, window, "v");
-    settle(cx, window);
-    let reader_focused = focused(cx, window, ("message-body", NEWEST_UID));
-    press(cx, window, "escape");
-    press(cx, window, "j");
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "enter");
+    press(cx, *window, "tab");
+    let link_focused = focused(cx, *window, ("link", 0));
+    press(cx, *window, "shift-v");
+    settle(cx, *window);
+    let reader_focused = focused(cx, *window, ("message-body", NEWEST_NEWSLETTER));
+    press(cx, *window, "escape");
+    press(cx, *window, "j");
     assert_eq!(
-        (link_focused, reader_focused, selected_row(cx, &inbox)),
+        (link_focused, reader_focused, selected_row(cx, inbox)),
         (Some(true), Some(true), Some(1))
+    );
+}
+
+#[gpui_kit::test]
+async fn a_reply_that_arrives_leaves_the_message_being_read_on_screen(cx: &mut TestAppContext) {
+    let (opened, _, _) = &open_thread(cx).await;
+    let Opened {
+        directory,
+        window,
+        inbox,
+    } = opened;
+    press(cx, *window, "enter");
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let mut reply = envelope("Re: Lunch?", SystemTime::now() + Duration::from_secs(120));
+    reply.in_reply_to = Some("lunch@example.org".into());
+    let reply = MessageSummary {
+        uid: Uid::new(102).unwrap(),
+        flags: Flags::default(),
+        envelope: reply,
+        modseq: None,
+    };
+    let profile = Profile::scratch(directory.path());
+    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    let reply = store.add_messages(inbox_id, &[reply]).unwrap()[0];
+    let mail = cx.update(|cx| inbox.read(cx).mail().clone());
+    mail.update(cx, |_, cx| cx.emit(MailEvent::Changed));
+    settle(cx, *window);
+    let listed = cx
+        .update_window(*window, |_, window, _| {
+            window.try_find(("thread-message", reply.0)).is_some()
+        })
+        .unwrap();
+    assert_eq!(
+        (
+            shown_uid(cx, inbox),
+            rows(cx, inbox, inbox_id)[0].uid.map(Uid::get),
+            listed
+        ),
+        (Some(101), Some(102), true)
+    );
+}
+
+#[gpui_kit::test]
+async fn moving_past_a_message_leaves_it_unread_and_the_one_stopped_on_is_marked_read(
+    cx: &mut TestAppContext,
+) {
+    let now = SystemTime::now();
+    let mut added = Vec::new();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        added = seed_with(
+            store,
+            vec![
+                (100, envelope("One", now + Duration::from_secs(60))),
+                (101, envelope("Two", now + Duration::from_secs(120))),
+                (102, envelope("Three", now + Duration::from_secs(180))),
+            ],
+        );
+    })
+    .await;
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx, *window);
+    let read: Vec<_> = added.iter().map(|message| seen(cx, inbox, *message)).collect();
+    assert_eq!(read, [true, false, false]);
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+#[gpui_kit::test]
+async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-1");
+    click(cx, *window, "density-compact");
+    press(cx, *window, "escape");
+    let (shown, kept, open) = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        (
+            app::settings::density(cx),
+            store.settings().unwrap().density,
+            inbox.read(cx).settings().is_some(),
+        )
+    });
+    assert_eq!((shown, kept, open), (Density::Compact, Density::Compact, false));
+}
+
+fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
+    rows(cx, inbox, mailbox)[row].message.0
+}
+
+fn ask(cx: &mut TestAppContext, window: AnyWindowHandle, command: &str) {
+    press(cx, window, PALETTE_KEY);
+    cx.update_window(window, |_, window, cx| window.input(command, cx))
+        .unwrap();
+    cx.run_until_parked();
+    press(cx, window, "enter");
+    settle(cx, window);
+}
+
+fn type_in_focus(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn names(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<String> {
+    cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        let account = mail.accounts()[0].account.id;
+        let mut names: Vec<String> = mail
+            .store()
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .map(|(_, mailbox)| mailbox.name)
+            .collect();
+        names.sort();
+        names
+    })
+}
+
+#[gpui_kit::test]
+async fn x_marks_threads_and_archive_moves_all_of_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    press(cx, *window, "e");
+    assert_eq!(rows(cx, inbox, archive).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn shift_click_marks_a_range_and_ctrl_click_toggles_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let ids: Vec<u64> = (0..4).map(|row| message_id(cx, inbox, inbox_id, row)).collect();
+    let click = |cx: &mut TestAppContext, id: u64, modifiers: fn(&gpui_kit::App) -> Modifiers| {
+        cx.update_window(*window, |_, window, cx| {
+            let modifiers = modifiers(cx);
+            window.click_with_modifiers(("message", id), modifiers, cx)
+        })
+        .unwrap();
+        settle(cx, *window);
+    };
+    click(cx, ids[0], |_| Modifiers::default());
+    click(cx, ids[2], |_| Modifiers::shift());
+    click(cx, ids[1], Modifiers::secondary_key);
+    press(cx, *window, "e");
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
+    let archived: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
+    let mut archived_sorted = archived.clone();
+    archived_sorted.sort_unstable();
+    let mut expected = vec![ids[0], ids[2]];
+    expected.sort_unstable();
+    assert_eq!(archived_sorted, expected);
+}
+
+#[gpui_kit::test]
+async fn marking_several_threads_read_and_unread_acts_on_all_of_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    press(cx, *window, "u");
+    let read: Vec<bool> = rows(cx, inbox, inbox_id)[..3]
+        .iter()
+        .map(|row| row.unread)
+        .collect();
+    press(cx, *window, "u");
+    let unread: Vec<bool> = rows(cx, inbox, inbox_id)[..3]
+        .iter()
+        .map(|row| row.unread)
+        .collect();
+    assert_eq!(
+        (read[..2].to_vec(), unread[..2].to_vec()),
+        (vec![false; 2], vec![true; 2])
+    );
+}
+
+#[gpui_kit::test]
+async fn v_picks_a_mailbox_to_move_the_selected_thread_to(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let trash = mailbox(cx, inbox, MailboxRole::Trash);
+    press(cx, *window, "v");
+    type_in_focus(cx, *window, "Trash");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(rows(cx, inbox, trash).len(), 1);
+}
+
+#[gpui_kit::test]
+async fn dragging_marked_threads_onto_a_mailbox_moves_them(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let (inbox_id, archive) = (
+        mailbox(cx, inbox, MailboxRole::Inbox),
+        mailbox(cx, inbox, MailboxRole::Archive),
+    );
+    let first = message_id(cx, inbox, inbox_id, 0);
+    let second = message_id(cx, inbox, inbox_id, 1);
+    press(cx, *window, "x");
+    press(cx, *window, "j");
+    press(cx, *window, "x");
+    cx.update_window(*window, |_, window, cx| {
+        let (target, _) = sidebar_item(window, "demo1@example.org", "Archive");
+        window.drag_to(("message", first), target, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let mut moved: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
+    moved.sort_unstable();
+    let mut expected = vec![first, second];
+    expected.sort_unstable();
+    assert_eq!(moved, expected);
+}
+
+#[gpui_kit::test]
+async fn mark_all_read_reads_every_message_of_the_mailbox(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    ask(cx, *window, "Mark all");
+    let unread = cx.update(|cx| {
+        let store = inbox.read(cx).mail().read(cx).store();
+        store.unread_uids(inbox_id).unwrap().len()
+    });
+    assert_eq!(unread, 0);
+}
+
+#[gpui_kit::test]
+async fn a_new_folder_is_listed_and_shown(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    let receipts = cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        let account = mail.accounts()[0].account.id;
+        let mailboxes = mail.store().mailboxes(account).unwrap();
+        mailboxes
+            .into_iter()
+            .find(|(_, m)| m.name == "Receipts")
+            .map(|(id, _)| id)
+    });
+    assert_eq!((receipts.is_some(), shown == receipts), (true, true));
+}
+
+#[gpui_kit::test]
+async fn a_folder_is_renamed(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    ask(cx, *window, "Rename this folder");
+    press(cx, *window, "ctrl-a");
+    type_in_focus(cx, *window, "Bills");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let renamed = names(cx, inbox);
+    assert_eq!(
+        (
+            renamed.contains(&"Bills".to_owned()),
+            renamed.contains(&"Receipts".to_owned()),
+        ),
+        (true, false)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    ask(cx, *window, "New folder");
+    type_in_focus(cx, *window, "Receipts");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    ask(cx, *window, "Delete this folder");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    assert_eq!(
+        (names(cx, inbox).contains(&"Receipts".to_owned()), shown),
+        (false, Some(inbox_id))
     );
 }

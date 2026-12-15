@@ -1,0 +1,19 @@
+From: Bob Example <bob@rust-mail.test>
+To: Alice Example <alice@rust-mail.test>
+Subject: Re: Lisbon in March?
+Date: Fri, 30 Oct 2026 04:00:00 +0000
+Message-ID: <81@corpus.rust-mail.test>
+In-Reply-To: <80@corpus.rust-mail.test>
+References: <80@corpus.rust-mail.test>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Count me in. I can book the flat near Alfama.
+
+Bob
+
+On Mon, 26 Oct 2026 at 01:00, Carol Jones <carol@example.org> wrote:
+> Shall we go to Lisbon in March? Flights are cheap in the second week.
+>
+> Carol

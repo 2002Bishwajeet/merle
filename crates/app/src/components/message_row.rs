@@ -1,5 +1,6 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, ElementId, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder as _,
@@ -7,17 +8,10 @@ use gpui_kit::{
 
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Density {
-    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
-    #[default]
-    Comfortable,
-    /// One line, about 36 px.
-    Compact,
-}
+pub use engine::Density;
 
-/// A message in a list. Unread is shown by weight and a dot in the accent colour.
+/// A message in a list. Unread is shown by weight and a dot in the accent colour, flagged by a
+/// flag beside the date.
 #[derive(IntoElement)]
 pub struct MessageRow {
     sender: SharedString,
@@ -25,6 +19,8 @@ pub struct MessageRow {
     snippet: SharedString,
     date: SharedString,
     unread: bool,
+    flagged: bool,
+    checked: bool,
     density: Density,
 }
 
@@ -40,6 +36,8 @@ impl MessageRow {
             snippet: SharedString::default(),
             date: date.into(),
             unread: false,
+            flagged: false,
+            checked: false,
             density: Density::default(),
         }
     }
@@ -54,21 +52,41 @@ impl MessageRow {
         self
     }
 
+    pub fn flagged(mut self, flagged: bool) -> Self {
+        self.flagged = flagged;
+        self
+    }
+
+    /// Marked for an action on several messages at once.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
     pub fn density(mut self, density: Density) -> Self {
         self.density = density;
         self
     }
 
-    /// What assistive technology reads for the row: "Unread, Ada Lovelace, Invoice 7, 18:00".
+    /// What assistive technology reads for the row: "Unread, Flagged, Ada Lovelace, Invoice 7,
+    /// 18:00".
     pub fn accessibility_label(&self) -> SharedString {
-        let state = if self.unread { "Unread, " } else { "" };
-        format!("{state}{}, {}, {}", self.sender, self.subject, self.date).into()
+        let checked = if self.checked { "Selected, " } else { "" };
+        let unread = if self.unread { "Unread, " } else { "" };
+        let flagged = if self.flagged { "Flagged, " } else { "" };
+        format!(
+            "{checked}{unread}{flagged}{}, {}, {}",
+            self.sender, self.subject, self.date
+        )
+        .into()
     }
 
     /// The row inside a list item under `id`, which draws hover and selection.
     pub fn list_item(self, id: impl Into<ElementId>, cx: &App) -> ListItem {
-        let space = cx.theme().spacing_tokens();
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
         ListItem::new(id)
+            .when(self.checked, |item| item.bg(theme.accent))
             .accessibility_label(self.accessibility_label())
             .py(space.sm)
             .px(space.md)
@@ -86,16 +104,33 @@ impl RenderOnce for MessageRow {
             FontWeight::NORMAL
         };
         let sender = || {
-            div()
+            h_flex()
                 .min_w_0()
-                .truncate()
-                .font_weight(weight)
-                .child(self.sender.clone())
+                .gap(space.xs)
+                .when(self.checked, |sender| {
+                    sender.child(
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(theme.primary),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(weight)
+                        .child(self.sender.clone()),
+                )
         };
-        let date = div()
+        let date = h_flex()
             .flex_shrink_0()
+            .gap(space.xs)
             .text_role(TextRole::Meta)
             .text_color(theme.muted_foreground)
+            .when(self.flagged, |date| {
+                date.child(Icon::new(IconName::Flag).xsmall().text_color(theme.primary))
+            })
             .child(self.date.clone());
         let summary = h_flex()
             .flex_wrap()
@@ -164,6 +199,26 @@ mod tests {
         assert_eq!(
             row.accessibility_label(),
             "Unread, Ada Lovelace, Invoice 7, 18:00"
+        );
+    }
+
+    #[test]
+    fn checked_rows_say_so_first() {
+        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00")
+            .unread(true)
+            .checked(true);
+        assert_eq!(
+            row.accessibility_label(),
+            "Selected, Unread, Ada Lovelace, Invoice 7, 18:00"
+        );
+    }
+
+    #[test]
+    fn flagged_rows_say_so() {
+        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").flagged(true);
+        assert_eq!(
+            row.accessibility_label(),
+            "Flagged, Ada Lovelace, Invoice 7, 18:00"
         );
     }
 

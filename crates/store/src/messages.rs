@@ -34,7 +34,7 @@ pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.bod
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
 
-const MAILBOX_COLUMNS: &str =
+pub(crate) const MAILBOX_COLUMNS: &str =
     "b.id, b.name, b.delimiter, b.role, b.uid_validity, b.uid_next, b.message_count, b.highest_modseq";
 
 impl Store {
@@ -222,7 +222,11 @@ impl Store {
     pub(crate) fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
         let mut uids = self.uids(mailbox)?;
         for action in queued_on(&self.conn, mailbox)? {
-            if let Action::Move { messages, .. } | Action::Delete { messages } = action {
+            if let Action::Move { messages, .. }
+            | Action::Delete { messages }
+            | Action::Trash { messages }
+            | Action::Archive { messages } = action
+            {
                 uids.extend(messages.uids);
             }
         }
@@ -286,14 +290,15 @@ impl Store {
     }
 
     /// The mailbox of the first stored copy of `message` that has a UID, and that UID.
-    pub fn copy_of(&self, message: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+    pub fn copy_of(&self, message: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
         let sql = format!(
             "SELECT {MAILBOX_COLUMNS}, c.uid FROM mailbox_messages c
              JOIN mailboxes b ON b.id = c.mailbox_id WHERE c.message_id = ?1 AND c.uid IS NOT NULL
              ORDER BY c.rowid LIMIT 1"
         );
         let copy = self.conn.query_row(&sql, [message.0], |row| {
-            Ok((stored_mailbox(row)?.1, non_zero(Uid::new(row.get(8)?))?))
+            let (id, mailbox) = stored_mailbox(row)?;
+            Ok((id, mailbox, non_zero(Uid::new(row.get(8)?))?))
         });
         Ok(copy.optional()?)
     }
@@ -375,6 +380,17 @@ impl Store {
              WHERE m.thread_id = ?1 ORDER BY m.date, m.id"
         ))?;
         let rows = stmt.query_map([thread.0], stored_message)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The messages of `thread` in `mailbox`, oldest first, each with its copy there. Undated
+    /// messages sort first.
+    pub fn thread_messages(&self, mailbox: MailboxId, thread: ThreadId) -> Result<Vec<StoredMessage>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             WHERE c.mailbox_id = ?1 AND m.thread_id = ?2 ORDER BY coalesce(m.date, -1), m.id"
+        ))?;
+        let rows = stmt.query_map(params![mailbox.0, thread.0], stored_message)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -569,16 +585,7 @@ pub(crate) fn set_flags(
     Ok(())
 }
 
-pub(crate) fn flags_of(tx: &Transaction, mailbox: MailboxId, uid: Uid) -> Result<Option<Flags>> {
-    Ok(tx
-        .prepare_cached("SELECT flags, keywords FROM mailbox_messages WHERE mailbox_id = ?1 AND uid = ?2")?
-        .query_row(params![mailbox.0, uid.get()], |row| {
-            Ok(flags_from(row.get(0)?, &row.get::<_, String>(1)?))
-        })
-        .optional()?)
-}
-
-fn empty_mailbox(tx: &Transaction, mailbox: MailboxId) -> Result<()> {
+pub(crate) fn empty_mailbox(tx: &Transaction, mailbox: MailboxId) -> Result<()> {
     tx.execute(
         "DELETE FROM messages WHERE id IN
          (SELECT message_id FROM mailbox_messages WHERE mailbox_id = ?1)
@@ -667,7 +674,7 @@ fn index(tx: &Transaction, id: u64, envelope: &Envelope, body: &str) -> Result<(
     Ok(())
 }
 
-fn stored_mailbox(row: &Row) -> rusqlite::Result<(MailboxId, Mailbox)> {
+pub(crate) fn stored_mailbox(row: &Row) -> rusqlite::Result<(MailboxId, Mailbox)> {
     let sync = match (row.get(4)?, row.get(5)?) {
         (Some(validity), Some(next)) => Some(SyncState {
             uid_validity: non_zero(UidValidity::new(validity))?,
@@ -710,6 +717,7 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             message_id: row.get(13)?,
             in_reply_to: row.get(14)?,
             references: refs.split_whitespace().map(String::from).collect(),
+            bulk: false,
         },
     })
 }
@@ -744,10 +752,10 @@ pub(crate) fn flag_bits(flags: &Flags) -> u8 {
     .fold(0, |bits, (_, bit)| bits | bit)
 }
 
-const FIELD: char = '\u{1f}';
-const RECORD: char = '\u{1e}';
+pub(crate) const FIELD: char = '\u{1f}';
+pub(crate) const RECORD: char = '\u{1e}';
 
-fn encode_addresses(list: &[Address]) -> String {
+pub(crate) fn encode_addresses(list: &[Address]) -> String {
     let records: Vec<String> = list
         .iter()
         .map(|a| format!("{}{FIELD}{}", a.name.as_deref().unwrap_or(""), a.email))
@@ -755,7 +763,7 @@ fn encode_addresses(list: &[Address]) -> String {
     records.join(&RECORD.to_string())
 }
 
-fn decode_addresses(text: &str) -> Vec<Address> {
+pub(crate) fn decode_addresses(text: &str) -> Vec<Address> {
     text.split(RECORD)
         .filter_map(|record| record.split_once(FIELD))
         .map(|(name, email)| Address {
@@ -773,7 +781,7 @@ fn address_text(list: &[Address]) -> String {
     words.join(" ")
 }
 
-fn unix_seconds(time: SystemTime) -> u64 {
+pub(crate) fn unix_seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -811,14 +819,14 @@ fn parse_tls(name: &str) -> Result<TlsMode> {
         .ok_or_else(|| Error::Database(format!("unknown TLS mode {name:?}")))
 }
 
-fn role_name(role: MailboxRole) -> &'static str {
+pub(crate) fn role_name(role: MailboxRole) -> &'static str {
     ROLES
         .iter()
         .find(|(r, _)| *r == role)
         .map_or("", |(_, name)| name)
 }
 
-fn parse_role(name: &str) -> Option<MailboxRole> {
+pub(crate) fn parse_role(name: &str) -> Option<MailboxRole> {
     ROLES.iter().find(|(_, n)| *n == name).map(|(r, _)| *r)
 }
 

@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, Action, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, SavedDraft,
+    AccountId, FlagUpdate, LocalStore, Mailbox, MailboxId, MessageId, MessageSummary, Queued, SavedDraft,
     Uid, WantedBody,
 };
 
@@ -58,7 +58,7 @@ impl LocalStore for Store {
         Ok(Store::body(self, message)?)
     }
 
-    fn copy_of(&self, message: MessageId) -> engine::Result<Option<(Mailbox, Uid)>> {
+    fn copy_of(&self, message: MessageId) -> engine::Result<Option<(MailboxId, Mailbox, Uid)>> {
         Ok(Store::copy_of(self, message)?)
     }
 
@@ -87,12 +87,24 @@ impl LocalStore for Store {
         Ok(Store::body_failed(self, message, failures, retry_at)?)
     }
 
-    fn next_action(&self, account: AccountId) -> engine::Result<Option<(u64, Action)>> {
+    fn next_action(&self, account: AccountId) -> engine::Result<Option<Queued>> {
         Ok(Store::next_action(self, account)?)
+    }
+
+    fn claim(&mut self, id: u64) -> engine::Result<bool> {
+        Ok(Store::claim(self, id)?)
     }
 
     fn dequeue(&mut self, id: u64) -> engine::Result<()> {
         Ok(Store::dequeue(self, id)?)
+    }
+
+    fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> engine::Result<()> {
+        Ok(Store::defer(self, id, deferrals, retry_at)?)
+    }
+
+    fn give_up(&mut self, id: u64, error: &engine::Error) -> engine::Result<()> {
+        Ok(Store::give_up(self, id, &error.to_string())?)
     }
 
     fn draft_saved(

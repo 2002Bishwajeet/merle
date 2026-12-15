@@ -14,7 +14,6 @@ use crate::{Connect, MailServer, serve_stdio};
 const PROFILE: &str = "default";
 const DATA_DIR: &str = "rust-mail";
 const STORE_FILE: &str = "mail.db";
-const DECRYPT_SETTING: &str = "mcp_decrypt_accounts";
 
 /// `rust-mail mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
@@ -45,12 +44,13 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         ));
     }
     let store = Store::open_with(&path, keys).map_err(|e| e.to_string())?;
-    let accounts = decrypt_accounts(
-        store
-            .setting(DECRYPT_SETTING)
-            .map_err(|e| e.to_string())?
-            .as_deref(),
-    );
+    let agents = store.settings().map_err(|e| e.to_string())?.agents;
+    let accounts: Vec<AccountId> = agents
+        .decrypt_accounts
+        .iter()
+        .copied()
+        .filter(|account| agents.decrypts(*account))
+        .collect();
     let secret_keys = if accounts.is_empty() {
         Vec::new()
     } else {
@@ -75,16 +75,6 @@ fn store_path() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")))?;
     Some(data_home.join(DATA_DIR).join(STORE_FILE))
-}
-
-/// The accounts whose encrypted mail agents may read: ids separated by commas. Off when the
-/// setting is missing or empty.
-fn decrypt_accounts(setting: Option<&str>) -> Vec<AccountId> {
-    setting
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|id| id.trim().parse().ok().map(AccountId))
-        .collect()
 }
 
 /// The secret keys read from the store at start-up; reading them is all the server does.
@@ -208,20 +198,5 @@ mod tests {
         connect.refused().insert(AccountId(1));
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
-    }
-
-    #[test]
-    fn decryption_is_off_without_a_setting() {
-        assert_eq!(decrypt_accounts(None), []);
-    }
-
-    #[test]
-    fn decryption_is_off_for_an_empty_setting() {
-        assert_eq!(decrypt_accounts(Some("")), []);
-    }
-
-    #[test]
-    fn decryption_lists_the_accounts_in_the_setting() {
-        assert_eq!(decrypt_accounts(Some("1, 3,x")), [AccountId(1), AccountId(3)]);
     }
 }

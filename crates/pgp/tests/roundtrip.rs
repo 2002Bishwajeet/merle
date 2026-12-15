@@ -9,7 +9,8 @@ use common::{MemoryStore, address, draft};
 use engine::Address;
 use mail_mime::{Draft, NewAttachment, Pgp, build_encrypted, build_message, parse};
 use mail_pgp::{
-    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open, protect,
+    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
+    protect, public_keys,
 };
 use pgp::composed::{ArmorOptions, MessageBuilder};
 use pgp::types::CompressionAlgorithm;
@@ -64,6 +65,12 @@ fn exported_public_key_imports_again() {
     let key = person("Ann").key;
     let again = PublicKey::from_armored(&key.to_armored().unwrap()).unwrap();
     assert_eq!(again, key);
+}
+
+#[test]
+fn the_public_key_of_a_stored_secret_key_is_the_one_generated() {
+    let ann = person("Ann");
+    assert_eq!(public_keys(&ann.store).unwrap(), vec![ann.key]);
 }
 
 #[test]

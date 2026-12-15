@@ -161,7 +161,10 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
         store.save_secret_key(fingerprint, key).unwrap();
     }
     if allowed {
-        store.set_setting("mcp_decrypt_accounts", "1").unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.agents.enabled = true;
+        settings.agents.allow_decryption(AccountId(1), true);
+        store.save_settings(&settings).unwrap();
     }
 }
 

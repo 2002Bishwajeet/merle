@@ -1,17 +1,37 @@
 //! An in-memory IMAP server for tests, enabled by the `testing` feature.
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use mail_parser::{MessageParser, MessagePart};
+use mail_parser::{Message, MessageParser, MessagePart};
 
 use crate::{
     Address, BodyPart, Envelope, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, Query, Result, Searchable, Section, StoreMode, SyncState, Uid,
-    UidRange, UidValidity,
+    MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section, StoreMode,
+    SyncState, Uid, UidRange, UidValidity, header_fields, sent_in_bulk,
 };
 
 const DELIMITER: char = '/';
+
+thread_local! {
+    static SKIPPED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The clock the watcher reads in tests: real time, plus what [`advance_clock`] skipped on this
+/// thread.
+pub(crate) struct Clock;
+
+impl Clock {
+    pub(crate) fn now() -> Instant {
+        Instant::now() + SKIPPED.get()
+    }
+}
+
+/// Moves the clock the watcher reads on this thread forward by `by`, as if that much time passed.
+pub fn advance_clock(by: Duration) {
+    SKIPPED.set(SKIPPED.get() + by);
+}
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -41,9 +61,12 @@ struct State {
     section_fetches: Vec<Vec<Uid>>,
     after: Vec<(&'static str, Hook)>,
     opened: Vec<String>,
+    idle_timeouts: Vec<Duration>,
     condstore: bool,
     qresync: bool,
     idle: bool,
+    uidplus: bool,
+    binary: bool,
 }
 
 struct FakeMailbox {
@@ -80,9 +103,12 @@ impl FakeServer {
                 section_fetches: Vec::new(),
                 after: Vec::new(),
                 opened: Vec::new(),
+                idle_timeouts: Vec::new(),
                 condstore: true,
                 qresync: true,
                 idle: true,
+                uidplus: true,
+                binary: false,
             })),
         };
         server.add_mailbox("INBOX", Some(MailboxRole::Inbox));
@@ -113,6 +139,16 @@ impl FakeServer {
         state.qresync = false;
     }
 
+    /// Drops UIDPLUS: `expunge` fails as the engine's IMAP session does without it.
+    pub fn without_uidplus(&self) {
+        self.lock().uidplus = false;
+    }
+
+    /// Adds BINARY (RFC 3516): `can_decode` is true and parts come decoded when asked so.
+    pub fn with_binary(&self) {
+        self.lock().binary = true;
+    }
+
     /// Drops IDLE: `can_idle` is false and `idle` fails as a server answering BAD would.
     pub fn without_idle(&self) {
         self.lock().idle = false;
@@ -134,9 +170,14 @@ impl FakeServer {
         std::mem::take(&mut self.lock().section_fetches)
     }
 
-    /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`,
-    /// `"fetch_sections"` or `"append"`) of any session has answered, as another connection would between two
-    /// fetches.
+    /// The timeout of each `idle` since the last call.
+    pub fn take_idle_timeouts(&self) -> Vec<Duration> {
+        std::mem::take(&mut self.lock().idle_timeouts)
+    }
+
+    /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`, `"fetch_sections"`,
+    /// `"fetch_part_chunk"` or `"append"`) of any session has answered, as another connection
+    /// would between two fetches.
     pub fn after_next(&self, command: &'static str, hook: impl FnOnce() + Send + 'static) {
         self.lock().after.push((command, Box::new(hook)));
     }
@@ -201,6 +242,12 @@ impl FakeServer {
     /// from any session fail with `error`.
     pub fn fail_next(&self, command: &'static str, error: Error) {
         self.lock().failures.push((command, error));
+    }
+
+    /// Makes the next `append` of any session store the message, then fail with `error`, as a
+    /// connection lost before the server's reply does.
+    pub fn fail_after_next_append(&self, error: Error) {
+        self.lock().failures.push(("append reply", error));
     }
 
     fn injected_failure(&self, command: &str) -> Result<()> {
@@ -507,6 +554,38 @@ impl ImapSession for FakeSession {
         .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))
     }
 
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+        bytes: PartBytes,
+    ) -> Result<Vec<u8>> {
+        self.server.injected_failure("fetch_part_chunk")?;
+        if bytes == PartBytes::Decoded && !self.can_decode() {
+            return Err(Error::Protocol("BINARY is not offered".into()));
+        }
+        let raw = self
+            .with_selected(|mailbox| {
+                mailbox
+                    .messages
+                    .iter()
+                    .find(|m| m.uid == uid.get())
+                    .map(|m| m.raw.clone())
+            })?
+            .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))?;
+        let body = match bytes {
+            PartBytes::Encoded => section(&raw, &Section::Part(part.to_vec())),
+            PartBytes::Decoded => decoded_part(&raw, part),
+        }
+        .unwrap_or_default();
+        let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
+        let end = start.saturating_add(max_len as usize).min(body.len());
+        self.server.run_hook("fetch_part_chunk");
+        Ok(body[start..end].to_vec())
+    }
+
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.server.injected_failure("fetch_structures")?;
         let fetched = self.raw_messages(uids).map(|messages| {
@@ -580,8 +659,48 @@ impl ImapSession for FakeSession {
         Ok(())
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.server.injected_failure("create_mailbox")?;
+        let state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == name) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+        }
+        drop(state);
+        self.server.add_mailbox(name, None);
+        Ok(())
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.server.injected_failure("rename_mailbox")?;
+        let mut state = self.authenticated()?;
+        if state.mailboxes.iter().any(|m| m.name == to) {
+            return Err(Error::Protocol(format!("[ALREADYEXISTS] {to} exists")));
+        }
+        state.mailbox_mut(from)?;
+        let prefix = format!("{from}{DELIMITER}");
+        for mailbox in &mut state.mailboxes {
+            if mailbox.name == from {
+                mailbox.name = to.to_owned();
+            } else if let Some(rest) = mailbox.name.strip_prefix(&prefix) {
+                mailbox.name = format!("{to}{DELIMITER}{rest}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.server.injected_failure("delete_mailbox")?;
+        let mut state = self.authenticated()?;
+        state.mailbox_mut(name)?;
+        state.mailboxes.retain(|m| m.name != name);
+        Ok(())
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.server.injected_failure("expunge")?;
+        if !self.server.lock().uidplus {
+            return Err(Error::Protocol("UIDPLUS not offered".into()));
+        }
         self.with_selected(|mailbox| {
             mailbox.expunge_where(|m| m.flags.deleted && uids.contains(&uid_of(m.uid)));
         })
@@ -594,6 +713,7 @@ impl ImapSession for FakeSession {
             .mailbox_mut(mailbox)?
             .deliver(message.to_vec(), flags.clone());
         self.server.run_hook("append");
+        self.server.injected_failure("append reply")?;
         Ok(Some(uid))
     }
 
@@ -601,11 +721,12 @@ impl ImapSession for FakeSession {
         self.server.lock().idle
     }
 
-    async fn idle(
-        &mut self,
-        _timeout: Duration,
-        _wake: impl Future<Output = ()> + Send,
-    ) -> Result<IdleEvent> {
+    fn can_decode(&self) -> bool {
+        self.server.lock().binary
+    }
+
+    async fn idle(&mut self, timeout: Duration, _wake: impl Future<Output = ()> + Send) -> Result<IdleEvent> {
+        self.server.lock().idle_timeouts.push(timeout);
         self.server.injected_failure("idle")?;
         if !self.can_idle() {
             return Err(Error::Protocol("IDLE: unknown command".into()));
@@ -622,21 +743,7 @@ impl ImapSession for FakeSession {
 }
 
 fn parse_envelope(raw: &[u8]) -> Envelope {
-    let text = String::from_utf8_lossy(raw);
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for line in text.lines().take_while(|l| !l.is_empty()) {
-        match (line.starts_with([' ', '\t']), headers.last_mut()) {
-            (true, Some((_, value))) => {
-                value.push(' ');
-                value.push_str(line.trim());
-            }
-            _ => {
-                if let Some((name, value)) = line.split_once(':') {
-                    headers.push((name.trim().to_owned(), value.trim().to_owned()));
-                }
-            }
-        }
-    }
+    let headers = header_fields(raw);
     let header = |name: &str| {
         headers
             .iter()
@@ -654,6 +761,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         references: header("References")
             .map(|v| v.split_whitespace().map(bare_id).collect())
             .unwrap_or_default(),
+        bulk: sent_in_bulk(&headers),
     }
 }
 
@@ -708,19 +816,31 @@ fn body_part(part: MessagePart) -> BodyPart {
 fn section(raw: &[u8], section: &Section) -> Option<Vec<u8>> {
     let message = MessageParser::new().parse(raw)?;
     let root = message.root_part();
-    let at = |path: &[u32]| match (root.is_multipart(), path) {
-        (false, [1]) => Some(root),
-        _ => path
-            .iter()
-            .try_fold(root, |part, &n| part.children().nth(n.checked_sub(1)? as usize)),
-    };
     Some(match section {
         Section::Full => raw.to_vec(),
         Section::Header => root.raw_headers().to_vec(),
         Section::Text => root.raw_body().to_vec(),
-        Section::Part(path) => at(path)?.raw_body().to_vec(),
-        Section::Mime(path) => at(path)?.raw_headers().to_vec(),
+        Section::Part(path) => part_at(&message, path)?.raw_body().to_vec(),
+        Section::Mime(path) => part_at(&message, path)?.raw_headers().to_vec(),
     })
+}
+
+/// The content of the part at `path`, decoded from its transfer encoding.
+fn decoded_part(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
+    let message = MessageParser::new().parse(raw)?;
+    Some(part_at(&message, path)?.decoded().into_owned())
+}
+
+/// The part at `path`, numbered as IMAP numbers sections: a message that isn't multipart is
+/// its own part 1.
+fn part_at<'m>(message: &'m Message<'m>, path: &[u32]) -> Option<MessagePart<'m>> {
+    let root = message.root_part();
+    match (root.is_multipart(), path) {
+        (false, [1]) => Some(root),
+        _ => path
+            .iter()
+            .try_fold(root, |part, &n| part.children().nth(n.checked_sub(1)? as usize)),
+    }
 }
 
 fn bare_id(id: &str) -> String {
@@ -890,6 +1010,7 @@ Hello.\r\n";
             message_id: Some("1@example.org".into()),
             in_reply_to: Some("0@example.org".into()),
             references: vec!["a@example.org".into(), "0@example.org".into()],
+            bulk: false,
         };
         assert_eq!(
             summaries.iter().map(|s| &s.envelope).collect::<Vec<_>>(),

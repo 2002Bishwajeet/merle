@@ -27,12 +27,12 @@ START = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)
 written = {}
 
 
-def message(n, sender, to, subject, **headers):
+def message(n, sender, to, subject, at=None, **headers):
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = sender
     msg["To"] = to
     msg["Subject"] = subject
-    msg["Date"] = format_datetime(START + timedelta(hours=7 * n))
+    msg["Date"] = format_datetime(START + timedelta(hours=7 * (n if at is None else at)))
     msg["Message-ID"] = f"<{n}@corpus.rust-mail.test>"
     for name, value in headers.items():
         msg[name.replace("_", "-")] = value
@@ -49,8 +49,8 @@ def save(mailbox, kind, msg):
     path.write_bytes(msg.as_bytes())
 
 
-def plain(n, mailbox, sender, to, subject, body, **headers):
-    msg = message(n, sender, to, subject, **headers)
+def plain(n, mailbox, sender, to, subject, body, at=None, **headers):
+    msg = message(n, sender, to, subject, at, **headers)
     msg.set_content(body)
     save(mailbox, "plain", msg)
 
@@ -177,10 +177,59 @@ def sent():
         plain(n, "Sent", ALICE, [BOB, CAROL][n % 2], f"Sent note {n}", f"Alice wrote message {n}.\n")
 
 
+def scripts():
+    """Right-to-left and complex scripts, for glyph coverage in the list and reader (#138).
+    Dated before the rest of the Inbox, so they sit at the bottom, clear of the rows the UI flows act on."""
+    for n, subject, body in [
+        (70, "مرحبا بالعالم", "مرحبا يا أليس، هذه رسالة تجريبية باللغة العربية.\n"),
+        (71, "שלום עולם", "שלום אליס, זו הודעת בדיקה בעברית.\n"),
+        (72, "नमस्ते दुनिया", "नमस्ते ऐलिस, यह हिन्दी में एक परीक्षण संदेश है।\n"),
+    ]:
+        plain(n, "INBOX", DAVE, ALICE, subject, body, at=n - 73)
+
+
+def conversation():
+    """A three-message thread whose replies quote what came before, the last in HTML as Gmail
+    sends it, and a newsletter with a remote image and one-click List-Unsubscribe (#55). Dated
+    before everything else, so they sit at the bottom of the Inbox: the reader flow reaches them
+    by wrapping up from the top row."""
+    first = "Shall we go to Lisbon in March? Flights are cheap in the second week.\n\nCarol\n"
+    plain(80, "INBOX", CAROL, ALICE, "Lisbon in March?", first, at=-12)
+    second = ("Count me in. I can book the flat near Alfama.\n\nBob\n\n"
+              "On Mon, 26 Oct 2026 at 01:00, Carol Jones <carol@example.org> wrote:\n"
+              + "".join(f"> {line}\n" if line else ">\n" for line in first.rstrip("\n").split("\n")))
+    plain(81, "INBOX", BOB, ALICE, "Re: Lisbon in March?", second, at=-11,
+          In_Reply_To="<80@corpus.rust-mail.test>", References="<80@corpus.rust-mail.test>")
+    msg = message(82, CAROL, ALICE, "Re: Lisbon in March?", at=-10,
+                  In_Reply_To="<81@corpus.rust-mail.test>",
+                  References="<80@corpus.rust-mail.test> <81@corpus.rust-mail.test>")
+    reply = "Lovely. I booked the flights for the 9th."
+    msg.set_content(f"{reply}\n\nCarol\n\nOn Mon, Bob Example wrote:\n> Count me in.\n")
+    msg.add_alternative(
+        f"<div dir=\"ltr\"><p>{reply}</p><p>Carol</p></div><br>"
+        "<div class=\"gmail_quote gmail_quote_container\"><div class=\"gmail_attr\">On Mon, Bob Example wrote:</div>"
+        "<blockquote class=\"gmail_quote\"><p>Count me in. I can book the flat near Alfama.</p></blockquote></div>",
+        subtype="html")
+    save("INBOX", "html", msg)
+
+    msg = message(83, NEWS, ALICE, "Spring sale: 30% off", at=-13,
+                  List_Unsubscribe="<mailto:leave@lists.example.com?subject=unsubscribe>, <https://lists.example.com/u/alice>",
+                  List_Unsubscribe_Post="List-Unsubscribe=One-Click")
+    msg.set_content("Spring sale\n\nEverything is 30% off this week.\n")
+    msg.add_alternative(
+        "<html><body><h1>Spring sale</h1><img src=\"https://images.lists.example.com/spring.png\" "
+        "width=\"480\" height=\"160\" alt=\"Spring flowers\"><p>Everything is 30% off this week.</p>"
+        "<p><a href=\"https://lists.example.com/sale\">Shop now</a></p></body></html>",
+        subtype="html")
+    save("INBOX", "html", msg)
+
+
 if __name__ == "__main__":
     shutil.rmtree(OUT, ignore_errors=True)
     inbox()
     thread()
     archive()
     sent()
+    scripts()
+    conversation()
     print(", ".join(f"{box}: {count}" for box, count in sorted(written.items())))

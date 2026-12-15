@@ -17,13 +17,20 @@ pub enum Error {
     Protocol(String),
     #[error("not found: {0}")]
     NotFound(String),
-    /// The server is up but turned this away for now (an RFC 5321 4yz reply, or a tagged NO to an
-    /// IMAP FETCH); a later attempt may succeed.
+    /// The message was deleted on the server, and is now removed from the store too.
+    #[error("the message was deleted on the server")]
+    Gone,
+    /// The server is up but turned this away for now (an RFC 5321 4yz reply, a tagged NO to an
+    /// IMAP FETCH, or one with a code such as `OVERQUOTA` or `INUSE`); a later attempt may succeed.
     #[error("deferred: {0}")]
     Deferred(String),
     /// The server refused the message or one of its addresses for good; retrying won't help.
     #[error("rejected: {0}")]
     Rejected(String),
+    /// The connection or the server's answer was lost after the whole message went to the SMTP
+    /// server, so it may have been sent: sending it again could send it twice.
+    #[error("may have been sent: {0}")]
+    Uncertain(String),
     /// The server renumbered the mailbox; every cached UID in it is void (RFC 9051 §2.3.1.1).
     #[error("UIDVALIDITY of {mailbox} changed")]
     UidValidityChanged { mailbox: String },

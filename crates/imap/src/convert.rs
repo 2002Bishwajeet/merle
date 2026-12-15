@@ -5,10 +5,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{
     Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure,
     MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange, UidValidity,
+    header_fields, sent_in_bulk,
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
-use io_imap::types::core::{AString, Atom, IString, NString, QuotedChar, Vec1};
+use io_imap::types::core::{AString, Atom, IString, NString, NString8, QuotedChar, Vec1};
 use io_imap::types::datetime::NaiveDate;
 use io_imap::types::envelope::{Address as ImapAddress, Envelope as ImapEnvelope};
 use io_imap::types::fetch::{MessageDataItem, Part, Section as ImapSection};
@@ -163,6 +164,10 @@ pub(crate) fn search_key(query: &Query) -> Result<SearchKey<'static>> {
     })
 }
 
+pub(crate) fn header_key(name: &str, value: &str) -> Result<SearchKey<'static>> {
+    Ok(SearchKey::Header(astring(name)?, astring(value)?))
+}
+
 fn astring(text: &str) -> Result<AString<'static>> {
     AString::try_from(text.to_owned()).map_err(|e| Error::Protocol(format!("search for {text:?}: {e}")))
 }
@@ -197,14 +202,21 @@ fn non_zero(uid: Uid) -> NonZeroU32 {
     NonZeroU32::new(uid.get()).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The section numbers of the part at `path`, as BINARY names a part.
+pub(crate) fn part_numbers(path: &[u32]) -> Result<Vec<NonZeroU32>> {
+    let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
+    numbers
+        .filter(|numbers| !numbers.is_empty())
+        .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+}
+
 /// The `BODY.PEEK[...]` section that fetches `section`; `None` for the whole message.
 pub(crate) fn imap_section(section: &Section) -> Result<Option<ImapSection<'static>>> {
     let part = |path: &[u32]| {
-        let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
-        numbers
-            .and_then(|numbers| Vec1::try_from(numbers).ok())
+        let numbers = part_numbers(path)?;
+        Vec1::try_from(numbers)
             .map(Part)
-            .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+            .map_err(|_| Error::Protocol(format!("no MIME part at {path:?}")))
     };
     Ok(match section {
         Section::Full => None,
@@ -283,6 +295,12 @@ impl<'a> Fetched<'a> {
                     fetched.body = Some(data);
                     fetched.sections.push((section.as_ref(), data));
                 }
+                MessageDataItem::Binary { value, .. } => {
+                    fetched.body = Some(match value {
+                        NString8::NString(value) => bytes(value).unwrap_or_default(),
+                        NString8::Literal8(literal) => literal.data.as_ref(),
+                    });
+                }
                 MessageDataItem::Rfc822Size(size) => fetched.size = Some(*size),
                 MessageDataItem::BodyStructure(structure) => fetched.structure = Some(structure),
                 _ => {}
@@ -291,8 +309,8 @@ impl<'a> Fetched<'a> {
         fetched
     }
 
-    /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (REFERENCES)]`, is the
-    /// References header.
+    /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (...)]` of
+    /// [`SUMMARY_FIELDS`], holds the References header and those that mark bulk mail.
     pub fn summary(self) -> Option<MessageSummary> {
         Some(MessageSummary {
             uid: self.uid?,
@@ -327,7 +345,18 @@ impl<'a> Fetched<'a> {
     }
 }
 
-pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, references: Option<&[u8]>) -> Envelope {
+/// The header fields a summary fetches besides the ENVELOPE: References, and those that mark
+/// mail sent to a list or in bulk ([`sent_in_bulk`]).
+pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
+    "REFERENCES",
+    "LIST-ID",
+    "LIST-UNSUBSCRIBE",
+    "PRECEDENCE",
+    "AUTO-SUBMITTED",
+];
+
+pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
+    let fields = header.map(header_fields).unwrap_or_default();
     Envelope {
         from: addresses(&envelope.from),
         to: addresses(&envelope.to),
@@ -336,7 +365,12 @@ pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, references: Option<&[u8]>) -
         date: bytes(&envelope.date).and_then(date),
         message_id: bytes(&envelope.message_id).map(lossy),
         in_reply_to: bytes(&envelope.in_reply_to).map(lossy),
-        references: references.map(message_ids).unwrap_or_default(),
+        references: fields
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("references"))
+            .flat_map(|(_, ids)| message_ids(ids))
+            .collect(),
+        bulk: sent_in_bulk(&fields),
     }
 }
 
@@ -382,8 +416,8 @@ fn date(raw: &[u8]) -> Option<SystemTime> {
 }
 
 /// The `<id>` tokens of a References header (RFC 5322 §3.6.4).
-fn message_ids(header: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(header)
+fn message_ids(header: &str) -> Vec<String> {
+    header
         .split('<')
         .skip(1)
         .filter_map(|rest| rest.split_once('>'))
@@ -609,6 +643,21 @@ mod tests {
         assert_eq!(
             summary_with_references().envelope.references,
             ["<30@corpus.rust-mail.test>", "<31@corpus.rust-mail.test>"]
+        );
+    }
+
+    #[test]
+    fn a_list_id_among_the_fields_marks_bulk_mail_and_is_no_reference() {
+        let header =
+            "References: <30@corpus.rust-mail.test>\r\nList-Id: Users <users.rust-mail.test>\r\n\r\n";
+        let line = format!(
+            "* 29 FETCH (UID 29 FLAGS () ENVELOPE {ENVELOPE} BODY[HEADER.FIELDS (REFERENCES LIST-ID)] {{{}}}\r\n{header})\r\n",
+            header.len()
+        );
+        let envelope = Fetched::new(&fetch_items(&line)).summary().unwrap().envelope;
+        assert_eq!(
+            (envelope.references, envelope.bulk),
+            (vec!["<30@corpus.rust-mail.test>".to_owned()], true)
         );
     }
 

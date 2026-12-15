@@ -6,7 +6,7 @@ mod open;
 mod protect;
 mod wkd;
 
-pub use keys::{Fingerprint, PublicKey, SecretKeyStore, generate_key, import_secret_key};
+pub use keys::{Fingerprint, PublicKey, SecretKeyStore, generate_key, import_secret_key, public_keys};
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};
 pub use wkd::{HttpsWkd, WkdClient, wkd_lookup, wkd_urls};

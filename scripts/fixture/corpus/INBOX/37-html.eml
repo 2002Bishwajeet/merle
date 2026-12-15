@@ -1,0 +1,30 @@
+From: Weekly Digest <news@lists.example.com>
+To: Alice Example <alice@rust-mail.test>
+Subject: Spring sale: 30% off
+Date: Thu, 29 Oct 2026 14:00:00 +0000
+Message-ID: <83@corpus.rust-mail.test>
+List-Unsubscribe: <mailto:leave@lists.example.com?subject=unsubscribe>,
+ <https://lists.example.com/u/alice>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_rm_56_0"
+
+--=_rm_56_0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Spring sale
+
+Everything is 30% off this week.
+
+--=_rm_56_0
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><h1>Spring sale</h1><img src=3D"https://images.lists.example.com/=
+spring.png" width=3D"480" height=3D"160" alt=3D"Spring flowers"><p>Everything=
+ is 30% off this week.</p><p><a href=3D"https://lists.example.com/sale">Shop =
+now</a></p></body></html>
+
+--=_rm_56_0--

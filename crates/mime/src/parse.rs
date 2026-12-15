@@ -1,9 +1,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{Address, Envelope};
-use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
+use engine::{Address, Envelope, header_fields, sent_in_bulk};
+use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
-use crate::html_to_text;
+use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct ParsedMessage {
     pub html: Option<String>,
     pub attachments: Vec<Attachment>,
     pub pgp: Option<Pgp>,
+    /// How to leave the mailing list it came from, when its header says.
+    pub unsubscribe: Option<Unsubscribe>,
 }
 
 impl ParsedMessage {
@@ -42,6 +44,13 @@ pub struct Attachment {
     pub size: usize,
     /// Content-ID without angle brackets: what `cid:` URLs point at.
     pub content_id: Option<String>,
+    /// Where the part sits, numbered from 1 as IMAP numbers sections (RFC 9051 §6.4.5).
+    pub part: Vec<u32>,
+    /// How the part's content is encoded for transfer.
+    pub encoding: TransferEncoding,
+    /// Whether the parsed message holds the content, unlike a part the engine left on the
+    /// server.
+    pub stored: bool,
 }
 
 /// How a message is protected with OpenPGP.
@@ -73,6 +82,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     let pgp = pgp_mime(message.root_part())
         .map(|(kind, _)| kind)
         .or_else(|| text.as_deref().and_then(inline_pgp));
+    let fields = header_fields(raw);
     ParsedMessage {
         envelope: Envelope {
             from: addresses(message.from()),
@@ -93,12 +103,14 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .references()
                 .map(|ids| ids.iter().map(str::to_owned).collect())
                 .unwrap_or_default(),
+            bulk: sent_in_bulk(&fields),
         },
         reply_to: addresses(message.reply_to()),
         text,
         html,
         attachments: attachments.into_iter().map(attachment).collect(),
         pgp,
+        unsubscribe: Unsubscribe::from_fields(&fields),
     }
 }
 
@@ -178,14 +190,63 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
         })
         .unwrap_or_else(|| "application/octet-stream".to_owned())
         .to_ascii_lowercase();
+    let announced = announced_size(&part);
+    let decoded = part.decoded_len();
     Attachment {
         name: part.attachment_name().map(str::to_owned),
         content_type,
-        size: match part.decoded_len() {
-            0 => announced_size(&part).unwrap_or(0),
+        size: match decoded {
+            0 => announced.unwrap_or(0),
             decoded => decoded,
         },
         content_id: part.content_id().map(str::to_owned),
+        part: path(&part),
+        encoding: match part.encoding() {
+            Encoding::Base64 => TransferEncoding::Base64,
+            Encoding::QuotedPrintable => TransferEncoding::QuotedPrintable,
+            Encoding::None => TransferEncoding::Plain,
+        },
+        stored: decoded > 0 || announced.is_none(),
+    }
+}
+
+/// The IMAP section path of `part`: its position in each enclosing multipart, and `[1]` for
+/// the body of a message that isn't multipart.
+fn path(part: &MessagePart<'_>) -> Vec<u32> {
+    let mut path = Vec::new();
+    let mut child = *part;
+    while let Some(parent) = child.parent() {
+        let at = parent.children().position(|sibling| sibling.id() == child.id());
+        path.push(at.map_or(0, |at| at as u32 + 1));
+        child = parent;
+    }
+    if path.is_empty() {
+        path.push(1);
+    }
+    path.reverse();
+    path
+}
+
+/// The decoded content of the part at `path` of a raw message, as [`Attachment::part`] names it.
+pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
+    let mut content = None;
+    with_part_contents(raw, &[path], |part| content = part.map(<[u8]>::to_vec));
+    content
+}
+
+/// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
+/// `None` for a part it lacks, parsing the message once.
+pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<&[u8]>)) {
+    let message = MessageParser::new().parse(raw);
+    let root = message.as_ref().map(Message::root_part);
+    for path in paths {
+        let part = root.and_then(|root| match (root.is_multipart(), path) {
+            (false, [1]) => Some(root),
+            _ => path.iter().try_fold(root, |part, &n| {
+                part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
+            }),
+        });
+        each(part.as_ref().map(MessagePart::decoded).as_deref());
     }
 }
 
@@ -300,9 +361,21 @@ mod tests {
             message_id: Some("m2@example.com".into()),
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
+            bulk: false,
         };
         assert_eq!(msg.envelope, expected);
         assert_eq!(msg.reply_to[0].email, "list@example.com");
+    }
+
+    #[test]
+    fn a_list_message_is_sent_in_bulk() {
+        let msg = parse(&crlf(&[
+            "From: list@example.com",
+            "List-Id: <users.example.com>",
+            "",
+            "hi",
+        ]));
+        assert!(msg.envelope.bulk);
     }
 
     #[test]
@@ -414,8 +487,119 @@ mod tests {
             content_type: "image/png".into(),
             size: 6,
             content_id: Some("dot@example".into()),
+            part: vec![2],
+            encoding: TransferEncoding::Base64,
+            stored: true,
         }];
         assert_eq!(msg.attachments, expected);
+    }
+
+    #[test]
+    fn attachments_in_nested_multiparts_name_their_imap_section() {
+        let msg = parse(&crlf(&[
+            "Content-Type: multipart/mixed; boundary=outer",
+            "",
+            "--outer",
+            "Content-Type: multipart/related; boundary=inner",
+            "",
+            "--inner",
+            "Content-Type: text/html",
+            "",
+            "<img src=\"cid:logo\">",
+            "--inner",
+            "Content-Type: image/png",
+            "Content-ID: <logo>",
+            "",
+            "png",
+            "--inner--",
+            "--outer",
+            "Content-Type: application/pdf; name=a.pdf",
+            "Content-Transfer-Encoding: quoted-printable",
+            "",
+            "pdf",
+            "--outer--",
+        ]));
+        let parts: Vec<_> = msg
+            .attachments
+            .iter()
+            .map(|a| (a.part.clone(), a.encoding))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (vec![1, 2], TransferEncoding::Plain),
+                (vec![2], TransferEncoding::QuotedPrintable)
+            ]
+        );
+    }
+
+    #[test]
+    fn part_content_decodes_the_part_at_a_path() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        assert_eq!(part_content(&raw, &[2]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_content_of_a_single_part_message_is_its_body() {
+        let raw = crlf(&[
+            "Content-Type: image/png; name=dot.png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+        ]);
+        assert_eq!(part_content(&raw, &[1]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_contents_are_handed_over_in_the_order_asked() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let mut contents = Vec::new();
+        with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
+            contents.push(part.map(<[u8]>::to_vec))
+        });
+        assert_eq!(
+            contents,
+            [Some(vec![0, 1, 2, 3, 4, 5]), None, Some(b"see attached".to_vec())]
+        );
+    }
+
+    #[test]
+    fn part_content_of_a_missing_part_is_none() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "",
+            "x",
+            "--b--",
+        ]);
+        assert_eq!(part_content(&raw, &[3]), None);
     }
 
     #[test]
@@ -436,8 +620,8 @@ mod tests {
             "",
             "--b--",
         ]));
-        let sizes: Vec<usize> = msg.attachments.iter().map(|a| a.size).collect();
-        assert_eq!(sizes, [3_145_728]);
+        let sizes: Vec<_> = msg.attachments.iter().map(|a| (a.size, a.stored)).collect();
+        assert_eq!(sizes, [(3_145_728, false)]);
     }
 
     #[test]
@@ -467,6 +651,9 @@ mod tests {
             content_type: "image/jpeg".into(),
             size: 6,
             content_id: Some("x".into()),
+            part: vec![2],
+            encoding: TransferEncoding::Base64,
+            stored: true,
         }];
         assert_eq!(
             (msg.text.as_deref(), msg.attachments),
@@ -483,8 +670,12 @@ mod tests {
             "AAECAwQF",
         ]));
         assert_eq!(
-            (msg.attachments.len(), msg.attachments[0].name.as_deref()),
-            (1, Some("dot.png"))
+            (
+                msg.attachments.len(),
+                msg.attachments[0].name.as_deref(),
+                &msg.attachments[0].part[..]
+            ),
+            (1, Some("dot.png"), &[1][..])
         );
     }
 

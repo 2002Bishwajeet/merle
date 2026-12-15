@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use mail_mime::{SanitizedHtml, parse, sanitize_html};
-use mail_render::{Remote, Session, render, to_markdown};
+use mail_render::{Page, Remote, Session, Tile, open, to_markdown};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mime/tests/corpus");
 const RUNS: usize = 5;
@@ -25,28 +25,26 @@ fn main() {
     let started = Instant::now();
     let tiny = SanitizedHtml {
         html: "<p>warm-up</p>".to_owned(),
-        remote_resources: Vec::new(),
+        ..SanitizedHtml::default()
     };
-    render(&tiny, width, scale, Remote::Blocked, &Session::default()).expect("renders");
+    render(&tiny, width, scale);
     let warm_up = started.elapsed();
 
     std::fs::write("/proc/self/clear_refs", "5").expect("reset VmHWM");
     let base = kib("VmRSS");
     let started = Instant::now();
-    let page = render(&html, width, scale, Remote::Blocked, &Session::default())
-        .expect("renders")
-        .expect("not cancelled");
+    let (page, tiles) = render(&html, width, scale);
     let first = started.elapsed();
     let held = kib("VmRSS").saturating_sub(base);
     let peak = kib("VmHWM").saturating_sub(base);
-    let pixels: usize = page.bands.iter().map(|band| band.rgba.len()).sum();
+    let pixels: usize = tiles.iter().map(|tile| tile.rgba.len()).sum();
     let size = format!("{}×{}", page.width, page.height.ceil());
-    drop(page);
+    drop(tiles);
 
     let mut warm: Vec<Duration> = (0..RUNS)
         .map(|_| {
             let started = Instant::now();
-            render(&html, width, scale, Remote::Blocked, &Session::default()).expect("renders");
+            render(&html, width, scale);
             started.elapsed()
         })
         .collect();
@@ -61,6 +59,17 @@ fn main() {
         median = warm[RUNS / 2],
         pixels = pixels / 1024,
     );
+}
+
+/// `html` laid out and every tile of it painted, as the reader painted it before #55.
+fn render(html: &SanitizedHtml, width: f32, scale: f32) -> (Page, Vec<Tile>) {
+    let (page, document) = open(html, &[], width, scale, Remote::Blocked, &Session::default())
+        .expect("renders")
+        .expect("not cancelled");
+    let tiles = (0..page.tiles())
+        .filter_map(|index| document.paint(index).expect("paints"))
+        .collect();
+    (page, tiles)
 }
 
 fn kib(field: &str) -> usize {
