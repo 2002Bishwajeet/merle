@@ -196,15 +196,16 @@ impl Store {
     }
 
     /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered,
-    /// unless the user imported a key for the address, one was found for it online, or mail sent
-    /// later offered one. A different key than the one kept is undecided again.
+    /// unless the user imported a key for the address, accepted one found for it online, or mail
+    /// sent later offered one. A different key than the one kept is undecided again.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
         self.conn.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
-             ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3,
+             ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
                  acceptance = iif(key = ?2, acceptance, 'undecided')
-             WHERE autocrypt_at IS NOT NULL AND autocrypt_at < ?3",
+             WHERE autocrypt_at < ?3
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance IN ('undecided', 'rejected'))",
             params![address.to_lowercase(), key, unix_seconds(at)],
         )?;
         Ok(())

@@ -48,7 +48,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - Local full-text search (FTS5) over from, to, subject and body text, results as you type (< 50 ms on 10,000 messages).
 
 ### 3.6 OpenPGP
-- Import a secret key (armored), or generate one. Import public keys; look up recipients via WKD.
+- Import a secret key (armored), or generate one. Import public keys; look up recipients' keys via WKD, then keys.openpgp.org, kept as found-not-verified until the user accepts them.
 - Decrypt and verify PGP/MIME (RFC 3156) and inline PGP on read, with clear "encrypted" and "signed by X / signature invalid" indicators.
 - Encrypt and/or sign outgoing mail. Auto-encrypt when every recipient's key is known (setting).
 - Private keys stay on the device, inside the encrypted store.

@@ -268,6 +268,45 @@ fn a_found_key_never_replaces_an_autocrypt_one() {
 }
 
 #[test]
+fn an_autocrypt_key_replaces_a_found_one_the_user_has_not_accepted() {
+    for acceptance in [Acceptance::Undecided, Acceptance::Rejected] {
+        let mut fixture = open();
+        let store = &mut fixture.store;
+        store
+            .keep_found_key("bob@example.org", b"found", KeyOrigin::Keyserver)
+            .unwrap();
+        store.set_acceptance("bob@example.org", acceptance).unwrap();
+        store
+            .collect_autocrypt_key("bob@example.org", b"offered", at(100))
+            .unwrap();
+        assert_eq!(
+            store.public_key("bob@example.org").unwrap(),
+            Some(kept(b"offered", KeyOrigin::Autocrypt, Acceptance::Undecided)),
+            "{acceptance:?}"
+        );
+    }
+}
+
+#[test]
+fn an_autocrypt_key_never_replaces_an_accepted_found_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .keep_found_key("bob@example.org", b"found", KeyOrigin::Wkd)
+        .unwrap();
+    store
+        .set_acceptance("bob@example.org", Acceptance::Accepted)
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(kept(b"found", KeyOrigin::Wkd, Acceptance::Accepted))
+    );
+}
+
+#[test]
 fn a_newer_undecided_found_key_replaces_the_one_before() {
     let mut fixture = open();
     let store = &mut fixture.store;
