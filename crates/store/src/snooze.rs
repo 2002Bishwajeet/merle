@@ -1,0 +1,185 @@
+//! Snooze (#23): a thread leaves its mailbox's list until a chosen time, then comes back unread.
+//! The snoozes are kept here, so they survive restarts; the server only sees the
+//! [`engine::SNOOZED`] keyword, queued with each change in the same transaction.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use engine::{AccountId, Action, Flags, MailboxId, Messages, SNOOZED, StoreMode, ThreadId, Uid, UidValidity};
+use rusqlite::{Transaction, params};
+
+use crate::listing::ThreadRow;
+use crate::messages::unix_seconds;
+use crate::outbox::queue_in;
+use crate::{Result, Store};
+
+/// The copies a snooze change applies to, as `account, mailbox name, UIDVALIDITY, uid`, from a
+/// query that joins `mailbox_messages c` to `mailboxes b`.
+const COPY_COLUMNS: &str = "b.account_id, b.name, b.uid_validity, c.uid";
+
+/// A copy whose snooze changes, for the server to hear about.
+struct Copy {
+    account: AccountId,
+    mailbox: String,
+    uid_validity: Option<u32>,
+    uid: Option<u32>,
+}
+
+impl Store {
+    /// Snoozes the messages of `thread` in `mailbox` until `until`: they leave its list for
+    /// [`Store::snoozed`] and carry [`SNOOZED`] on the server. Snoozing again moves the time.
+    pub fn snooze(&mut self, mailbox: MailboxId, thread: ThreadId, until: SystemTime) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO snoozed (message_id, mailbox_id, until)
+             SELECT c.message_id, c.mailbox_id, ?3 FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             WHERE c.mailbox_id = ?1 AND m.thread_id = ?2",
+            params![mailbox.0, thread.0, unix_seconds(until)],
+        )?;
+        let copies = copies(
+            &tx,
+            "c.mailbox_id = ?1 AND m.thread_id = ?2",
+            params![mailbox.0, thread.0],
+        )?;
+        tell_server(&tx, copies, StoreMode::Add, snoozed_keyword())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Brings the snoozed messages of `thread` in `mailbox` back now, read or unread as they were.
+    pub fn unsnooze(&mut self, mailbox: MailboxId, thread: ThreadId) -> Result<()> {
+        let tx = self.write()?;
+        let copies = copies(
+            &tx,
+            "s.mailbox_id = ?1 AND m.thread_id = ?2",
+            params![mailbox.0, thread.0],
+        )?;
+        tx.execute(
+            "DELETE FROM snoozed WHERE mailbox_id = ?1
+             AND message_id IN (SELECT id FROM messages WHERE thread_id = ?2)",
+            params![mailbox.0, thread.0],
+        )?;
+        tell_server(&tx, copies, StoreMode::Remove, snoozed_keyword())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Brings back, unread, the snoozed messages due at `now`, overdue ones included, and returns
+    /// the accounts whose server has changes queued.
+    pub fn wake_snoozed(&mut self, now: SystemTime) -> Result<Vec<AccountId>> {
+        let tx = self.write()?;
+        let now = unix_seconds(now);
+        let copies = copies(&tx, "s.until <= ?1", [now])?;
+        tx.execute("DELETE FROM snoozed WHERE until <= ?1", [now])?;
+        let unread = Flags {
+            seen: true,
+            ..snoozed_keyword()
+        };
+        let accounts = tell_server(&tx, copies, StoreMode::Remove, unread)?;
+        tx.commit()?;
+        Ok(accounts)
+    }
+
+    /// When the next snoozed message is due.
+    pub fn next_wake(&self) -> Result<Option<SystemTime>> {
+        let at: Option<u64> = self
+            .conn
+            .query_row("SELECT min(until) FROM snoozed", [], |row| row.get(0))?;
+        Ok(at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)))
+    }
+
+    /// The snoozed threads, the soonest due first, each with when it is due. A row has only the
+    /// thread's snoozed messages.
+    pub fn snoozed(&self) -> Result<Vec<(ThreadRow, SystemTime)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.thread_id, s.mailbox_id, min(s.until) FROM snoozed s
+             JOIN mailbox_messages c ON c.message_id = s.message_id AND c.mailbox_id = s.mailbox_id
+             JOIN messages m ON m.id = s.message_id
+             GROUP BY m.thread_id, s.mailbox_id ORDER BY 3, 1",
+        )?;
+        let due: Vec<(ThreadId, MailboxId, u64)> = stmt
+            .query_map([], |row| {
+                Ok((ThreadId(row.get(0)?), MailboxId(row.get(1)?), row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut by_mailbox: BTreeMap<MailboxId, Vec<ThreadId>> = BTreeMap::new();
+        for (thread, mailbox, _) in &due {
+            by_mailbox.entry(*mailbox).or_default().push(*thread);
+        }
+        let mut rows = Vec::new();
+        for (mailbox, threads) in by_mailbox {
+            rows.extend(self.rows(mailbox, &threads, true)?);
+        }
+        Ok(due
+            .into_iter()
+            .filter_map(|(thread, mailbox, until)| {
+                let row = rows
+                    .iter()
+                    .find(|row| row.thread == thread && row.mailbox == mailbox)?;
+                Some((row.clone(), UNIX_EPOCH + Duration::from_secs(until)))
+            })
+            .collect())
+    }
+}
+
+fn snoozed_keyword() -> Flags {
+    Flags {
+        keywords: vec![SNOOZED.to_owned()],
+        ..Flags::default()
+    }
+}
+
+/// The snoozed copies matching `filter`, over `snoozed s`, `mailbox_messages c` and `messages m`
+/// (`s` joined on the left, so `filter` may name copies not snoozed yet).
+fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> Result<Vec<Copy>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {COPY_COLUMNS} FROM mailbox_messages c
+         JOIN messages m ON m.id = c.message_id JOIN mailboxes b ON b.id = c.mailbox_id
+         LEFT JOIN snoozed s ON s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id
+         WHERE {filter} ORDER BY b.id, c.uid"
+    ))?;
+    let copies = stmt.query_map(arguments, |row| {
+        Ok(Copy {
+            account: AccountId(row.get(0)?),
+            mailbox: row.get(1)?,
+            uid_validity: row.get(2)?,
+            uid: row.get(3)?,
+        })
+    })?;
+    Ok(copies.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Applies `flags` with `mode` to `copies` and queues the change for the server, one action per
+/// mailbox. Copies still being moved, with no UID yet, are left out. Returns the accounts with
+/// changes queued.
+fn tell_server(tx: &Transaction, copies: Vec<Copy>, mode: StoreMode, flags: Flags) -> Result<Vec<AccountId>> {
+    let mut batches: BTreeMap<(u64, String), (UidValidity, Vec<Uid>)> = BTreeMap::new();
+    for copy in copies {
+        let validity = copy.uid_validity.and_then(UidValidity::new);
+        let (Some(validity), Some(uid)) = (validity, copy.uid.and_then(Uid::new)) else {
+            continue;
+        };
+        let (_, uids) = batches
+            .entry((copy.account.0, copy.mailbox))
+            .or_insert((validity, Vec::new()));
+        uids.push(uid);
+    }
+    let mut accounts = Vec::new();
+    for ((account, mailbox), (uid_validity, uids)) in batches {
+        let account = AccountId(account);
+        let action = Action::Flag {
+            messages: Messages {
+                mailbox,
+                uid_validity,
+                uids,
+            },
+            mode,
+            flags: flags.clone(),
+        };
+        queue_in(tx, account, &action)?;
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    Ok(accounts)
+}

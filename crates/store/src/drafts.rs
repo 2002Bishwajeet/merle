@@ -89,11 +89,21 @@ impl Store {
     /// Hands `draft` over to be sent, held until `at` if given: until then [`Store::unsend`]
     /// takes it back.
     pub fn hand_over(&mut self, draft: u64, at: Option<SystemTime>) -> Result<()> {
+        self.hold(draft, at, false)
+    }
+
+    /// Hands `draft` over to be sent at `at`, as [`Store::hand_over`] does, but quitting doesn't
+    /// send it early ([`Store::send_held_now`]): it is listed in [`Store::scheduled_drafts`].
+    pub fn schedule(&mut self, draft: u64, at: SystemTime) -> Result<()> {
+        self.hold(draft, Some(at), true)
+    }
+
+    fn hold(&mut self, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
         let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
         self.conn.execute(
-            "UPDATE drafts SET sending = 1, send_at = ?2 WHERE id = ?1",
-            params![draft, at],
+            "UPDATE drafts SET sending = 1, send_at = ?2, scheduled = ?3 WHERE id = ?1",
+            params![draft, at, scheduled],
         )?;
         Ok(())
     }
@@ -101,9 +111,23 @@ impl Store {
     /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE drafts SET sending = 0, send_at = NULL WHERE id = ?1 AND sending = 1",
+            "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0 WHERE id = ?1 AND sending = 1",
             [draft],
         )? > 0)
+    }
+
+    /// The drafts of every account scheduled with [`Store::schedule`] that the sender hasn't
+    /// taken yet, the soonest first, each with when it goes.
+    pub fn scheduled_drafts(&self) -> Result<Vec<(LocalDraft, SystemTime)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {DRAFT_COLUMNS}, send_at FROM drafts WHERE sending = 1 AND scheduled = 1
+             ORDER BY send_at, id"
+        ))?;
+        let drafts = stmt.query_map([], |row| {
+            let at: u64 = row.get(15)?;
+            Ok((draft(row)?, UNIX_EPOCH + Duration::from_secs(at)))
+        })?;
+        Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The drafts of `account` for the sender to send at `now`, oldest first: it takes those
@@ -138,12 +162,13 @@ impl Store {
         Ok(at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)))
     }
 
-    /// Ends the hold on every draft waiting to be sent, as quitting does, and returns how many
-    /// there were.
+    /// Ends the hold on every draft waiting out its undo-send window, as quitting does, and
+    /// returns how many there were. Scheduled drafts keep their time.
     pub fn send_held_now(&mut self) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute("UPDATE drafts SET send_at = NULL WHERE sending = 1", [])?)
+        Ok(self.conn.execute(
+            "UPDATE drafts SET send_at = NULL WHERE sending = 1 AND scheduled = 0",
+            [],
+        )?)
     }
 
     /// Notes that the end of `draft`'s data is about to go to the SMTP server (`true`), or that
@@ -495,6 +520,95 @@ mod tests {
             ),
             (vec![], vec![1])
         );
+    }
+
+    /// A fixed "now", so the tests run on a clock of their own.
+    fn noon() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_796_904_000)
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    fn scheduled(store: &mut Store, id: u64, at: SystemTime) {
+        store.put_draft(&draft(id, None)).unwrap();
+        store.schedule(id, at).unwrap();
+    }
+
+    #[test]
+    fn a_scheduled_draft_is_due_at_its_time_and_not_before() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        assert_eq!(
+            (
+                ids(store.take_drafts_due(AccountId(1), noon()).unwrap()),
+                ids(store.take_drafts_due(AccountId(1), noon() + DAY).unwrap()),
+            ),
+            (vec![], vec![1])
+        );
+    }
+
+    #[test]
+    fn a_scheduled_draft_survives_a_restart_and_goes_once_overdue() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        drop(store);
+        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let next = store.next_send_at(AccountId(1)).unwrap();
+        let due = ids(store.take_drafts_due(AccountId(1), noon() + DAY * 2).unwrap());
+        assert_eq!((next, due), (Some(noon() + DAY), vec![1]));
+    }
+
+    #[test]
+    fn quitting_leaves_scheduled_drafts_to_their_time() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        let ended = store.send_held_now().unwrap();
+        let due = ids(store.take_drafts_due(AccountId(1), noon()).unwrap());
+        assert_eq!((ended, due), (0, vec![]));
+    }
+
+    #[test]
+    fn scheduled_drafts_are_listed_soonest_first_with_their_time() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY * 2);
+        scheduled(&mut store, 2, noon() + DAY);
+        handed_over(&mut store, 3, Some(HOLD));
+        let listed: Vec<(u64, SystemTime)> = store
+            .scheduled_drafts()
+            .unwrap()
+            .into_iter()
+            .map(|(draft, at)| (draft.id, at))
+            .collect();
+        assert_eq!(listed, [(2, noon() + DAY), (1, noon() + DAY * 2)]);
+    }
+
+    #[test]
+    fn a_cancelled_scheduled_draft_is_back_among_the_drafts_and_no_longer_listed() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        let unsent = store.unsend(1).unwrap();
+        assert_eq!(
+            (
+                unsent,
+                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
+                store.scheduled_drafts().unwrap().len()
+            ),
+            (true, Some(1), 0)
+        );
+    }
+
+    #[test]
+    fn a_scheduled_draft_the_sender_took_is_no_longer_listed() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon());
+        store.take_drafts_due(AccountId(1), noon()).unwrap();
+        assert!(store.scheduled_drafts().unwrap().is_empty());
     }
 
     #[test]

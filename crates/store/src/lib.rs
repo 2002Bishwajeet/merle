@@ -11,6 +11,7 @@ mod outbox;
 mod parts;
 mod search;
 mod settings;
+mod snooze;
 mod thread;
 
 use std::fs::File;
@@ -72,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_settings.sql"),
     include_str!("../migrations/0012_remote_content.sql"),
     include_str!("../migrations/0013_cached_parts.sql"),
+    include_str!("../migrations/0014_snooze_and_schedule.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -419,6 +421,7 @@ mod tests {
             "messages",
             "outbox",
             "search",
+            "snoozed",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

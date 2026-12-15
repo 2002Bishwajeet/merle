@@ -6,27 +6,27 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Error, Flags, MailKey, MailboxId, MailboxRole, MessageId,
-    Messages, Query, ServerHit, ServerSearch, StoreMode, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, Error, Flags, LocalDraft, MailKey, MailboxId, MailboxRole,
+    MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
-use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    actions, div, prelude::FluentBuilder as _,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
 use crate::attachments::{self, Attachments};
 use crate::bulk;
-use crate::components::{MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
+use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
@@ -73,7 +73,14 @@ actions!(
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
-        UndoLast
+        UndoLast,
+        /// Hides the selected thread, or the marked ones, until a time you pick, when they come
+        /// back unread.
+        Snooze,
+        /// Brings the selected snoozed thread, or the marked ones, back now.
+        Unsnooze,
+        ShowSnoozed,
+        ShowScheduled
     ]
 );
 
@@ -132,6 +139,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("#", Delete, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("s", ToggleFlag, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("b", Snooze, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-b", Unsnooze, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("x", ToggleCheck, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("v", MoveTo, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("u", ToggleRead, Some(TYPING_FREE_CONTEXT)),
@@ -176,6 +185,31 @@ enum Listing {
     Nothing,
     Mailbox(MailboxId),
     Search(String),
+    Snoozed,
+    Scheduled,
+}
+
+/// A list of every account's mail kept here rather than in a mailbox (#23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalView {
+    Snoozed,
+    Scheduled,
+}
+
+impl LocalView {
+    fn label(self) -> &'static str {
+        match self {
+            LocalView::Snoozed => "Snoozed",
+            LocalView::Scheduled => "Scheduled",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            LocalView::Snoozed => IconName::AlarmClock,
+            LocalView::Scheduled => IconName::CalendarClock,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +273,10 @@ enum Undoable {
     Change(Undo),
     /// The draft waiting out its undo-send window.
     Send(u64),
+    /// The draft scheduled to be sent later.
+    Scheduled(u64),
+    /// Threads just snoozed, by account and mailbox.
+    Snooze(Vec<(AccountId, MailboxId, ThreadId)>),
 }
 
 /// The main window: mailboxes, the message list and the selected message.
@@ -246,6 +284,8 @@ pub struct Inbox {
     mail: Entity<Mail>,
     mailboxes: Vec<MailboxEntry>,
     current: Option<MailboxId>,
+    /// Shown instead of the current mailbox.
+    local: Option<LocalView>,
     listing: Listing,
     /// No message matched every word of the search, so it lists those with any of them.
     any_word: bool,
@@ -303,6 +343,7 @@ impl Inbox {
             mail,
             mailboxes: Vec::new(),
             current: None,
+            local: None,
             listing: Listing::Nothing,
             any_word: false,
             list,
@@ -430,14 +471,16 @@ impl Inbox {
         if self.server.as_ref().is_some_and(|server| server.text != text) {
             self.server = None;
         }
-        let listing = match self.current {
+        let listing = match (self.local, self.current) {
             _ if !query.is_empty() => Listing::Search(text),
-            Some(mailbox) => Listing::Mailbox(mailbox),
-            None => Listing::Nothing,
+            (Some(LocalView::Snoozed), _) => Listing::Snoozed,
+            (Some(LocalView::Scheduled), _) => Listing::Scheduled,
+            (None, Some(mailbox)) => Listing::Mailbox(mailbox),
+            (None, None) => Listing::Nothing,
         };
         let viewing = match listing {
             Listing::Mailbox(mailbox) => Some(mailbox),
-            Listing::Search(_) | Listing::Nothing => None,
+            _ => None,
         };
         crate::desktop::set_viewing(viewing, cx);
         let unchanged = self.listing == listing;
@@ -469,6 +512,8 @@ impl Inbox {
                 Rows::Found(rows, found.server)
             }
             Listing::Mailbox(mailbox) => Rows::Mailbox(mailbox, store.threads(mailbox).unwrap_or_default()),
+            Listing::Snoozed => Rows::Snoozed(store.snoozed().unwrap_or_default()),
+            Listing::Scheduled => Rows::Scheduled(store.scheduled_drafts().unwrap_or_default()),
             Listing::Nothing => Rows::Nothing,
         };
         self.any_word = any_word;
@@ -709,6 +754,17 @@ impl Inbox {
 
     pub(crate) fn select_mailbox(&mut self, mailbox: MailboxId, window: &mut Window, cx: &mut Context<Self>) {
         self.current = Some(mailbox);
+        self.show_local(None, window, cx);
+    }
+
+    /// Shows `view`, or with `None` the current mailbox.
+    pub(crate) fn show_local(
+        &mut self,
+        view: Option<LocalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.local = view;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.list.update(cx, |list, cx| {
@@ -798,7 +854,12 @@ impl Inbox {
             MailEvent::Changed => self.reload(window, cx),
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
-            MailEvent::Sent => window.push_notification("Message sent.", cx),
+            MailEvent::Sent => {
+                window.push_notification("Message sent.", cx);
+                if self.listing == Listing::Scheduled {
+                    self.refresh(window, cx);
+                }
+            }
             MailEvent::Inbox(_) => {}
         }
     }
@@ -816,6 +877,9 @@ impl Inbox {
                     .update(cx, |list, _| list.delegate_mut().anchor = Some(index.row));
                 self.show_selected(cx);
                 self.mark_shown_read_soon(window, cx);
+            }
+            ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
+                self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
                 self.show_selected(cx);
@@ -1085,12 +1149,12 @@ impl Inbox {
     fn offer_undo(
         &mut self,
         undoable: Undoable,
-        done: &'static str,
+        done: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A send's toast stays for its whole undo window, which `on_sent` ends.
-        let autohide = matches!(undoable, Undoable::Change(_));
+        let autohide = !matches!(undoable, Undoable::Send(_));
         self.last_undo = Some(undoable);
         self.send_window = None;
         let inbox = cx.weak_entity();
@@ -1110,14 +1174,20 @@ impl Inbox {
         dismiss_undo_toast(window, cx);
         let undone = match last {
             Undoable::Change(undo) => self.mail.update(cx, |mail, cx| mail.undo(&undo, cx)),
-            Undoable::Send(draft) => match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
-                Ok(Some(draft)) => {
-                    self.open_compose(draft, window, cx);
-                    Ok(())
+            Undoable::Send(draft) | Undoable::Scheduled(draft) => {
+                match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
+                    Ok(Some(draft)) => {
+                        self.open_compose(draft, window, cx);
+                        Ok(())
+                    }
+                    Ok(None) => Err("the message is already on its way".into()),
+                    Err(error) => Err(error),
                 }
-                Ok(None) => Err("the message is already on its way".into()),
-                Err(error) => Err(error),
-            },
+            }
+            Undoable::Snooze(threads) => threads.into_iter().try_for_each(|(account, mailbox, thread)| {
+                self.mail
+                    .update(cx, |mail, cx| mail.unsnooze(account, mailbox, thread, cx))
+            }),
         };
         if let Err(error) = undone {
             window.push_notification(format!("That couldn't be undone: {error}."), cx);
@@ -1126,6 +1196,16 @@ impl Inbox {
 
     /// Offers to take back the draft just sent until its undo-send window ends.
     fn on_sent(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = sent.scheduled {
+            let when = dates::when(at, SystemTime::now(), &self.zone);
+            self.offer_undo(
+                Undoable::Scheduled(sent.draft),
+                format!("Scheduled for {when}."),
+                window,
+                cx,
+            );
+            return;
+        }
         if sent.window.is_zero() {
             return;
         }
@@ -1296,7 +1376,143 @@ impl Inbox {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.delete_scheduled(window, cx);
+            return;
+        }
         self.move_to(MailboxRole::Trash, window, cx);
+    }
+
+    /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
+    fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
+        let targets: Vec<_> = self
+            .targets(cx)
+            .into_iter()
+            .map(|(row, account, _)| (account, row.mailbox, row.thread))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let snoozed_again = self.listing == Listing::Snoozed;
+        let this = cx.weak_entity();
+        crate::later::pick(
+            "Snooze until\u{2026}",
+            "Snooze",
+            move |until, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.snooze_until(targets.clone(), until, snoozed_again, window, cx)
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn snooze_until(
+        &mut self,
+        targets: Vec<(AccountId, MailboxId, ThreadId)>,
+        until: SystemTime,
+        snoozed_again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snoozed = targets.iter().try_for_each(|&(account, mailbox, thread)| {
+            self.mail
+                .update(cx, |mail, cx| mail.snooze(account, mailbox, thread, until, cx))
+        });
+        let done = format!(
+            "Snoozed until {}.",
+            dates::when(until, SystemTime::now(), &self.zone)
+        );
+        match snoozed {
+            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+            // Undo would wake a thread snoozed again rather than give it its former time.
+            Ok(()) if snoozed_again => window.push_notification(done, cx),
+            Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
+        }
+    }
+
+    fn unsnooze(&mut self, _: &Unsnooze, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing != Listing::Snoozed {
+            return;
+        }
+        for (row, account, _) in self.targets(cx) {
+            let unsnoozed = self
+                .mail
+                .update(cx, |mail, cx| mail.unsnooze(account, row.mailbox, row.thread, cx));
+            if let Err(error) = unsnoozed {
+                window.push_notification(format!("That didn't work: {error}"), cx);
+                return;
+            }
+        }
+    }
+
+    /// The scheduled message selected in the list, with when it goes.
+    fn selected_scheduled(&self, cx: &App) -> Option<(LocalDraft, SystemTime)> {
+        let list = self.list.read(cx);
+        let row = list.selected_index()?.row;
+        list.delegate().scheduled(row).cloned()
+    }
+
+    /// Takes the selected scheduled message back from being sent and opens it to edit.
+    fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((draft, _)) = self.selected_scheduled(cx) else {
+            return;
+        };
+        match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
+            Ok(Some(draft)) => {
+                self.refresh(window, cx);
+                self.open_compose(draft, window, cx);
+                window.push_notification("It won't be sent until you send or schedule it again.", cx);
+            }
+            Ok(None) => window.push_notification("It's already on its way.", cx),
+            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+        }
+    }
+
+    /// Deletes the selected scheduled message, so it is never sent, after asking.
+    fn delete_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((draft, _)) = self.selected_scheduled(cx) else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let this = cx.weak_entity();
+        let title = format!(
+            "Delete \u{201c}{}\u{201d}?",
+            labels::subject(Some(draft.subject.as_str()))
+        );
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let (account, id) = (draft.account, draft.id);
+            alert
+                .title(title.clone())
+                .description("It won't be sent, and it is deleted here and from the server's Drafts.")
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep it")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        let deleted = this.mail.update(cx, |mail, cx| {
+                            let unsent = mail.unsend(id, cx)?.is_some();
+                            if unsent {
+                                mail.discard_draft(account, id, cx);
+                            }
+                            Ok::<_, String>(unsent)
+                        });
+                        match deleted {
+                            Ok(true) => this.refresh(window, cx),
+                            Ok(false) => window.push_notification("It's already on its way.", cx),
+                            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+                        }
+                    })
+                    .ok();
+                    true
+                })
+        });
     }
 
     fn toggle_flag(&mut self, _: &ToggleFlag, window: &mut Window, cx: &mut Context<Self>) {
@@ -1670,6 +1886,10 @@ impl Inbox {
             Entry::action("New folder", NewFolder),
             Entry::action("Flag or unflag", ToggleFlag),
             Entry::action("Mark as read or unread", ToggleRead),
+            Entry::action("Snooze", Snooze),
+            Entry::action("Unsnooze", Unsnooze),
+            Entry::action("Go to Snoozed", ShowSnoozed),
+            Entry::action("Go to Scheduled", ShowScheduled),
             Entry::action("Search", FocusSearch),
             Entry::action("Search on server", SearchOnServer),
             Entry::action("New message", NewMessage),
@@ -1731,6 +1951,15 @@ impl Inbox {
 
     fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
+        let local = [LocalView::Snoozed, LocalView::Scheduled].map(|view| {
+            SidebarMenuItem::from(
+                MailboxRow::new(view.label(), view.icon())
+                    .id(SharedString::from(format!("local/{}", view.label())))
+                    .active(!searching && self.local == Some(view)),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.show_local(Some(view), window, cx)))
+        });
+        let later = SidebarGroup::new("Later").child(SidebarMenu::new().children(local));
         let mail = self.mail.read(cx);
         let groups: Vec<_> = mail
             .accounts()
@@ -1757,7 +1986,7 @@ impl Inbox {
                             MailboxRow::new(label.clone(), mailbox.icon())
                                 .id(SharedString::from(format!("{email}/{label}")))
                                 .unread(mailbox.unread)
-                                .active(!searching && self.current == Some(id))
+                                .active(!searching && self.local.is_none() && self.current == Some(id))
                                 .on_drop(drop),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| this.select_mailbox(id, window, cx)))
@@ -1774,6 +2003,7 @@ impl Inbox {
         let space = theme.spacing_tokens();
         Sidebar::new("mailboxes")
             .collapsed(compact)
+            .child(later)
             .children(groups)
             .footer(
                 v_flex()
@@ -1822,13 +2052,15 @@ impl Inbox {
 
     fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
-        let title = if searching {
-            "Search".to_owned()
-        } else {
-            self.current
+        let in_mailbox = matches!(self.listing, Listing::Mailbox(_));
+        let title = match self.local {
+            _ if searching => "Search".to_owned(),
+            Some(view) => view.label().to_owned(),
+            None => self
+                .current
                 .and_then(|current| self.account_of(current))
                 .map(MailboxEntry::label)
-                .unwrap_or_default()
+                .unwrap_or_default(),
         };
         let unread = self
             .current
@@ -1836,11 +2068,11 @@ impl Inbox {
             .map_or(0, |mailbox| mailbox.unread);
         let rows = self.list.read(cx).delegate().len();
         let checked = self.list.read(cx).delegate().checked_count();
-        let count = match (searching, rows, unread) {
+        let count = match (in_mailbox, rows, unread) {
             _ if checked > 0 => format!("{checked} selected"),
-            (true, 1, _) => "1 message".to_owned(),
-            (true, rows, _) => format!("{rows} messages"),
-            (false, _, unread) => format!("{unread} unread"),
+            (false, 1, _) => "1 message".to_owned(),
+            (false, rows, _) => format!("{rows} messages"),
+            (true, _, unread) => format!("{unread} unread"),
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
@@ -1866,7 +2098,7 @@ impl Inbox {
                                     .child(count),
                             )
                             .child(div().flex_1())
-                            .when(!searching, |header| {
+                            .when(in_mailbox, |header| {
                                 header.child(
                                     ToolbarButton::new(
                                         "mark-all-read",
@@ -1962,7 +2194,68 @@ impl Inbox {
             }))
     }
 
+    /// The scheduled message selected: who it goes to, when, and its text, to edit or delete.
+    fn render_scheduled(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((draft, at)) = self.selected_scheduled(cx) else {
+            let empty = match self.row_count(cx) {
+                0 => "Nothing is scheduled. Use Send later in a new message to schedule one.",
+                _ => "No message selected.",
+            };
+            return EmptyState::new(empty).into_any_element();
+        };
+        let when = dates::when(at, SystemTime::now(), &self.zone);
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let to = labels::recipients(draft.to.iter().chain(&draft.cc).chain(&draft.bcc));
+        v_flex()
+            .id("scheduled")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(space.xl)
+            .py(space.lg)
+            .gap(space.md)
+            .child(
+                div()
+                    .text_role(TextRole::Title)
+                    .child(labels::subject(Some(draft.subject.as_str()))),
+            )
+            .child(
+                v_flex()
+                    .gap(space.xs)
+                    .text_role(TextRole::Chrome)
+                    .text_color(theme.muted_foreground)
+                    .child(format!("To {to}"))
+                    .child(format!("Sends {when}")),
+            )
+            .child(
+                h_flex()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("edit-scheduled")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(IconName::SquarePen))
+                            .label("Edit")
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_scheduled(window, cx))),
+                    )
+                    .child(
+                        Button::new("delete-scheduled")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Trash))
+                            .label("Delete")
+                            .tooltip_with_action("Delete", &Delete, Some(WINDOW_KEY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| this.delete_scheduled(window, cx))),
+                    ),
+            )
+            .child(div().text_role(TextRole::Reader).child(draft.text))
+            .test_support()
+            .into_any_element()
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_threads = self.listing != Listing::Scheduled;
         let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
         let space = cx.theme().spacing_tokens();
         let button = |id: &'static str, icon, label: &'static str, action: &dyn gpui_kit::Action| {
@@ -1970,28 +2263,36 @@ impl Inbox {
                 .icon_only()
                 .disabled(!selected)
         };
+        let snooze = match self.listing {
+            Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
+            _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
+        };
         h_flex()
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
-            .child(button("archive", IconName::Archive, "Archive", &Archive))
-            .child(button("delete", IconName::Trash, "Delete", &Delete))
-            .child(button(
-                "move",
-                IconName::FolderInput,
-                "Move to a mailbox",
-                &MoveTo,
-            ))
-            .child(button("flag", IconName::Flag, "Flag or unflag", &ToggleFlag))
-            .child(button(
-                "read",
-                IconName::MailOpen,
-                "Mark as read or unread",
-                &ToggleRead,
-            ))
-            .child(button("reply", IconName::Reply, "Reply", &Reply))
-            .child(button("reply-all", IconName::ReplyAll, "Reply all", &ReplyAll))
-            .child(button("forward", IconName::Forward, "Forward", &Forward))
+            .when(on_threads, |toolbar| {
+                toolbar
+                    .child(button("archive", IconName::Archive, "Archive", &Archive))
+                    .child(button("delete", IconName::Trash, "Delete", &Delete))
+                    .child(button(
+                        "move",
+                        IconName::FolderInput,
+                        "Move to a mailbox",
+                        &MoveTo,
+                    ))
+                    .child(snooze)
+                    .child(button("flag", IconName::Flag, "Flag or unflag", &ToggleFlag))
+                    .child(button(
+                        "read",
+                        IconName::MailOpen,
+                        "Mark as read or unread",
+                        &ToggleRead,
+                    ))
+                    .child(button("reply", IconName::Reply, "Reply", &Reply))
+                    .child(button("reply-all", IconName::ReplyAll, "Reply all", &ReplyAll))
+                    .child(button("forward", IconName::Forward, "Forward", &Forward))
+            })
             .child(div().flex_1())
             .child(
                 ToolbarButton::new(
@@ -2075,6 +2376,14 @@ impl Render for Inbox {
             }))
             .on_action(cx.listener(Self::archive))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::snooze))
+            .on_action(cx.listener(Self::unsnooze))
+            .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
+                this.show_local(Some(LocalView::Snoozed), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowScheduled, window, cx| {
+                this.show_local(Some(LocalView::Scheduled), window, cx)
+            }))
             .on_action(cx.listener(Self::toggle_flag))
             .on_action(cx.listener(Self::toggle_read))
             .on_action(cx.listener(Self::toggle_check))
@@ -2109,6 +2418,11 @@ impl Render for Inbox {
             .child(self.render_list_column(cx))
             .child(match &self.compose {
                 Some(compose) => div().flex_1().min_w_0().child(compose.clone()),
+                None if self.listing == Listing::Scheduled => v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_toolbar(cx))
+                    .child(self.render_scheduled(cx)),
                 None => v_flex()
                     .flex_1()
                     .min_w_0()
@@ -2508,6 +2822,7 @@ mod tests {
                 Sent {
                     draft: draft.id,
                     window: window_left,
+                    scheduled: None,
                 },
                 window,
                 cx,

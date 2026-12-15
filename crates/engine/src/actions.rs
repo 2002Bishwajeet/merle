@@ -7,6 +7,10 @@ use crate::{
     StoreMode, SyncState, Uid, UidValidity, delete_draft, save_draft,
 };
 
+/// The keyword a snoozed message carries on the server, which keeps it where keywords are
+/// allowed (#23). The snooze itself is kept locally.
+pub const SNOOZED: &str = "$Snoozed";
+
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const MAX_DEFERRALS: u32 = 6;
 
