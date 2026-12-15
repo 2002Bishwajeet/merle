@@ -2440,10 +2440,7 @@ mod tests {
             (Err(cancelled()), true, b"mine".to_vec())
         );
         assert_eq!(kept(&mut store, message, &download.attachment.part), None);
-        let staged = std::fs::read_dir(directory.path())
-            .unwrap()
-            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".tmp"));
-        assert!(!staged);
+        assert_eq!(staged_entries(&directory), 0);
     }
 
     fn staged_entries(directory: &tempfile::TempDir) -> usize {
@@ -2511,6 +2508,61 @@ mod tests {
                 staged_entries(&directory),
             ),
             (true, 0, b"mine".to_vec(), 0)
+        );
+    }
+
+    #[test]
+    fn a_download_of_a_message_gone_from_the_server_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.expunge("INBOX", engine::Uid::new(1).unwrap()).unwrap();
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result.is_err(),
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+                kept(&mut store, message, &download.attachment.part),
+            ),
+            (true, b"mine".to_vec(), 0, None)
+        );
+    }
+
+    #[test]
+    fn a_download_that_cannot_open_the_store_leaves_the_chosen_file_as_it_was() {
+        let (directory, profile, _store, submission) = handed_over();
+        let to = directory.path().join("agenda.csv");
+        std::fs::write(&to, b"mine").unwrap();
+        let download = Download {
+            account: submission.account.id,
+            message: MessageId(1),
+            attachment: left_on_the_server(),
+            to: to.clone(),
+            transfer: Arc::default(),
+        };
+        let (files, queued) = unbounded_channel();
+        let (done, answer) = oneshot::channel();
+        files.send((download, done)).unwrap();
+        drop(files);
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let unopenable = directory.path().join("no-such-directory").join("mail.db");
+        let keys = (unopenable.as_path(), &profile.key);
+        let answer = runtime().block_on(async {
+            download_files(&login, keys, queued).await;
+            answer.await.unwrap()
+        });
+        assert_eq!(
+            (
+                answer.is_err(),
+                std::fs::read(&to).unwrap(),
+                staged_entries(&directory)
+            ),
+            (true, b"mine".to_vec(), 0)
         );
     }
 
