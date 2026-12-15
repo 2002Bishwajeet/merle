@@ -1530,6 +1530,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_domain_that_redirects_its_wkd_counts_as_no_key_for_the_day(cx: &mut TestAppContext) {
+        let direct = "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+        let server = fixture::HttpServer::start(vec![(direct.to_owned(), 302, Vec::new())]);
+        let (_directory, mail, _window, _compose) = to_bob(cx, &server, true).await;
+        wait_until(cx, |_| server.requested().len() == 3);
+        let again = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
+        assert_eq!((again.await, server.requested().len()), (false, 3));
+    }
+
+    #[gpui_kit::test]
     async fn only_a_recipient_being_added_is_looked_up_not_those_the_draft_opened_with(
         cx: &mut TestAppContext,
     ) {

@@ -12,12 +12,13 @@ const VKS: &str = "https://keys.openpgp.org/vks/v1/by-email/";
 
 /// HTTPS GET for key lookups, behind a trait so tests use a fake.
 pub trait KeyClient {
-    /// The body at `url`, or `None` when the server has nothing there (404).
+    /// The body at `url`, or `None` when the server has nothing there (404 or a redirect).
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>>;
 }
 
 /// [`KeyClient`] over HTTPS. It follows no redirects, so a lookup reaches only the hosts its URL
-/// names. Blocking: call it off the UI thread.
+/// names; a redirect counts as nothing there, since many domains redirect every path elsewhere.
+/// Blocking: call it off the UI thread.
 pub struct HttpsKeys {
     agent: ureq::Agent,
     /// Where every request goes instead, for tests against a local server.
@@ -70,7 +71,7 @@ impl KeyClient for HttpsKeys {
                     .read_to_vec()
                     .map_err(fail)?,
             )),
-            404 => Ok(None),
+            300..=399 | 404 => Ok(None),
             status => Err(Error::Lookup(format!("{url}: HTTP {status}"))),
         }
     }

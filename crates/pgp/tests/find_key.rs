@@ -108,19 +108,16 @@ fn lookups_go_only_to_the_address_s_domain_and_keys_openpgp_org() {
 }
 
 #[test]
-fn redirects_are_not_followed() {
+fn redirects_are_not_followed_and_count_as_no_key() {
     let (server, client) = serve(&[
         (ADVANCED, 302, Vec::new()),
-        (DIRECT, 302, Vec::new()),
+        (DIRECT, 301, Vec::new()),
         (KEYSERVER, 302, Vec::new()),
     ]);
-    let found = find_key("bob@example.org", &client);
+    let found = origin(find_key("bob@example.org", &client));
     assert_eq!(
-        (
-            found.is_err(),
-            server.requested().contains(&"/redirected".to_owned())
-        ),
-        (true, false)
+        (found, server.requested().contains(&"/redirected".to_owned())),
+        (None, false)
     );
 }
 
