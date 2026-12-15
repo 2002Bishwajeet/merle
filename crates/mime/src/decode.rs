@@ -77,7 +77,7 @@ impl TransferDecoder {
                 Escape::None
             }
             (Escape::Equals, b'\r') => Escape::SoftBreak,
-            (Escape::Equals, b'\n') => Escape::None,
+            (Escape::Equals | Escape::SoftBreak, b'\n') => Escape::None,
             (Escape::Equals, _) if hex(byte).is_some() => Escape::Hex(byte),
             (Escape::Equals, _) => {
                 out.push(b'=');
@@ -95,7 +95,6 @@ impl TransferDecoder {
                     return self.quoted_printable(byte, out);
                 }
             },
-            (Escape::SoftBreak, b'\n') => Escape::None,
             (Escape::SoftBreak, _) => {
                 self.escape = Escape::None;
                 return self.quoted_printable(byte, out);

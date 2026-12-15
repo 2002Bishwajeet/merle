@@ -224,7 +224,7 @@ mod tests {
                 let found = self
                     .other
                     .cached_part(self.message, &[2], |_| Ok::<_, Error>(()))
-                    .unwrap();
+                    .map_err(std::io::Error::other)?;
                 self.saw = Some((wrote, found));
             }
             self.content.read(buf)

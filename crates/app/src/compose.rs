@@ -4,7 +4,7 @@
 //! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
@@ -27,6 +27,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 
+use crate::labels;
 use crate::mail::Mail;
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
@@ -37,6 +38,8 @@ actions!(
     [
         /// Sends the draft, after asking about a missing subject or a forgotten attachment.
         Send,
+        /// Asks when to send the draft, then schedules it, after the same questions as Send.
+        SendLater,
         /// Closes the compose pane, keeping the draft.
         Close,
         AttachFiles,
@@ -56,6 +59,11 @@ const SEND_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
     "ctrl-enter"
+};
+const SEND_LATER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-enter"
+} else {
+    "ctrl-shift-enter"
 };
 const ATTACH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-a"
@@ -92,6 +100,7 @@ const QUOTE_LINES_SHOWN: usize = 200;
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SEND_KEY, Send, Some(KEY_CONTEXT)),
+        KeyBinding::new(SEND_LATER_KEY, SendLater, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new(ATTACH_KEY, AttachFiles, Some(KEY_CONTEXT)),
         KeyBinding::new(DISCARD_KEY, Discard, Some(KEY_CONTEXT)),
@@ -105,11 +114,13 @@ pub(crate) fn init(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-/// The draft was handed over to be sent once `window` is over; until then it can be taken back.
+/// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
+/// can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub draft: u64,
     pub window: Duration,
+    pub scheduled: Option<SystemTime>,
 }
 
 /// What to ask before sending.
@@ -356,7 +367,7 @@ impl Compose {
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
-                if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
+                if this.update(cx, Compose::autosave).is_err() {
                     break;
                 }
             }
@@ -507,7 +518,29 @@ impl Compose {
         cx.emit(Closed);
     }
 
-    fn send(&mut self, confirmed: &[Check], window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks when to send the draft, then sends it then.
+    fn send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        crate::later::pick(
+            "Send at\u{2026}",
+            "Schedule",
+            move |at, window, cx| {
+                this.update(cx, |this, cx| this.send(&[], Some(at), window, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sends the draft, at `at` if given, once the questions not in `confirmed` are answered.
+    fn send(
+        &mut self,
+        confirmed: &[Check],
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.draft(cx);
         let checks = match before_sending(&draft) {
             Ok(checks) => checks,
@@ -524,22 +557,37 @@ impl Compose {
         if let Some(check) = checks.into_iter().find(|check| !confirmed.contains(check)) {
             let mut confirmed = confirmed.to_vec();
             confirmed.push(check);
-            self.ask(check, confirmed, window, cx);
+            self.ask(check, confirmed, at, window, cx);
             return;
         }
         let id = draft.id;
-        match self.mail.update(cx, |mail, cx| mail.send(draft, cx)) {
+        let handed_over = self.mail.update(cx, |mail, cx| match at {
+            Some(at) => mail.schedule(draft, at, cx).map(|()| Duration::ZERO),
+            None => mail.send(draft, cx),
+        });
+        match handed_over {
             Ok(window) => {
                 self.unkept = false;
                 self.unsaved_on_server = None;
-                cx.emit(Sent { draft: id, window });
+                cx.emit(Sent {
+                    draft: id,
+                    window,
+                    scheduled: at,
+                });
                 cx.emit(Closed);
             }
             Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
         }
     }
 
-    fn ask(&mut self, check: Check, confirmed: Vec<Check>, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(
+        &mut self,
+        check: Check,
+        confirmed: Vec<Check>,
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (title, description, send) = match check {
             Check::NoSubject => (
                 "Send without a subject?",
@@ -565,7 +613,8 @@ impl Compose {
                 .on_ok(move |_, window, cx| {
                     let (this, confirmed) = (this.clone(), confirmed.clone());
                     window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| this.send(&confirmed, window, cx)).ok();
+                        this.update(cx, |this, cx| this.send(&confirmed, at, window, cx))
+                            .ok();
                     });
                     true
                 })
@@ -725,13 +774,22 @@ impl Compose {
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
+                button(
+                    "compose-send-later",
+                    IconName::CalendarClock,
+                    "Send later",
+                    &SendLater,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
+            )
+            .child(
                 Button::new("compose-send")
                     .primary()
                     .small()
                     .icon(Icon::new(IconName::Send))
                     .label("Send")
                     .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
             )
     }
 
@@ -757,22 +815,11 @@ impl Compose {
             (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
             let draft = self.draft(cx);
-            let names: Vec<String> = draft
-                .to
-                .iter()
-                .chain(&draft.cc)
-                .chain(&draft.bcc)
-                .map(|address| address.name.clone().unwrap_or_else(|| address.email.clone()))
-                .collect();
-            let recipients = if names.is_empty() {
-                "No recipients yet".to_owned()
-            } else {
-                names.join(", ")
-            };
-            let subject = match draft.subject.trim() {
-                "" => "(no subject)".to_owned(),
-                subject => subject.to_owned(),
-            };
+            let recipients = labels::recipients(
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+                "No recipients yet",
+            );
+            let subject = labels::subject(Some(&draft.subject));
             return h_flex()
                 .id("compose-header")
                 .test_support()
@@ -926,10 +973,11 @@ impl Render for Compose {
             .size_full()
             .gap(space.md)
             .pb(space.md)
-            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], window, cx)))
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
+            .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
-                    this.send(&[], window, cx);
+                    this.send(&[], None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
@@ -1439,7 +1487,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
-        cx.update(|cx| cx.shutdown());
+        cx.update(gpui_kit::App::shutdown);
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(

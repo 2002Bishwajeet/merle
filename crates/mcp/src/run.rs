@@ -17,6 +17,7 @@ pub fn run_default() -> i32 {
     run(&KeyringKey::new(PROFILE))
 }
 
+#[allow(clippy::print_stderr)] // guard: stdout carries MCP, so a startup failure goes to stderr
 fn run(keys: &dyn KeySource) -> i32 {
     match serve(keys) {
         Ok(()) => 0,
@@ -113,6 +114,7 @@ mod tests {
             port: 143,
             tls,
             username: "ada".into(),
+            smtp: engine::SmtpEndpoint::named_like("imap.example.com"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.com".into(),

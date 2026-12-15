@@ -27,6 +27,7 @@ fn main() {
     let profile = app::Profile::user();
 
     #[cfg(not(feature = "driver"))]
+    #[allow(clippy::print_stderr)] // guard: a second launch tells its terminal why it exits
     let _instance = match app::desktop::claim_instance() {
         Ok(instance) => instance,
         Err(app::desktop::AlreadyRunning) => {

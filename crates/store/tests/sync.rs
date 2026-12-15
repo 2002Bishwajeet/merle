@@ -378,7 +378,7 @@ async fn unchanged_mailbox_is_not_fetched_again() {
     }
     let mut events = Vec::new();
     let result = sync_account(&mut session(&server).await, &mut store, ACCOUNT, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await;
     assert_eq!((result, events), (Ok(()), vec![]));
@@ -765,6 +765,35 @@ fn in_use() -> Error {
 
 fn queued_actions(store: &Store) -> Option<Action> {
     store.next_action(ACCOUNT).unwrap().map(|queued| queued.action)
+}
+
+#[tokio::test]
+async fn a_snooze_stays_local_where_the_server_keeps_no_keywords() {
+    let mut store = open().store;
+    let server = server();
+    server.without_keywords();
+    deliver(&server, "INBOX", [1]);
+    sync(&server, &mut store).await;
+    let inbox = mailbox(&store, "INBOX");
+    let now = std::time::SystemTime::now();
+    store.snooze(inbox, at(&store, "INBOX", 1).thread, now).unwrap();
+    let snoozed = queued_actions(&store);
+    store.wake_snoozed(now).unwrap();
+    let unread = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    assert_eq!(
+        (snoozed, queued_actions(&store)),
+        (
+            None,
+            Some(Action::Flag {
+                messages: inbox_messages(&[1]),
+                mode: StoreMode::Remove,
+                flags: unread,
+            })
+        )
+    );
 }
 
 #[tokio::test]
@@ -2450,7 +2479,7 @@ async fn watcher_sweeps_never_ask_the_status_of_the_selected_inbox() {
     let mut store = open().store;
     let mut statused = Vec::new();
     opened_per_pass(&server, &mut store, 6, |_| {
-        statused.extend(server.take_statused())
+        statused.extend(server.take_statused());
     })
     .await;
     assert!(!statused.is_empty() && !statused.contains(&"INBOX".to_owned()));

@@ -13,6 +13,7 @@ use mail_render::{Page, Remote, Session, Tile, open, to_markdown};
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mime/tests/corpus");
 const RUNS: usize = 5;
 
+#[allow(clippy::print_stdout)] // guard: the example prints a results table
 fn main() {
     let mut args = std::env::args().skip(1);
     let name = args.next().expect("a corpus file name");

@@ -944,18 +944,14 @@ async fn junk_and_trash_stay_hidden_until_the_user_shows_them() {
     drop(store);
     let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
     let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
-    let mailboxes: Vec<&str> = listed["accounts"][0]["mailboxes"]
+    let lists_junk = listed["accounts"][0]["mailboxes"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["mailbox"].as_str().unwrap())
-        .collect();
+        .any(|m| m["mailbox"].as_str().unwrap() == "Junk");
     let found = found_ids(&call(&client, "search", json!({"query": "pills"})).await);
     let read = call(&client, "read_message", json!({"id": spam.0})).await;
-    assert_eq!(
-        (mailboxes.contains(&"Junk"), found.is_empty(), failed(&read)),
-        (false, true, true)
-    );
+    assert_eq!((lists_junk, found.is_empty(), failed(&read)), (false, true, true));
 }
 
 fn save_keys(setup: &Setup) {

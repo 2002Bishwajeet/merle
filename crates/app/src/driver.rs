@@ -27,6 +27,7 @@
 //! profile is `$RUST_MAIL_HOME`, or a temporary directory, with passwords kept in memory, the
 //! local mail fixture's (`scripts/fixture/`) already among them, TLS that trusts the fixture, and
 //! the fixture's accounts submitting mail to its SMTP server.
+#![allow(clippy::print_stdout)] // guard: the driver answers each command on stdout
 
 use std::io::BufRead as _;
 use std::path::PathBuf;

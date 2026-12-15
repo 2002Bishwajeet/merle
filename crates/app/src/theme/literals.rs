@@ -54,7 +54,7 @@ fn findings(source: &str) -> Vec<(usize, String)> {
         .enumerate()
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .filter(|(_, line)| has_literal(line))
-        .map(|(index, line)| (index + 1, line.trim().to_string()))
+        .map(|(index, line)| (index + 1, line.trim().to_owned()))
         .collect()
 }
 

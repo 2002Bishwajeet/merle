@@ -332,7 +332,7 @@ impl AccountSetup {
             port: found.port.to_string(),
             username,
             starttls: found.starttls,
-            smtp_host: smtp.map(|smtp| smtp.host.clone()).unwrap_or_default(),
+            smtp_host: smtp.map_or_else(String::new, |smtp| smtp.host.clone()),
             smtp_port: smtp.map_or_else(|| SMTPS_PORT.to_owned(), |smtp| smtp.port.to_string()),
             smtp_starttls: smtp.is_some_and(|smtp| smtp.tls == TlsMode::StartTls),
         };
@@ -378,8 +378,7 @@ impl AccountSetup {
                 found
                     .provider
                     .as_ref()
-                    .map(|provider| format!(" ({provider})"))
-                    .unwrap_or_default()
+                    .map_or_default(|provider| format!(" ({provider})"))
             ),
             Source::DomainOverHttp => format!(
                 "Found in {domain}'s settings over an unencrypted connection, which someone on \

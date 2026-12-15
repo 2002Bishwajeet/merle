@@ -439,6 +439,10 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.set_history_below(mailbox, below)
     }
 
+    fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.store.set_keywords_allowed(mailbox, allowed)
+    }
+
     fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
         self.store.add_messages(mailbox, messages)?;
         let mut inboxes = self.inboxes.borrow_mut();
@@ -874,6 +878,9 @@ mod tests {
                 Some(below) => self.history_below.insert(mailbox, below),
                 None => self.history_below.remove(&mailbox),
             };
+            Ok(())
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Ok(())
         }
         fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {

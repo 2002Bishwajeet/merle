@@ -411,7 +411,7 @@ mod tests {
             (draft.from, draft.to, draft.subject, draft.text, draft.in_reply_to),
             (
                 identities.default_identity().address(),
-                saved.envelope.to.clone(),
+                saved.envelope.to,
                 "Plans".to_owned(),
                 "Lunch?\n\n> earlier\n".to_owned(),
                 Some("m1@example.com".to_owned())

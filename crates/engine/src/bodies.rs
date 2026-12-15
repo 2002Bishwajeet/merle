@@ -813,7 +813,7 @@ mod tests {
 
     fn html_of(raw: &[u8]) -> Option<String> {
         let message = MessageParser::new().parse(raw)?;
-        message.body_html(0).map(|t| t.into_owned())
+        message.body_html(0).map(std::borrow::Cow::into_owned)
     }
 
     #[test]
@@ -1001,8 +1001,8 @@ mod tests {
         let readable = readable(&report(), &plan, &sections);
         let message = MessageParser::new().parse(&readable).unwrap();
         let read = (
-            message.body_text(0).map(|t| t.into_owned()),
-            message.body_html(0).map(|t| t.into_owned()),
+            message.body_text(0).map(std::borrow::Cow::into_owned),
+            message.body_html(0).map(std::borrow::Cow::into_owned),
             message.subject().map(str::to_owned),
         );
         assert_eq!(
@@ -1305,6 +1305,9 @@ mod tests {
             Err(Error::NotFound("unused".into()))
         }
         fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }
         fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
