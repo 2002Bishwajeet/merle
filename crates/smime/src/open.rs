@@ -66,15 +66,15 @@ const BROKEN: SignatureCheck = SignatureCheck {
 /// without S/MIME comes back parsed, neither encrypted nor signed.
 pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: SystemTime) -> Result<Opened> {
     let outer = parse(raw);
-    let mut opened = match smime_payload(raw) {
-        Some(payload) => open_payload(payload, identities, roots, now, true)?,
-        None => Opened {
-            message: outer.clone(),
+    let Some(payload) = smime_payload(raw) else {
+        return Ok(Opened {
+            message: outer,
             encrypted: false,
             signature: None,
             entity: None,
-        },
+        });
     };
+    let mut opened = open_payload(payload, identities, roots, now, true)?;
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
@@ -149,9 +149,8 @@ fn verify(
         .as_ref()
         .and_then(|content| content.decode_as::<OctetString>().ok())
         .map(OctetString::into_bytes);
-    let content = detached.map(<[u8]>::to_vec).or(carried.clone());
-    let check = content
-        .as_deref()
+    let check = detached
+        .or(carried.as_deref())
         .map_or(BROKEN, |content| check(&signed, content, roots, now));
     (carried, check)
 }
