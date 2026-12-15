@@ -651,7 +651,7 @@ impl SettingsScreen {
                             })
                     }),
                 )
-                .description("Encrypt a message when every recipient's key is known."),
+                .description("Encrypt and sign a message when every recipient's key is known."),
             ),
         )
     }
@@ -864,7 +864,7 @@ fn key_item(
                         .when(secret, |buttons| {
                             buttons.child(
                                 Button::new(SharedString::from(format!("export-key-{id}")))
-                                    .ghost()
+                                    .outline()
                                     .small()
                                     .label("Export secret key")
                                     .on_click(move |_, window, cx| {
@@ -942,10 +942,11 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .small()
                             .label("Cancel")
                             .disabled(importing)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 on_cancel
                                     .update(cx, |this, cx| {
                                         this.import = None;
+                                        this.focus.focus(window, cx);
                                         cx.notify();
                                     })
                                     .ok();
@@ -1001,10 +1002,11 @@ fn export_form(export: &Export, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .small()
                             .label("Cancel")
                             .disabled(exporting)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 on_cancel
                                     .update(cx, |this, cx| {
                                         this.export = None;
+                                        this.focus.focus(window, cx);
                                         cx.notify();
                                     })
                                     .ok();

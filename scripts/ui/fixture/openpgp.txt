@@ -1,0 +1,80 @@
+# OpenPGP (#52) against the local mail fixture, after alice.txt added alice's account to this
+# profile. The seeded encrypted message (filler ciphertext) says it can't be decrypted; Carol's
+# signed message is verified with the key its Autocrypt header offers, which Settings then lists
+# among contacts' keys after alice generates a key of her own. Writing to herself and bob, the
+# compose pane warns that bob has no key; without bob, Encrypt and Sign turn on by themselves,
+# and the message she sends herself arrives encrypted and signed by her. Light and dark at each
+# step.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+key /
+type quarterly
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot openpgp-01-undecryptable-light.png
+appearance dark
+screenshot openpgp-01-undecryptable-dark.png
+key escape
+key /
+key ctrl-a
+type train times
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot openpgp-02-signed-dark.png
+appearance light
+screenshot openpgp-02-signed-light.png
+key escape
+key escape
+click open-settings
+click 0-3
+click generate-key-alice@rust-mail.test
+wait-idle
+screenshot openpgp-03-keys-light.png
+appearance dark
+screenshot openpgp-03-keys-dark.png
+click export-key-alice@rust-mail.test
+type correct horse
+screenshot openpgp-04-export-dark.png
+appearance light
+screenshot openpgp-04-export-light.png
+click cancel-export
+key escape
+wait-idle 60000
+key c
+wait-idle
+type alice@rust-mail.test,
+type bob@rust-mail.test,
+wait-idle
+screenshot openpgp-05-no-key-for-bob-dark.png
+appearance light
+screenshot openpgp-05-no-key-for-bob-light.png
+key backspace
+key ctrl-a
+key backspace
+click compose-subject
+type Plans for the surprise party
+click compose-body
+type Keep this between us: Saturday at eight.
+screenshot openpgp-06-encrypted-light.png
+appearance dark
+screenshot openpgp-06-encrypted-dark.png
+key ctrl-enter
+wait-idle 60000
+# Past the undo-send toast.
+wait 11000
+key /
+key ctrl-a
+type surprise party
+wait-idle 60000
+key enter
+wait-idle 60000
+screenshot openpgp-07-received-dark.png
+appearance light
+screenshot openpgp-07-received-light.png
+key escape
+key escape

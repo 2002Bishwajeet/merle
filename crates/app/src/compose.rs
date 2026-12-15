@@ -1,7 +1,7 @@
 //! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store every few
-//! seconds and saved to the server's Drafts once typing pauses and when the pane closes.
+//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store
+//! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::path::PathBuf;
 use std::time::Duration;
