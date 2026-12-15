@@ -1,0 +1,118 @@
+# Feature map
+
+Where each user-facing feature lives, so you can go straight to the code instead of searching. Update this file in the same PR whenever a feature is added, moved or renamed.
+
+Format: **Feature** — what it does — key files and types — main tests — UI flow (`scripts/ui/`, run by `scripts/ui-check.sh`). Paths are relative to the repo root; `fixture/` flows run against the local mail server in `scripts/fixture/`.
+
+## Accounts & setup
+
+- **Account setup** — add or edit an IMAP/SMTP account, login checked before saving — `crates/app/src/setup.rs` `AccountSetup` `AccountForm`, `crates/app/src/mail.rs` `NewAccount` — `setup.rs` unit tests, `crates/app/tests/fixture_setup.rs` — `inbox.txt` (first screen), `fixture/alice.txt`
+- **Server autoconfig** — finds IMAP/SMTP servers from the address (domain config, provider database, MX) — `crates/engine/src/autoconfig.rs` `lookup` `Found` `Source`, `crates/app/src/autoconfig.rs` `HttpNet` — `autoconfig.rs` unit tests — `settings.txt`
+- **Passwords in the keyring** — app passwords stored per login in the OS keyring — `crates/app/src/profile.rs` `Passwords` `Profile` — `profile.rs` unit tests
+- **Multiple accounts, unified inbox** — several accounts side by side and an "All inboxes" view — `crates/app/src/inbox.rs` `Place::Unified`, `crates/app/src/mail.rs` `AccountState` — `crates/store/tests/listing.rs` `threads_of_several_mailboxes_*` — `fixture/unified.txt`
+- **Sending identities** — reply goes out as the identity it was addressed to; default identity — `crates/engine/src/identity.rs` `Identities` `Identity` — `identity.rs` unit tests, `crates/mime/src/build.rs` `reply_is_sent_as_the_identity_*`
+
+## Sync
+
+- **Account sync** — mailbox list with roles, headers first, CONDSTORE/QRESYNC or UID+flags fallback, UIDVALIDITY resync — `crates/engine/src/sync.rs` `sync_account` `sync_mailbox` `LocalStore`, `crates/imap/src/lib.rs` `Session`, `crates/imap/src/convert.rs` — `crates/store/tests/sync.rs`, `crates/store/tests/fixture_sync.rs`, `crates/imap/tests/fixture_imap.rs`
+- **Push (IDLE)** — watches the Inbox and keeps other folders fresh — `crates/engine/src/sync.rs` `watch_inbox` `SyncEvent`, `crates/imap/src/updates.rs` — `crates/imap/src/updates.rs` tests, `idle_*` in `crates/imap/src/lib.rs`
+- **Reconnect and backoff** — paced retries for network, busy-server and refused-password failures — `crates/engine/src/pacing.rs` `Pacing` `Check` — `pacing.rs` unit tests
+- **Sync workers** — one background worker per account for sync, bodies, attachments and sending — `crates/app/src/mail.rs` `Mail` `MailEvent` `Status` — `mail.rs` unit tests
+- **Body download** — small messages whole, large ones text-first with attachments left on the server — `crates/engine/src/bodies.rs` `fetch_body` `fetch_bodies` `ByteBudget` — `bodies.rs` unit tests, `crates/store/tests/bodies.rs`
+
+## Local store
+
+- **Encrypted store** — one SQLCipher database per profile, key in the keyring, migrations — `crates/store/src/lib.rs` `Store`, `crates/store/src/key.rs` `KeyringKey` — `crates/store/tests/store.rs`, `crates/store/src/lib.rs` tests
+- **Threading** — groups messages by In-Reply-To/References, then by subject — `crates/store/src/thread.rs`, `crates/store/src/messages.rs` `thread` — `crates/store/tests/threading.rs`
+- **Kept parts** — attachment parts cached with an LRU limit — `crates/store/src/parts.rs` — `parts.rs` unit tests
+
+## Mailbox list & threads
+
+- **Sidebar** — accounts, mailboxes by role, unread counts — `crates/app/src/inbox.rs` `Inbox`, `crates/app/src/components/mailbox_row.rs` `MailboxRow`, `crates/store/src/listing.rs` `mailboxes_with_unread` — `crates/app/tests/ui.rs` `the_sidebar_*` `clicking_a_mailbox_*` — `inbox.txt`
+- **Thread list** — virtualised, paged from the store, newest first — `crates/app/src/thread_list.rs`, `crates/app/src/components/message_row.rs` `MessageRow`, `crates/store/src/listing.rs` `ThreadRow` `thread_rows` — `crates/store/tests/listing.rs` (incl. `perf_lists_*`), `ui.rs` `pressing_j_*` `pressing_k_*` — `inbox.txt`
+- **Message actions** — archive (e), delete (#), flag (s), read/unread (u) — `crates/app/src/inbox.rs` `actions!`, `crates/engine/src/actions.rs` `Action` — `ui.rs` `pressing_e_*` `pressing_hash_*` `pressing_s_*` `pressing_u_*` — `fixture/alice.txt`
+- **Bulk actions and folders** — multi-select (x, shift/ctrl-click), move (v, drag), mark all read, create/rename/delete folders — `crates/app/src/bulk.rs`, `crates/app/src/inbox.rs` — `bulk.rs` unit tests, `ui.rs` `x_marks_*` `v_picks_*` `dragging_*` `a_folder_*` — `folders.txt`
+- **Command palette** — Ctrl-K: every action with its key, and jump to any mailbox — `crates/app/src/palette.rs` — `ui.rs` `the_command_palette_*`
+- **Dates and labels** — list dates and sender/subject fallbacks — `crates/app/src/dates.rs`, `crates/app/src/labels.rs` — unit tests in each
+
+## Reader
+
+- **HTML rendering** — Blitz lays out sanitised HTML as tiles with clickable links — `crates/render/src/lib.rs` `Session` `Page` `Tile` `Link`, `crates/app/src/reader.rs` `Reader` `BodyView` — `crates/render/src/lib.rs` tests, `ui.rs` `the_selected_newsletter_*` — `reader.txt`, `fixture/scripts.txt`
+- **HTML sanitising** — strips scripts, forms, iframes; caps hostile nesting — `crates/mime/src/sanitize.rs` `sanitize_html` `html_to_text` — `sanitize.rs` unit tests, `crates/mime/tests/corpus.rs`
+- **Remote content blocking** — remote images/CSS blocked by default, per-message load, per-sender allow — `crates/render/src/net.rs`, `crates/app/src/components/body_notice.rs` `BodyNotice`, `crates/store/src/contacts.rs` `loads_remote_content` — `crates/render/src/net.rs` tests, `components.rs` `the_blocked_content_bar_*` — `fixture/reader.txt`
+- **Simplified text** — Markdown view of HTML (v), fallback when Blitz fails — `crates/render/src/markdown.rs` `to_markdown` — `markdown.rs` tests, `ui.rs` `pressing_v_*` — `reader.txt`
+- **Plain-text bodies** — shown a slice of lines at a time — `crates/app/src/reader.rs` `Body` — `reader.rs` unit tests, `ui.rs` `a_plain_text_message_*`
+- **Conversation view** — thread messages in the reader, p/n to step, quoted text folded — `crates/app/src/reader.rs` `ThreadEntry`, `crates/mime/src/quote.rs` — `quote.rs` tests, `ui.rs` `pressing_p_and_n_*` `opening_a_thread_*`
+- **Reader keyboard** — Enter into the reader, arrows/Space scroll, Tab through links, Escape back — `crates/app/src/reader.rs` — `ui.rs` `enter_moves_the_focus_*` `tab_and_shift_tab_*` `the_arrow_keys_*` — `reader-keyboard.txt`
+- **Find in message** — Ctrl-F find bar over the laid-out page — `crates/app/src/reader.rs` `FindBar`, `crates/render/src/document.rs` `Document` `Found` — `fixture/reader.txt`
+- **Unsubscribe** — List-Unsubscribe with RFC 8058 one-click, confirmed by the user — `crates/mime/src/unsubscribe.rs` `Unsubscribe`, `crates/app/src/unsubscribe.rs`, `crates/render/src/net.rs` `unsubscribe_one_click` — `unsubscribe.rs` tests in mime and app — `fixture/reader.txt`
+- **MIME parsing** — envelopes, alternatives, attachments, PGP detection, transfer decoding — `crates/mime/src/parse.rs` `parse` `ParsedMessage`, `crates/mime/src/decode.rs` — `parse.rs` `decode.rs` tests, `crates/mime/tests/corpus.rs`
+
+## Compose & send
+
+- **Compose pane** — new, reply, reply-all, forward; collapsed headers; pre-send checks (no subject, missing attachment) — `crates/app/src/compose.rs` `Compose`, `crates/engine/src/compose.rs` `LocalDraft` `mentions_attachment` — `compose.rs` tests in app and engine — `compose.txt`, `fixture/compose.txt`
+- **Building messages** — threading headers, quoting, signatures, forward — `crates/mime/src/build.rs` `build_message` `Draft` `references` — `build.rs` unit tests
+- **Drafts** — kept locally every few seconds, saved to the server's Drafts — `crates/engine/src/drafts.rs` `save_draft` `delete_draft`, `crates/store/src/drafts.rs` — `drafts.rs` tests in engine and store, `crates/smtp/tests/fixture_send.rs` `fixture_draft_*` — `compose.txt`
+- **SMTP send** — submits, appends to Sent unless the server does — `crates/smtp/src/lib.rs` `Smtp` `SmtpServer` `server_saves_sent`, `crates/engine/src/send.rs` `Outbox` `Transport` `Delivery` — `crates/smtp/src/lib.rs` and `send.rs` tests, `crates/smtp/tests/fixture_send.rs` — `fixture/compose.txt`
+
+## Contacts
+
+- **Recipient autocomplete** — suggestions from mail history, sent-to ranked first — `crates/store/src/contacts.rs` `suggest` `record_sent`, `crates/app/src/recipients.rs` `RecipientInput` — `contacts.rs` unit tests — `compose.txt`
+
+## Search
+
+- **Local search** — FTS5 as you type, with operators (from:, to:, subject:, has:attachment, is:, before:/after:, OR, -) and any-word fallback — `crates/engine/src/search.rs` `Query` `Term`, `crates/store/src/search.rs` `search` `widen` — `search.rs` tests in engine, `crates/store/tests/search.rs`, `ui.rs` `searching_*` `a_search_*` — `search.txt`
+- **Search on server** — Ctrl-Enter, IMAP SEARCH 25 messages at a time — `crates/engine/src/server_search.rs` `ServerSearch` — `server_search.rs` tests, `crates/store/tests/fixture_sync.rs` `server_search_*`, `ui.rs` `search_on_server_*` — `search.txt`
+
+## Attachments
+
+- **Attachment list, save, open** — chips with type and size, streamed to disk, risky files flagged — `crates/app/src/attachments.rs` `Attachments` `File` `sanitize_filename`, `crates/engine/src/bodies.rs` `fetch_part`, `crates/app/src/mail.rs` `Download` — `attachments.rs` and `mail.rs` unit tests — `attachments.txt`
+- **Inline images and previews** — cid: images in the body, thumbnails decoded at preview size — `crates/app/src/thumbnail.rs` `thumbnail`, `crates/app/src/attachments.rs` `previews` — `thumbnail.rs` tests (incl. memory limits) — `attachments.txt`
+- **Attaching files** — drop or pick files in compose, 20 MB warning — `crates/app/src/compose.rs`, `crates/engine/src/compose.rs` `AttachedFile`, `crates/mime/src/build.rs` `NewAttachment` — `compose.rs` `attachments_over_20_mb_*` — `compose.txt`
+
+## Encryption (OpenPGP)
+
+- **Key generation and import** — generate or import an armored secret key, list public keys — `crates/pgp/src/keys.rs` `generate_key` `import_secret_key` `public_keys`, `crates/app/src/settings.rs` — `crates/pgp/tests/roundtrip.rs`, `crates/pgp/tests/gnupg.rs` `imports_*` — `settings.txt`
+- **Decrypt and verify on read** — PGP/MIME and inline; lock and signature status in the reader header — `crates/pgp/src/open.rs` `open` `SignatureStatus`, `crates/app/src/components/reader_header.rs` `ReaderHeader` `Trust` — `crates/pgp/tests/gnupg.rs`, `reader_header.rs` tests
+- **Sign and encrypt (engine)** — protects outgoing mail; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`
+- **WKD lookup** — finds recipient keys over HTTPS — `crates/pgp/src/wkd.rs` `wkd_lookup` `HttpsWkd` — `wkd.rs` unit tests
+
+## Offline & outbox
+
+- **Queued actions** — flag/move/delete taken offline are queued and replayed — `crates/engine/src/actions.rs` `replay` `Queued`, `crates/store/src/outbox.rs` — `crates/store/tests/sync.rs`, `actions.rs` tests
+- **Offline send queue** — mail sent offline waits and goes out on reconnect — `crates/engine/src/send.rs` `Outbox` — `send.rs` `sending_offline_*` `flush_*`, `crates/smtp/tests/fixture_send.rs` `fixture_mail_queued_offline_*`
+
+## Undo
+
+- **Undo archive/delete/move/flag** — toast with Undo and Ctrl-Z — `crates/engine/src/actions.rs` `Undo` `Reverse`, `crates/store/src/outbox.rs` `undo`, `crates/app/src/components/undo_toast.rs` — `components.rs` `undo_*` `the_undo_toast_*`, `crates/store/tests/fixture_sync.rs` `archive_undone_*` `flag_undone_*` — `undo.txt`
+- **Undo send** — held for a window (10 s default) and pulled back into compose — `crates/store/src/drafts.rs` `unsend` `undo_send_seconds`, `crates/app/src/mail.rs` `set_undo_send` — `crates/store/src/drafts.rs` tests, `crates/store/tests/settings.rs` — `undo.txt`, `fixture/undo-send.txt`
+
+## Notifications & desktop
+
+- **New-mail notifications** — per message or a summary, silent for automated mail, withdrawn once read — `crates/engine/src/notifications.rs` `Notifier` `Alert` `NewMail`, `crates/app/src/desktop.rs` — `notifications.rs` and `desktop.rs` tests, `ui.rs` `a_notification_click_*` — `notifications.txt`
+- **Tray icon and keep running** — unread count in the tray, app keeps running when the window closes — `crates/app/src/desktop.rs` `set_unread` `set_keep_running`, `crates/app/src/desktop/linux.rs` — `desktop.rs` `keep_running_*`, `linux.rs` tests
+
+## Settings & appearance
+
+- **Settings screen** — accounts, appearance, notifications, keys, agents, about; changes apply at once — `crates/app/src/settings.rs` `SettingsScreen`, `crates/engine/src/settings.rs` `Settings`, `crates/store/src/settings.rs` — `crates/store/tests/settings.rs`, `crates/engine/src/settings.rs` tests — `settings.txt`, `fixture/settings.txt`
+- **Theme, density, accent** — light/dark, comfortable/compact rows, accent colour — `crates/app/src/theme/mod.rs`, `crates/engine/src/settings.rs` `Appearance` `Density` `Accent` — `crates/app/src/theme/mod.rs` tests (WCAG), `ui.rs` `compact_rows_*` — `settings.txt`
+- **Component gallery** — every shared component in every state — `crates/app/src/gallery.rs` `Gallery`, `crates/app/src/components/` — `crates/app/tests/components.rs` — `gallery.txt`
+
+## Agents (MCP)
+
+- **MCP server (library)** — tools `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft` over stdio — `crates/mcp/src/server.rs` `MailServer`, `crates/mcp/src/lib.rs` `serve_stdio` — `crates/mcp/tests/server.rs`, `crates/mcp/tests/fixture_mcp.rs`
+- **Untrusted-content fence** — email content wrapped in tags with a fresh id, lookalike closing tags removed — `crates/mcp/src/fence.rs` — `fence.rs` unit tests
+- **Agent permissions** — agents see nothing until enabled; per-mailbox and per-account decryption access — `crates/engine/src/settings.rs` `Agents` `MailboxAccess`, `crates/app/src/settings.rs` — `crates/engine/src/settings.rs` `agents_*` `decryption_*` — `settings.txt`
+- **Agent call log** — every call stored with its outcome (no in-app view yet) — `crates/store/src/agent_log.rs` `AgentCall` `log_agent_call` — `crates/mcp/tests/server.rs` `every_call_is_logged_*`
+
+## Dev and test tools
+
+- **Demo account** — seeds N generated messages plus the corpus newsletters — `crates/app/src/demo.rs` `seed` `deliver` — `demo.rs` tests
+- **UI driver** — plays `scripts/ui/*.txt` flows headless and takes screenshots — `crates/app/src/driver.rs` `run` — `driver.rs` tests
+- **Mail fixture** — local IMAP/SMTP server and seeded corpus for tests — `crates/fixture/src/lib.rs`, `scripts/fixture/` — `crates/fixture/tests/fixture_smoke.rs`
+
+## In progress
+
+- Snooze and scheduled send (#23)
+- OpenPGP compose UI: sign/encrypt toggles, auto-encrypt (#52)
+- `rust-mail-mcp` binary as the MCP entry point; approved send (#102)

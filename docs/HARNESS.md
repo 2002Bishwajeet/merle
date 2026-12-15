@@ -8,6 +8,13 @@
 - `cargo nextest run`;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
+- crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
+- main sync (`scripts/harness/main-sync.sh`): the branch merges cleanly into `origin/main`, and no store migration reuses a number main already gave to another file;
+- on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
+
+**Every repeated review finding becomes a check.** When the same kind of problem sends two fix rounds back, add a lint, test or gate script that catches it, with a message that says what to do instead. A rule in prose is the last resort, for judgement calls only. The run report counts fix rounds by cause to show where.
+
+Tests named `perf_*` assert wall-clock budgets. The local gate skips them (a busy machine fails them with no regression); CI runs them.
 
 It writes its result to `.harness/gate.json`.
 
@@ -15,7 +22,7 @@ It writes its result to `.harness/gate.json`.
 - `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.
-- Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory.
+- Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory. A second slot takes clippy and non-GUI test runs when 9 GB or more is free, so iterate with those (`cargo nextest run -p <crate> -E 'test(<name>)'`) and run the full gate once, at the end.
 
 ## UI verification
 
