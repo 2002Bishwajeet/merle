@@ -569,21 +569,9 @@ mod tests {
     #[gpui_kit::test]
     async fn the_notification_switches_redraw_when_changed(cx: &mut gpui_kit::TestAppContext) {
         let seen = std::rc::Rc::new(std::cell::Cell::new((true, true)));
-        let (notifier, _, keep_running) = load("");
-        let (requests, _received) = async_channel::unbounded();
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(Desktop {
-                notifier,
-                keep_running,
-                viewing: Vec::new(),
-                unread: 0,
-                saves: None,
-                shown: BTreeMap::new(),
-                requests,
-                #[cfg(target_os = "linux")]
-                tray: None,
-            });
+            cx.set_global(desktop());
         });
         let opening = cx.update(|cx| {
             let seen = seen.clone();
