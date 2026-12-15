@@ -1241,6 +1241,40 @@ mod tests {
         assert_eq!(protection(&compose, cx), (true, false));
     }
 
+    /// A draft of the demo account from ada to herself, so every recipient has a key once she does.
+    fn to_ada(account: AccountId) -> LocalDraft {
+        let draft = draft();
+        LocalDraft {
+            account,
+            to: vec![draft.from.clone()],
+            ..draft
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_draft_to_recipients_who_all_have_keys_is_encrypted_and_signed(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            to_ada(account)
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_kept_draft_with_encrypt_off_stays_unencrypted_though_every_recipient_has_a_key(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            let kept = to_ada(account);
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (false, false));
+    }
+
     #[gpui_kit::test]
     async fn a_new_draft_that_starts_encrypted_stays_encrypted(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {

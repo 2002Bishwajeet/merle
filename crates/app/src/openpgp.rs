@@ -235,7 +235,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         .iter()
         .filter(|address| {
             !own.iter().any(|key| key.has_email(&address.email))
-                && store.public_key(&address.email).ok().flatten().is_none()
+                && !contact_key(store, &address.email).is_some_and(|(key, _)| key.can_encrypt())
         })
         .map(|address| address.email.clone())
         .collect();
@@ -473,6 +473,29 @@ mod tests {
                 own: true,
                 missing: vec!["carol@example.org".into()]
             }
+        );
+    }
+
+    /// GnuPG's key for `Bob <bob@example.org>` that can sign but has no encryption subkey.
+    const BOB_SIGNING_ONLY: &str = include_str!("../../pgp/tests/fixtures/bob-signing-only.pub.asc");
+
+    #[test]
+    fn a_recipient_whose_key_cannot_encrypt_is_missing() {
+        let (_dir, mut store, _) = with_key(&ann());
+        import_public_key(&mut store, BOB_SIGNING_ONLY).unwrap();
+        assert_eq!(
+            key_status(&mut store, "ann@example.org", &[bob()]).missing,
+            vec!["bob@example.org".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_recipient_whose_kept_key_no_longer_reads_is_missing() {
+        let (_dir, mut store, _) = with_key(&ann());
+        store.import_public_key("bob@example.org", b"not a key").unwrap();
+        assert_eq!(
+            key_status(&mut store, "ann@example.org", &[bob()]).missing,
+            vec!["bob@example.org".to_owned()]
         );
     }
 

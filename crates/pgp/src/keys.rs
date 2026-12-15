@@ -67,6 +67,11 @@ impl PublicKey {
     pub fn has_email(&self, email: &str) -> bool {
         self.emails().contains(&email.to_lowercase())
     }
+
+    /// Whether the key has an unrevoked subkey that mail can be encrypted to.
+    pub fn can_encrypt(&self) -> bool {
+        !encryption_subkeys(&self.0).is_empty()
+    }
 }
 
 /// Where secret keys are kept: the encrypted store (ADR-0003). This crate hands secret keys to
