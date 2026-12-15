@@ -65,6 +65,9 @@ pub trait LocalStore {
 
     fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()>;
 
+    /// Records whether the server keeps keywords a client makes up in `mailbox`.
+    fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()>;
+
     fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()>;
 
     /// Sets the flags of the stored messages among `updates`, with the queued flag changes to
@@ -302,6 +305,7 @@ async fn update(
         Some((uid_validity, modseq)) => imap.select_qresync(&mailbox.name, uid_validity, modseq).await?,
         None => (imap.select(&mailbox.name).await?, None),
     };
+    store.set_keywords_allowed(id, imap.keywords_allowed())?;
     if cached == Some(state) && (state.highest_modseq.is_some() || compare == Compare::IfChanged) {
         return store.settle_moves(id);
     }
