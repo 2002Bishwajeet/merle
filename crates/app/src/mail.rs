@@ -407,7 +407,7 @@ impl Mail {
     pub fn autoconfig(&self, email: String, cx: &App) -> Task<Option<Found>> {
         let net = self.profile.autoconfig.clone();
         let (found, received) = async_channel::bounded(1);
-        std::thread::spawn(move || drop(found.try_send(autoconfig::lookup(&email, &net))));
+        std::thread::spawn(move || drop(found.try_send(autoconfig::lookup(&email, net))));
         cx.background_spawn(async move { received.recv().await.ok().flatten() })
     }
 

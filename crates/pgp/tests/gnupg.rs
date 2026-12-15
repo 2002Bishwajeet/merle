@@ -313,7 +313,7 @@ fn inline_encrypted_decrypts_and_verifies() {
 struct GnuPg(PathBuf);
 
 impl GnuPg {
-    #[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
+    #[allow(clippy::print_stderr, clippy::unwrap_in_result)] // guard: a skipped test says why on the test console; a non-UTF-8 temp path is a setup error that must fail
     fn with_alice(name: &str) -> Option<GnuPg> {
         if Command::new("gpg").arg("--version").output().is_err() {
             eprintln!("gpg not installed; skipping");
@@ -324,7 +324,7 @@ impl GnuPg {
         let gpg = GnuPg(home);
         let key = gpg.home().join("alice.sec.asc");
         std::fs::write(&key, fixture("alice.sec.asc")).unwrap();
-        let import = gpg.run(&["--import", key.to_str()?]);
+        let import = gpg.run(&["--import", key.to_str().unwrap()]);
         assert!(import.status.success(), "{import:?}");
         Some(gpg)
     }

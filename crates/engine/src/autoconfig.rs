@@ -56,7 +56,8 @@ pub trait Net: Send + Sync + 'static {
 }
 
 /// The IMAP server for `email`, or `None` when no lookup found one. Blocks until it is decided.
-pub fn lookup(email: &str, net: &Arc<dyn Net>) -> Option<Found> {
+#[allow(clippy::needless_pass_by_value)] // guard: owned Arc keeps the engine API plain (ADR-0005)
+pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
     let email = email.trim();
     let domain = domain_of(email)?;
     let candidates = [
@@ -296,7 +297,7 @@ mod tests {
     const LISTED: &str = "https://autoconfig.thunderbird.net/v1.1/example.org";
 
     fn found(net: FakeNet) -> Option<Found> {
-        lookup("ada@example.org", &(Arc::new(net) as Arc<dyn Net>))
+        lookup("ada@example.org", Arc::new(net))
     }
 
     fn host_and_source(found: Option<Found>) -> Option<(String, Source)> {
@@ -431,7 +432,7 @@ mod tests {
     #[test]
     fn only_the_domain_is_sent() {
         let net = Arc::new(FakeNet::default().mx("example.org", "mx.provider.net"));
-        lookup("ada.lovelace@example.org", &(net.clone() as Arc<dyn Net>));
+        lookup("ada.lovelace@example.org", net.clone());
         let asked = net.asked.lock().unwrap().clone();
         assert!(
             asked.len() > 4 && asked.iter().all(|asked| !asked.contains("ada")),
@@ -449,7 +450,7 @@ mod tests {
             "ada@exa mple.org",
             "ada@-x.org",
         ] {
-            assert_eq!(lookup(email, &(net.clone() as Arc<dyn Net>)), None, "{email}");
+            assert_eq!(lookup(email, net.clone()), None, "{email}");
         }
         assert!(net.asked.lock().unwrap().is_empty());
     }
