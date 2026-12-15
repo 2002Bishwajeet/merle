@@ -378,7 +378,7 @@ mod tests {
         session: &Session,
     ) -> (Page, Vec<Tile>) {
         let (page, document) = open(html, &[], width, scale, remote, session)
-            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("renders")
             .expect("not cancelled");
         let tiles = (0..page.tiles())
             .map(|index| document.paint(index).expect("paints").expect("a tile"))
