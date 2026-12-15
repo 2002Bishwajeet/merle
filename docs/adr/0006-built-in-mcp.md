@@ -3,7 +3,7 @@
 Status: accepted (2026-12-10)
 
 ## Decision
-A `mcp` crate uses `rmcp` (the official Rust MCP SDK) to serve the engine over stdio (`rust-mail-mcp`), optionally streamable HTTP on localhost. It reads the same local store as the app (search is local FTS5, so it is fast and works offline).
+A `mcp` crate uses `rmcp` (the official Rust MCP SDK) to serve the engine over stdio (`rust-mail mcp`), optionally streamable HTTP on localhost. It reads the same local store as the app (search is local FTS5, so it is fast and works offline).
 
 - Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`. `send` is off unless enabled, and even then a send becomes a draft awaiting approval in the app.
 - No delete/move tools in the MVP.

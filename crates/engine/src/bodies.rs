@@ -413,8 +413,17 @@ async fn text_parts(imap: &mut impl ImapSession, uid: Uid, whole_up_to: u64) -> 
         }
         return Ok(None);
     }
+    if text_bytes(&structure.body) > whole_up_to {
+        return Err(Error::TooLarge);
+    }
     let fetched = imap.fetch_sections(&[uid], &plan).await?.pop();
     Ok(fetched.map(|(_, sections)| readable(&structure.body, &plan, &sections)))
+}
+
+/// The bytes of the text parts of `part`.
+fn text_bytes(part: &BodyPart) -> u64 {
+    let own = if is_text(part) { part.size } else { 0 };
+    own + part.parts.iter().map(text_bytes).sum::<u64>()
 }
 
 async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
@@ -922,6 +931,20 @@ mod tests {
         );
         let plan = plan(&structure(1, 3 * MIB, body));
         assert!(!plan.contains(&Section::Part(vec![2])), "{plan:?}");
+    }
+
+    #[test]
+    fn text_bytes_counts_text_parts_but_not_attachments() {
+        let body = multipart(
+            "mixed",
+            vec![
+                leaf("text/plain", 3 * MIB),
+                leaf("text/html", 5),
+                attachment("text/csv", 9 * MIB),
+            ],
+        );
+        assert_eq!(text_bytes(&body), 3 * MIB + 5);
+        assert_eq!(text_bytes(&leaf("text/plain", 7)), 7);
     }
 
     #[test]

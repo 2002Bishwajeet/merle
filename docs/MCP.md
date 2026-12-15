@@ -1,6 +1,6 @@
 # Using rust-mail from an agent (MCP)
 
-`rust-mail-mcp` serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
+`rust-mail mcp` (the `rust-mail-mcp` binary installed beside the app) serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
 same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the platform's data
 directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
 stdin. Start the app and add an account first: the server refuses to create a store.
