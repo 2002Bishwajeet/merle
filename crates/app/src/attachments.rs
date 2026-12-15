@@ -101,7 +101,7 @@ impl Attachments {
         let mut at = held.iter();
         mail_mime::with_part_contents(raw, &paths, |content| {
             if let Some(&index) = at.next() {
-                images[index] = content.map(Bytes::copy_from_slice);
+                images[index] = content.map(|content| Bytes::from(content.into_owned()));
             }
         });
         let (mut files, inline): (Vec<File>, Vec<File>) = message
@@ -680,6 +680,31 @@ mod tests {
         let peak = PEAK.load(Ordering::Relaxed) - baseline;
         assert_eq!(previews.len(), 1);
         assert!(peak < 10 << 20, "previewing allocated {peak} bytes at its peak");
+    }
+
+    #[test]
+    fn perf_a_20_mb_inline_jpeg_is_held_without_a_second_copy() {
+        let mut jpeg = noise_jpeg(1600);
+        jpeg.resize(20 << 20, 0);
+        let encoded = String::from_utf8(base64_of(&jpeg)).unwrap();
+        drop(jpeg);
+        let raw = format!(
+            "Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+             --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:p\">\r\n\
+             --r\r\nContent-Type: image/jpeg\r\nContent-ID: <p>\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+             --r--\r\n"
+        )
+        .into_bytes();
+        drop(encoded);
+        let message = mail_mime::parse(&raw);
+        let html =
+            mail_mime::sanitize_html(message.html.as_deref().unwrap_or_default(), &message.attachments);
+        let baseline = LIVE.load(Ordering::Relaxed);
+        PEAK.store(baseline, Ordering::Relaxed);
+        let attachments = Attachments::read(&raw, &message, Some(&html));
+        let peak = PEAK.load(Ordering::Relaxed) - baseline;
+        assert!(attachments.images[0].as_ref().is_some_and(|jpeg| jpeg.len() == 20 << 20));
+        assert!(peak < 30 << 20, "reading allocated {peak} bytes at its peak");
     }
 
     fn base64_of(bytes: &[u8]) -> Vec<u8> {
