@@ -24,7 +24,10 @@ pub use agent_log::AgentCall;
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
-pub use key::{Key, KeySource, KeyringKey};
+pub use key::{
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    password_login, profile_directory,
+};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
@@ -425,6 +428,8 @@ mod tests {
             "messages",
             "outbox",
             "search",
+            "secret_keys",
+            "settings",
             "snoozed",
         ];
         assert!(
