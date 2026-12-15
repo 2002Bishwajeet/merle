@@ -271,6 +271,7 @@ mod tests {
         store
             .save_account(&Account {
                 id: AccountId(1),
+                name: None,
                 host: "localhost".into(),
                 port: 993,
                 tls: TlsMode::Implicit,

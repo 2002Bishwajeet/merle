@@ -88,6 +88,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     let email = format!("demo{}@example.org", id.0);
     store.save_account(&Account {
         id,
+        name: None,
         host: "imap.example.org".into(),
         port: 993,
         tls: TlsMode::Implicit,

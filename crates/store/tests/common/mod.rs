@@ -23,6 +23,7 @@ pub fn key() -> Key {
 pub fn account(id: u64) -> Account {
     Account {
         id: AccountId(id),
+        name: None,
         host: "127.0.0.1".into(),
         port: 3143,
         tls: TlsMode::Plain,

@@ -561,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
+    fn perf_hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
         let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 100 });
         for unit in ["<div></span>", "<div>"] {
             let body = format!("{}deep text", unit.repeat((MAX_HTML_BYTES - 16) / unit.len()));

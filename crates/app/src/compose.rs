@@ -738,6 +738,8 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
+        let from =
+            (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
             let draft = self.draft(cx);
             let names: Vec<String> = draft
@@ -767,6 +769,12 @@ impl Compose {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.list_hover))
                 .text_role(TextRole::Chrome)
+                .when_some(from, |header, from| {
+                    header
+                        .child(div().text_color(theme.muted_foreground).child("From"))
+                        .child(div().flex_none().child(from))
+                        .child(div().text_color(theme.muted_foreground).child("·"))
+                })
                 .child(div().text_color(theme.muted_foreground).child("To"))
                 .child(div().min_w_0().truncate().child(recipients))
                 .child(div().text_color(theme.muted_foreground).child("·"))
@@ -777,6 +785,16 @@ impl Compose {
         v_flex()
             .px(space.xl)
             .gap(space.sm)
+            .when_some(from, |rows, from| {
+                rows.child(row(
+                    "From",
+                    div()
+                        .pt(space.sm)
+                        .text_role(TextRole::Chrome)
+                        .child(from)
+                        .into_any_element(),
+                ))
+            })
             .child(row("To", self.to.clone().into_any_element()))
             .child(row("Cc", self.cc.clone().into_any_element()))
             .child(row("Bcc", self.bcc.clone().into_any_element()))

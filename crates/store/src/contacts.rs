@@ -394,6 +394,7 @@ mod tests {
             store
                 .save_account(&Account {
                     id: AccountId(1),
+                    name: None,
                     host: "localhost".into(),
                     port: 993,
                     tls: TlsMode::Implicit,
@@ -861,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn suggests_within_5_ms_among_20000_contacts() {
+    fn perf_suggests_within_5_ms_among_20000_contacts() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let people: Vec<Address> = (0..20_000)
@@ -880,10 +881,7 @@ mod tests {
                 elapsed = elapsed.min(started.elapsed());
                 assert_eq!(found.len(), expected, "{prefix}");
             }
-            // 5 ms is the budget, checked on CI. Local harness runs share the machine with
-            // parallel builds, so they allow four times as much to tell load from a regression.
-            let budget = if std::env::var_os("CI").is_some() { 5 } else { 20 };
-            assert!(elapsed < Duration::from_millis(budget), "{prefix}: {elapsed:?}");
+            assert!(elapsed < Duration::from_millis(5), "{prefix}: {elapsed:?}");
         }
     }
 }

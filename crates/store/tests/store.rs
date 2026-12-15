@@ -59,6 +59,16 @@ fn saving_an_account_again_replaces_it() {
 }
 
 #[test]
+fn an_account_keeps_the_name_it_was_given() {
+    let mut fixture = open();
+    let mut named = account(1);
+    named.name = Some("Work".into());
+    fixture.store.save_account(&named).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(reopened.accounts().unwrap(), [named]);
+}
+
+#[test]
 fn mailbox_keeps_its_sync_state() {
     let mut fixture = open();
     let mut sent = mailbox("Sent");

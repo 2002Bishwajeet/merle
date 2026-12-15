@@ -12,6 +12,24 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Rust practices the code already meets, kept that way (a CI probe on 15 Dec 2026 found no hits).
+# The gate runs clippy with -D warnings, so each of these fails the gate.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+exit = "warn"
+mem_forget = "warn"
+rc_buffer = "warn"
+large_futures = "warn"
+let_underscore_future = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+manual_let_else = "warn"
+cloned_instead_of_copied = "warn"
+large_types_passed_by_value = "warn"
+unnecessary_box_returns = "warn"
+trivially_copy_pass_by_ref = "warn"
+if_not_else = "warn"
 
 # Tests time FTS5 searches against the spec's 50 ms; an unoptimised SQLite has no margin on CI (#6).
 [profile.dev.package.libsqlite3-sys]

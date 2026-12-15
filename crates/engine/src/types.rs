@@ -32,6 +32,8 @@ pub enum TlsMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
+    /// What the user calls the account, such as "Work"; `None` names it by its address.
+    pub name: Option<String>,
     pub host: String,
     pub port: u16,
     pub tls: TlsMode,

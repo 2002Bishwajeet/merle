@@ -184,7 +184,7 @@ impl SettingsScreen {
     fn confirm_remove(
         &mut self,
         account: AccountId,
-        email: SharedString,
+        label: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -192,7 +192,7 @@ impl SettingsScreen {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Remove {email}?"))
+                .title(format!("Remove {label}?"))
                 .description("Its mail is deleted from this computer and its password from the keyring. Mail on the server stays.")
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)
@@ -203,6 +203,39 @@ impl SettingsScreen {
                     true
                 })
         });
+    }
+
+    /// Asks what to call `account` in a dialog, with `name` filled in, and renames it.
+    fn ask_name(
+        &mut self,
+        account: AccountId,
+        (name, email): (SharedString, SharedString),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name).placeholder(email));
+        let (this, field) = (cx.entity().downgrade(), input.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, input) = (this.clone(), field.clone());
+            alert
+                .title("Rename account")
+                .description(Input::new(&field).aria_label("Account name"))
+                .ok_text("Rename")
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let name = input.read(cx).value().to_string();
+                    let renamed = this.update(cx, |this, cx| {
+                        this.mail
+                            .update(cx, |mail, cx| mail.rename_account(account, &name, cx))
+                    });
+                    if let Ok(Err(problem)) = renamed {
+                        window.push_notification(problem, cx);
+                    }
+                    true
+                })
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
@@ -371,7 +404,9 @@ impl SettingsScreen {
             .iter()
             .map(|state| {
                 let id = state.account.id;
+                let label: SharedString = state.label().into();
                 let email: SharedString = state.email().into();
+                let name: SharedString = state.account.name.clone().unwrap_or_default().into();
                 let server: SharedString = format!(
                     "{}:{} as {}",
                     state.account.host, state.account.port, state.account.username
@@ -390,15 +425,19 @@ impl SettingsScreen {
                 let testing = matches!(self.checks.get(&id), Some(Check::Running));
                 let this = this.clone();
                 SettingGroup::new()
-                    .title(email.clone())
+                    .title(label.clone())
                     .item(SettingItem::render(move |_, _, cx| {
                         let theme = cx.theme();
                         let space = theme.spacing_tokens();
                         let (on_test, on_edit, on_remove) = (this.clone(), this.clone(), this.clone());
-                        let email = email.clone();
+                        let on_rename = this.clone();
+                        let (label, named) = (label.clone(), (name.clone(), email.clone()));
                         v_flex()
                             .w_full()
                             .gap(space.sm)
+                            .when(!name.is_empty(), |column| {
+                                column.child(div().text_role(TextRole::Chrome).child(email.clone()))
+                            })
                             .child(div().text_role(TextRole::Chrome).child(server.clone()))
                             .child(
                                 div()
@@ -447,15 +486,29 @@ impl SettingsScreen {
                                             }),
                                     )
                                     .child(
+                                        Button::new(SharedString::from(format!("rename-account-{}", id.0)))
+                                            .outline()
+                                            .small()
+                                            .label("Rename")
+                                            .on_click(move |_, window, cx| {
+                                                let named = named.clone();
+                                                on_rename
+                                                    .update(cx, |this, cx| {
+                                                        this.ask_name(id, named, window, cx)
+                                                    })
+                                                    .ok();
+                                            }),
+                                    )
+                                    .child(
                                         Button::new(SharedString::from(format!("remove-account-{}", id.0)))
                                             .ghost()
                                             .small()
                                             .label("Remove")
                                             .on_click(move |_, window, cx| {
-                                                let email = email.clone();
+                                                let label = label.clone();
                                                 on_remove
                                                     .update(cx, |this, cx| {
-                                                        this.confirm_remove(id, email, window, cx)
+                                                        this.confirm_remove(id, label, window, cx)
                                                     })
                                                     .ok();
                                             }),
@@ -719,7 +772,7 @@ impl SettingsScreen {
                 .collect();
             let (visible, decrypt, folders) = (self.mail.clone(), self.mail.clone(), self.mail.clone());
             SettingGroup::new()
-                .title(state.email())
+                .title(state.label())
                 .item(
                     SettingItem::new(
                         "Visible to agents",

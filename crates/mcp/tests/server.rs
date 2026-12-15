@@ -105,6 +105,7 @@ fn raw(subject: &str, body: &str) -> Vec<u8> {
 fn account() -> Account {
     Account {
         id: AccountId(1),
+        name: None,
         host: "imap.example.com".into(),
         port: 993,
         tls: TlsMode::Implicit,
