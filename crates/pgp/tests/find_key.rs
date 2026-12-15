@@ -131,6 +131,19 @@ fn a_failing_keyserver_after_no_wkd_key_is_an_error() {
 }
 
 #[test]
+fn a_failing_wkd_with_no_key_on_the_keyserver_is_an_error() {
+    let (_server, client) = serve(&[(ADVANCED, 500, Vec::new()), (DIRECT, 500, Vec::new())]);
+    assert!(find_key("bob@example.org", &client).is_err());
+}
+
+#[test]
+fn the_wkd_local_part_keeps_its_case() {
+    let (server, client) = serve(&[]);
+    find_key("Bob@example.org", &client).unwrap();
+    assert_eq!(server.requested()[0], ADVANCED.replace("?l=bob", "?l=Bob"));
+}
+
+#[test]
 fn something_that_is_not_an_address_is_not_looked_up() {
     let (server, client) = serve(&[]);
     assert_eq!(

@@ -79,7 +79,7 @@ impl KeyClient for HttpsKeys {
 /// Finds the public key for `email` online, as Thunderbird does: in its domain's Web Key
 /// Directory, then on keys.openpgp.org. Only `email` is sent, and only to its domain and
 /// keys.openpgp.org. `None` when neither publishes a valid key with that address; an error when
-/// keys.openpgp.org couldn't be asked and the Web Key Directory didn't answer either.
+/// either couldn't be asked and the other had no key, so a failed lookup isn't taken for no key.
 pub fn find_key(email: &str, client: &dyn KeyClient) -> Result<Option<(PublicKey, KeyOrigin)>> {
     if wkd_urls(email).is_none() {
         return Err(Error::Lookup(format!("not an address: {email}")));
@@ -89,9 +89,10 @@ pub fn find_key(email: &str, client: &dyn KeyClient) -> Result<Option<(PublicKey
         return Ok(Some((key, KeyOrigin::Wkd)));
     }
     match client.get(&format!("{VKS}{}", percent_encode(email))) {
-        Ok(found) => Ok(found
-            .and_then(|body| key_for(&body, email))
-            .map(|key| (key, KeyOrigin::Keyserver))),
+        Ok(found) => match found.and_then(|body| key_for(&body, email)) {
+            Some(key) => Ok(Some((key, KeyOrigin::Keyserver))),
+            None => wkd.map(|_| None),
+        },
         Err(error) => wkd.and(Err(error)),
     }
 }

@@ -250,9 +250,10 @@ pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String>
 /// until the user accepts it. Says what came of it. Blocks on the network: call it off the UI
 /// thread.
 pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Result<String, String> {
-    let email = email.trim().to_lowercase();
+    let typed = email.trim();
+    let email = typed.to_lowercase();
     let found =
-        mail_pgp::find_key(&email, client).map_err(|error| format!("Couldn't look up {email}: {error}"))?;
+        mail_pgp::find_key(typed, client).map_err(|error| format!("Couldn't look up {email}: {error}"))?;
     let Some((key, origin)) = found else {
         return Ok(format!("No key found for {email}."));
     };
@@ -880,7 +881,8 @@ mod tests {
     fn a_key_found_on_wkd_is_kept_undecided() {
         let (_dir, mut store) = store();
         let (_bob_dir, _, bob_key) = with_key(&bob());
-        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
+        let bob_as_typed = BOB_WKD.replace("?l=bob", "?l=Bob");
+        let server = fixture::HttpServer::start(vec![(bob_as_typed, 200, bob_key.to_bytes().unwrap())]);
         let client = mail_pgp::HttpsKeys::via(&server.base());
         let note = find_key(&mut store, &client, "Bob@example.org").unwrap();
         let kept = contact_keys(&store).unwrap();
