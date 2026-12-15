@@ -95,7 +95,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
             subject: message.subject().map(str::to_owned),
             date: message
                 .date()
-                .filter(|date| date.is_valid())
+                .filter(mail_parser::DateTime::is_valid)
                 .and_then(|date| u64::try_from(date.to_timestamp()).ok())
                 .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             message_id: message.message_id().map(str::to_owned),
@@ -105,8 +105,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .map(str::to_owned),
             references: message
                 .references()
-                .map(|ids| ids.iter().map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.iter().map(str::to_owned).collect()),
             bulk: sent_in_bulk(&fields),
         },
         reply_to: addresses(message.reply_to()),
@@ -188,11 +187,13 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<Address> {
 fn attachment(part: MessagePart<'_>) -> Attachment {
     let content_type = part
         .content_type()
-        .map(|ct| match ct.subtype() {
-            Some(subtype) => format!("{}/{subtype}", ct.ctype()),
-            None => ct.ctype().to_owned(),
-        })
-        .unwrap_or_else(|| "application/octet-stream".to_owned())
+        .map_or_else(
+            || "application/octet-stream".to_owned(),
+            |ct| match ct.subtype() {
+                Some(subtype) => format!("{}/{subtype}", ct.ctype()),
+                None => ct.ctype().to_owned(),
+            },
+        )
         .to_ascii_lowercase();
     let announced = announced_size(&part);
     let decoded = part.decoded_len();
@@ -608,7 +609,7 @@ mod tests {
         ]);
         let mut contents = Vec::new();
         with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
-            contents.push(part.map(<[u8]>::to_vec))
+            contents.push(part.map(<[u8]>::to_vec));
         });
         assert_eq!(
             contents,

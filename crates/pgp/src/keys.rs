@@ -106,7 +106,7 @@ pub fn generate_key(owner: &Address, store: &mut dyn SecretKeyStore) -> Result<P
         .build()
         .map_err(|e| Error::Pgp(e.to_string()))?
         .generate(rand::thread_rng())?;
-    save(key, store)
+    save(&key, store)
 }
 
 /// Imports an armored secret key, removing its `passphrase` (empty for none), saves it in
@@ -123,10 +123,10 @@ pub fn import_secret_key(
     for subkey in &mut key.secret_subkeys {
         subkey.key.remove_password(&passphrase)?;
     }
-    save(key, store)
+    save(&key, store)
 }
 
-fn save(key: SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
+fn save(key: &SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
     store.save_secret_key(&key.fingerprint().into(), key.to_bytes()?)?;
     Ok(PublicKey(key.to_public_key()))
 }

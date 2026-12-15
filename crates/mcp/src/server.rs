@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use engine::{Account, AccountId, Address, ImapSession, MailboxId, MessageId, Query, save_draft};
+use engine::{
+    Account, AccountId, Address, Agents, ImapSession, MailboxId, MailboxRole, MessageId, Query, save_draft,
+};
 use mail_mime::{AgentText, Draft, ParsedMessage, Pgp, build_message, display_address, parse, references};
-use mail_pgp::SecretKeyStore;
+use mail_pgp::{Fingerprint, SecretKeyStore};
 use mail_store::{Order, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -22,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::fence::{FENCE, fenced};
+use crate::shared::Shared;
 
 const SEARCH_DEFAULT: usize = 20;
 const SEARCH_MAX: usize = 50;
@@ -32,6 +36,8 @@ const RECIPIENTS_MAX: usize = 50;
 /// RFC 5322 §2.1.1 line length limit.
 const SUBJECT_MAX_CHARS: usize = 998;
 const DRAFT_BODY_MAX_CHARS: usize = 500_000;
+/// The most bytes of one message fetched whole on an agent's request.
+const WHOLE_MESSAGE_MAX: u64 = 8 * 1024 * 1024;
 const IMAP_SESSIONS: usize = 2;
 const IMAP_WAIT: Duration = Duration::from_secs(30);
 const IMAP_WORK: Duration = Duration::from_secs(60);
@@ -42,6 +48,13 @@ const ENCRYPTED_PLACEHOLDER: &str = "[This message is encrypted with OpenPGP. Ag
     encrypted mail of this account; the user can allow it in the app.]";
 const IMAP_TIMED_OUT: &str = "The mail server took too long to answer. The draft may not have been saved: \
     check the account's Drafts mailbox before trying again.";
+const FETCH_TIMED_OUT: &str = "The mail server took too long to send the message. Try again in a minute.";
+const SKIPPED_GONE: &str = "The message is no longer on the mail server.";
+const SKIPPED_TOO_LARGE: &str = "The message is too large to read here: it is signed or encrypted, or \
+    its structure could not be read, so all of it would have to be downloaded.";
+const SKIPPED_REBUILT: &str = "The mailbox was rebuilt on the server since the app last synced it, so \
+    this message could not be matched. Let the app sync first.";
+const AGENTS_OFF: &str = "Agent access to mail is off. The user can turn it on in the app's Settings.";
 const LOG_FAILED: &str = "The agent activity log could not be written.";
 const LOG_FAILED_AFTER_SUCCESS: &str = "The agent activity log could not be written. The call itself \
     completed; do not repeat it.";
@@ -59,19 +72,31 @@ pub trait Connect: Clone + Send + Sync + 'static {
 /// store's agent activity log.
 #[derive(Clone)]
 pub struct MailServer<C> {
-    store: Arc<Mutex<Store>>,
+    store: Shared,
     connect: C,
-    decryption: Option<Arc<Decryption>>,
+    /// Whether the store's agent settings limit what is shown.
+    follow_settings: bool,
     imap_sessions: Arc<Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
-struct Decryption {
-    accounts: Vec<AccountId>,
-    keys: Box<dyn SecretKeyStore + Send + Sync>,
+/// The secret keys read from the store; reading them is all the server does.
+struct StoredKeys(Vec<Vec<u8>>);
+
+impl SecretKeyStore for StoredKeys {
+    fn save_secret_key(&mut self, _: &Fingerprint, _: Vec<u8>) -> mail_pgp::Result<()> {
+        Err(mail_pgp::Error::Store("the MCP server cannot save keys".into()))
+    }
+
+    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
+        Ok(self.0.clone())
+    }
 }
 
 type Reply = Result<String, String>;
+
+/// Why a message's body was not downloaded, by message id.
+type Skipped = HashMap<u64, String>;
 
 const STORE_FAILED: &str = "The local mail store could not be read.";
 
@@ -129,75 +154,122 @@ struct DraftArgs {
 impl<C: Connect> MailServer<C> {
     pub fn new(store: Store, connect: C) -> Self {
         Self {
-            store: Arc::new(Mutex::new(store)),
+            store: Shared::new(store),
             connect,
-            decryption: None,
+            follow_settings: false,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             tool_router: Self::tool_router(),
         }
     }
 
-    /// Lets agents read OpenPGP-encrypted messages of `accounts`, decrypted with `keys`. Other
-    /// accounts' encrypted messages are shown as a placeholder.
-    pub fn with_decryption(
-        mut self,
-        accounts: Vec<AccountId>,
-        keys: impl SecretKeyStore + Send + Sync + 'static,
-    ) -> Self {
-        self.decryption = Some(Arc::new(Decryption {
-            accounts,
-            keys: Box::new(keys),
-        }));
+    /// Shows only the accounts and mailboxes the user allowed agents in the store's settings,
+    /// and nothing while agent access is off. Which accounts' encrypted mail is decrypted, with
+    /// the store's secret keys, follows the settings too. The settings are read on every call.
+    pub fn following_agent_settings(mut self) -> Self {
+        self.follow_settings = true;
         self
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        self.store.lock()
     }
 
-    fn search_messages(&self, args: &SearchArgs) -> Reply {
+    /// What agents may see, or `None` when the settings are not followed.
+    fn access(&self, store: &Store) -> Result<Option<Agents>, String> {
+        if !self.follow_settings {
+            return Ok(None);
+        }
+        let agents = store.settings().map_err(store_failed)?.agents;
+        if agents.enabled {
+            Ok(Some(agents))
+        } else {
+            Err(AGENTS_OFF.into())
+        }
+    }
+
+    async fn search_messages(&self, args: &SearchArgs) -> Reply {
         let limit = args.limit.unwrap_or(SEARCH_DEFAULT).clamp(1, SEARCH_MAX);
         let store = self.store();
+        let agents = self.access(&store)?;
         let places = places(&store).map_err(store_failed)?;
         let order = match args.order {
             SearchOrder::Relevance => Order::Relevance,
             SearchOrder::Newest => Order::Newest,
         };
         let found = store
-            .search(&Query::parse(&args.query), order, limit)
+            .search(&Query::parse(&args.query), order, SEARCH_MAX)
             .map_err(store_failed)?;
-        let messages: Vec<Value> = found.messages.iter().map(|m| summary(m, &places)).collect();
+        let messages: Vec<Value> = found
+            .messages
+            .iter()
+            .filter(|m| visible(agents.as_ref(), m, &places))
+            .take(limit)
+            .map(|m| summary(m, &places))
+            .collect();
         Ok(fenced(&json!({
             "messages": messages,
             "matched_any_word": found.any_word,
         })))
     }
 
-    fn read_one(&self, id: u64) -> Reply {
+    async fn read_one(&self, id: u64) -> Reply {
+        let (_, places) = self.readable(id).await?;
+        let skipped = self.fetch_missing(&[id]).await?;
         let store = self.store();
-        let places = places(&store).map_err(store_failed)?;
-        let message = stored(&store, id)?;
+        let message = stored(&store, id).map_err(|error| skipped.get(&id).cloned().unwrap_or(error))?;
         Ok(fenced(&self.message(
             &store,
             &message,
             &places,
             BODY_MAX_CHARS,
+            skipped.get(&id).map(String::as_str),
         )?))
     }
 
-    fn read_conversation(&self, id: u64) -> Reply {
+    async fn read_conversation(&self, id: u64) -> Reply {
+        let (agents, places) = self.readable(id).await?;
+        let wanted: Vec<u64> = {
+            let store = self.store();
+            let (thread, _) = visible_thread(&store, id, agents.as_ref(), &places)?;
+            thread.iter().map(|m| m.id.0).collect()
+        };
+        // One unreachable server must not hide the messages already stored: each one without a
+        // body says why instead.
+        let skipped = match self.fetch_missing(&wanted).await {
+            Ok(skipped) => skipped,
+            Err(why) => wanted.iter().map(|id| (*id, why.clone())).collect(),
+        };
         let store = self.store();
-        let places = places(&store).map_err(store_failed)?;
-        let thread = store.thread(stored(&store, id)?.thread).map_err(store_failed)?;
+        let (thread, truncated) = visible_thread(&store, id, agents.as_ref(), &places)?;
         let messages = thread
             .iter()
-            .skip(thread.len().saturating_sub(THREAD_MAX_MESSAGES))
-            .map(|m| self.message(&store, m, &places, THREAD_BODY_MAX_CHARS))
+            .map(|m| {
+                self.message(
+                    &store,
+                    m,
+                    &places,
+                    THREAD_BODY_MAX_CHARS,
+                    skipped.get(&m.id.0).map(String::as_str),
+                )
+            })
             .collect::<Result<Vec<Value>, String>>()?;
         Ok(fenced(&json!({
             "messages": messages,
-            "truncated": thread.len() > THREAD_MAX_MESSAGES,
+            "truncated": truncated,
         })))
+    }
+
+    /// The access in force and the places of the mailboxes, when message `id` may be read.
+    async fn readable(&self, id: u64) -> Result<(Option<Agents>, Places), String> {
+        let store = self.store();
+        let agents = self.access(&store)?;
+        let places = places(&store).map_err(store_failed)?;
+        let message = stored(&store, id)?;
+        if visible(agents.as_ref(), &message, &places) {
+            Ok((agents, places))
+        } else {
+            Err(no_message(id))
+        }
     }
 
     fn message(
@@ -206,14 +278,16 @@ impl<C: Connect> MailServer<C> {
         message: &StoredMessage,
         places: &Places,
         max_chars: usize,
+        skipped: Option<&str>,
     ) -> Result<Value, String> {
         let envelope = &message.envelope;
         let raw = store.body(message.id).map_err(store_failed)?;
-        let parsed = raw.as_deref().map(parse).unwrap_or_default();
+        let has_body = raw.is_some();
+        let parsed = raw.as_deref().map_or_default(parse);
         let encrypted = matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted));
         let (parsed, body) = match raw {
             None => (parsed, None),
-            Some(raw) if encrypted => self.decrypt(account_of(message, places), &raw, parsed),
+            Some(raw) if encrypted => self.decrypt(store, account_of(message, places), &raw, parsed)?,
             Some(_) => {
                 let body = parsed.agent_text();
                 (parsed, Some(body))
@@ -237,6 +311,7 @@ impl<C: Connect> MailServer<C> {
             "unread": !message.flags.seen,
             "encrypted": encrypted,
             "body_downloaded": message.body_fetched,
+            "body_skipped": skipped.filter(|_| !has_body),
             "body": text,
             "body_truncated": truncated,
             "parts_diverge": body.parts_diverge,
@@ -251,27 +326,30 @@ impl<C: Connect> MailServer<C> {
 
     fn decrypt(
         &self,
+        store: &Store,
         account: Option<AccountId>,
         raw: &[u8],
         outer: ParsedMessage,
-    ) -> (ParsedMessage, Option<AgentText>) {
-        let allowed = self
-            .decryption
-            .as_deref()
-            .filter(|d| account.is_some_and(|a| d.accounts.contains(&a)));
-        let Some(decryption) = allowed else {
-            return (outer, Some(notice(ENCRYPTED_PLACEHOLDER)));
+    ) -> Result<(ParsedMessage, Option<AgentText>), String> {
+        let placeholder = |outer| Ok((outer, Some(notice(ENCRYPTED_PLACEHOLDER))));
+        let Some(account) = account else {
+            return placeholder(outer);
         };
-        match mail_pgp::open(raw, &[], decryption.keys.as_ref()) {
+        if !self.access(store)?.is_some_and(|agents| agents.decrypts(account)) {
+            return placeholder(outer);
+        }
+        let keys = StoredKeys(store.secret_keys().map_err(store_failed)?);
+        let opened = mail_pgp::open(raw, &[], &keys);
+        Ok(match opened {
             Ok(opened) => {
                 let body = opened.message.agent_text();
                 (opened.message, Some(body))
             }
             Err(_) => (outer, Some(notice(UNDECRYPTABLE))),
-        }
+        })
     }
 
-    fn compose(&self, args: &DraftArgs) -> Result<(Account, Vec<u8>), String> {
+    async fn compose(&self, args: &DraftArgs) -> Result<(Account, Vec<u8>), String> {
         check_recipients(&args.to, 1)?;
         check_recipients(args.cc.as_deref().unwrap_or_default(), 0)?;
         if args.subject.contains(['\r', '\n']) || args.subject.chars().count() > SUBJECT_MAX_CHARS {
@@ -285,11 +363,28 @@ impl<C: Connect> MailServer<C> {
             ));
         }
         let store = self.store();
-        let accounts = store.accounts().map_err(store_failed)?;
-        let parent = args.in_reply_to.map(|id| stored(&store, id)).transpose()?;
+        let agents = self.access(&store)?;
+        let places = places(&store).map_err(store_failed)?;
+        let accounts: Vec<Account> = store
+            .accounts()
+            .map_err(store_failed)?
+            .into_iter()
+            .filter(|a| agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)))
+            .collect();
+        let parent = args
+            .in_reply_to
+            .map(|id| {
+                let message = stored(&store, id)?;
+                if visible(agents.as_ref(), &message, &places) {
+                    Ok(message)
+                } else {
+                    Err(no_message(id))
+                }
+            })
+            .transpose()?;
         let wanted = match (&parent, args.account) {
             (_, Some(id)) => Some(AccountId(id)),
-            (Some(parent), None) => account_of(parent, &places(&store).map_err(store_failed)?),
+            (Some(parent), None) => account_of(parent, &places),
             (None, None) => None,
         };
         let account = match wanted {
@@ -318,19 +413,83 @@ impl<C: Connect> MailServer<C> {
         Ok((account, build_message(&draft)))
     }
 
-    async fn save(&self, args: &DraftArgs) -> Reply {
-        let (account, raw) = self.compose(args)?;
-        let _slot = tokio::time::timeout(IMAP_WAIT, self.imap_sessions.acquire())
+    /// Downloads the messages `ids` that have no stored body, as the app does. Returns why the
+    /// ones it could not download were not.
+    async fn fetch_missing(&self, ids: &[u64]) -> Result<Skipped, String> {
+        let missing = {
+            let store = self.store();
+            let places = places(&store).map_err(store_failed)?;
+            let mut missing = Vec::new();
+            for id in ids {
+                let message = stored(&store, *id)?;
+                if store.body(message.id).map_err(store_failed)?.is_none()
+                    && let Some(account) = account_of(&message, &places)
+                {
+                    missing.push((message.id, account));
+                }
+            }
+            missing
+        };
+        if missing.is_empty() {
+            return Ok(Skipped::new());
+        }
+        let accounts = self.store().accounts().map_err(store_failed)?;
+        let _slot = self.imap_slot().await?;
+        tokio::time::timeout(IMAP_WORK, async {
+            let mut sessions: HashMap<AccountId, C::Session> = HashMap::new();
+            let mut skipped = Skipped::new();
+            for (id, account) in missing {
+                let Some(account) = accounts.iter().find(|a| a.id == account) else {
+                    continue;
+                };
+                let session = match sessions.entry(account.id) {
+                    Entry::Occupied(open) => open.into_mut(),
+                    Entry::Vacant(slot) => slot.insert(self.connect.connect(account).await?),
+                };
+                let mut store = self.store.clone();
+                match engine::fetch_body_up_to(session, &mut store, id, WHOLE_MESSAGE_MAX).await {
+                    Ok(_) => {}
+                    Err(engine::Error::Gone | engine::Error::NotFound(_)) => {
+                        skipped.insert(id.0, SKIPPED_GONE.into());
+                    }
+                    Err(engine::Error::TooLarge) => {
+                        skipped.insert(id.0, SKIPPED_TOO_LARGE.into());
+                    }
+                    Err(engine::Error::UidValidityChanged { .. }) => {
+                        skipped.insert(id.0, SKIPPED_REBUILT.into());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok::<Skipped, engine::Error>(skipped)
+        })
+        .await
+        .map_err(|_| FETCH_TIMED_OUT.to_owned())?
+        .map_err(|error| match error {
+            engine::Error::Store(_) => STORE_FAILED.into(),
+            other => fetch_failed(other),
+        })
+    }
+
+    async fn imap_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+        tokio::time::timeout(IMAP_WAIT, self.imap_sessions.acquire())
             .await
             .ok()
             .and_then(Result::ok)
-            .ok_or("Mail is already running as many requests as it can. Wait for them, then try again.")?;
+            .ok_or_else(|| {
+                "Mail is already running as many requests as it can. Wait for them, then try again.".into()
+            })
+    }
+
+    async fn save(&self, args: &DraftArgs) -> Reply {
+        let (account, raw) = self.compose(args).await?;
+        let _slot = self.imap_slot().await?;
         let saved = tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(&account).await?;
             save_draft(&mut session, &raw, &[]).await
         })
         .await
-        .map_err(|_| IMAP_TIMED_OUT.to_string())?
+        .map_err(|_| IMAP_TIMED_OUT.to_owned())?
         .map_err(imap_failed)?;
         Ok(serde_json::to_string_pretty(&json!({
             "saved": true,
@@ -350,7 +509,11 @@ impl<C: Connect> MailServer<C> {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_mailboxes(&self) -> Reply {
-        list_mailboxes(&self.store()).map_err(store_failed)
+        let store = self.store();
+        let agents = self.access(&store)?;
+        list_mailboxes(&store, agents.as_ref())
+            .map(|listed| fenced(&listed))
+            .map_err(store_failed)
     }
 
     #[tool(
@@ -358,7 +521,7 @@ impl<C: Connect> MailServer<C> {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search(&self, Parameters(args): Parameters<SearchArgs>) -> Reply {
-        self.search_messages(&args)
+        self.search_messages(&args).await
     }
 
     #[tool(
@@ -366,7 +529,7 @@ impl<C: Connect> MailServer<C> {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_message(&self, Parameters(args): Parameters<MessageArgs>) -> Reply {
-        self.read_one(args.id)
+        self.read_one(args.id).await
     }
 
     #[tool(
@@ -374,7 +537,7 @@ impl<C: Connect> MailServer<C> {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_thread(&self, Parameters(args): Parameters<MessageArgs>) -> Reply {
-        self.read_conversation(args.id)
+        self.read_conversation(args.id).await
     }
 
     #[tool(
@@ -449,39 +612,70 @@ fn instructions() -> String {
     )
 }
 
-type Places = HashMap<MailboxId, (AccountId, String)>;
+type Places = HashMap<MailboxId, (AccountId, String, Option<MailboxRole>)>;
 
 fn places(store: &Store) -> mail_store::Result<Places> {
     let mut places = HashMap::new();
     for account in store.accounts()? {
         for (id, mailbox) in store.mailboxes(account.id)? {
-            places.insert(id, (account.id, mailbox.name));
+            places.insert(id, (account.id, mailbox.name, mailbox.role));
         }
     }
     Ok(places)
 }
 
 fn account_of(message: &StoredMessage, places: &Places) -> Option<AccountId> {
-    places.get(&message.mailbox).map(|(account, _)| *account)
+    places.get(&message.mailbox).map(|(account, ..)| *account)
 }
 
 fn mailbox_name<'a>(message: &StoredMessage, places: &'a Places) -> Option<&'a str> {
-    places.get(&message.mailbox).map(|(_, name)| name.as_str())
+    places.get(&message.mailbox).map(|(_, name, _)| name.as_str())
 }
 
 fn stored(store: &Store, id: u64) -> Result<StoredMessage, String> {
     store
         .message(MessageId(id))
         .map_err(store_failed)?
-        .ok_or_else(|| format!("There is no message {id}. search shows the ids."))
+        .ok_or_else(|| no_message(id))
 }
 
-fn list_mailboxes(store: &Store) -> mail_store::Result<String> {
+fn no_message(id: u64) -> String {
+    format!("There is no message {id}. search shows the ids.")
+}
+
+/// Whether agents may see `message`: always, without `agents`.
+fn visible(agents: Option<&Agents>, message: &StoredMessage, places: &Places) -> bool {
+    agents.is_none_or(|agents| {
+        places
+            .get(&message.mailbox)
+            .is_some_and(|(account, name, role)| agents.sees_mailbox(*account, name, *role))
+    })
+}
+
+/// The newest [`THREAD_MAX_MESSAGES`] visible messages of the conversation of message `id`, oldest
+/// first, and whether older ones were left out.
+fn visible_thread(
+    store: &Store,
+    id: u64,
+    agents: Option<&Agents>,
+    places: &Places,
+) -> Result<(Vec<StoredMessage>, bool), String> {
+    let mut thread = store.thread(stored(store, id)?.thread).map_err(store_failed)?;
+    thread.retain(|m| visible(agents, m, places));
+    let shown = thread.len().saturating_sub(THREAD_MAX_MESSAGES);
+    Ok((thread.split_off(shown), shown > 0))
+}
+
+fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<Value> {
     let mut accounts = Vec::new();
     for account in store.accounts()? {
+        if agents.is_some_and(|agents| !agents.sees_account(account.id)) {
+            continue;
+        }
         let mailboxes: Vec<Value> = store
             .mailboxes(account.id)?
             .into_iter()
+            .filter(|(_, m)| agents.is_none_or(|agents| agents.sees_mailbox(account.id, &m.name, m.role)))
             .map(|(id, m)| {
                 Ok(json!({
                     "mailbox": m.name,
@@ -497,7 +691,7 @@ fn list_mailboxes(store: &Store) -> mail_store::Result<String> {
             "mailboxes": mailboxes,
         }));
     }
-    Ok(serde_json::to_string_pretty(&json!({ "accounts": accounts })).unwrap_or_default())
+    Ok(json!({ "accounts": accounts }))
 }
 
 fn notice(text: &str) -> AgentText {
@@ -546,8 +740,7 @@ fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
             .content
             .first()
             .and_then(|content| content.as_text())
-            .map(|content| content.text.clone())
-            .unwrap_or_default(),
+            .map_or_default(|content| content.text.clone()),
         Ok(_) => "ok".into(),
         Err(error) => error.message.to_string(),
     }
@@ -604,6 +797,17 @@ fn plain_email(email: &str) -> bool {
 }
 
 /// Never the error itself: an IMAP error can quote the server, and with it a message.
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
+fn fetch_failed(error: engine::Error) -> String {
+    match error {
+        engine::Error::Auth(_) => "The mail server turned this account's sign-in away.".into(),
+        engine::Error::Network(_) => "The mail server could not be reached. Try again in a minute.".into(),
+        _ => "The mail server could not send the message.".into(),
+    }
+}
+
+/// Never the error itself: an IMAP error can quote the server, and with it a message.
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn imap_failed(error: engine::Error) -> String {
     match error {
         engine::Error::Auth(_) => {

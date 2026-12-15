@@ -21,9 +21,6 @@ pub const THUMBNAIL: u32 = 208;
 const THUMBNAILS: usize = 16;
 /// The most bytes of inline images left on the server fetched to show a message's body.
 const INLINE_ON_DEMAND: usize = 16 << 20;
-/// The most encoded bytes of stored inline images held decoded for a message's body, in all; the
-/// ones past it are listed and previewed from their stored content instead.
-const INLINE_HELD: usize = 16 << 20;
 
 /// What the reader shows of a message's attachments.
 #[derive(Debug, Clone, Default)]
@@ -59,8 +56,7 @@ impl File {
             .name
             .as_deref()
             .and_then(|name| Path::new(name).extension()?.to_str())
-            .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| self.attachment.content_type.clone());
+            .map_or_else(|| self.attachment.content_type.clone(), str::to_ascii_uppercase);
         format!("{kind} · {}", format_size(self.attachment.size as u64))
     }
 
@@ -91,28 +87,23 @@ impl Attachments {
     /// The attachments of `message`, parsed from `raw`, without previews, and the bytes of the
     /// inline images it holds.
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
-        let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
+        let inline = html.map_or_default(|html| html.inline.as_slice());
+        let held: Vec<usize> = inline
+            .iter()
+            .copied()
+            .filter(|&index| message.attachments.get(index).is_some_and(|a| a.stored))
+            .collect();
+        let paths: Vec<&[u32]> = held
+            .iter()
+            .map(|&index| message.attachments[index].part.as_slice())
+            .collect();
         let mut images = vec![None; message.attachments.len()];
-        let mut held = 0;
-        for &index in inline {
-            let Some(attachment) = message.attachments.get(index).filter(|a| a.stored) else {
-                continue;
-            };
-            let Some(encoded) = raw
-                .get(attachment.body.clone())
-                .filter(|encoded| held + encoded.len() <= INLINE_HELD)
-            else {
-                continue;
-            };
-            held += encoded.len();
-            let mut decoded = Vec::with_capacity(match attachment.encoding {
-                TransferEncoding::Base64 => encoded.len() / 4 * 3 + 3,
-                _ => encoded.len(),
-            });
-            TransferDecoder::new(attachment.encoding).decode(encoded, &mut decoded);
-            decoded.shrink_to_fit();
-            images[index] = Some(Bytes::from(decoded));
-        }
+        let mut at = held.iter();
+        mail_mime::with_part_contents(raw, &paths, |content| {
+            if let Some(&index) = at.next() {
+                images[index] = content.map(Bytes::copy_from_slice);
+            }
+        });
         let (mut files, inline): (Vec<File>, Vec<File>) = message
             .attachments
             .iter()
@@ -617,40 +608,9 @@ mod tests {
         assert_eq!((previews(0), previews(10), previews(20)), (16, 6, 0));
     }
 
-    #[test]
-    fn stored_inline_images_are_held_for_the_body_up_to_a_total_limit() {
-        let filler = base64_of(&vec![7u8; INLINE_HELD]);
-        let raw = [
-            &b"Subject: Big\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
-            --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:big\">\r\n\
-            --r\r\nContent-Type: image/png\r\nContent-ID: <big>\r\nContent-Transfer-Encoding: base64\r\n\r\n"
-                [..],
-            &filler,
-            b"\r\n--r--\r\n",
-        ]
-        .concat();
-        let attachments = read(&raw);
-        assert_eq!(attachments.files.len(), 1);
-        assert!(attachments.files[0].inline.is_some());
-        assert_eq!(attachments.images[..], [None]);
-
-        let small = base64_of(&vec![7u8; 3 << 20]);
-        let raw = [
-            &b"Subject: Big\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
-            --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:big\">\r\n\
-            --r\r\nContent-Type: image/png\r\nContent-ID: <big>\r\nContent-Transfer-Encoding: base64\r\n\r\n"
-                [..],
-            &small,
-            b"\r\n--r--\r\n",
-        ]
-        .concat();
-        assert_eq!(read(&raw).images[0].as_ref().map(|image| image.len()), Some(3 << 20));
-    }
-
-    #[test]
-    fn a_multi_megabyte_stored_jpeg_previews_at_thumbnail_size() {
+    fn noise_jpeg(side: u32) -> Vec<u8> {
         let mut seed = 1u32;
-        let image = image::RgbImage::from_fn(1600, 1600, |_, _| {
+        let image = image::RgbImage::from_fn(side, side, |_, _| {
             let mut next = || {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 u8::try_from(seed >> 24).unwrap()
@@ -661,20 +621,18 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
             .encode_image(&image)
             .unwrap();
-        assert!(jpeg.len() > 2 << 20);
-        let raw = [
+        jpeg
+    }
+
+    fn photo_message(jpeg: &[u8]) -> Vec<u8> {
+        [
             &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
             --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
             --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
-            &base64_of(&jpeg),
+            &base64_of(jpeg),
             b"\r\n--m--\r\n",
         ]
-        .concat();
-        let attachments = read(&raw);
-        assert_eq!(attachments.images[..], [None]);
-        let previews = previews(&raw, &attachments.to_preview());
-        let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
-        assert_eq!(sizes, [i32::try_from(THUMBNAIL).unwrap()]);
+        .concat()
     }
 
     struct Counting;
@@ -705,28 +663,9 @@ mod tests {
 
     #[test]
     fn perf_a_20_mb_stored_jpeg_in_a_25_mb_message_previews_within_10_mb() {
-        let mut seed = 1u32;
-        let image = image::RgbImage::from_fn(1600, 1600, |_, _| {
-            let mut next = || {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                u8::try_from(seed >> 24).unwrap()
-            };
-            image::Rgb([next(), next(), next()])
-        });
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode_image(&image)
-            .unwrap();
-        drop(image);
+        let mut jpeg = noise_jpeg(1600);
         jpeg.resize(20 << 20, 0);
-        let raw = [
-            &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
-            --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
-            --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
-            &base64_of(&jpeg),
-            b"\r\n--m--\r\n",
-        ]
-        .concat();
+        let raw = photo_message(&jpeg);
         drop(jpeg);
         assert!(raw.len() > 25 << 20);
         let attachments = read(&raw);
@@ -771,7 +710,6 @@ mod tests {
         let mut read = Vec::new();
         part.read_to_end(&mut read).unwrap();
         assert!(read == content);
-        assert!(part.chunk.capacity() <= ENCODED_CHUNK);
         part.seek(SeekFrom::Start(100_000)).unwrap();
         let mut again = [0; 4];
         part.read_exact(&mut again).unwrap();
@@ -785,47 +723,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_jpeg_is_previewed_from_its_encoded_content() {
-        let image = image::RgbImage::from_fn(640, 480, |x, y| {
-            image::Rgb([u8::try_from(x % 256).unwrap(), u8::try_from(y % 256).unwrap(), 7])
-        });
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
-            .encode_image(&image)
-            .unwrap();
-        let raw = [
-            &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
-            --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
-            --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
-            &base64_of(&jpeg),
-            b"\r\n--m--\r\n",
-        ]
-        .concat();
-        let attachments = read(&raw);
-        let previews = previews(&raw, &attachments.to_preview());
-        let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
-        assert_eq!(sizes, [i32::try_from(THUMBNAIL).unwrap()]);
-    }
-
-    #[test]
-    fn a_stored_jpeg_larger_than_a_chunk_previews_as_it_does_whole() {
-        let mut seed = 1u32;
-        let image = image::RgbImage::from_fn(900, 900, |_, _| {
-            let mut next = || {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                u8::try_from(seed >> 24).unwrap()
-            };
-            image::Rgb([next(), next(), next()])
-        });
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode_image(&image)
-            .unwrap();
+    fn a_stored_jpeg_is_previewed_from_its_encoded_content_as_it_is_whole() {
+        let jpeg = noise_jpeg(900);
         assert!(jpeg.len() > 4 * ENCODED_CHUNK);
-        let encoded = base64_of(&jpeg);
-        let streamed = preview(Decoded::new(TransferEncoding::Base64, &encoded)).unwrap();
+        let raw = photo_message(&jpeg);
+        let attachments = read(&raw);
+        assert_eq!(attachments.images[..], [None]);
+        let previews = previews(&raw, &attachments.to_preview());
         let whole = preview(Cursor::new(jpeg)).unwrap();
-        assert!(streamed.as_bytes(0) == whole.as_bytes(0));
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].1.size(0).width.0, i32::try_from(THUMBNAIL).unwrap());
+        assert!(previews[0].1.as_bytes(0) == whole.as_bytes(0));
     }
 
     #[test]

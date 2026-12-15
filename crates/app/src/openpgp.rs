@@ -123,7 +123,7 @@ fn trust(
     own: &[PublicKey],
     contact: Option<&(PublicKey, bool)>,
 ) -> Trust {
-    let sender = from.map(|from| from.email.clone()).unwrap_or_default();
+    let sender = from.map_or_default(|from| from.email.clone());
     let signature = match &opened.signature {
         None => Signature::None,
         Some(check) => match check.status {
@@ -682,12 +682,15 @@ mod tests {
 
     #[test]
     fn an_attachment_beside_an_inline_signed_block_is_listed_as_unprotected() {
-        let raw = INLINE_SIGNED.replace(
+        let mut raw = INLINE_SIGNED.replace(
             "Content-Type: text/plain; charset=utf-8\r\n\r\n",
             "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n\
              --mix\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
-        ) + "--mix\r\nContent-Type: application/pdf\r\n\
-             Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n";
+        );
+        raw.push_str(
+            "--mix\r\nContent-Type: application/pdf\r\n\
+             Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n",
+        );
         let (_dir, mut store) = store();
         let read = read(raw.clone().into_bytes(), Some(&bob()), None, &mut store);
         let attachments: Vec<_> = read

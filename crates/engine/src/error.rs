@@ -34,6 +34,9 @@ pub enum Error {
     /// The server renumbered the mailbox; every cached UID in it is void (RFC 9051 §2.3.1.1).
     #[error("UIDVALIDITY of {mailbox} changed")]
     UidValidityChanged { mailbox: String },
+    /// The message is larger than the caller was willing to fetch whole.
+    #[error("the message is too large to fetch")]
+    TooLarge,
     /// The local store failed to read or write.
     #[error("store: {0}")]
     Store(String),
@@ -42,6 +45,14 @@ pub enum Error {
 impl Error {
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self, Self::Busy { .. } | Self::TooManyConnections(_))
+    }
+
+    /// Whether the action that met this error runs again: the session ended or the server
+    /// turned it away for now. Anything else is given up, so no marker of it may stay on the
+    /// server. A deferred action that has used up its retries is given up too; the engine
+    /// clears its marker then, as the session layer cannot know the count.
+    pub fn is_retried(&self) -> bool {
+        self.ends_session() || matches!(self, Self::Deferred(_))
     }
 
     pub(crate) fn ends_session(&self) -> bool {

@@ -231,6 +231,7 @@ fn envelope(message: &Outgoing) -> Result<Envelope> {
 /// §3.8), as Gmail's `421 4.7.0 Try again later, closing connection` does, and else the
 /// connection failed. Any other transient reply, X.7 or not, turns away only this message, as
 /// greylisting's `450 4.7.1` does.
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn engine_error(error: lettre::transport::smtp::Error) -> Error {
     let reply = error.to_string();
     match error.status().map(u16::from) {

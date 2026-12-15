@@ -99,8 +99,7 @@ fn send(
         .store()
         .message_at(key.mailbox, key.uid)
         .map_err(|error| error.to_string())?
-        .map(|message| message.envelope)
-        .unwrap_or_default();
+        .map_or_default(|message| message.envelope);
     let mut draft = mail_mime::Draft::new(&account.account.identities.for_reply(&envelope));
     draft.to = vec![Address {
         name: None,

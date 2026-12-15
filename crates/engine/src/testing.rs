@@ -61,12 +61,15 @@ struct State {
     section_fetches: Vec<Vec<Uid>>,
     after: Vec<(&'static str, Hook)>,
     opened: Vec<String>,
+    statused: Vec<String>,
     idle_timeouts: Vec<Duration>,
     condstore: bool,
     qresync: bool,
     idle: bool,
     uidplus: bool,
+    move_cap: bool,
     binary: bool,
+    keywords: bool,
 }
 
 struct FakeMailbox {
@@ -103,12 +106,15 @@ impl FakeServer {
                 section_fetches: Vec::new(),
                 after: Vec::new(),
                 opened: Vec::new(),
+                statused: Vec::new(),
                 idle_timeouts: Vec::new(),
                 condstore: true,
                 qresync: true,
                 idle: true,
                 uidplus: true,
+                move_cap: true,
                 binary: false,
+                keywords: true,
             })),
         };
         server.add_mailbox("INBOX", Some(MailboxRole::Inbox));
@@ -144,9 +150,20 @@ impl FakeServer {
         self.lock().uidplus = false;
     }
 
+    /// Drops MOVE: `move_messages` copies, flags the source `\\Deleted` and expunges it, leaving
+    /// the flag when the expunge fails in a way that is retried, as the IMAP session does.
+    pub fn without_move(&self) {
+        self.lock().move_cap = false;
+    }
+
     /// Adds BINARY (RFC 3516): `can_decode` is true and parts come decoded when asked so.
     pub fn with_binary(&self) {
         self.lock().binary = true;
+    }
+
+    /// Keeps no keywords a client makes up: PERMANENTFLAGS without `\*`.
+    pub fn without_keywords(&self) {
+        self.lock().keywords = false;
     }
 
     /// Drops IDLE: `can_idle` is false and `idle` fails as a server answering BAD would.
@@ -206,6 +223,11 @@ impl FakeServer {
     /// The mailboxes sessions selected since the last call, in order.
     pub fn take_opened(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().opened)
+    }
+
+    /// The mailboxes sessions asked the STATUS of since the last call, in order.
+    pub fn take_statused(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock().statused)
     }
 
     /// Delivers `raw` to `mailbox` as new mail, without a session.
@@ -268,7 +290,9 @@ impl FakeServer {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -354,6 +378,45 @@ impl FakeSession {
             .as_deref()
             .ok_or_else(|| Error::Protocol("no mailbox selected".into()))?;
         Ok(f(state.mailbox_mut(name)?))
+    }
+
+    async fn copy_then_expunge(&mut self, source: &str, uids: &[Uid], to: &str) -> Result<()> {
+        let copies: Vec<_> = {
+            let mut state = self.authenticated()?;
+            let mailbox = state.mailbox_mut(source)?;
+            let mut copies = Vec::new();
+            for message in &mut mailbox.messages {
+                if uids.contains(&uid_of(message.uid)) {
+                    message.flags.deleted = true;
+                    copies.push((message.raw.clone(), message.flags.clone()));
+                }
+            }
+            copies
+        };
+        {
+            let mut state = self.authenticated()?;
+            let dest = state.mailbox_mut(to)?;
+            for (raw, flags) in copies {
+                dest.deliver(
+                    raw,
+                    Flags {
+                        deleted: false,
+                        ..flags
+                    },
+                );
+            }
+        }
+        if let Err(error) = self.expunge(uids).await {
+            if !error.is_retried() {
+                self.with_selected(|mailbox| {
+                    for message in &mut mailbox.messages {
+                        message.flags.deleted = false;
+                    }
+                })?;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// The raw messages among `uids`, after failing if one of them is unreadable.
@@ -444,6 +507,7 @@ impl ImapSession for FakeSession {
         self.server.injected_failure("status")?;
         let mut state = self.authenticated()?;
         let condstore = state.condstore;
+        state.statused.push(mailbox.to_owned());
         Ok(state.mailbox_mut(mailbox)?.sync_state(condstore))
     }
 
@@ -647,6 +711,9 @@ impl ImapSession for FakeSession {
             .selected
             .clone()
             .ok_or_else(|| Error::Protocol("no mailbox selected".into()))?;
+        if !self.server.lock().move_cap {
+            return self.copy_then_expunge(&source, uids, to).await;
+        }
         let mut state = self.authenticated()?;
         state.mailbox_mut(to)?;
         let moved = state
@@ -721,6 +788,10 @@ impl ImapSession for FakeSession {
         self.server.lock().idle
     }
 
+    fn keywords_allowed(&self) -> bool {
+        self.server.lock().keywords
+    }
+
     fn can_decode(&self) -> bool {
         self.server.lock().binary
     }
@@ -758,9 +829,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         date: None,
         message_id: header("Message-ID").map(|v| bare_id(&v)),
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
-        references: header("References")
-            .map(|v| v.split_whitespace().map(bare_id).collect())
-            .unwrap_or_default(),
+        references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
         bulk: sent_in_bulk(&headers),
     }
 }

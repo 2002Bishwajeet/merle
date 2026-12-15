@@ -255,6 +255,16 @@ impl Store {
         Ok(())
     }
 
+    /// Records whether the server keeps keywords a client makes up in `mailbox`; until told
+    /// otherwise the store assumes it does.
+    pub fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE mailboxes SET keywords = ?2 WHERE id = ?1 AND keywords != ?2",
+            params![mailbox.0, allowed],
+        )?;
+        Ok(())
+    }
+
     /// Sets the flags of the stored copies among `updates`, with the flag changes still queued
     /// for them made again on top; other UIDs are skipped.
     pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {

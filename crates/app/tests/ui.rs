@@ -217,7 +217,7 @@ async fn the_body_scrolls(cx: &mut TestAppContext) {
             ("link", 0usize),
             ScrollDelta::Pixels(point(px(0.), px(-300.))),
             cx,
-        )
+        );
     })
     .unwrap();
     settle(cx, window);
@@ -421,7 +421,7 @@ fn click_mailbox(
 ) -> ((Option<MailboxId>, usize), bool) {
     cx.update_window(opened.window, |_, window, cx| {
         let (row, _) = sidebar_item(window, account, mailbox);
-        window.click(row, cx)
+        window.click(row, cx);
     })
     .unwrap();
     settle(cx, opened.window);
@@ -520,7 +520,7 @@ async fn opening_a_thread_marks_only_the_message_shown_read_and_lists_the_others
         seen(cx, inbox, answer),
     );
     cx.update_window(*window, |_, window, cx| {
-        window.click(("thread-message", question.0), cx)
+        window.click(("thread-message", question.0), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -595,7 +595,7 @@ async fn a_notification_click_opens_its_message_in_its_mailbox_and_marks_it_read
         uid: Uid::new(100).unwrap(),
     };
     cx.update_window(*window, |_, window, cx| {
-        inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx))
+        inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
     })
     .unwrap();
     settle(cx, *window);
@@ -776,7 +776,7 @@ async fn search_on_server_without_a_connection_says_it_needs_one(cx: &mut TestAp
     press(cx, *window, "/");
     type_text(cx, *window, "dentist");
     let before = server_search_status(cx, inbox);
-    press(cx, *window, "ctrl-enter");
+    press(cx, *window, SERVER_SEARCH_KEY);
     assert_eq!(
         (before, server_search_status(cx, inbox), row_count(cx, inbox)),
         (None, Some("Server search needs a connection."), 1)
@@ -990,6 +990,12 @@ async fn a_problem_on_the_server_is_shown_as_a_notification(cx: &mut TestAppCont
         .unwrap();
     assert_eq!(shown, 1);
 }
+
+const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
 
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-k"
@@ -1345,7 +1351,7 @@ async fn shift_click_marks_a_range_and_ctrl_click_toggles_one(cx: &mut TestAppCo
     let click = |cx: &mut TestAppContext, id: u64, modifiers: fn(&gpui_kit::App) -> Modifiers| {
         cx.update_window(*window, |_, window, cx| {
             let modifiers = modifiers(cx);
-            window.click_with_modifiers(("message", id), modifiers, cx)
+            window.click_with_modifiers(("message", id), modifiers, cx);
         })
         .unwrap();
         settle(cx, *window);
@@ -1356,7 +1362,7 @@ async fn shift_click_marks_a_range_and_ctrl_click_toggles_one(cx: &mut TestAppCo
     press(cx, *window, "e");
     let archive = mailbox(cx, inbox, MailboxRole::Archive);
     let archived: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
-    let mut archived_sorted = archived.clone();
+    let mut archived_sorted = archived;
     archived_sorted.sort_unstable();
     let mut expected = vec![ids[0], ids[2]];
     expected.sort_unstable();
