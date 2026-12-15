@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
+    AccountId, Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
     mentions_attachment,
 };
 use gpui_kit::assets::IconName;
@@ -21,14 +21,16 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseUpEvent,
-    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    Action, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    div, prelude::FluentBuilder as _,
 };
 
 use crate::labels;
-use crate::mail::Mail;
+use crate::mail::{self, Mail};
+use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -50,11 +52,21 @@ actions!(
         /// Turns OpenPGP encryption on or off.
         ToggleEncrypt,
         /// Turns the OpenPGP signature on or off.
-        ToggleSign
+        ToggleSign,
+        Bold,
+        Italic,
+        /// Makes the selected text a link.
+        InsertLink,
+        BulletedList,
+        NumberedList,
+        /// Writes this message in plain text, or with formatting.
+        TogglePlainText
     ]
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Compose";
+/// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
+const BODY_CONTEXT: &str = "ComposeBody";
 const SEND_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
@@ -90,6 +102,60 @@ const SIGN_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-s"
 };
+/// `key` with Cmd on macOS and Ctrl elsewhere.
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+const PLAIN_TEXT_KEY: &str = secondary!("shift-p");
+/// Each format: its key, toolbar button, label and icon.
+const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
+    (
+        Format::Bold,
+        secondary!("b"),
+        "compose-bold",
+        "Bold",
+        IconName::Bold,
+    ),
+    (
+        Format::Italic,
+        secondary!("i"),
+        "compose-italic",
+        "Italic",
+        IconName::Italic,
+    ),
+    (
+        Format::Link,
+        secondary!("k"),
+        "compose-link",
+        "Link",
+        IconName::Link,
+    ),
+    (
+        Format::Bullets,
+        secondary!("shift-8"),
+        "compose-bullets",
+        "Bulleted list",
+        IconName::List,
+    ),
+    (
+        Format::Numbers,
+        secondary!("shift-7"),
+        "compose-numbers",
+        "Numbered list",
+        IconName::ListOrdered,
+    ),
+];
+/// Image types pasted or dropped into a rich message's text; others are attached.
+const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// An image larger than this is attached rather than shown in the text, since the draft keeps a
+/// shown one in memory and in the store.
+const INLINE_MAX: u64 = 5_000_000;
 /// How often the draft is kept in the store while it changes.
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// After this many autosaves without a change, typing has paused: the draft goes to the server.
@@ -107,7 +173,45 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(EDIT_RECIPIENTS_KEY, EditRecipients, Some(KEY_CONTEXT)),
         KeyBinding::new(ENCRYPT_KEY, ToggleEncrypt, Some(KEY_CONTEXT)),
         KeyBinding::new(SIGN_KEY, ToggleSign, Some(KEY_CONTEXT)),
+        KeyBinding::new(PLAIN_TEXT_KEY, TogglePlainText, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(FORMATS.map(|(format, key, ..)| match format {
+        Format::Bold => KeyBinding::new(key, Bold, Some(BODY_CONTEXT)),
+        Format::Italic => KeyBinding::new(key, Italic, Some(BODY_CONTEXT)),
+        Format::Link => KeyBinding::new(key, InsertLink, Some(BODY_CONTEXT)),
+        Format::Bullets => KeyBinding::new(key, BulletedList, Some(BODY_CONTEXT)),
+        Format::Numbers => KeyBinding::new(key, NumberedList, Some(BODY_CONTEXT)),
+    }));
+}
+
+fn format_action(format: Format) -> Box<dyn Action> {
+    match format {
+        Format::Bold => Box::new(Bold),
+        Format::Italic => Box::new(Italic),
+        Format::Link => Box::new(InsertLink),
+        Format::Bullets => Box::new(BulletedList),
+        Format::Numbers => Box::new(NumberedList),
+    }
+}
+
+/// The Markdown that shows `image` in a rich draft's text, its name without brackets.
+fn image_markdown(image: &InlineImage) -> String {
+    let name = image.name.replace(['[', ']'], "");
+    format!("![{name}](cid:{})", image.content_id)
+}
+
+fn fits_inline(bytes: usize) -> bool {
+    u64::try_from(bytes).is_ok_and(|bytes| bytes <= INLINE_MAX)
+}
+
+/// `bytes` as an image for a rich draft's text, if it is a type mail clients show inline.
+fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<InlineImage> {
+    INLINE_TYPES.contains(&content_type).then(|| InlineImage {
+        content_id: mail_mime::new_content_id(),
+        name,
+        content_type: content_type.to_owned(),
+        data: bytes,
+    })
 }
 
 /// The compose pane closed: the draft was sent, kept or discarded.
@@ -233,7 +337,10 @@ pub fn local_draft(
         bcc: Vec::new(),
         subject: draft.subject,
         text: draft.text,
+        plain: !draft.rich,
         quoted: draft.quoted,
+        quoted_html: draft.quoted_html,
+        inline: draft.inline,
         in_reply_to: draft.in_reply_to,
         references: draft.references,
         attachments: Vec::new(),
@@ -244,12 +351,15 @@ pub fn local_draft(
 }
 
 /// A file size as people read it.
-/// The line under `files` attachments of `total` bytes, and whether it warns that they are too
-/// large for many servers.
-fn attachments_note(files: usize, total: u64) -> (String, bool) {
-    let files = match files {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
+/// The line under `files` attachments and the `images` in the text, of `total` bytes, and
+/// whether it warns that they are too large for many servers.
+fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
+    let files = match (files, images) {
+        (0, _) => "Images".to_owned(),
+        (1, false) => "1 file".to_owned(),
+        (1, true) => "1 file and images".to_owned(),
+        (count, false) => format!("{count} files"),
+        (count, true) => format!("{count} files and images"),
     };
     if total > LARGE_ATTACHMENTS {
         let note = format!(
@@ -291,6 +401,8 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// Files being dragged over the pane, and its bounds.
     dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    /// They are over the message's text, where images go inline.
+    over_text: bool,
     /// The keys there are for the sender and the recipients.
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
@@ -314,7 +426,13 @@ impl Compose {
     /// starts in To. A draft kept before, or one that starts encrypted, keeps its Encrypt and
     /// Sign; the keys decide them for a new one.
     pub fn new(mail: Entity<Mail>, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let kept = mail.read(cx).store().draft(draft.id).ok().flatten().is_some();
+        let kept = mail
+            .read(cx)
+            .store()
+            .draft_state(draft.id)
+            .ok()
+            .flatten()
+            .is_some();
         let protection_chosen = kept || draft.encrypt;
         let recipients =
             |id: &str, addresses: &[engine::Address], window: &mut Window, cx: &mut Context<Self>| {
@@ -394,6 +512,7 @@ impl Compose {
             unkept: false,
             unsaved_on_server: None,
             dragged_in: None,
+            over_text: false,
             keys: KeyStatus::default(),
             protection_chosen,
             focus_handle: cx.focus_handle(),
@@ -409,15 +528,48 @@ impl Compose {
         compose
     }
 
-    /// The draft as its fields stand.
+    /// The draft as its fields stand, with the images its text still shows.
     pub fn draft(&self, cx: &App) -> LocalDraft {
+        let text = self.body.read(cx).value().to_string();
+        let inline = self
+            .draft
+            .inline
+            .iter()
+            .filter(|image| image.shown_in(&text))
+            .cloned()
+            .collect();
         LocalDraft {
+            text,
+            quoted: self.draft.quoted.clone(),
+            quoted_html: self.draft.quoted_html.clone(),
+            inline,
+            ..self.headers(cx)
+        }
+    }
+
+    /// The draft without its text, quote and images: cheap enough for every frame.
+    fn headers(&self, cx: &App) -> LocalDraft {
+        let draft = &self.draft;
+        LocalDraft {
+            id: draft.id,
+            account: draft.account,
+            answers: draft.answers,
+            from: draft.from.clone(),
             to: self.to.read(cx).addresses(cx),
             cc: self.cc.read(cx).addresses(cx),
             bcc: self.bcc.read(cx).addresses(cx),
             subject: self.subject.read(cx).value().to_string(),
-            text: self.body.read(cx).value().to_string(),
-            ..self.draft.clone()
+            text: String::new(),
+            plain: draft.plain,
+            quoted: String::new(),
+            quoted_html: String::new(),
+            inline: Vec::new(),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+            attachments: draft.attachments.clone(),
+            sending: draft.sending,
+            encrypt: draft.encrypt,
+            sign: draft.sign,
         }
     }
 
@@ -430,7 +582,7 @@ impl Compose {
     /// it when they allow. Without a key of the sender's it isn't signed, but a draft to be
     /// encrypted stays so until the user turns Encrypt off, so it never goes out in the clear.
     fn check_keys(&mut self, cx: &mut Context<Self>) {
-        let draft = self.draft(cx);
+        let draft = self.headers(cx);
         let recipients = draft.recipients();
         self.keys = self
             .mail
@@ -684,6 +836,153 @@ impl Compose {
         }
     }
 
+    /// Applies `format` to the selection in the text of a rich draft.
+    fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.plain {
+            return;
+        }
+        self.body.update(cx, |body, cx| {
+            let edit = markup::apply(&body.value(), body.selected_range(), format);
+            body.set_selected_range(edit.range, cx);
+            body.replace(edit.with, window, cx);
+            body.set_selected_range(edit.selection, cx);
+            body.focus(window, cx);
+        });
+        self.changed(cx);
+    }
+
+    /// Switches between plain text and formatting. The text loses its formatting marks on the way
+    /// to plain text, which undo brings back.
+    fn toggle_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.plain = !self.draft.plain;
+        if self.draft.plain {
+            self.body.update(cx, |body, cx| {
+                let plain = mail_mime::markdown_to_text(&body.value());
+                body.replace_all(plain, window, cx);
+            });
+        }
+        self.changed(cx);
+    }
+
+    /// Puts pasted images into the text of a rich draft; whether there were any.
+    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.draft.plain {
+            return false;
+        }
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        let mut refused = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) if !fits_inline(image.bytes.len()) => {
+                    refused = true;
+                    window.push_notification(
+                        format!(
+                            "The pasted image is over {}. Save it to a file and attach that instead.",
+                            format_size(INLINE_MAX)
+                        ),
+                        cx,
+                    );
+                }
+                ClipboardEntry::Image(image) => {
+                    let content_type = image.format.mime_type();
+                    let name = format!("image.{}", content_type.trim_start_matches("image/"));
+                    images.extend(inline_image(name, content_type, image.bytes.clone()));
+                }
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if images.is_empty() && files.is_empty() {
+            return refused;
+        }
+        self.show_images(images, window, cx);
+        self.drop_into_text(files, window, cx);
+        true
+    }
+
+    /// Files dropped on the pane: into the text when they are over it, else attached.
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.over_text) {
+            self.drop_into_text(paths, window, cx);
+        } else {
+            self.attach(paths, window, cx);
+        }
+    }
+
+    /// Shows the images among `paths` in the text of a rich draft, read off the UI thread, and
+    /// attaches the other files and the images too large to show.
+    fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (images, mut files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
+        });
+        let (images, large): (Vec<PathBuf>, Vec<PathBuf>) = images
+            .into_iter()
+            .partition(|path| std::fs::metadata(path).map_or(true, |file| file.len() <= INLINE_MAX));
+        for path in &large {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            window.push_notification(
+                format!(
+                    "{name} is over {}, so it is attached rather than shown in the text.",
+                    format_size(INLINE_MAX)
+                ),
+                cx,
+            );
+        }
+        files.extend(large);
+        if !files.is_empty() {
+            self.attach(files, window, cx);
+        }
+        if images.is_empty() {
+            return;
+        }
+        let reading = cx.background_spawn(async move {
+            images
+                .into_iter()
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    std::fs::read(&path)
+                        .map(|bytes| inline_image(name.clone(), mail::content_type(&name), bytes))
+                        .map_err(|error| format!("{name} can't be added: {error}"))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                let mut images = Vec::new();
+                for image in read {
+                    match image {
+                        Ok(image) => images.extend(image),
+                        Err(problem) => window.push_notification(problem, cx),
+                    }
+                }
+                this.show_images(images, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds `images` to the draft and shows them in its text where the caret is.
+    fn show_images(&mut self, images: Vec<InlineImage>, window: &mut Window, cx: &mut Context<Self>) {
+        if images.is_empty() {
+            return;
+        }
+        let markdown: Vec<String> = images.iter().map(image_markdown).collect();
+        self.body.update(cx, |body, cx| {
+            body.replace(format!("{}\n", markdown.join("\n")), window, cx);
+            body.focus(window, cx);
+        });
+        self.draft.inline.extend(images);
+        self.changed(cx);
+    }
+
     fn title(&self) -> &'static str {
         match self.draft.answers {
             None => "New message",
@@ -816,7 +1115,7 @@ impl Compose {
         let from =
             (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
-            let draft = self.draft(cx);
+            let draft = self.headers(cx);
             let recipients = labels::recipients(
                 draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
                 "No recipients yet",
@@ -873,8 +1172,37 @@ impl Compose {
             .into_any_element()
     }
 
+    /// The formatting buttons of a rich draft, and the switch to plain text.
+    fn render_formatting(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let plain = self.draft.plain;
+        let formats = FORMATS.map(|(format, _, id, label, icon)| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .accessibility_label(label)
+                .tooltip_with_action(label, &*format_action(format), Some(BODY_CONTEXT))
+                .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
+        });
+        h_flex()
+            .gap(space.xs)
+            .when(!plain, |row| row.children(formats))
+            .child(div().flex_1())
+            .child(
+                Button::new("compose-plain")
+                    .ghost()
+                    .small()
+                    .label("Plain text")
+                    .selected(plain)
+                    .toggled(plain)
+                    .tooltip_with_action("Plain text", &TogglePlainText, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
+            )
+    }
+
     fn render_key_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (note, blocks) = key_note(&self.draft(cx), &self.keys)?;
+        let (note, blocks) = key_note(&self.headers(cx), &self.keys)?;
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         Some(
@@ -923,13 +1251,36 @@ impl Compose {
         )
     }
 
+    /// The note on what the message carries, counting only the images the text still shows.
+    fn size_note(&self, cx: &App) -> (String, bool) {
+        let text = self.body.read(cx).value();
+        let (images, image_bytes) = self
+            .draft
+            .inline
+            .iter()
+            .filter(|image| image.shown_in(&text))
+            .fold((false, 0), |(_, total), image| {
+                (
+                    true,
+                    u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
+                )
+            });
+        let total = self
+            .draft
+            .attachments
+            .iter()
+            .map(|file| file.size)
+            .fold(image_bytes, u64::saturating_add);
+        attachments_note(self.draft.attachments.len(), images, total)
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if self.draft.attachments.is_empty() {
+        let (note, too_large) = self.size_note(cx);
+        if self.draft.attachments.is_empty() && !too_large {
             return None;
         }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let (note, too_large) = attachments_note(self.draft.attachments.len(), self.draft.attachments_size());
         let chips = self.draft.attachments.iter().enumerate().map(|(index, file)| {
             Attachment::new()
                 .id(SharedString::from(format!("compose-attachment-{index}")))
@@ -967,6 +1318,7 @@ impl Compose {
 impl Render for Compose {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
+        let this = cx.weak_entity();
         v_flex()
             .id("compose")
             .test_support()
@@ -989,10 +1341,20 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
             .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
+            .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(Format::Bold, window, cx)))
+            .on_action(cx.listener(|this, _: &Italic, window, cx| this.format(Format::Italic, window, cx)))
+            .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.format(Format::Link, window, cx)))
+            .on_action(cx.listener(|this, _: &BulletedList, window, cx| {
+                this.format(Format::Bullets, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NumberedList, window, cx| {
+                this.format(Format::Numbers, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.dragged_in = None;
-                this.attach(paths.paths().to_vec(), window, cx);
+                this.dropped(paths.paths().to_vec(), window, cx);
             }))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dragged_in = event
@@ -1010,7 +1372,7 @@ impl Render for Compose {
                         && bounds.contains(&event.position)
                     {
                         cx.stop_active_drag(window);
-                        this.attach(paths, window, cx);
+                        this.dropped(paths, window, cx);
                     }
                 }),
             )
@@ -1023,13 +1385,25 @@ impl Render for Compose {
                     .min_h_0()
                     .px(space.xl)
                     .gap(space.md)
+                    .child(self.render_formatting(cx))
                     .child(
                         div()
                             .id("compose-body")
                             .test_support()
+                            .key_context(BODY_CONTEXT)
                             .flex_1()
                             .min_h_0()
-                            .child(Textarea::new(&self.body).h_full()),
+                            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
+                                this.over_text = event.bounds.contains(&event.event.position);
+                            }))
+                            .child(
+                                Textarea::new(&self.body)
+                                    .h_full()
+                                    .on_paste(move |item, window, cx| {
+                                        this.update(cx, |this, cx| this.paste(item, window, cx))
+                                            .unwrap_or(false)
+                                    }),
+                            ),
                     )
                     .children(self.render_quote(cx)),
             )
@@ -1066,6 +1440,9 @@ mod tests {
             subject: "Slides".into(),
             text: "Here they are.".into(),
             quoted: String::new(),
+            plain: true,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
@@ -1519,6 +1896,198 @@ mod tests {
         assert_eq!(saves, expected);
     }
 
+    /// A compose window on a new rich draft with `text` typed into its body, which has focus.
+    async fn written(
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        let opened = opened(cx, |_, account, _| LocalDraft {
+            account,
+            text: String::new(),
+            plain: false,
+            ..draft()
+        })
+        .await;
+        let compose = opened.4.clone();
+        cx.update_window(opened.3, |_, window, cx| {
+            let body = compose.read(cx).body.clone();
+            body.update(cx, |body, cx| body.focus(window, cx));
+            window.render_frame(cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        opened
+    }
+
+    const SELECT_ALL: &str = secondary!("a");
+
+    fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, cx| {
+            for key in keys {
+                window.press(key, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn written_text(compose: &Entity<Compose>, cx: &mut TestAppContext) -> String {
+        cx.update(|cx| compose.read(cx).draft(cx).text)
+    }
+
+    #[gpui_kit::test]
+    async fn formatting_keys_mark_up_the_selected_text(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("milk", cx).await;
+        let [bold, list, link] = [Format::Bold, Format::Bullets, Format::Link]
+            .map(|format| FORMATS.iter().find(|row| row.0 == format).map_or("", |row| row.1));
+        press(window, &[SELECT_ALL, bold, SELECT_ALL, list], cx);
+        let listed = written_text(&compose, cx);
+        press(window, &["end", "enter"], cx);
+        cx.update_window(window, |_, window, cx| window.input("notes", cx))
+            .unwrap();
+        press(window, &["shift-home", link], cx);
+        cx.update_window(window, |_, window, cx| window.input("https://example.org", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (listed, written_text(&compose, cx)),
+            (
+                "- **milk**".to_owned(),
+                "- **milk**\n[notes](https://example.org)".to_owned()
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
+        press(window, &[PLAIN_TEXT_KEY], cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!((draft.text.as_str(), draft.plain), ("Hi Ada", true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_goes_into_the_text_and_out_with_it(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx)
+            })
+        })
+        .unwrap();
+        let pasted = cx.update(|cx| compose.read(cx).draft(cx));
+        let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (
+                text_shows_it,
+                pasted.inline[0].data.as_slice(),
+                deleted.inline.len()
+            ),
+            (true, b"png".as_slice(), 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_size_note_leaves_out_images_deleted_from_the_text(cx: &mut TestAppContext) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let file = directory.path().join("notes.txt");
+        std::fs::write(&file, b"notes").unwrap();
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx);
+                compose.dropped(vec![file], window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let pasted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        assert_eq!(
+            (pasted.as_str(), deleted.as_str()),
+            ("1 file and images, 8 bytes", "1 file, 5 bytes")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_image_dropped_over_the_text_shows_in_it_and_one_dropped_elsewhere_is_attached(
+        cx: &mut TestAppContext,
+    ) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let small = directory.path().join("chart.png");
+        let large = directory.path().join("photo.png");
+        std::fs::write(&small, b"png").unwrap();
+        std::fs::write(&large, vec![0; usize::try_from(INLINE_MAX).unwrap() + 1]).unwrap();
+        let drop = |paths: Vec<PathBuf>, over_text: bool, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.over_text = over_text;
+                    compose.dropped(paths, window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| compose.read(cx).draft(cx))
+        };
+        let over_text = drop(vec![small.clone()], true, cx);
+        let elsewhere = drop(vec![small], false, cx);
+        let too_large = drop(vec![large], true, cx);
+        let shown = over_text.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let names = |draft: &LocalDraft| {
+            draft
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (
+                shown.len() == 1 && over_text.text == format!("See {}\n", shown[0]),
+                over_text.attachments.len(),
+                names(&elsewhere),
+                (names(&too_large), too_large.inline.len()),
+            ),
+            (
+                true,
+                0,
+                vec!["chart.png".to_owned()],
+                (vec!["chart.png".to_owned(), "photo.png".to_owned()], 1)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_too_large_to_show_is_refused(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let bytes = vec![0; usize::try_from(INLINE_MAX).unwrap() + 1];
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes);
+        let handled = cx
+            .update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.paste(&ClipboardItem::new_image(&image), window, cx)
+                })
+            })
+            .unwrap();
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (handled, draft.text.as_str(), draft.inline.len()),
+            (true, "See ", 0)
+        );
+    }
+
     #[test]
     fn sizes_read_in_bytes_kilobytes_and_megabytes() {
         assert_eq!(
@@ -1530,13 +2099,23 @@ mod tests {
     #[test]
     fn attachments_over_20_mb_in_total_warn() {
         assert_eq!(
-            [attachments_note(1, 20_000_000), attachments_note(3, 20_000_001)],
+            [
+                attachments_note(1, false, 20_000_000),
+                attachments_note(3, false, 20_000_001),
+                attachments_note(0, true, 40_000_000),
+                attachments_note(1, true, 1_000),
+            ],
             [
                 ("1 file, 20.0 MB".to_owned(), false),
                 (
                     "3 files, 20.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
                     true
                 ),
+                (
+                    "Images, 40.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
+                    true
+                ),
+                ("1 file and images, 1 KB".to_owned(), false),
             ]
         );
     }

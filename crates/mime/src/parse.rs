@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
 use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
+use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
@@ -139,12 +140,6 @@ fn merged_body<'m>(
     has_wanted |= !extra.is_empty();
     bodies.extend(extra);
     has_wanted.then(|| bodies.join("\n"))
-}
-
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Every leaf part that is not a text or HTML body part, in document order. mail-parser follows

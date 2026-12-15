@@ -1,14 +1,18 @@
-use engine::{Address, Envelope, Identities, Identity};
+use std::borrow::Cow;
+
+use engine::{Address, Envelope, Identities, Identity, InlineImage};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::mime::{MimePart, make_boundary};
 
-use crate::ParsedMessage;
 use crate::parse::rfc822_date;
+use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
+use crate::sanitize::{builder, shallow};
+use crate::{MAX_HTML_BYTES, ParsedMessage};
 
-/// An outgoing plain-text message. Bcc recipients are not part of the message; the SMTP
+/// An outgoing message, plain text or rich. Bcc recipients are not part of the message; the SMTP
 /// envelope carries them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -16,7 +20,7 @@ pub struct Draft {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub subject: String,
-    /// The user's own words.
+    /// The user's own words: Markdown when `rich`.
     pub text: String,
     /// Plain signature of the sending identity, without the `-- ` separator.
     pub signature: String,
@@ -27,6 +31,13 @@ pub struct Draft {
     pub references: Vec<String>,
     pub reply_to: Option<Address>,
     pub attachments: Vec<NewAttachment>,
+    /// Goes out as HTML made from `text`, with a plain-text alternative.
+    pub rich: bool,
+    /// The quoted original or forwarded message as HTML, when it had HTML; a rich message shows
+    /// it in place of `quoted`.
+    pub quoted_html: String,
+    /// The images `text` shows as `cid:` links; those it no longer shows are left out.
+    pub inline: Vec<InlineImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,11 +75,19 @@ impl Draft {
             Some(date) => format!("On {}, {sender} wrote:", rfc822_date(date)),
             None => format!("{sender} wrote:"),
         };
+        let quoted_html = original.html.as_deref().map_or_else(String::new, |html| {
+            format!(
+                "<p>{}</p>\n<blockquote type=\"cite\">{}</blockquote>",
+                escape_html(&attribution),
+                clean_html(html)
+            )
+        });
         Draft {
             to,
             cc,
             subject: prefixed("Re", &["re"], envelope.subject.as_deref()),
             quoted: format!("\n\n{attribution}\n{}", quote(&original.plain_text())),
+            quoted_html,
             in_reply_to: envelope.message_id.clone(),
             references: references(envelope),
             ..Draft::new(&identity)
@@ -101,9 +120,13 @@ impl Draft {
         if !envelope.cc.is_empty() {
             header.push_str(&format!("Cc: {}\n", list(&envelope.cc)));
         }
+        let quoted_html = original.html.as_deref().map_or_else(String::new, |html| {
+            format!("<p>{}</p>\n{}", text_to_html(header.trim_end()), clean_html(html))
+        });
         Draft {
             subject: prefixed("Fwd", &["fwd", "fw"], envelope.subject.as_deref()),
             quoted: format!("\n\n{header}\n{}", original.plain_text()),
+            quoted_html,
             references: envelope.message_id.iter().cloned().collect(),
             ..Draft::new(identity)
         }
@@ -123,6 +146,9 @@ impl Draft {
             references: Vec::new(),
             reply_to: identity.reply_to.clone(),
             attachments: Vec::new(),
+            rich: false,
+            quoted_html: String::new(),
+            inline: Vec::new(),
         }
     }
 
@@ -135,10 +161,14 @@ impl Draft {
         self
     }
 
-    /// The message body: the user's text, then the signature after a `-- ` separator
+    /// The plain-text body: the user's text, then the signature after a `-- ` separator
     /// (RFC 3676 §4.3), then the quoted original.
     pub fn body(&self) -> String {
-        let mut body = self.text.clone();
+        let mut body = if self.rich {
+            markdown_to_text(&self.text)
+        } else {
+            self.text.clone()
+        };
         if !self.signature.is_empty() {
             body.push_str("\n-- \n");
             body.push_str(&self.signature);
@@ -146,6 +176,50 @@ impl Draft {
         body.push_str(&self.quoted);
         body
     }
+
+    /// The HTML body of a rich message: the user's text, the signature, then the quoted original.
+    pub fn html(&self) -> Option<String> {
+        if !self.rich {
+            return None;
+        }
+        let mut html = String::from("<html><body>");
+        html.push_str(&markdown_to_html(&self.text));
+        if !self.signature.is_empty() {
+            html.push_str(&format!(
+                "<div>-- <br>\n{}</div>\n",
+                text_to_html(&self.signature)
+            ));
+        }
+        if !self.quoted_html.is_empty() {
+            html.push_str(&self.quoted_html);
+        } else if !self.quoted.is_empty() {
+            html.push_str(&format!("<div>{}</div>", text_to_html(&self.quoted)));
+        }
+        html.push_str("</body></html>");
+        Some(html)
+    }
+
+    fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
+        self.inline.iter().filter(|image| image.shown_in(&self.text))
+    }
+}
+
+/// A received message's HTML made safe to send on: cleaned as the reader cleans it, without
+/// linked stylesheets that would restyle the reply, nested no deeper than the reader allows, and cut where the reader stops reading.
+fn clean_html(html: &str) -> String {
+    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
+    let shallow = shallow(html);
+    builder()
+        .rm_tags(&["link"])
+        .clean(shallow.as_deref().unwrap_or(html))
+        .to_string()
+        .trim()
+        .to_owned()
+}
+
+/// A new Content-ID for an image pasted or dropped into a draft.
+pub fn new_content_id() -> String {
+    format!("{}@rust-mail", make_boundary("."))
 }
 
 /// Serialises a draft to RFC 5322 bytes, ready for SMTP or an IMAP APPEND.
@@ -249,15 +323,33 @@ fn headers(draft: &Draft) -> MessageBuilder<'_> {
 }
 
 fn with_content<'d>(builder: MessageBuilder<'d>, draft: &'d Draft) -> MessageBuilder<'d> {
-    let mut builder = builder.text_body(draft.body());
-    for attachment in &draft.attachments {
-        builder = builder.attachment(
-            attachment.content_type.as_str(),
-            attachment.name.as_str(),
-            attachment.data.as_slice(),
-        );
+    let text = MimePart::new("text/plain", Cow::Owned(draft.body()));
+    let mut content = match draft.html() {
+        None => text,
+        Some(html) => {
+            let mut related = vec![MimePart::new("text/html", Cow::Owned(html))];
+            related.extend(draft.shown_images().map(|image| {
+                MimePart::new(image.content_type.as_str(), image.data.as_slice())
+                    .inline()
+                    .cid(image.content_id.as_str())
+            }));
+            let html = if related.len() == 1 {
+                related.remove(0)
+            } else {
+                MimePart::new("multipart/related", related)
+            };
+            MimePart::new("multipart/alternative", vec![text, html])
+        }
+    };
+    if !draft.attachments.is_empty() {
+        let mut mixed = vec![content];
+        mixed.extend(draft.attachments.iter().map(|attachment| {
+            MimePart::new(attachment.content_type.as_str(), attachment.data.as_slice())
+                .attachment(attachment.name.as_str())
+        }));
+        content = MimePart::new("multipart/mixed", mixed);
     }
-    builder
+    builder.body(content)
 }
 
 fn serialize(builder: MessageBuilder<'_>) -> Vec<u8> {
@@ -600,6 +692,9 @@ mod tests {
                 content_type: "text/plain".into(),
                 data: b"remember".to_vec(),
             }],
+            rich: false,
+            quoted_html: String::new(),
+            inline: Vec::new(),
         };
         let parsed = parse(&build_message(&draft));
         let envelope = &parsed.envelope;
@@ -729,6 +824,38 @@ mod tests {
         );
     }
 
+    fn rich_reply() -> Draft {
+        let mut original = original();
+        original.html = Some(
+            "<html><head><title>Your receipt</title><style>p{}</style></head><body><p>Lunch <b>Friday</b>?</p><script>x()</script></body></html>"
+                .into(),
+        );
+        let mut identities = mine();
+        identities.add(identity("bob@example.com", "Ada"));
+        original.envelope.to = vec![addr(None, "bob@example.com")];
+        Draft {
+            text: "Yes, **noon**.\n\n![map.png](cid:map@x)".into(),
+            rich: true,
+            inline: vec![InlineImage {
+                content_id: "map@x".into(),
+                name: "map.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".to_vec(),
+            }],
+            ..Draft::reply(&original, &identities, false)
+        }
+    }
+
+    #[test]
+    fn a_reply_to_html_mail_quotes_its_html_without_scripts() {
+        let draft = rich_reply();
+        assert_eq!(
+            draft.quoted_html,
+            "<p>On Sat, 20 Nov 2021 22:22:01 +0000, Ann &lt;ann@example.com&gt; wrote:</p>\n\
+             <blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"
+        );
+    }
+
     #[test]
     fn smime_enveloped_message_carries_the_cms_object_and_headers() {
         let raw = build_smime_enveloped(&draft_with_attachment(), &[0x30, 0x80, 0xff]);
@@ -745,6 +872,42 @@ mod tests {
     }
 
     #[test]
+    fn a_rich_draft_goes_out_as_html_with_a_clean_text_alternative() {
+        let raw = build_message(&rich_reply());
+        let parsed = parse(&raw);
+        let raw = String::from_utf8_lossy(&raw);
+        let html = parsed.html.unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(
+            (
+                raw.contains("multipart/alternative"),
+                raw.contains("multipart/related"),
+                parsed
+                    .text
+                    .as_deref()
+                    .map(|text| text.starts_with("Yes, noon.\r\n\r\n[image: map.png]\r\n-- \r\nAda")),
+                html.starts_with("<html><body><p>Yes, <strong>noon</strong>.</p>"),
+                html.contains("<img src=\"cid:map@x\" alt=\"map.png\">"),
+                html.contains("<div>-- <br>\nAda</div>"),
+                html.contains("<blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"),
+                parsed
+                    .attachments
+                    .first()
+                    .and_then(|image| image.content_id.clone()),
+            ),
+            (
+                true,
+                true,
+                Some(true),
+                true,
+                true,
+                true,
+                true,
+                Some("map@x".to_owned())
+            )
+        );
+    }
+
+    #[test]
     fn smime_signed_entity_is_the_signed_message_without_its_headers() {
         let draft = draft_with_attachment();
         let entity = build_body(&draft);
@@ -755,6 +918,53 @@ mod tests {
                 content: entity,
                 signature: b"sig".to_vec()
             })
+        );
+    }
+
+    #[test]
+    fn an_image_the_text_no_longer_shows_is_left_out() {
+        let draft = Draft {
+            text: "No picture after all.".into(),
+            ..rich_reply()
+        };
+        let raw = String::from_utf8_lossy(&build_message(&draft)).into_owned();
+        assert_eq!(
+            (raw.contains("multipart/related"), raw.contains("map@x")),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn a_plain_draft_goes_out_as_plain_text_only() {
+        let draft = Draft {
+            rich: false,
+            text: "Yes, **noon**.".into(),
+            ..rich_reply()
+        };
+        let parsed = parse(&build_message(&draft));
+        assert_eq!(
+            (
+                parsed.html,
+                parsed
+                    .text
+                    .is_some_and(|text| text.starts_with("Yes, **noon**.\r\n-- \r\nAda"))
+            ),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn a_rich_forward_of_plain_mail_shows_its_text_in_the_html() {
+        let mut draft = Draft::forward(&original(), &me_identity());
+        draft.rich = true;
+        draft.text = "FYI".into();
+        let html = parse(&build_message(&draft))
+            .html
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert!(
+            html.contains("<p>FYI</p>\n<div><br>\n<br>\n---------- Forwarded message ----------<br>\nFrom: Ann &lt;ann@example.com&gt;"),
+            "{html}"
         );
     }
 }

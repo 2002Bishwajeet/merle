@@ -23,6 +23,23 @@ pub struct AttachedFile {
     pub size: u64,
 }
 
+/// An image pasted or dropped into the text of a rich draft, which refers to it as
+/// `cid:<content_id>`. Kept with the draft, since a pasted image has no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineImage {
+    pub content_id: String,
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+impl InlineImage {
+    /// Whether `text` still shows the image: a draft sends and keeps only those it does.
+    pub fn shown_in(&self, text: &str) -> bool {
+        text.contains(&format!("cid:{}", self.content_id))
+    }
+}
+
 /// A draft as it is being written, saved in the store every few seconds so it survives closing
 /// the compose pane or the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,10 +54,16 @@ pub struct LocalDraft {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub subject: String,
-    /// The user's own words.
+    /// The user's own words: Markdown, unless the draft is plain.
     pub text: String,
+    /// Sent as plain text only, rather than as HTML with a plain-text alternative.
+    pub plain: bool,
     /// The quoted or forwarded message below them, which the user doesn't edit.
     pub quoted: String,
+    /// The same as HTML, when the original had HTML: what a rich draft sends.
+    pub quoted_html: String,
+    /// The images the text shows.
+    pub inline: Vec<InlineImage>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub attachments: Vec<AttachedFile>,
@@ -58,8 +81,17 @@ impl LocalDraft {
         self.to.iter().chain(&self.cc).chain(&self.bcc).cloned().collect()
     }
 
+    /// The bytes of the attached files and of the images in the text.
     pub fn attachments_size(&self) -> u64 {
-        self.attachments.iter().map(|file| file.size).sum()
+        let images = self
+            .inline
+            .iter()
+            .map(|image| u64::try_from(image.data.len()).unwrap_or(u64::MAX));
+        self.attachments
+            .iter()
+            .map(|file| file.size)
+            .chain(images)
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -281,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn recipients_are_every_to_cc_and_bcc_address() {
+    fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
         let draft = LocalDraft {
             id: 1,
             account: AccountId(1),
@@ -292,7 +324,15 @@ mod tests {
             bcc: vec![address(None, "bcc@example.org")],
             subject: String::new(),
             text: String::new(),
+            plain: true,
             quoted: String::new(),
+            quoted_html: String::new(),
+            inline: vec![InlineImage {
+                content_id: "a@x".into(),
+                name: "a.png".into(),
+                content_type: "image/png".into(),
+                data: vec![0; 5],
+            }],
             in_reply_to: None,
             references: Vec::new(),
             attachments: vec![
@@ -320,7 +360,7 @@ mod tests {
                     "cc@example.org".to_owned(),
                     "bcc@example.org".to_owned()
                 ],
-                7
+                12
             )
         );
     }

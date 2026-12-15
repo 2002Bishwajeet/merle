@@ -1282,7 +1282,7 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-3");
+    click(cx, *window, "0-4");
     let height = cx
         .update_window(*window, |_, window, _| {
             window
