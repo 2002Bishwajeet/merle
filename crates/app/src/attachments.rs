@@ -503,6 +503,8 @@ fn is_executable(name: &str, content_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
     use super::*;
 
     const PNG_1X1: &str =
@@ -637,23 +639,25 @@ mod tests {
 
     struct Counting;
 
-    thread_local! {
-        static LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        static PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIVE: AtomicIsize = AtomicIsize::new(0);
+    static PEAK: AtomicIsize = AtomicIsize::new(0);
+
+    fn size(layout: std::alloc::Layout) -> isize {
+        isize::try_from(layout.size()).unwrap_or(isize::MAX)
     }
 
     #[allow(unsafe_code)]
-    // SAFETY: forwards every call to `System` and only counts bytes in thread-local cells.
+    // SAFETY: forwards every call to `System` and only counts bytes in atomics; the decoder frees
+    // on its own thread what this one allocated, so a per-thread count would never come down.
     unsafe impl std::alloc::GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-            let live = LIVE.get() + layout.size();
-            LIVE.set(live);
-            PEAK.set(PEAK.get().max(live));
+            let live = LIVE.fetch_add(size(layout), Ordering::Relaxed) + size(layout);
+            PEAK.fetch_max(live, Ordering::Relaxed);
             unsafe { std::alloc::System.alloc(layout) }
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-            LIVE.set(LIVE.get().saturating_sub(layout.size()));
+            LIVE.fetch_sub(size(layout), Ordering::Relaxed);
             unsafe { std::alloc::System.dealloc(ptr, layout) }
         }
     }
@@ -670,10 +674,10 @@ mod tests {
         assert!(raw.len() > 25 << 20);
         let attachments = read(&raw);
         let wanted = attachments.to_preview();
-        let baseline = LIVE.get();
-        PEAK.set(baseline);
+        let baseline = LIVE.load(Ordering::Relaxed);
+        PEAK.store(baseline, Ordering::Relaxed);
         let previews = previews(&raw, &wanted);
-        let peak = PEAK.get() - baseline;
+        let peak = PEAK.load(Ordering::Relaxed) - baseline;
         assert_eq!(previews.len(), 1);
         assert!(peak < 10 << 20, "previewing allocated {peak} bytes at its peak");
     }

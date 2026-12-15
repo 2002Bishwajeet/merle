@@ -2611,12 +2611,19 @@ mod tests {
         });
         assert_eq!(
             (
-                result.is_err(),
+                result,
                 download.transfer.written(),
                 std::fs::read(&download.to).unwrap(),
                 staged_entries(&directory),
             ),
-            (true, 0, b"mine".to_vec(), 0)
+            (
+                Err(Error::UidValidityChanged {
+                    mailbox: "INBOX".into()
+                }),
+                0,
+                b"mine".to_vec(),
+                0
+            )
         );
     }
 
@@ -2633,12 +2640,12 @@ mod tests {
         });
         assert_eq!(
             (
-                result.is_err(),
+                result,
                 std::fs::read(&download.to).unwrap(),
                 staged_entries(&directory),
                 kept(&mut store, message, &download.attachment.part),
             ),
-            (true, b"mine".to_vec(), 0, None)
+            (Err(Error::Gone), b"mine".to_vec(), 0, None)
         );
     }
 
@@ -2667,7 +2674,7 @@ mod tests {
         });
         assert_eq!(
             (
-                answer.is_err(),
+                answer.unwrap_err().starts_with("store: "),
                 std::fs::read(&to).unwrap(),
                 staged_entries(&directory)
             ),
@@ -2706,7 +2713,7 @@ mod tests {
         });
         assert_eq!(
             (
-                answer.is_err(),
+                answer.unwrap_err().starts_with("network error"),
                 std::fs::read(&to).unwrap(),
                 staged_entries(&directory)
             ),
