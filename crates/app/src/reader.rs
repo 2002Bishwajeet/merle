@@ -38,7 +38,7 @@ use gpui_kit::{
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
-use mail_render::{Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
+use mail_render::{Bytes, Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
@@ -520,6 +520,24 @@ impl Reader {
             }
         }
         cx.notify();
+    }
+
+    /// Gives the body of `message` under `key` the inline images fetched for it, by index in its
+    /// attachments, and lays it out again with them, if it is still shown.
+    pub fn set_inline_images(
+        &mut self,
+        key: MailKey,
+        message: MessageId,
+        images: Vec<(usize, Bytes)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = self.message.as_mut().filter(|shown| shown.id() == (key, message)) else {
+            return;
+        };
+        shown.attachments.fetched(images);
+        self._render = None;
+        self.render_in_flight = None;
+        self.update_body_with(true, cx);
     }
 
     /// Shows no message, just `placeholder`.
@@ -1436,7 +1454,7 @@ impl Reader {
             .files
             .iter()
             .enumerate()
-            .filter(|(_, file)| !(file.inline && laid_out))
+            .filter(|(_, file)| !(file.inline.is_some() && laid_out))
             .collect();
         if files.is_empty() {
             return None;
@@ -2619,7 +2637,7 @@ mod tests {
         let listed: Vec<_> = attachments
             .files
             .iter()
-            .map(|file| (file.name(), file.inline, file.preview.is_some()))
+            .map(|file| (file.name(), file.inline.is_some(), file.preview.is_some()))
             .collect();
         let expected = [
             ("lisbon-sunset.jpg", false, true),
@@ -2646,12 +2664,44 @@ mod tests {
             reader
                 .read(cx)
                 .file(5)
-                .is_some_and(|file| file.inline && file.preview.is_some())
+                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
         });
         assert_eq!(
             (laid_out, found(cx, window, "save-attachment-5"), previewed),
             (false, true, true)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn inline_images_fetched_later_reach_the_body_still_shown(cx: &mut TestAppContext) {
+        let raw = crate::demo::PHOTOS;
+        let mut parsed = mail_mime::parse(raw);
+        let html = mail_mime::sanitize_html(parsed.html.as_deref().unwrap_or_default(), &parsed.attachments);
+        let banner = html.inline[0];
+        parsed.attachments[banner].stored = false;
+        let attachments = Attachments::read(raw, &parsed, Some(&html));
+        let body = Body::Html {
+            html: Arc::new(html),
+            unquoted: None,
+        };
+        let reader = cx.new(Reader::new);
+        let images = reader.update(cx, |reader, cx| {
+            reader.show(
+                OpenMessage {
+                    attachments,
+                    ..message(3, body)
+                },
+                cx,
+            );
+            let image = || vec![(5, Bytes::from_static(b"banner"))];
+            let missing = reader.message.as_ref().unwrap().attachments.images[banner].is_none();
+            reader.set_inline_images(key(4), MessageId(4), image(), cx);
+            let elsewhere = reader.message.as_ref().unwrap().attachments.images[banner].is_some();
+            reader.set_inline_images(key(3), MessageId(3), image(), cx);
+            let shown = reader.message.as_ref().unwrap().attachments.images[banner].clone();
+            (missing, elsewhere, shown)
+        });
+        assert_eq!(images, (true, false, Some(Bytes::from_static(b"banner"))));
     }
 
     #[gpui_kit::test]

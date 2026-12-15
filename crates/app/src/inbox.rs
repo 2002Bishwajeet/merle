@@ -639,6 +639,7 @@ impl Inbox {
         let task = cx.spawn(async move |this, cx| {
             let (parsed, raw) = parsing.await;
             let wanted = parsed.attachments.to_preview();
+            let inline = parsed.attachments.to_fetch();
             let shown = this.update(cx, |this, cx| {
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
@@ -650,6 +651,28 @@ impl Inbox {
                 this.update(cx, |this, cx| {
                     this.reader
                         .update(cx, |reader, cx| reader.set_previews(key, message, previews, cx));
+                })
+                .ok();
+            }
+            let fetching = (shown.is_ok() && !inline.is_empty())
+                .then(|| {
+                    this.update(cx, |this, cx| {
+                        this.mail
+                            .update(cx, |mail, cx| mail.fetch_inline(key.account, message, inline, cx))
+                    })
+                    .ok()
+                })
+                .flatten();
+            if let Some(fetching) = fetching {
+                let fetched = fetching.await;
+                let (images, previews) = cx
+                    .background_spawn(async move { attachments::fetched_images(fetched) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.reader.update(cx, |reader, cx| {
+                        reader.set_inline_images(key, message, images, cx);
+                        reader.set_previews(key, message, previews, cx);
+                    });
                 })
                 .ok();
             }

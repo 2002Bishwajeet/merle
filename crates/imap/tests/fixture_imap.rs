@@ -308,7 +308,13 @@ async fn a_part_streams_decoded_from_a_server_offering_binary() {
     }
     let raw = corpus("INBOX/22-attachments.eml");
     let message = mail_parser::MessageParser::new().parse(&raw).unwrap();
-    let decoded = message.root_part().children().nth(2).unwrap().decoded().into_owned();
+    let decoded = message
+        .root_part()
+        .children()
+        .nth(2)
+        .unwrap()
+        .decoded()
+        .into_owned();
     let body = streamed_part(&mut session, PartBytes::Decoded).await;
     assert!(decoded.len() > 16 && body == decoded, "{body:?} {decoded:?}");
 }

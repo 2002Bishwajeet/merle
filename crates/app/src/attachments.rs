@@ -19,21 +19,24 @@ use crate::thumbnail::thumbnail;
 pub const THUMBNAIL: u32 = 208;
 /// The most previews decoded for one message; the rest are listed with an icon.
 const THUMBNAILS: usize = 16;
+/// The most bytes of inline images left on the server fetched to show a message's body.
+const INLINE_ON_DEMAND: usize = 16 << 20;
 
 /// What the reader shows of a message's attachments.
 #[derive(Debug, Clone, Default)]
 pub struct Attachments {
-    /// Listed under the header, the stored images the HTML body shows last.
+    /// Listed under the header, the images the HTML body shows last.
     pub files: Vec<File>,
-    /// What each `attachment:N` URL of the body loads: a stored inline image's bytes.
+    /// What each `attachment:N` URL of the body loads: an inline image's bytes, once here.
     pub images: Arc<[Option<Bytes>]>,
 }
 
 #[derive(Debug, Clone)]
 pub struct File {
     pub attachment: Attachment,
-    /// Stored and shown by the HTML body, so listed only while the body isn't laid out as sent.
-    pub inline: bool,
+    /// What `attachment:N` URLs of the HTML body load it as, by N, when the body shows it: it is
+    /// then listed only while the body isn't laid out as sent.
+    pub inline: Option<usize>,
     pub preview: Option<Arc<RenderImage>>,
 }
 
@@ -82,17 +85,21 @@ impl File {
 }
 
 impl Attachments {
-    /// The attachments of `message`, parsed from `raw`, without previews.
+    /// The attachments of `message`, parsed from `raw`, without previews, and the bytes of the
+    /// inline images it holds.
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
         let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
-        let is_inline = |index: usize| inline.contains(&index) && message.attachments[index].stored;
-        let shown: Vec<usize> = (0..message.attachments.len()).filter(|&i| is_inline(i)).collect();
-        let paths: Vec<&[u32]> = shown
+        let held: Vec<usize> = inline
+            .iter()
+            .copied()
+            .filter(|&index| message.attachments.get(index).is_some_and(|a| a.stored))
+            .collect();
+        let paths: Vec<&[u32]> = held
             .iter()
             .map(|&index| message.attachments[index].part.as_slice())
             .collect();
         let mut images = vec![None; message.attachments.len()];
-        let mut at = shown.iter();
+        let mut at = held.iter();
         mail_mime::with_part_contents(raw, &paths, |content| {
             if let Some(&index) = at.next() {
                 images[index] = content.map(Bytes::copy_from_slice);
@@ -104,15 +111,43 @@ impl Attachments {
             .enumerate()
             .map(|(index, attachment)| File {
                 attachment: attachment.clone(),
-                inline: is_inline(index),
+                inline: inline.contains(&index).then_some(index),
                 preview: None,
             })
-            .partition(|file| !file.inline);
+            .partition(|file| file.inline.is_none());
         files.extend(inline);
         Attachments {
             files,
             images: images.into(),
         }
+    }
+
+    /// The inline images left on the server, up to [`INLINE_ON_DEMAND`] bytes in all, to fetch for
+    /// the body: by index in `files`.
+    pub fn to_fetch(&self) -> Vec<(usize, Attachment)> {
+        let mut bytes = 0;
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.inline.is_some() && !file.attachment.stored)
+            .take_while(|(_, file)| {
+                bytes += file.attachment.size;
+                bytes <= INLINE_ON_DEMAND
+            })
+            .map(|(index, file)| (index, file.attachment.clone()))
+            .collect()
+    }
+
+    /// Takes in the inline images [`to_fetch`](Self::to_fetch) asked for, by index in `files`,
+    /// for the body to show.
+    pub fn fetched(&mut self, images: Vec<(usize, Bytes)>) {
+        let mut all = self.images.to_vec();
+        for (index, bytes) in images {
+            if let Some(n) = self.files.get(index).and_then(|file| file.inline) {
+                all[n] = Some(bytes);
+            }
+        }
+        self.images = all.into();
     }
 
     /// The parts of up to [`THUMBNAILS`] stored image attachments to preview, by index in
@@ -142,6 +177,22 @@ pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<Ren
     });
     previews
 }
+
+/// The inline images fetched for [`Attachments::to_fetch`], for [`Attachments::fetched`], and
+/// their previews, by the same index. Decodes images: call it off the UI thread.
+pub fn fetched_images(fetched: Vec<(usize, Vec<u8>)>) -> FetchedImages {
+    let previews = fetched
+        .iter()
+        .filter_map(|(index, image)| Some((*index, preview(Cursor::new(image))?)))
+        .collect();
+    let images = fetched
+        .into_iter()
+        .map(|(index, image)| (index, Bytes::from(image)))
+        .collect();
+    (images, previews)
+}
+
+pub type FetchedImages = (Vec<(usize, Bytes)>, Vec<(usize, Arc<RenderImage>)>);
 
 /// An image decoded to fit a reader tile, as GPUI draws it.
 pub fn preview(source: impl std::io::BufRead + std::io::Seek) -> Option<Arc<RenderImage>> {
@@ -394,7 +445,7 @@ mod tests {
         let listed: Vec<_> = attachments
             .files
             .iter()
-            .map(|file| (file.name(), file.inline))
+            .map(|file| (file.name(), file.inline.is_some()))
             .collect();
         let expected = [("photo.png", false), ("agenda.pdf", false), ("attachment", true)]
             .map(|(name, inline)| (name.to_owned(), inline));
@@ -405,6 +456,42 @@ mod tests {
                 .is_some_and(|png| png.starts_with(b"\x89PNG"))
         );
         assert_eq!(attachments.images[1..], [None, None]);
+    }
+
+    #[test]
+    fn inline_images_left_on_the_server_are_fetched_for_the_body() {
+        let raw = newsletter();
+        let mut message = mail_mime::parse(&raw);
+        message.attachments[0].stored = false;
+        let html =
+            mail_mime::sanitize_html(message.html.as_deref().unwrap_or_default(), &message.attachments);
+        let mut attachments = Attachments::read(&raw, &message, Some(&html));
+        let wanted: Vec<_> = attachments
+            .to_fetch()
+            .into_iter()
+            .map(|(index, attachment)| (index, attachment.part))
+            .collect();
+        let before = attachments.images[0].clone();
+        attachments.fetched(vec![(2, Bytes::from_static(b"png"))]);
+        assert_eq!(
+            (wanted, before, attachments.images[0].as_deref()),
+            (vec![(2, vec![1, 2])], None, Some(&b"png"[..]))
+        );
+    }
+
+    #[test]
+    fn inline_images_past_the_limit_are_not_fetched() {
+        let raw = newsletter();
+        let mut message = mail_mime::parse(&raw);
+        message.attachments[0].stored = false;
+        message.attachments[0].size = INLINE_ON_DEMAND + 1;
+        let html =
+            mail_mime::sanitize_html(message.html.as_deref().unwrap_or_default(), &message.attachments);
+        assert!(
+            Attachments::read(&raw, &message, Some(&html))
+                .to_fetch()
+                .is_empty()
+        );
     }
 
     #[test]

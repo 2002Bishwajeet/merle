@@ -111,7 +111,7 @@ struct Worker {
     send: Arc<Notify>,
     rounds: UnboundedSender<RoundAsked>,
     bodies: UnboundedSender<MessageId>,
-    downloads: UnboundedSender<(Download, Done)>,
+    downloads: UnboundedSender<Wanted>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -154,6 +154,17 @@ impl Transfer {
 }
 
 type Done = oneshot::Sender<Result<(), String>>;
+
+/// What an account's worker downloads besides bodies.
+enum Wanted {
+    File(Download, Done),
+    /// Inline images of a message's body, by index, answered with those that downloaded.
+    Inline(
+        MessageId,
+        Vec<(usize, Attachment)>,
+        oneshot::Sender<Vec<(usize, Vec<u8>)>>,
+    ),
+}
 
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -753,7 +764,7 @@ impl Mail {
         let asked = self
             .worker(download.account)
             .filter(|_| online)
-            .is_some_and(|worker| worker.downloads.send((download, done)).is_ok());
+            .is_some_and(|worker| worker.downloads.send(Wanted::File(download, done)).is_ok());
         if !asked {
             return Task::ready(Err("you're offline".into()));
         }
@@ -762,6 +773,29 @@ impl Mail {
                 .await
                 .unwrap_or_else(|_| Err("the connection closed".into()))
         })
+    }
+
+    /// The inline `images` of `message`, by index, that download from `account`'s server; none
+    /// offline.
+    pub fn fetch_inline(
+        &self,
+        account: AccountId,
+        message: MessageId,
+        images: Vec<(usize, Attachment)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<(usize, Vec<u8>)>> {
+        let online = self.online(account);
+        let (done, answer) = oneshot::channel();
+        let asked = self.worker(account).filter(|_| online).is_some_and(|worker| {
+            worker
+                .downloads
+                .send(Wanted::Inline(message, images, done))
+                .is_ok()
+        });
+        if !asked {
+            return Task::ready(Vec::new());
+        }
+        cx.background_spawn(async move { answer.await.unwrap_or_default() })
     }
 
     /// Forgets that the body of `message` failed to download, and asks for it again.
@@ -1336,7 +1370,7 @@ async fn run(
     database: PathBuf,
     key: Key,
     (wake, send): (Arc<Notify>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
-    (requests, downloads): (UnboundedReceiver<MessageId>, UnboundedReceiver<(Download, Done)>),
+    (requests, downloads): (UnboundedReceiver<MessageId>, UnboundedReceiver<Wanted>),
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
@@ -1380,18 +1414,34 @@ async fn download_attachments(
     login: &Login,
     database: &Path,
     key: &Key,
-    mut downloads: UnboundedReceiver<(Download, Done)>,
+    mut downloads: UnboundedReceiver<Wanted>,
 ) {
     let mut store = None;
-    while let Some((download, done)) = downloads.recv().await {
-        let result = match download.transfer.cancelled() {
-            true => Err(cancelled()),
-            false => stream_attachment(login, database, key, &mut store, &download).await,
+    while let Some(wanted) = downloads.recv().await {
+        let opened = match &mut store {
+            Some(store) => Ok(store),
+            None => Store::open(database, key).map(|opened| store.insert(opened)),
         };
-        if result.is_err() {
-            drop(std::fs::remove_file(&download.to));
+        match wanted {
+            Wanted::File(download, done) => {
+                let result = match (opened, download.transfer.cancelled()) {
+                    (_, true) => Err(cancelled()),
+                    (Err(error), _) => Err(error.into()),
+                    (Ok(store), false) => download_to_file(login, store, &download).await,
+                };
+                if result.is_err() {
+                    drop(std::fs::remove_file(&download.to));
+                }
+                drop(done.send(result.map_err(|error| error.to_string())));
+            }
+            Wanted::Inline(message, images, done) => {
+                let fetched = match opened {
+                    Ok(store) => download_inline(login, store, message, images).await,
+                    Err(_) => Vec::new(),
+                };
+                drop(done.send(fetched));
+            }
         }
-        drop(done.send(result.map_err(|error| error.to_string())));
     }
 }
 
@@ -1399,41 +1449,82 @@ fn cancelled() -> Error {
     Error::Network("stopped".into())
 }
 
-/// Streams the attachment to its file a chunk at a time, decoding it on the way unless the server
-/// did, until it is done or cancelled.
-async fn stream_attachment(
-    login: &Login,
-    database: &Path,
-    key: &Key,
-    store: &mut Option<Store>,
-    download: &Download,
-) -> engine::Result<()> {
-    let store = match store {
-        Some(store) => store,
-        None => store.insert(Store::open(database, key)?),
-    };
+async fn download_to_file(login: &Login, store: &mut Store, download: &Download) -> engine::Result<()> {
     let unwritten = |error: std::io::Error| Error::Store(error.to_string());
     let mut file = std::fs::File::create(&download.to).map_err(unwritten)?;
     let mut imap = login.connect().await?;
+    let (message, attachment) = (download.message, &download.attachment);
+    stream_part(
+        &mut imap,
+        store,
+        message,
+        attachment,
+        &download.transfer,
+        |decoded| file.write_all(decoded).map_err(unwritten),
+    )
+    .await
+}
+
+/// The inline `images` of `message`, by index, that download; on one connection.
+async fn download_inline(
+    login: &Login,
+    store: &mut Store,
+    message: MessageId,
+    images: Vec<(usize, Attachment)>,
+) -> Vec<(usize, Vec<u8>)> {
+    let Ok(mut imap) = login.connect().await else {
+        return Vec::new();
+    };
+    let mut fetched = Vec::new();
+    for (index, attachment) in images {
+        let mut image = Vec::new();
+        let streamed = stream_part(
+            &mut imap,
+            store,
+            message,
+            &attachment,
+            &Transfer::default(),
+            |decoded| {
+                image.extend_from_slice(decoded);
+                Ok(())
+            },
+        )
+        .await;
+        if streamed.is_ok() {
+            fetched.push((index, image));
+        }
+    }
+    fetched
+}
+
+/// Streams `attachment` of `message` to `write` a chunk at a time, decoded on the way unless the
+/// server did, until it is done or `transfer` is cancelled.
+async fn stream_part(
+    imap: &mut Session,
+    store: &mut Store,
+    message: MessageId,
+    attachment: &Attachment,
+    transfer: &Transfer,
+    mut write: impl FnMut(&[u8]) -> engine::Result<()>,
+) -> engine::Result<()> {
     let mut decoder = None;
     let mut decoded = Vec::new();
-    let part = &download.attachment.part;
     let answered = Notify::new();
-    let streaming = fetch_part(&mut imap, store, download.message, part, |chunk, bytes| {
+    let streaming = fetch_part(imap, store, message, &attachment.part, |chunk, bytes| {
         answered.notify_one();
-        if download.transfer.cancelled() {
+        if transfer.cancelled() {
             return Err(cancelled());
         }
         let encoding = match bytes {
-            PartBytes::Encoded => download.attachment.encoding,
+            PartBytes::Encoded => attachment.encoding,
             PartBytes::Decoded => TransferEncoding::Plain,
         };
         decoded.clear();
         decoder
             .get_or_insert_with(|| TransferDecoder::new(encoding))
             .decode(chunk, &mut decoded);
-        file.write_all(&decoded).map_err(unwritten)?;
-        download.transfer.wrote(decoded.len());
+        write(&decoded)?;
+        transfer.wrote(decoded.len());
         Ok(())
     });
     answer_while_answering(CHUNK_TIMEOUT, &answered, streaming).await
@@ -1959,6 +2050,17 @@ mod tests {
         let to = directory.path().join("agenda.csv");
         download(&mail, attachment, to.clone(), cx).await.unwrap();
         assert_eq!(std::fs::read(to).unwrap(), b"time,topic\n9:00,standup\n");
+    }
+
+    #[gpui_kit::test]
+    async fn inline_images_are_not_fetched_offline(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let attachment = mail_mime::parse(WITH_ATTACHMENT).attachments.remove(0);
+        let fetching = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 1).unwrap();
+            mail.fetch_inline(account, MessageId(1), vec![(0, attachment)], cx)
+        });
+        assert_eq!(fetching.await, []);
     }
 
     #[gpui_kit::test]

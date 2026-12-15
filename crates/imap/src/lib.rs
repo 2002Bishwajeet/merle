@@ -319,7 +319,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         // imap-codec doesn't decode the origin RFC 3516 puts after the section of a partial
         // BINARY item, `BINARY[2]<0> ~{5}`, so its literal is read here.
         let lost: Vec<_> = partial.iter().flat_map(|message| &message.failed).collect();
-        let ours = partial.iter().all(|message| message.uid.map(NonZeroU32::get) == Some(uid.get()));
+        let ours = partial
+            .iter()
+            .all(|message| message.uid.map(NonZeroU32::get) == Some(uid.get()));
         match (body, lost.as_slice()) {
             (None, [item]) if ours => binary_literal(item.raw.declassify()),
             _ => None,
