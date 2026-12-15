@@ -2568,6 +2568,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn search_on_server_key_works_with_the_list_focused_and_opens_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 3).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "/");
+        cx.update_window(window, |_, window, cx| window.input("a", cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, cx| list.focus(window, cx))
+            });
+        })
+        .unwrap();
+        let reader_focused = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                view.read(cx).reader.focus_handle(cx).is_focused(window)
+            })
+            .unwrap()
+        };
+        press(cx, SERVER_SEARCH_KEY);
+        let status = cx.update(|cx| view.read(cx).server_search_status());
+        assert_eq!((status.is_some(), reader_focused(cx)), (true, false));
+    }
+
+    #[gpui_kit::test]
     async fn undo_takes_back_an_archive_and_a_send_in_its_window(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);

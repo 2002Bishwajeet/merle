@@ -784,23 +784,6 @@ async fn search_on_server_without_a_connection_says_it_needs_one(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-async fn search_on_server_key_works_with_the_list_focused_and_opens_nothing(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    press(cx, *window, "/");
-    type_text(cx, *window, "dentist");
-    press(cx, *window, "escape");
-    let shown_before = shown_message(cx, inbox);
-    press(cx, *window, SERVER_SEARCH_KEY);
-    assert_eq!(
-        (
-            server_search_status(cx, inbox),
-            shown_message(cx, inbox) == shown_before
-        ),
-        (Some("Server search needs a connection."), true)
-    );
-}
-
-#[gpui_kit::test]
 async fn enter_in_the_search_box_opens_the_first_result_and_marks_it_read(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
