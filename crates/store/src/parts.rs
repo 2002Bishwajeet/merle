@@ -63,7 +63,7 @@ impl Store {
         part: &[u32],
         mut write: impl FnMut(&[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
-        let found = |error: rusqlite::Error| E::from(error.into());
+        let failed = |error: rusqlite::Error| E::from(error.into());
         let id: Option<i64> = self
             .conn
             .query_row(
@@ -72,20 +72,20 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(found)?;
+            .map_err(failed)?;
         let Some(id) = id else {
             return Ok(false);
         };
         let mut chunks = self
             .conn
             .prepare_cached("SELECT bytes FROM cached_chunks WHERE part_id = ?1 ORDER BY seq")
-            .map_err(found)?;
-        let mut rows = chunks.query([id]).map_err(found)?;
-        while let Some(row) = rows.next().map_err(found)? {
+            .map_err(failed)?;
+        let mut rows = chunks.query([id]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
             write(
                 row.get_ref(0)
                     .and_then(|bytes| Ok(bytes.as_blob()?))
-                    .map_err(found)?,
+                    .map_err(failed)?,
             )?;
         }
         Ok(true)

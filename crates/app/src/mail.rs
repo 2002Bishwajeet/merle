@@ -760,13 +760,8 @@ impl Mail {
                 Ok(())
             });
         }
-        let online = self.online(download.account);
         let (done, answer) = oneshot::channel();
-        let asked = self
-            .worker(download.account)
-            .filter(|_| online)
-            .is_some_and(|worker| worker.downloads.send(Wanted::File(download, done)).is_ok());
-        if !asked {
+        if !self.ask_download(download.account, Wanted::File(download, done)) {
             return Task::ready(Err("you're offline".into()));
         }
         cx.background_spawn(async move {
@@ -785,18 +780,19 @@ impl Mail {
         images: Vec<(usize, Attachment)>,
         cx: &mut Context<Self>,
     ) -> Task<Vec<(usize, Vec<u8>)>> {
-        let online = self.online(account);
         let (done, answer) = oneshot::channel();
-        let asked = self.worker(account).filter(|_| online).is_some_and(|worker| {
-            worker
-                .downloads
-                .send(Wanted::Inline(message, images, done))
-                .is_ok()
-        });
-        if !asked {
+        if !self.ask_download(account, Wanted::Inline(message, images, done)) {
             return Task::ready(Vec::new());
         }
         cx.background_spawn(async move { answer.await.unwrap_or_default() })
+    }
+
+    /// Hands `wanted` to `account`'s worker, unless it is offline.
+    fn ask_download(&self, account: AccountId, wanted: Wanted) -> bool {
+        self.online(account)
+            && self
+                .worker(account)
+                .is_some_and(|worker| worker.downloads.send(wanted).is_ok())
     }
 
     /// Forgets that the body of `message` failed to download, and asks for it again.
