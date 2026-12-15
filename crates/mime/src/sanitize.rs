@@ -88,7 +88,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
-    let html = flatten(&html, MAX_DEPTH);
+    let html = cut_deep_nesting(&html);
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
@@ -98,6 +98,35 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         remote_resources,
         inline,
     }
+}
+
+/// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
+/// and their text kept.
+fn cut_deep_nesting(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut kept = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        rest = after;
+        let name = tag_name(tag.trim_start_matches(['<', '/']));
+        if tag.starts_with("</") {
+            if kept.pop().unwrap_or(true) {
+                out.push_str(tag);
+            }
+        } else if VOID_ELEMENTS.iter().any(|void| name.eq_ignore_ascii_case(void)) {
+            out.push_str(tag);
+        } else {
+            let keep = kept.len() < MAX_DEPTH;
+            kept.push(keep);
+            if keep {
+                out.push_str(tag);
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
@@ -595,6 +624,14 @@ mod tests {
 
     fn clean(html: &str) -> SanitizedHtml {
         sanitize_html(html, &[])
+    }
+
+    #[test]
+    fn well_formed_nesting_keeps_its_structure() {
+        let list = clean("<ul><li>Item<table><tr><td><li>sub</li></td><td>B</td></tr></table>after</li></ul>").html;
+        assert!(list.ends_with("</table>after</li></ul>"), "{list}");
+        let quote = clean("<ul><li>a<blockquote><li>q</li></blockquote>after</li></ul>").html;
+        assert!(quote.ends_with("</blockquote>after</li></ul>"), "{quote}");
     }
 
     #[test]
