@@ -155,6 +155,24 @@ fn a_snoozed_thread_leaves_the_inbox_for_the_snoozed_list_with_its_time() {
 }
 
 #[test]
+fn a_snoozed_thread_leaves_mailboxes_listed_together() {
+    let mut fixture = inbox_with(&[read(1, "Lunch"), read(2, "Invoice")]);
+    fixture.store.save_account(&common::account(2)).unwrap();
+    let other = fixture
+        .store
+        .save_mailbox(AccountId(2), &mailbox("INBOX"))
+        .unwrap();
+    fixture.store.add_messages(other, &[read(3, "Rota")]).unwrap();
+    let rota = fixture.store.threads(other).unwrap()[0];
+    snooze(&mut fixture, 1, noon() + HOUR);
+    fixture.store.snooze(other, rota, noon() + HOUR).unwrap();
+    assert_eq!(
+        fixture.store.threads_in(&[fixture.inbox, other]).unwrap(),
+        [(fixture.inbox, thread_at(&fixture, 2))]
+    );
+}
+
+#[test]
 fn snoozed_threads_are_listed_soonest_first() {
     let mut fixture = inbox_with(&[read(1, "Lunch"), read(2, "Invoice")]);
     snooze(&mut fixture, 1, noon() + HOUR * 2);

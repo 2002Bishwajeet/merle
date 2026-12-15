@@ -73,7 +73,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_settings.sql"),
     include_str!("../migrations/0012_remote_content.sql"),
     include_str!("../migrations/0013_cached_parts.sql"),
-    include_str!("../migrations/0014_snooze_and_schedule.sql"),
+    include_str!("../migrations/0014_account_name.sql"),
+    include_str!("../migrations/0015_snooze_and_schedule.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

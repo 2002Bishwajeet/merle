@@ -32,6 +32,11 @@ pub trait ImapSession: Send {
 
     fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<SyncState>> + Send;
 
+    /// Whether the selected mailbox keeps keywords a client makes up, as its PERMANENTFLAGS say.
+    fn keywords_allowed(&self) -> bool {
+        true
+    }
+
     /// The state of `mailbox` without selecting it (STATUS, RFC 9051 §6.3.11), with
     /// HIGHESTMODSEQ when the server has CONDSTORE. A mailbox that can't be selected is
     /// `NotFound`, or `Deferred` when it is in use or unavailable for now.

@@ -42,14 +42,15 @@ impl Store {
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
         tx.execute(
-            "INSERT INTO accounts (id, host, port, tls, username) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5",
+            "INSERT INTO accounts (id, host, port, tls, username, name) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6",
             params![
                 account.id.0,
                 account.host,
                 account.port,
                 tls_name(account.tls),
-                account.username
+                account.username,
+                account.name
             ],
         )?;
         tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
@@ -82,7 +83,7 @@ impl Store {
         )?;
         let mut accounts = self
             .conn
-            .prepare("SELECT id, host, port, tls, username FROM accounts ORDER BY id")?;
+            .prepare("SELECT id, host, port, tls, username, name FROM accounts ORDER BY id")?;
         let rows = accounts.query_map([], |row| {
             Ok((
                 AccountId(row.get(0)?),
@@ -90,11 +91,12 @@ impl Store {
                 row.get(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let (id, host, port, tls, username) = row?;
+            let (id, host, port, tls, username, name) = row?;
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {
@@ -128,6 +130,7 @@ impl Store {
             }
             result.push(Account {
                 id,
+                name,
                 host,
                 port,
                 tls: parse_tls(&tls)?,
@@ -248,6 +251,16 @@ impl Store {
         self.conn.execute(
             "UPDATE mailboxes SET history_below = ?2 WHERE id = ?1",
             params![mailbox.0, below.map(Uid::get)],
+        )?;
+        Ok(())
+    }
+
+    /// Records whether the server keeps keywords a client makes up in `mailbox`; until told
+    /// otherwise the store assumes it does.
+    pub fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE mailboxes SET keywords = ?2 WHERE id = ?1 AND keywords != ?2",
+            params![mailbox.0, allowed],
         )?;
         Ok(())
     }
@@ -848,6 +861,7 @@ mod tests {
         };
         let account = Account {
             id: AccountId(1),
+            name: None,
             host: "localhost".into(),
             port: 993,
             tls: TlsMode::Implicit,

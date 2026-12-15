@@ -53,8 +53,16 @@ const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
-/// The longest snoozed mail waits before the clock is read again.
+/// The longest snoozed or scheduled mail waits before the clock is read again.
 const WAKE_CHECK: Duration = Duration::from_secs(60);
+
+/// How long to wait for `at`, at most [`WAKE_CHECK`]: a timer's clock stops while the computer
+/// sleeps, so a long wait would end late.
+fn wait_for(at: SystemTime) -> Duration {
+    at.duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .min(WAKE_CHECK)
+}
 
 /// A page of a server search, with the search to go on with, or `None` if the mail runtime
 /// stopped before it answered.
@@ -82,9 +90,14 @@ pub struct AccountState {
 }
 
 impl AccountState {
-    /// The account's address, as the sidebar names it.
+    /// The account's address.
     pub fn email(&self) -> String {
         self.account.identities.default_identity().email
+    }
+
+    /// What the sidebar calls the account: the name the user gave it, or its address.
+    pub fn label(&self) -> String {
+        self.account.name.clone().unwrap_or_else(|| self.email())
     }
 
     /// A short sentence on the sync, or `None` when it is up to date.
@@ -707,14 +720,13 @@ impl Mail {
         self.wake_snoozed_later(cx);
     }
 
-    /// Wakes the snoozed mail when the next is due, looking again at least every [`WAKE_CHECK`]:
-    /// the timer's clock stops while the computer sleeps.
+    /// Wakes the snoozed mail when the next is due.
     fn wake_snoozed_later(&mut self, cx: &mut Context<Self>) {
         let next = self.store.next_wake().ok().flatten();
         self.waking = next.map(|at| {
-            let wait = at.duration_since(SystemTime::now()).unwrap_or_default();
+            let wait = wait_for(at);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait.min(WAKE_CHECK)).await;
+                cx.background_executor().timer(wait).await;
                 this.update(cx, |mail, cx| mail.wake_snoozed(cx)).ok();
             })
         });
@@ -743,6 +755,21 @@ impl Mail {
         self.sending.remove(&draft);
         cx.notify();
         self.store.draft(draft).map_err(|error| error.to_string())
+    }
+
+    /// Cancels the scheduled `draft` of `account` and discards it, unless it is on its way:
+    /// whether it was.
+    pub fn delete_scheduled(
+        &mut self,
+        account: AccountId,
+        draft: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let unsent = self.unsend(draft, cx)?.is_some();
+        if unsent {
+            self.discard_draft(account, draft, cx);
+        }
+        Ok(unsent)
     }
 
     /// Sends at once the mail waiting out its undo-send window, as quitting asks. The future
@@ -961,6 +988,7 @@ impl Mail {
     pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let account = Account {
             id: self.next_account_id(),
+            name: None,
             host: new.host.clone(),
             port: new.port,
             tls: TlsMode::Implicit,
@@ -1005,6 +1033,7 @@ impl Mail {
         }
         let account = Account {
             id: account,
+            name: None,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -1055,6 +1084,29 @@ impl Mail {
             this.update(cx, |mail, cx| mail.save_account(account, password, cx))
                 .map_err(closed)?
         })
+    }
+
+    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    pub fn rename_account(
+        &mut self,
+        account: AccountId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let state = self
+            .accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)
+            .ok_or("The account was removed.")?;
+        let mut renamed = state.account.clone();
+        renamed.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+        self.store
+            .save_account(&renamed)
+            .map_err(|error| error.to_string())?;
+        state.account = renamed;
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
     }
 
     /// Takes `account`'s worker away, for its caller to wait until it stops.
@@ -1180,6 +1232,7 @@ impl Mail {
             });
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
+            account.name = self.accounts[index].account.name.clone();
             if !same_login(&self.accounts[index].account, &account) {
                 self.store
                     .forget_server(account.id)
@@ -1773,7 +1826,7 @@ async fn send_drafts(
         let held = store
             .as_ref()
             .and_then(|store| store.next_send_at(account).ok().flatten())
-            .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default());
+            .map(wait_for);
         let retry = waiting.then_some(SEND_RETRY);
         match held.into_iter().chain(retry).min() {
             Some(wait) => drop(tokio::time::timeout(wait, wake.notified()).await),
@@ -2489,6 +2542,16 @@ mod tests {
     }
 
     #[test]
+    fn a_far_off_time_is_waited_for_a_little_at_a_time() {
+        let tomorrow = SystemTime::now() + Duration::from_secs(9 * 3600);
+        assert_eq!(wait_for(tomorrow), WAKE_CHECK);
+        assert_eq!(
+            wait_for(SystemTime::now() - Duration::from_secs(1)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
     fn inline_images_download_and_are_kept() {
         let (_directory, _profile, mut store, server, message) = synced_with(TWO_IMAGES);
         let (done, _answer) = oneshot::channel();
@@ -2528,6 +2591,7 @@ mod tests {
         let port = server.local_addr().unwrap().port();
         Account {
             id: AccountId(7),
+            name: None,
             host: "127.0.0.1".into(),
             port,
             tls: TlsMode::Implicit,
@@ -2562,6 +2626,33 @@ mod tests {
             (ids, restarted, cx.update(|cx| mail.read(cx).accounts().len())),
             (vec![AccountId(7)], (Status::Syncing, true), 1)
         );
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn editing_or_adding_an_account_again_keeps_its_name(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let names = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.rename_account(account.id, "Personal", cx).unwrap();
+            let names = |mail: &Mail| {
+                let shown = mail.accounts()[0].account.name.clone();
+                (shown, mail.store.accounts().unwrap()[0].name.clone())
+            };
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let edited = names(mail);
+            let again = Account {
+                id: AccountId(8),
+                ..account.clone()
+            };
+            mail.save_account(again, "secret".into(), cx).unwrap();
+            (edited, names(mail))
+        });
+        let personal = (Some("Personal".to_owned()), Some("Personal".to_owned()));
+        assert_eq!(names, (personal.clone(), personal));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
@@ -2959,6 +3050,7 @@ mod tests {
     fn a_refused_login_is_explained_without_the_server_text() {
         let account = Account {
             id: AccountId(1),
+            name: None,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,

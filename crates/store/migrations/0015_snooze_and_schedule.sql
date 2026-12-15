@@ -12,3 +12,7 @@ CREATE INDEX snoozed_by_until ON snoozed (until);
 -- A draft handed over to be sent at a time the user chose, rather than at the end of the
 -- undo-send window: quitting doesn't send it early.
 ALTER TABLE drafts ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 0;
+
+-- Whether the server keeps keywords made up by a client in the mailbox (PERMANENTFLAGS `\*`),
+-- so snoozing tags messages with `$Snoozed` only where it can.
+ALTER TABLE mailboxes ADD COLUMN keywords INTEGER NOT NULL DEFAULT 1;

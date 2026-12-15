@@ -101,13 +101,13 @@ pub struct Notifier {
 impl Notifier {
     /// The alerts for `mail`, queued until [`Notifier::shown`]. Mail already seen, already
     /// queued or landing in `viewing`, the mailbox on screen, raises none.
-    pub fn arrived(&mut self, mail: &[NewMail], viewing: Option<MailboxId>) -> Vec<Alert> {
+    pub fn arrived(&mut self, mail: &[NewMail], viewing: &[MailboxId]) -> Vec<Alert> {
         if self.quiet {
             return Vec::new();
         }
         let fresh: Vec<&NewMail> = mail
             .iter()
-            .filter(|m| !m.seen && Some(m.key.mailbox) != viewing && !self.is_queued(m.key))
+            .filter(|m| !m.seen && !viewing.contains(&m.key.mailbox) && !self.is_queued(m.key))
             .collect();
         let mut accounts: Vec<AccountId> = fresh.iter().map(|m| m.key.account).collect();
         accounts.sort_unstable();
@@ -443,6 +443,10 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.set_history_below(mailbox, below)
     }
 
+    fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.store.set_keywords_allowed(mailbox, allowed)
+    }
+
     fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
         self.store.add_messages(mailbox, messages)?;
         let mut inboxes = self.inboxes.borrow_mut();
@@ -599,7 +603,7 @@ mod tests {
     #[test]
     fn one_new_message_raises_one_alert_with_its_sender_and_subject() {
         let new = mail(ADA, 7, "grace@example.org", "Lunch?");
-        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), None);
+        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Message {
@@ -613,12 +617,12 @@ mod tests {
 
     #[test]
     fn up_to_three_messages_raise_one_alert_each() {
-        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=3), None).len(), 3);
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=3), &[]).len(), 3);
     }
 
     #[test]
     fn more_than_three_messages_raise_one_summary() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=4), None);
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=4), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Summary {
@@ -632,24 +636,30 @@ mod tests {
     fn summaries_count_each_account_apart() {
         let mut mail = batch(ADA, 1..=5);
         mail.extend(batch(BOB, 1..=2));
-        assert_eq!(Notifier::default().arrived(&mail, None).len(), 3);
+        assert_eq!(Notifier::default().arrived(&mail, &[]).len(), 3);
     }
 
     #[test]
     fn mail_already_seen_raises_nothing() {
         let mut new = mail(ADA, 1, "grace@example.org", "Read on the phone");
         new.seen = true;
-        assert_eq!(Notifier::default().arrived(&[new], None), []);
+        assert_eq!(Notifier::default().arrived(&[new], &[]), []);
     }
 
     #[test]
     fn mail_landing_in_the_mailbox_on_screen_raises_nothing() {
-        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), Some(INBOX)), []);
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), &[INBOX]), []);
+    }
+
+    #[test]
+    fn mail_landing_in_any_of_the_mailboxes_listed_together_on_screen_raises_nothing() {
+        let listed = [MailboxId(99), INBOX];
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), &listed), []);
     }
 
     #[test]
     fn mail_landing_outside_the_mailbox_on_screen_notifies() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=1), Some(MailboxId(99)));
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=1), &[MailboxId(99)]);
         assert_eq!(alerts.len(), 1);
     }
 
@@ -659,19 +669,19 @@ mod tests {
             quiet: true,
             ..Notifier::default()
         };
-        assert_eq!(notifier.arrived(&batch(ADA, 1..=5), None), []);
+        assert_eq!(notifier.arrived(&batch(ADA, 1..=5), &[]), []);
     }
 
     #[test]
     fn mail_notifies_only_once() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=1), None);
-        assert_eq!(notifier.arrived(&batch(ADA, 1..=1), None), []);
+        notifier.arrived(&batch(ADA, 1..=1), &[]);
+        assert_eq!(notifier.arrived(&batch(ADA, 1..=1), &[]), []);
     }
 
     #[test]
     fn mail_from_a_person_sounds_once_per_batch() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=3), None);
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=3), &[]);
         let sounds: Vec<bool> = alerts.iter().map(|a| a.sound).collect();
         assert_eq!(sounds, [true, false, false]);
     }
@@ -683,14 +693,14 @@ mod tests {
             mail(ADA, 2, "notifications@github.com", "Build passed"),
             mail(ADA, 3, "MAILER-DAEMON@example.org", "Undelivered"),
         ];
-        let alerts = Notifier::default().arrived(&mail, None);
+        let alerts = Notifier::default().arrived(&mail, &[]);
         assert!(alerts.iter().all(|a| !a.sound));
     }
 
     #[test]
     fn an_encrypted_message_shows_its_sender_but_not_its_subject() {
         let new = mail(ADA, 1, "grace@example.org", "[...]");
-        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), None);
+        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Message {
@@ -705,14 +715,14 @@ mod tests {
     #[test]
     fn reading_notified_mail_withdraws_its_alert() {
         let mut notifier = Notifier::default();
-        let alerts = notifier.arrived(&batch(ADA, 1..=2), None);
+        let alerts = notifier.arrived(&batch(ADA, 1..=2), &[]);
         assert_eq!(notifier.withdraw(&[key(ADA, 2)]), [alerts[1].id]);
     }
 
     #[test]
     fn a_summary_is_withdrawn_once_all_its_mail_is_gone() {
         let mut notifier = Notifier::default();
-        let summary = notifier.arrived(&batch(ADA, 1..=4), None)[0].id;
+        let summary = notifier.arrived(&batch(ADA, 1..=4), &[])[0].id;
         let some_read = notifier.withdraw(&[key(ADA, 1), key(ADA, 2), key(ADA, 3)]);
         let all_read = notifier.withdraw(&[key(ADA, 4)]);
         assert_eq!((some_read, all_read), (vec![], vec![summary]));
@@ -721,7 +731,7 @@ mod tests {
     #[test]
     fn an_alert_whose_mail_went_before_it_was_shown_is_unwanted() {
         let mut notifier = Notifier::default();
-        let alert = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let alert = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         notifier.withdraw(&[key(ADA, 1)]);
         assert!(!notifier.shown(alert));
     }
@@ -729,7 +739,7 @@ mod tests {
     #[test]
     fn a_shown_alert_with_mail_left_is_wanted() {
         let mut notifier = Notifier::default();
-        let alert = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let alert = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         assert!(notifier.shown(alert));
     }
 
@@ -741,18 +751,18 @@ mod tests {
     #[test]
     fn mail_shown_before_a_restart_does_not_notify_again() {
         let mut notifier = Notifier::default();
-        for alert in notifier.arrived(&batch(ADA, 1..=2), None) {
+        for alert in notifier.arrived(&batch(ADA, 1..=2), &[]) {
             notifier.shown(alert.id);
         }
         let (mut restarted, recovered) = Notifier::load(&notifier.save());
-        let again = restarted.arrived(&batch(ADA, 1..=2), None);
+        let again = restarted.arrived(&batch(ADA, 1..=2), &[]);
         assert_eq!((recovered, again), (vec![], vec![]));
     }
 
     #[test]
     fn mail_queued_but_never_shown_comes_back_as_a_summary_after_a_restart() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=2), None);
+        notifier.arrived(&batch(ADA, 1..=2), &[]);
         let (_, recovered) = Notifier::load(&notifier.save());
         assert_eq!(
             kinds(&recovered),
@@ -766,7 +776,7 @@ mod tests {
     #[test]
     fn a_recovered_summary_is_withdrawn_with_its_mail() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=1), None);
+        notifier.arrived(&batch(ADA, 1..=1), &[]);
         let (mut restarted, recovered) = Notifier::load(&notifier.save());
         assert_eq!(restarted.withdraw(&[key(ADA, 1)]), [recovered[0].id]);
     }
@@ -774,10 +784,10 @@ mod tests {
     #[test]
     fn alerts_after_a_restart_get_new_ids() {
         let mut notifier = Notifier::default();
-        let before = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let before = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         notifier.shown(before);
         let (mut restarted, _) = Notifier::load(&notifier.save());
-        let after = restarted.arrived(&batch(ADA, 2..=2), None)[0].id;
+        let after = restarted.arrived(&batch(ADA, 2..=2), &[])[0].id;
         assert!(after > before);
     }
 
@@ -806,7 +816,7 @@ mod tests {
     fn the_queue_forgets_the_oldest_mail_past_its_cap() {
         let mut notifier = Notifier::default();
         for uid in 1..=MAX_QUEUED as u32 + 1 {
-            notifier.arrived(&batch(ADA, uid..=uid), None);
+            notifier.arrived(&batch(ADA, uid..=uid), &[]);
         }
         assert_eq!(notifier.withdraw(&[key(ADA, 1)]), []);
     }
@@ -814,7 +824,7 @@ mod tests {
     #[test]
     fn unshown_mail_saved_under_do_not_disturb_recovers_nothing() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=2), None);
+        notifier.arrived(&batch(ADA, 1..=2), &[]);
         notifier.quiet = true;
         assert_eq!(Notifier::load(&notifier.save()).1, []);
     }
@@ -872,6 +882,9 @@ mod tests {
                 Some(below) => self.history_below.insert(mailbox, below),
                 None => self.history_below.remove(&mailbox),
             };
+            Ok(())
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Ok(())
         }
         fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
@@ -1045,7 +1058,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            kinds(&notifier.arrived(mail, None)),
+            kinds(&notifier.arrived(mail, &[])),
             [AlertKind::Summary {
                 account: ADA,
                 count: 250

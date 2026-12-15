@@ -13,9 +13,9 @@ use crate::messages::unix_seconds;
 use crate::outbox::queue_in;
 use crate::{Result, Store};
 
-/// The copies a snooze change applies to, as `account, mailbox name, UIDVALIDITY, uid`, from a
-/// query that joins `mailbox_messages c` to `mailboxes b`.
-const COPY_COLUMNS: &str = "b.account_id, b.name, b.uid_validity, c.uid";
+/// The copies a snooze change applies to, as `account, mailbox name, UIDVALIDITY, uid, keywords`,
+/// from a query that joins `mailbox_messages c` to `mailboxes b`.
+const COPY_COLUMNS: &str = "b.account_id, b.name, b.uid_validity, c.uid, b.keywords";
 
 /// A copy whose snooze changes, for the server to hear about.
 struct Copy {
@@ -23,6 +23,8 @@ struct Copy {
     mailbox: String,
     uid_validity: Option<u32>,
     uid: Option<u32>,
+    /// Whether its mailbox on the server keeps [`SNOOZED`].
+    keywords: bool,
 }
 
 impl Store {
@@ -146,17 +148,22 @@ fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> R
             mailbox: row.get(1)?,
             uid_validity: row.get(2)?,
             uid: row.get(3)?,
+            keywords: row.get(4)?,
         })
     })?;
     Ok(copies.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Applies `flags` with `mode` to `copies` and queues the change for the server, one action per
-/// mailbox. Copies still being moved, with no UID yet, are left out. Returns the accounts with
-/// changes queued.
+/// mailbox. Copies still being moved, with no UID yet, are left out, and so are copies in
+/// mailboxes that don't keep keywords when `flags` has some. Returns the accounts with changes
+/// queued.
 fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: Flags) -> Result<Vec<AccountId>> {
     let mut batches: BTreeMap<(u64, String), (UidValidity, Vec<Uid>)> = BTreeMap::new();
-    for copy in copies {
+    for copy in copies
+        .iter()
+        .filter(|copy| copy.keywords || flags.keywords.is_empty())
+    {
         let validity = copy.uid_validity.and_then(UidValidity::new);
         let (Some(validity), Some(uid)) = (validity, copy.uid.and_then(Uid::new)) else {
             continue;

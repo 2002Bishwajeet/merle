@@ -34,12 +34,24 @@ impl Store {
     /// The threads with a message in `mailbox` that isn't snoozed, newest first by their newest
     /// message there; undated messages sort last.
     pub fn threads(&self, mailbox: MailboxId) -> Result<Vec<ThreadId>> {
+        let threads = self.threads_in(&[mailbox])?;
+        Ok(threads.into_iter().map(|(_, thread)| thread).collect())
+    }
+
+    /// The threads with a message in any of `mailboxes` that isn't snoozed, each with the mailbox
+    /// it is listed in, newest first by their newest message there, as one list; undated messages
+    /// sort last.
+    pub fn threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<(MailboxId, ThreadId)>> {
+        let placeholders = vec!["?"; mailboxes.len()].join(", ");
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.thread_id FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id = ?1 AND NOT {SNOOZED} GROUP BY m.thread_id
+            "SELECT c.mailbox_id, m.thread_id FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             WHERE c.mailbox_id IN ({placeholders}) AND NOT {SNOOZED} GROUP BY c.mailbox_id, m.thread_id
              ORDER BY max(coalesce(m.date, -1)) DESC, max(m.id) DESC"
         ))?;
-        let rows = stmt.query_map([mailbox.0], |row| Ok(ThreadId(row.get(0)?)))?;
+        let rows = stmt.query_map(
+            params_from_iter(mailboxes.iter().map(|mailbox| mailbox.0)),
+            |row| Ok((MailboxId(row.get(0)?), ThreadId(row.get(1)?))),
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

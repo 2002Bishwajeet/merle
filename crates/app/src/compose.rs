@@ -24,6 +24,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 
+use crate::labels;
 use crate::mail::Mail;
 use crate::recipients::{RecipientEvent, RecipientInput};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -631,24 +632,15 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
+        let from =
+            (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
             let draft = self.draft(cx);
-            let names: Vec<String> = draft
-                .to
-                .iter()
-                .chain(&draft.cc)
-                .chain(&draft.bcc)
-                .map(|address| address.name.clone().unwrap_or_else(|| address.email.clone()))
-                .collect();
-            let recipients = if names.is_empty() {
-                "No recipients yet".to_owned()
-            } else {
-                names.join(", ")
-            };
-            let subject = match draft.subject.trim() {
-                "" => "(no subject)".to_owned(),
-                subject => subject.to_owned(),
-            };
+            let recipients = labels::recipients(
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+                "No recipients yet",
+            );
+            let subject = labels::subject(Some(&draft.subject));
             return h_flex()
                 .id("compose-header")
                 .test_support()
@@ -660,6 +652,12 @@ impl Compose {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.list_hover))
                 .text_role(TextRole::Chrome)
+                .when_some(from, |header, from| {
+                    header
+                        .child(div().text_color(theme.muted_foreground).child("From"))
+                        .child(div().flex_none().child(from))
+                        .child(div().text_color(theme.muted_foreground).child("·"))
+                })
                 .child(div().text_color(theme.muted_foreground).child("To"))
                 .child(div().min_w_0().truncate().child(recipients))
                 .child(div().text_color(theme.muted_foreground).child("·"))
@@ -670,6 +668,16 @@ impl Compose {
         v_flex()
             .px(space.xl)
             .gap(space.sm)
+            .when_some(from, |rows, from| {
+                rows.child(row(
+                    "From",
+                    div()
+                        .pt(space.sm)
+                        .text_role(TextRole::Chrome)
+                        .child(from)
+                        .into_any_element(),
+                ))
+            })
             .child(row("To", self.to.clone().into_any_element()))
             .child(row("Cc", self.cc.clone().into_any_element()))
             .child(row("Bcc", self.bcc.clone().into_any_element()))
