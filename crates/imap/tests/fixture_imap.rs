@@ -263,6 +263,23 @@ async fn body_streams_in_chunks_that_add_up_to_the_message() {
     assert_eq!(body, corpus("INBOX/22-attachments.eml"));
 }
 
+/// Part 3 of message 22, fetched 16 bytes at a time as `bytes`.
+async fn streamed_part(session: &mut Session, bytes: PartBytes) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let offset = u64::try_from(body.len()).unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(22), &[3], offset, 16, bytes)
+            .await
+            .unwrap();
+        let last = chunk.len() < 16;
+        body.extend_from_slice(&chunk);
+        if last {
+            return body;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
     if !fresh_fixture() {
@@ -276,20 +293,24 @@ async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
         .remove(0)
         .1
         .remove(0);
-    let mut body = Vec::new();
-    loop {
-        let offset = u64::try_from(body.len()).unwrap();
-        let chunk = session
-            .fetch_part_chunk(uid(22), &[3], offset, 16, PartBytes::Encoded)
-            .await
-            .unwrap();
-        let last = chunk.len() < 16;
-        body.extend_from_slice(&chunk);
-        if last {
-            break;
-        }
-    }
+    let body = streamed_part(&mut session, PartBytes::Encoded).await;
     assert!(whole.len() > 16 && body == whole, "{body:?} {whole:?}");
+}
+
+#[tokio::test]
+async fn a_part_streams_decoded_from_a_server_offering_binary() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (mut session, _) = inbox(fixture::ALICE).await;
+    if !session.can_decode() {
+        return;
+    }
+    let raw = corpus("INBOX/22-attachments.eml");
+    let message = mail_parser::MessageParser::new().parse(&raw).unwrap();
+    let decoded = message.root_part().children().nth(2).unwrap().decoded().into_owned();
+    let body = streamed_part(&mut session, PartBytes::Decoded).await;
+    assert!(decoded.len() > 16 && body == decoded, "{body:?} {decoded:?}");
 }
 
 fn part(content_type: &str, attachment: bool) -> (String, bool) {

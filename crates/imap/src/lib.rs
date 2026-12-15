@@ -203,16 +203,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         items: Vec<MessageDataItemName<'static>>,
         modifiers: Vec<FetchModifier>,
     ) -> Result<Vec<Vec1<MessageDataItem<'static>>>> {
+        let (fetched, partial) = self.fetch_in_part(set, items, modifiers).await?;
+        if !partial.is_empty() {
+            return Err(Error::Protocol(undecoded(0, &partial)));
+        }
+        Ok(fetched)
+    }
+
+    /// Like [`fetch`](Self::fetch), with the responses that decoded only in part.
+    async fn fetch_in_part(
+        &mut self,
+        set: SequenceSet,
+        items: Vec<MessageDataItemName<'static>>,
+        modifiers: Vec<FetchModifier>,
+    ) -> Result<(Vec<Vec1<MessageDataItem<'static>>>, Vec<ImapFetchPartial>)> {
         let opts = ImapMessageFetchOptions { uid: true, modifiers };
         let items = MacroOrMessageDataItemNames::MessageDataItemNames(items);
         self.conn.fetching = true;
         let out = self.conn.fetch(set, items, opts).await;
         self.conn.fetching = false;
         let out = out.map_err(fetch_error)?;
-        if !out.skipped.is_empty() || !out.partial.is_empty() {
+        if !out.skipped.is_empty() {
             return Err(Error::Protocol(undecoded(out.skipped.len(), &out.partial)));
         }
-        Ok(out.data.into_values().collect())
+        Ok((out.data.into_values().collect(), out.partial))
     }
 
     async fn flag_updates(
@@ -293,13 +307,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         };
         let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
         let items = vec![MessageDataItemName::Uid, item((offset, len))?];
-        let fetched = self.fetch(set, items, Vec::new()).await?;
-        fetched
+        let (fetched, partial) = self.fetch_in_part(set, items, Vec::new()).await?;
+        let body = fetched
             .iter()
             .map(|items| Fetched::new(items.as_ref()))
             .find(|f| f.uid == Some(uid))
-            .and_then(|f| f.body.map(<[u8]>::to_vec))
-            .ok_or_else(|| Error::NotFound(uid_label(uid)))
+            .and_then(|f| f.body.map(<[u8]>::to_vec));
+        if partial.is_empty() {
+            return body.ok_or_else(|| Error::NotFound(uid_label(uid)));
+        }
+        // imap-codec doesn't decode the origin RFC 3516 puts after the section of a partial
+        // BINARY item, `BINARY[2]<0> ~{5}`, so its literal is read here.
+        let lost: Vec<_> = partial.iter().flat_map(|message| &message.failed).collect();
+        let ours = partial.iter().all(|message| message.uid.map(NonZeroU32::get) == Some(uid.get()));
+        match (body, lost.as_slice()) {
+            (None, [item]) if ours => binary_literal(item.raw.declassify()),
+            _ => None,
+        }
+        .ok_or_else(|| Error::Protocol(undecoded(0, &partial)))
     }
 }
 
@@ -776,6 +801,28 @@ fn uid_label(uid: Uid) -> String {
     format!("UID {}", uid.get())
 }
 
+/// The value of a `BINARY[part]<origin>` FETCH item, `raw` being the item: its literal (or
+/// literal8), or nothing for NIL.
+fn binary_literal(raw: &[u8]) -> Option<Vec<u8>> {
+    let (name, value) = raw.split_at(raw.iter().position(|&byte| byte == b' ')?);
+    let value = &value[1..];
+    if !name.to_ascii_uppercase().starts_with(b"BINARY[") {
+        return None;
+    }
+    if value.eq_ignore_ascii_case(b"NIL") {
+        return Some(Vec::new());
+    }
+    let rest = value.strip_prefix(b"~").unwrap_or(value).strip_prefix(b"{")?;
+    let close = rest.iter().position(|&byte| byte == b'}')?;
+    let len: usize = std::str::from_utf8(&rest[..close])
+        .ok()?
+        .trim_end_matches('+')
+        .parse()
+        .ok()?;
+    let data = rest[close + 1..].strip_prefix(b"\r\n")?;
+    data.get(..len).map(<[u8]>::to_vec)
+}
+
 /// `BODY.PEEK[section]<offset.len>`.
 fn body_item(section: &Section, partial: (u32, NonZeroU32)) -> Result<MessageDataItemName<'static>> {
     Ok(MessageDataItemName::BodyExt {
@@ -997,6 +1044,26 @@ mod tests {
                 Ok(b"hello".to_vec()),
                 Some("UID FETCH 1 (UID BINARY.PEEK[2]<0.16>)".to_owned())
             )
+        );
+    }
+
+    #[test]
+    fn a_binary_item_gives_its_literal_or_nothing_for_nil() {
+        assert_eq!(
+            [
+                binary_literal(b"BINARY[1.2]<0> ~{3}\r\nab\0"),
+                binary_literal(b"binary[1]<8> {2+}\r\nok"),
+                binary_literal(b"BINARY[1]<0> NIL"),
+                binary_literal(b"BODY[1]<0> {2}\r\nok"),
+                binary_literal(b"BINARY[1]<0> ~{9}\r\nshort"),
+            ],
+            [
+                Some(b"ab\0".to_vec()),
+                Some(b"ok".to_vec()),
+                Some(Vec::new()),
+                None,
+                None
+            ]
         );
     }
 
