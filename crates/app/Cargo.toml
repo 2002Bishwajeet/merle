@@ -39,7 +39,8 @@ mail-store = { path = "../store" }
 # Row-by-row PNG decoding for attachment previews; the version `image` already builds.
 png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# Private directories for attachments handed to the system's default app.
+# Private directories for attachments handed to the system's default app, and the file a save
+# downloads to before it replaces the chosen one.
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }

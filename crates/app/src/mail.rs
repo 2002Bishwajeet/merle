@@ -26,6 +26,7 @@ use mail_pgp::{Fingerprint, PublicKey, SecretKeyStore};
 use mail_smtp::{Smtp, SmtpServer, outgoing, server_saves_sent};
 use mail_store::{Key, Store};
 use rustls::ClientConfig;
+use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
@@ -140,7 +141,7 @@ impl Transfer {
         self.written.load(Ordering::Relaxed)
     }
 
-    /// Stops the download after the chunk on its way; the file is removed.
+    /// Stops the download after the chunk on its way; the chosen file is left as it was.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -762,7 +763,9 @@ impl Mail {
                     .ok_or("the downloaded copy is missing")?;
                 let content = mail_mime::part_content(&raw, &download.attachment.part)
                     .ok_or("the downloaded copy doesn't hold it")?;
-                std::fs::write(&download.to, &content).map_err(|error| error.to_string())?;
+                let mut file = staged(&download.to).map_err(|error| error.to_string())?;
+                file.write_all(&content).map_err(|error| error.to_string())?;
+                put_in_place(file, &download.to).map_err(|error| error.to_string())?;
                 download.transfer.wrote(content.len());
                 return Ok(());
             }
@@ -1485,30 +1488,33 @@ fn unwritten(error: std::io::Error) -> Error {
     Error::Store(error.to_string())
 }
 
+/// A file beside `to` to write a download to, removed when dropped: a download that fails or is
+/// stopped leaves whatever `to` held before.
+fn staged(to: &Path) -> engine::Result<NamedTempFile> {
+    let beside = to.parent().filter(|parent| !parent.as_os_str().is_empty());
+    NamedTempFile::new_in(beside.unwrap_or(Path::new("."))).map_err(unwritten)
+}
+
+fn put_in_place(file: NamedTempFile, to: &Path) -> engine::Result<()> {
+    file.persist(to).map(drop).map_err(|error| unwritten(error.error))
+}
+
 /// Writes the copy of `download`'s attachment kept when it last downloaded to its file; false,
 /// with the file untouched, when none is kept.
 fn write_kept(store: &mut Store, download: &Download) -> engine::Result<bool> {
-    let mut file = None;
+    let mut file = staged(&download.to)?;
     let found = store.cached_part(download.message, &download.attachment.part, |chunk| {
-        let file = match &mut file {
-            Some(file) => file,
-            None => file.insert(std::fs::File::create(&download.to).map_err(unwritten)?),
-        };
+        if download.transfer.cancelled() {
+            return Err(cancelled());
+        }
         file.write_all(chunk).map_err(unwritten)?;
         download.transfer.wrote(chunk.len());
         Ok(())
-    });
-    match (found, file) {
-        (Ok(true), None) => std::fs::File::create(&download.to)
-            .map(|_| true)
-            .map_err(unwritten),
-        (Err(error), Some(file)) => {
-            drop(file);
-            drop(std::fs::remove_file(&download.to));
-            Err(error)
-        }
-        (found, _) => found,
+    })?;
+    if found {
+        put_in_place(file, &download.to)?;
     }
+    Ok(found)
 }
 
 /// The kept `part` of `message`, if any.
@@ -1521,15 +1527,15 @@ fn kept(store: &mut Store, message: MessageId, part: &[u32]) -> Option<Vec<u8>> 
     found.unwrap_or(false).then_some(content)
 }
 
-/// Streams `download`'s attachment from the server to its file, removed if that fails, and then
-/// keeps a copy of it.
+/// Streams `download`'s attachment from the server to its file, untouched if that fails, and
+/// then keeps a copy of it.
 async fn stream_to_file(
     imap: &mut impl ImapSession,
     store: &mut Store,
     (database, key): (&Path, &Key),
     download: &Download,
 ) -> engine::Result<()> {
-    let mut file = std::fs::File::create(&download.to).map_err(unwritten)?;
+    let mut file = staged(&download.to)?;
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
         file.write_all(decoded).map_err(unwritten)?;
@@ -1545,11 +1551,8 @@ async fn stream_to_file(
         write,
     )
     .await;
-    drop(file);
-    if streamed.is_err() {
-        drop(std::fs::remove_file(&download.to));
-        return streamed;
-    }
+    streamed?;
+    put_in_place(file, &download.to)?;
     keep(database, key, download).await;
     Ok(())
 }
@@ -2312,10 +2315,11 @@ mod tests {
     }
 
     #[test]
-    fn a_download_stopped_mid_stream_leaves_no_file_and_nothing_kept() {
+    fn a_download_stopped_mid_stream_leaves_the_chosen_file_as_it_was_and_nothing_kept() {
         let raw = with_large_attachment();
         let (directory, profile, mut store, server, message) = synced_with(&raw);
         let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
         let (transfer, then) = (download.transfer.clone(), server.clone());
         server.after_next("fetch_part_chunk", move || {
             then.after_next("fetch_part_chunk", move || transfer.cancel());
@@ -2325,10 +2329,39 @@ mod tests {
             stream_to_file(imap, &mut store, keys, &download).await
         });
         assert_eq!(
-            (result, download.transfer.written() > 0, download.to.exists()),
-            (Err(cancelled()), true, false)
+            (
+                result,
+                download.transfer.written() > 0,
+                std::fs::read(&download.to).unwrap()
+            ),
+            (Err(cancelled()), true, b"mine".to_vec())
         );
         assert_eq!(kept(&mut store, message, &download.attachment.part), None);
+        let staged = std::fs::read_dir(directory.path())
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".tmp"));
+        assert!(!staged);
+    }
+
+    #[test]
+    fn a_kept_copy_stopped_while_written_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        let keys = (profile.database.as_path(), &profile.key);
+        on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        })
+        .unwrap();
+        let again = Download {
+            to: directory.path().join("again.pdf"),
+            transfer: Arc::default(),
+            ..download.clone()
+        };
+        std::fs::write(&again.to, b"mine").unwrap();
+        again.transfer.cancel();
+        assert_eq!(write_kept(&mut store, &again), Err(cancelled()));
+        assert_eq!(std::fs::read(&again.to).unwrap(), b"mine");
     }
 
     #[test]

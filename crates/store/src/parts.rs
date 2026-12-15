@@ -17,8 +17,10 @@ pub const KEPT_PARTS_LIMIT: u64 = 256 << 20;
 const AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 impl Store {
-    /// Keeps `content`, the decoded `part` of `message`, in place of any copy kept before.
-    pub fn cache_part(&mut self, message: MessageId, part: &[u32], mut content: impl Read) -> Result<()> {
+    /// Keeps `content`, the decoded `part` of `message`, in place of any copy kept before. Each
+    /// chunk is a transaction of its own, so a large part doesn't hold the write lock from
+    /// other connections; the part is found only once its last chunk is in.
+    pub fn cache_part(&mut self, message: MessageId, part: &[u32], content: impl Read) -> Result<()> {
         let now = unix_seconds(SystemTime::now());
         let tx = self.write()?;
         tx.execute(
@@ -26,11 +28,26 @@ impl Store {
             params![message.0, section(part)],
         )?;
         let id: i64 = tx.query_row(
-            "INSERT INTO cached_parts (message_id, part, size, used_at) VALUES (?1, ?2, 0, ?3)
+            "INSERT INTO cached_parts (message_id, part, size, used_at) VALUES (?1, ?2, NULL, ?3)
              RETURNING id",
             params![message.0, section(part), now],
             |row| row.get(0),
         )?;
+        tx.commit()?;
+        let size = self.cache_chunks(id, content).inspect_err(|_| {
+            drop(self.conn.execute("DELETE FROM cached_parts WHERE id = ?1", [id]));
+        })?;
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE cached_parts SET size = ?2 WHERE id = ?1",
+            params![id, size],
+        )?;
+        evict(&tx, now, KEPT_PARTS_LIMIT)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn cache_chunks(&mut self, id: i64, mut content: impl Read) -> Result<usize> {
         let mut size = 0;
         let mut chunk = Vec::new();
         for seq in 0.. {
@@ -42,19 +59,13 @@ impl Store {
             if chunk.is_empty() {
                 break;
             }
-            tx.execute(
+            self.conn.execute(
                 "INSERT INTO cached_chunks (part_id, seq, bytes) VALUES (?1, ?2, ?3)",
                 params![id, seq, chunk],
             )?;
             size += chunk.len();
         }
-        tx.execute(
-            "UPDATE cached_parts SET size = ?2 WHERE id = ?1",
-            params![id, size],
-        )?;
-        evict(&tx, now, KEPT_PARTS_LIMIT)?;
-        tx.commit()?;
-        Ok(())
+        Ok(size)
     }
 
     /// Hands the kept `part` of `message` to `write` a chunk at a time; false when none is kept.
@@ -68,7 +79,8 @@ impl Store {
         let id: Option<i64> = self
             .conn
             .query_row(
-                "UPDATE cached_parts SET used_at = ?3 WHERE message_id = ?1 AND part = ?2 RETURNING id",
+                "UPDATE cached_parts SET used_at = ?3
+                 WHERE message_id = ?1 AND part = ?2 AND size IS NOT NULL RETURNING id",
                 params![message.0, section(part), unix_seconds(SystemTime::now())],
                 |row| row.get(0),
             )
@@ -106,6 +118,7 @@ fn evict(tx: &Transaction, now: u64, limit: u64) -> Result<()> {
         "DELETE FROM cached_parts WHERE id IN (
              SELECT id FROM (
                  SELECT id, sum(size) OVER (ORDER BY used_at DESC, id DESC) AS kept FROM cached_parts
+                 WHERE size IS NOT NULL
              ) WHERE kept > ?1
          )",
         [limit],
@@ -191,6 +204,76 @@ mod tests {
         let content: Vec<u8> = (0..(5 << 19)).map(|n: u32| n as u8).collect();
         store.cache_part(ids[0], &[1, 2], content.as_slice()).unwrap();
         assert_eq!(kept(&mut store, ids[0], &[1, 2]), Some((content, 3)));
+    }
+
+    /// `content` to keep, and once its first chunk is read, what `other`, a connection that
+    /// gives up at once on a locked database, made of keeping another part and finding this one.
+    struct Meanwhile<'a> {
+        content: &'a [u8],
+        other: Store,
+        message: MessageId,
+        saw: Option<(Result<()>, bool)>,
+    }
+
+    impl Read for Meanwhile<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.saw.is_none() && self.content.len() <= 2 << 20 {
+                let wrote = self.other.cache_part(self.message, &[3], &b"meanwhile"[..]);
+                let found = self
+                    .other
+                    .cached_part(self.message, &[2], |_| Ok::<_, Error>(()))
+                    .unwrap();
+                self.saw = Some((wrote, found));
+            }
+            self.content.read(buf)
+        }
+    }
+
+    #[test]
+    fn keeping_a_large_part_neither_locks_out_other_writers_nor_shows_it_half_kept() {
+        let (dir, mut store, ids) = store_with_messages(1);
+        let other = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        other.conn.busy_timeout(Duration::ZERO).unwrap();
+        let content = vec![7; 3 << 20];
+        let mut meanwhile = Meanwhile {
+            content: &content,
+            other,
+            message: ids[0],
+            saw: None,
+        };
+        store.cache_part(ids[0], &[2], &mut meanwhile).unwrap();
+        assert_eq!(meanwhile.saw, Some((Ok(()), false)));
+        assert_eq!(
+            kept(&mut store, ids[0], &[2]).map(|(bytes, _)| bytes),
+            Some(content)
+        );
+    }
+
+    struct Fails;
+
+    impl Read for Fails {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("connection reset"))
+        }
+    }
+
+    #[test]
+    fn a_part_that_fails_to_read_halfway_is_not_kept() {
+        let (_dir, mut store, ids) = store_with_messages(1);
+        let content = vec![7; 3 << 19];
+        assert!(
+            store
+                .cache_part(ids[0], &[2], content.as_slice().chain(Fails))
+                .is_err()
+        );
+        let chunks: u32 = store
+            .conn
+            .query_row("SELECT count(*) FROM cached_chunks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            (kept(&mut store, ids[0], &[2]), kept_parts(&store), chunks),
+            (None, vec![], 0)
+        );
     }
 
     #[test]
