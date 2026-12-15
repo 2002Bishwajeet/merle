@@ -881,12 +881,14 @@ fn busy(err: &ImapClientError) -> Option<Error> {
     engine::server_busy(&with_response_code(err))
 }
 
-/// A tagged NO to a FETCH is the server turning it away for now, as Gmail's `[THROTTLED]` does,
-/// not an answer that can't be read (RFC 9051 §6.4.5).
+/// A tagged NO to a FETCH with a response code is the server turning it away for now, as
+/// Gmail's `[THROTTLED]` does (RFC 9051 §6.4.5). One without a code, or with `[SERVERBUG]`
+/// (RFC 5530 §3), is a message it can't fetch, so the caller isolates it.
 fn fetch_error(err: ImapClientError) -> Error {
     let refused = refused(&err);
+    let message_bug = code(&err).is_none_or(|code| code.eq_ignore_ascii_case("SERVERBUG"));
     match error(err) {
-        Error::Protocol(text) if refused => Error::Deferred(text),
+        Error::Protocol(text) if refused && !message_bug => Error::Deferred(text),
         other => other,
     }
 }
@@ -1085,6 +1087,19 @@ mod tests {
         session.select("INBOX").await.unwrap();
         let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
         assert!(matches!(result, Err(Error::Deferred(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_refused_without_a_usable_code_is_not_deferred() {
+        for reply in [
+            "TAG NO Some messages could not be FETCHed (Failure)\r\n",
+            "TAG NO [SERVERBUG] Internal error\r\n",
+        ] {
+            let mut session = scripted(&[SELECTED, reply]).await;
+            session.select("INBOX").await.unwrap();
+            let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
+            assert!(matches!(result, Err(Error::Protocol(_))), "{reply}: {result:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
