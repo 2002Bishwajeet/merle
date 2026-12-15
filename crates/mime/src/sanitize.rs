@@ -516,7 +516,7 @@ impl Resolver {
         if attribute == "style" {
             let rewritten = rewrite_css_urls(value, |url| self.resolve(url));
             let hidden =
-                self.hide_invisible && (rewritten.is_none() || value.contains('\\') || hides_content(value));
+                self.hide_invisible && (rewritten.is_none() || value.contains("/*") || hides_content(value));
             if hidden {
                 let css = rewritten.map_or_else(|| "display:none".to_owned(), |css| css + ";display:none");
                 Some(Cow::Owned(css))
@@ -936,6 +936,9 @@ mod tests {
             r"display:none;font-family:\\",
             r"d\69splay:none",
             "display:none;background:image-set(x)",
+            "visibility:/**/hidden",
+            "font-size:/**/0",
+            "visibility/**/:hidden",
         ] {
             let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
             let text = visible_text(&html, &[]);

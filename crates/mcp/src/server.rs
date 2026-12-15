@@ -362,7 +362,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Attachments are listed by name, type and size only. Reading does not mark it read.",
+        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Hidden text and invisible characters are dropped as surface reduction, not a security boundary; parts_diverge is informational. Attachments are listed by name, type and size only. Reading does not mark it read.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_message(&self, Parameters(args): Parameters<MessageArgs>) -> Reply {
