@@ -4,7 +4,10 @@
 //! [`Session`] answers them from a tokio TLS socket.
 
 mod convert;
+mod tls;
 mod updates;
+
+pub use tls::web_tls;
 
 use std::fmt::Display;
 use std::io;
