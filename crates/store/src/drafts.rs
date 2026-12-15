@@ -16,7 +16,7 @@ const ANSWERS: [(Answer, &str); 3] = [
 const UNDO_SEND_SECONDS: u32 = 10;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
 
 impl Store {
     /// Saves `draft` in place of the version saved before.
@@ -28,7 +28,7 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
             ))?
             .execute(params![
                 draft.id,
@@ -46,6 +46,8 @@ impl Store {
                 draft.references.join(" "),
                 encode_files(&draft.attachments),
                 draft.sending,
+                draft.encrypt,
+                draft.sign,
                 unix_seconds(SystemTime::now()),
             ])?;
         Ok(())
@@ -230,6 +232,8 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         references: refs.split_whitespace().map(String::from).collect(),
         attachments: decode_files(&row.get::<_, String>(13)?),
         sending: row.get(14)?,
+        encrypt: row.get(15)?,
+        sign: row.get(16)?,
     })
 }
 
@@ -316,6 +320,8 @@ mod tests {
                 },
             ],
             sending: false,
+            encrypt: true,
+            sign: true,
         }
     }
 

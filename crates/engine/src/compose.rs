@@ -46,6 +46,10 @@ pub struct LocalDraft {
     pub attachments: Vec<AttachedFile>,
     /// Handed over to be sent: it is no longer offered for editing, unless sending fails.
     pub sending: bool,
+    /// Goes out encrypted with OpenPGP, to the sender and every recipient (SPEC §3.6).
+    pub encrypt: bool,
+    /// Goes out signed with the sender's OpenPGP key.
+    pub sign: bool,
 }
 
 impl LocalDraft {
@@ -304,6 +308,8 @@ mod tests {
                 },
             ],
             sending: false,
+            encrypt: false,
+            sign: false,
         };
         let emails: Vec<String> = draft.recipients().into_iter().map(|a| a.email).collect();
         assert_eq!(

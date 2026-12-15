@@ -71,9 +71,8 @@ fn an_autocrypt_header_keeps_its_key_beside_non_critical_attributes() {
 fn two_autocrypt_headers_for_the_sender_offer_nothing() {
     let (address, key, _) = ann();
     let header = autocrypt_header(&address.email, &key).unwrap();
-    let raw = format!(
-        "From: ann@example.org\r\nAutocrypt: {header}\r\nAutocrypt: {header}\r\n\r\nHello.\r\n"
-    );
+    let raw =
+        format!("From: ann@example.org\r\nAutocrypt: {header}\r\nAutocrypt: {header}\r\n\r\nHello.\r\n");
     assert_eq!(autocrypt_key(raw.as_bytes(), &address.email), None);
 }
 
