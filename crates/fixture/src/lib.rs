@@ -24,6 +24,8 @@ pub const HOST: &str = "127.0.0.1";
 pub const IMAPS_PORT: u16 = 31993;
 /// SMTP submission with implicit TLS.
 pub const SMTPS_PORT: u16 = 31465;
+/// SMTP submission with STARTTLS.
+pub const SUBMISSION_PORT: u16 = 31587;
 
 /// A fixture login. The username is the email address.
 #[derive(Debug, Clone, Copy)]

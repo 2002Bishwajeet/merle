@@ -6,6 +6,7 @@ DOMAIN=rust-mail.test
 ADMIN=admin:fixture-admin
 IMAPS_PORT=31993
 SMTPS_PORT=31465
+SUBMISSION_PORT=31587
 HTTP_PORT=31080
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 

@@ -8,7 +8,7 @@ use engine::{
     MessageStructure, MessageSummary, ModSeq, Outbox, PartBytes, Query, Result, Section, StoreMode,
     SyncState, TlsMode, Uid, UidRange, UidValidity, save_draft,
 };
-use fixture::{ALICE, Account, BOB, HOST, SMTPS_PORT, Untagged};
+use fixture::{ALICE, Account, BOB, HOST, SMTPS_PORT, SUBMISSION_PORT, Untagged};
 use mail_mime::{Draft, NewAttachment, ParsedMessage, build_message, parse};
 use mail_smtp::{Smtp, SmtpServer, outgoing};
 
@@ -264,10 +264,15 @@ fn address(account: &Account) -> Address {
 }
 
 fn smtp(account: &Account, port: u16) -> Smtp {
+    let tls = if port == SUBMISSION_PORT {
+        TlsMode::StartTls
+    } else {
+        TlsMode::Implicit
+    };
     let server = SmtpServer {
         host: HOST.into(),
         port,
-        tls: TlsMode::Implicit,
+        tls,
         username: account.email.into(),
     };
     Smtp::accepting_any_certificate(&server, account.password).expect("smtp client")
@@ -354,6 +359,26 @@ async fn fixture_bob_receives_alices_message_with_its_attachment() {
         (delivery, attachment_names(&received)),
         (Delivery::Sent, vec!["figures.csv".to_owned()])
     );
+}
+
+#[tokio::test]
+async fn fixture_submission_on_the_starttls_port_delivers_too() {
+    if !fixture::start() {
+        return;
+    }
+    fixture::reset();
+    let mut alice = Imap::connect(&ALICE);
+    let delivery = Outbox::new(false)
+        .send(
+            &mut alice,
+            &mut smtp(&ALICE, SUBMISSION_PORT),
+            outgoing(&letter("Over STARTTLS"), &[]),
+            &mut |_| {},
+        )
+        .await
+        .expect("send");
+    let received = delivered_to_bob("Over STARTTLS").await;
+    assert_eq!((delivery, received.is_some()), (Delivery::Sent, true));
 }
 
 #[tokio::test]
