@@ -254,8 +254,7 @@ impl Bodies {
             let envelope = store
                 .message(message)
                 .map_err(|error| error.to_string())?
-                .map(|stored| stored.envelope)
-                .unwrap_or_default();
+                .map_or_default(|stored| stored.envelope);
             Ok(Some(openpgp::read(
                 raw,
                 envelope.from.first(),
@@ -408,7 +407,7 @@ impl Mail {
     pub fn autoconfig(&self, email: String, cx: &App) -> Task<Option<Found>> {
         let net = self.profile.autoconfig.clone();
         let (found, received) = async_channel::bounded(1);
-        std::thread::spawn(move || drop(found.try_send(autoconfig::lookup(&email, net))));
+        std::thread::spawn(move || drop(found.try_send(autoconfig::lookup(&email, &net))));
         cx.background_spawn(async move { received.recv().await.ok().flatten() })
     }
 
@@ -1512,7 +1511,7 @@ async fn run(
             |event| drop(reports.send(Report::Sync(account, event))),
         )
         .await;
-        drop(reports.send(Report::Stopped(account, stopped(error, &pacing))));
+        drop(reports.send(Report::Stopped(account, stopped(&error, &pacing))));
     };
     tokio::join!(
         sync,
@@ -1575,6 +1574,7 @@ fn cancelled() -> Error {
     Error::Network("stopped".into())
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn unwritten(error: std::io::Error) -> Error {
     Error::Store(error.to_string())
 }
@@ -2095,7 +2095,7 @@ fn content_type(name: &str) -> &'static str {
 }
 
 /// Where an account stands once `watch_inbox` gave up with `error`.
-fn stopped(error: Error, pacing: &Pacing) -> Status {
+fn stopped(error: &Error, pacing: &Pacing) -> Status {
     if pacing.needs_password() {
         Status::LoginRefused
     } else {
@@ -2459,7 +2459,7 @@ mod tests {
         let again = Download {
             to: directory.path().join("again.pdf"),
             transfer: Arc::default(),
-            ..download.clone()
+            ..download
         };
         std::fs::write(&again.to, b"mine").unwrap();
         again.transfer.cancel();
@@ -2819,7 +2819,7 @@ mod tests {
         cx.update(|cx| {
             let heard = heard.clone();
             cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                heard.set(Some(event.clone()))
+                heard.set(Some(event.clone()));
             })
             .detach();
         });
@@ -2862,7 +2862,7 @@ mod tests {
         cx.update(|cx| {
             let heard = heard.clone();
             cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                heard.set(Some(event.clone()))
+                heard.set(Some(event.clone()));
             })
             .detach();
         });
@@ -3028,7 +3028,7 @@ mod tests {
         pacing.failed(&refused, std::time::Instant::now());
         let other = Error::Store("disk full".into());
         assert_eq!(
-            [stopped(refused, &pacing), stopped(other, &Pacing::default())],
+            [stopped(&refused, &pacing), stopped(&other, &Pacing::default())],
             [Status::LoginRefused, Status::Stopped("store: disk full".into())]
         );
     }
@@ -3268,7 +3268,7 @@ mod tests {
             .take_drafts_due(submission.account.id, SystemTime::now())
             .unwrap();
         store.set_uncertain(41, true).unwrap();
-        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let login = Login::new(&submission.account, "secret".into(), profile.tls);
         let outcomes = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
@@ -3352,7 +3352,7 @@ mod tests {
             port,
             username: "demo1@example.org".into(),
             password: "secret".into(),
-            tls: profile.tls.clone(),
+            tls: profile.tls,
         };
         let mut sender = Sender::default();
         let outcomes = tokio::runtime::Builder::new_current_thread()

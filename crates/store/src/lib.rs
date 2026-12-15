@@ -154,6 +154,7 @@ impl Store {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn lock_error(error: std::io::Error) -> Error {
     Error::Database(format!("cannot lock the database: {error}"))
 }
@@ -264,7 +265,7 @@ mod tests {
             .map(|name| fs::read_to_string(format!("{dir}/{name}")).unwrap())
             .collect();
         let expected: Vec<String> = (1..=MIGRATIONS.len()).map(|n| format!("{n:04}")).collect();
-        let migrations: Vec<String> = MIGRATIONS.iter().map(|sql| sql.to_string()).collect();
+        let migrations: Vec<String> = MIGRATIONS.iter().map(std::string::ToString::to_string).collect();
         assert_eq!((numbers, contents), (expected, migrations));
     }
 

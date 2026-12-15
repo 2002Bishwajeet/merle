@@ -785,7 +785,7 @@ mod tests {
 
     fn html_of(raw: &[u8]) -> Option<String> {
         let message = MessageParser::new().parse(raw)?;
-        message.body_html(0).map(|t| t.into_owned())
+        message.body_html(0).map(std::borrow::Cow::into_owned)
     }
 
     #[test]
@@ -959,8 +959,8 @@ mod tests {
         let readable = readable(&report(), &plan, &sections);
         let message = MessageParser::new().parse(&readable).unwrap();
         let read = (
-            message.body_text(0).map(|t| t.into_owned()),
-            message.body_html(0).map(|t| t.into_owned()),
+            message.body_text(0).map(std::borrow::Cow::into_owned),
+            message.body_html(0).map(std::borrow::Cow::into_owned),
             message.subject().map(str::to_owned),
         );
         assert_eq!(

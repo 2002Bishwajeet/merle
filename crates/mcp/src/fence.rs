@@ -41,7 +41,10 @@ fn neutralise_tags(text: &str) -> String {
     let mut folded = Vec::with_capacity(text.len());
     for (start, c) in text.char_indices() {
         let end = start + c.len_utf8();
-        let lower = c.nfkd().flat_map(char::to_lowercase).flat_map(|l| l.nfkd());
+        let lower = c
+            .nfkd()
+            .flat_map(char::to_lowercase)
+            .flat_map(unicode_normalization::UnicodeNormalization::nfkd);
         folded.extend(lower.filter(|&l| !invisible(l)).map(|l| Folded {
             c: if l.general_category() == GeneralCategory::DashPunctuation {
                 '-'

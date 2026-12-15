@@ -301,8 +301,7 @@ impl AccountSetup {
                 found
                     .provider
                     .as_ref()
-                    .map(|provider| format!(" ({provider})"))
-                    .unwrap_or_default()
+                    .map_or_default(|provider| format!(" ({provider})"))
             ),
             Source::DomainOverHttp => format!(
                 "Found in {domain}'s settings over an unencrypted connection, which someone on \

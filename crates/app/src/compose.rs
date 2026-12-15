@@ -355,7 +355,7 @@ impl Compose {
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
-                if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
+                if this.update(cx, Compose::autosave).is_err() {
                     break;
                 }
             }

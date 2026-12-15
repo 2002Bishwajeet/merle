@@ -35,6 +35,7 @@ fn fitted(width: u32, height: u32, max: u32) -> (u32, u32) {
         return (width.max(1), height.max(1));
     }
     let scale = f64::from(max) / f64::from(width.max(height));
+    #[allow(clippy::cast_sign_loss)] // guard: both factors are positive, and a float cast saturates
     let side = |n: u32| ((f64::from(n) * scale).round() as u32).clamp(1, max);
     (side(width), side(height))
 }
@@ -336,9 +337,9 @@ mod tests {
     /// The side of `image`'s thumbnail and the peak memory decoding it added, decoded in a
     /// process of its own: in this one, the memory that made the image could be reused unseen.
     #[cfg(target_os = "linux")]
-    fn decoded_apart(image: Vec<u8>) -> (u64, u32, u64) {
+    fn decoded_apart(image: &[u8]) -> (u64, u32, u64) {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut file, &image).unwrap();
+        std::io::Write::write_all(&mut file, image).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "thumbnail::tests::decode_and_report_growth"])
             .args(["--nocapture", "--test-threads=1"])
@@ -357,7 +358,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_20_mb_png_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(png_of(&noise(2600, 2600)));
+        let (size, side, growth) = decoded_apart(&png_of(&noise(2600, 2600)));
         assert!(
             size > 19 * MIB && side == 160 && growth < 10 * MIB,
             "{size} {side} {growth}"
@@ -367,7 +368,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_20_mb_jpeg_adds_less_than_10_mb() {
-        let (size, side, growth) = decoded_apart(jpeg_of(&noise(2600, 2600)));
+        let (size, side, growth) = decoded_apart(&jpeg_of(&noise(2600, 2600)));
         assert!(
             size > 19 * MIB && side == 160 && growth < 10 * MIB,
             "{size} {side} {growth}"

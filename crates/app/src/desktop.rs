@@ -99,7 +99,7 @@ pub fn start(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while let Ok(request) = received.recv().await {
-            cx.update(|cx| handle(request, cx));
+            cx.update(|cx| handle(&request, cx));
         }
     })
     .detach();
@@ -173,7 +173,7 @@ pub fn notifies(cx: &App) -> bool {
 
 pub fn set_notifies(notifies: bool, cx: &mut App) {
     if cx.has_global::<Desktop>() {
-        handle(Request::SetQuiet(!notifies), cx);
+        handle(&Request::SetQuiet(!notifies), cx);
     }
 }
 
@@ -185,7 +185,7 @@ pub fn wants_to_keep_running(cx: &App) -> bool {
 
 pub fn set_keep_running(keep_running: bool, cx: &mut App) {
     if cx.has_global::<Desktop>() {
-        handle(Request::SetKeepRunning(keep_running), cx);
+        handle(&Request::SetKeepRunning(keep_running), cx);
     }
 }
 
@@ -224,9 +224,9 @@ impl Desktop {
     }
 }
 
-fn handle(request: Request, cx: &mut App) {
-    match request {
-        Request::Open(key) => crate::open_inbox(key, cx),
+fn handle(request: &Request, cx: &mut App) {
+    match *request {
+        Request::Open(ref key) => crate::open_inbox(*key, cx),
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
             cx.global_mut::<Desktop>().notifier.quiet = quiet;
@@ -271,7 +271,7 @@ fn show(alerts: Vec<Alert>, cx: &mut App) {
     {
         let requests = cx.global::<Desktop>().requests.clone();
         for alert in alerts {
-            linux::show(alert, requests.clone());
+            linux::show(&alert, requests.clone());
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -415,28 +415,28 @@ mod tests {
         }
     }
 
-    fn grace(name: Option<&str>) -> Option<Address> {
-        Some(Address {
+    fn grace(name: Option<&str>) -> Address {
+        Address {
             name: name.map(Into::into),
             email: "grace@example.org".into(),
-        })
+        }
     }
 
     #[test]
     fn a_message_shows_its_sender_name_and_subject() {
-        let alert = message(grace(Some("Grace Hopper")), Some("Lunch?"), false);
+        let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
         assert_eq!(text(&alert), ("Grace Hopper".into(), "Lunch?".into()));
     }
 
     #[test]
     fn a_sender_without_a_name_shows_the_address() {
-        let alert = message(grace(None), Some("Lunch?"), false);
+        let alert = message(Some(grace(None)), Some("Lunch?"), false);
         assert_eq!(text(&alert).0, "grace@example.org");
     }
 
     #[test]
     fn an_encrypted_message_says_so_instead_of_a_subject() {
-        let alert = message(grace(None), None, true);
+        let alert = message(Some(grace(None)), None, true);
         assert_eq!(text(&alert).1, "Encrypted message");
     }
 
@@ -511,7 +511,7 @@ mod tests {
                 mailbox: MailboxId(1),
                 uid: Uid::new(uid).unwrap(),
             },
-            from: grace(None),
+            from: Some(grace(None)),
             subject: Some("Lunch?".into()),
             seen: false,
         }

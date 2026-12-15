@@ -471,7 +471,7 @@ fn to_text(html: &str) -> String {
         .string_from_read(html.as_bytes(), 80)
         .unwrap_or_default();
     text.lines()
-        .map(|line| line.trim_end().to_owned() + "\n")
+        .map(|line| format!("{}\n", line.trim_end()))
         .collect()
 }
 
@@ -675,7 +675,7 @@ mod tests {
             .allow_width_overflow()
             .string_from_read(body.as_bytes(), 80)
             .unwrap();
-        let direct: String = direct.lines().map(|l| l.trim_end().to_owned() + "\n").collect();
+        let direct: String = direct.lines().map(|l| format!("{}\n", l.trim_end())).collect();
         assert_eq!(html_to_text(&body), direct);
     }
 

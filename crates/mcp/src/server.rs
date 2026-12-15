@@ -209,7 +209,7 @@ impl<C: Connect> MailServer<C> {
     ) -> Result<Value, String> {
         let envelope = &message.envelope;
         let raw = store.body(message.id).map_err(store_failed)?;
-        let parsed = raw.as_deref().map(parse).unwrap_or_default();
+        let parsed = raw.as_deref().map_or_default(parse);
         let encrypted = matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted));
         let (parsed, body) = match raw {
             None => (parsed, None),
@@ -330,7 +330,7 @@ impl<C: Connect> MailServer<C> {
             save_draft(&mut session, &raw, &[]).await
         })
         .await
-        .map_err(|_| IMAP_TIMED_OUT.to_string())?
+        .map_err(|_| IMAP_TIMED_OUT.to_owned())?
         .map_err(imap_failed)?;
         Ok(serde_json::to_string_pretty(&json!({
             "saved": true,
@@ -546,8 +546,7 @@ fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
             .content
             .first()
             .and_then(|content| content.as_text())
-            .map(|content| content.text.clone())
-            .unwrap_or_default(),
+            .map_or_default(|content| content.text.clone()),
         Ok(_) => "ok".into(),
         Err(error) => error.message.to_string(),
     }
@@ -604,6 +603,7 @@ fn plain_email(email: &str) -> bool {
 }
 
 /// Never the error itself: an IMAP error can quote the server, and with it a message.
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn imap_failed(error: engine::Error) -> String {
     match error {
         engine::Error::Auth(_) => {

@@ -573,7 +573,7 @@ impl Inbox {
                 reader.clear(
                     "This message is still being moved. It opens once the server has it.",
                     cx,
-                )
+                );
             });
             return;
         };
@@ -598,8 +598,7 @@ impl Inbox {
                 .into(),
             date: shown
                 .date
-                .map(|date| dates::full(date, &self.zone))
-                .unwrap_or_default()
+                .map_or_default(|date| dates::full(date, &self.zone))
                 .into(),
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
@@ -642,8 +641,7 @@ impl Inbox {
                     subject: envelope.subject.clone().unwrap_or_default().into(),
                     date: envelope
                         .date
-                        .map(|date| dates::short(date, now, &self.zone))
-                        .unwrap_or_default()
+                        .map_or_default(|date| dates::short(date, now, &self.zone))
                         .into(),
                     unread: !message.flags.seen,
                 }
@@ -1057,11 +1055,11 @@ impl Inbox {
     fn queue(
         &mut self,
         account: AccountId,
-        action: MailAction,
+        action: &MailAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Undo> {
-        let queued = self.mail.update(cx, |mail, cx| mail.queue(account, &action, cx));
+        let queued = self.mail.update(cx, |mail, cx| mail.queue(account, action, cx));
         queued
             .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
             .ok()
@@ -1077,7 +1075,7 @@ impl Inbox {
     ) {
         let single = actions.len() == 1;
         for (account, action) in actions {
-            let undo = self.queue(account, action, window, cx);
+            let undo = self.queue(account, &action, window, cx);
             if let (true, Some(undo)) = (single, undo) {
                 self.offer_undo(Undoable::Change(undo), done, window, cx);
             }
@@ -1285,7 +1283,7 @@ impl Inbox {
                     mode: StoreMode::Add,
                     flags: seen(),
                 };
-                self.queue(account, action, window, cx);
+                self.queue(account, &action, window, cx);
             }
         }
     }
@@ -1294,7 +1292,7 @@ impl Inbox {
     /// says which it did with `done`'s first or second toast.
     fn set_flag(
         &mut self,
-        flags: Flags,
+        flags: &Flags,
         mode: impl FnOnce(&[Target]) -> StoreMode,
         done: [&'static str; 2],
         window: &mut Window,
@@ -1337,13 +1335,19 @@ impl Inbox {
             ..Flags::default()
         };
         let mode = |targets: &[Target]| bulk::flag_mode(targets.iter().map(|(row, ..)| row.flagged));
-        self.set_flag(flagged, mode, ["Flagged.", "Unflagged."], window, cx);
+        self.set_flag(&flagged, mode, ["Flagged.", "Unflagged."], window, cx);
     }
 
     fn toggle_read(&mut self, _: &ToggleRead, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
         let mode = |targets: &[Target]| bulk::read_mode(targets.iter().map(|(row, ..)| row.unread));
-        self.set_flag(seen(), mode, ["Marked as read.", "Marked as unread."], window, cx);
+        self.set_flag(
+            &seen(),
+            mode,
+            ["Marked as read.", "Marked as unread."],
+            window,
+            cx,
+        );
     }
 
     fn mark_shown_read_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1381,7 +1385,7 @@ impl Inbox {
                 mode: StoreMode::Add,
                 flags: seen(),
             };
-            self.queue(account, action, window, cx);
+            self.queue(account, &action, window, cx);
         }
     }
 
@@ -1477,7 +1481,7 @@ impl Inbox {
     /// the pane, so the draft read from the store next is the latest.
     fn close_compose(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.compose.take() {
-            open.update(cx, |open, cx| open.close(cx));
+            open.update(cx, super::compose::Compose::close);
         }
     }
 
@@ -1586,7 +1590,7 @@ impl Inbox {
         let create = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
             this.queue(
                 account,
-                MailAction::CreateMailbox { name: name.clone() },
+                &MailAction::CreateMailbox { name: name.clone() },
                 window,
                 cx,
             );
@@ -1627,7 +1631,7 @@ impl Inbox {
             if to != from {
                 this.queue(
                     account,
-                    MailAction::RenameMailbox {
+                    &MailAction::RenameMailbox {
                         from: from.clone(),
                         to,
                     },
@@ -1682,7 +1686,7 @@ impl Inbox {
                     let (this, name) = (this.clone(), name.clone());
                     window.defer(cx, move |window, cx| {
                         this.update(cx, |this, cx| {
-                            this.queue(account, MailAction::DeleteMailbox { name }, window, cx);
+                            this.queue(account, &MailAction::DeleteMailbox { name }, window, cx);
                         })
                         .ok();
                     });
@@ -1898,10 +1902,7 @@ impl Inbox {
         let searching = self.list.read(cx).delegate().searching();
         let title = match self.current {
             _ if searching => "Search".to_owned(),
-            Some(Place::Mailbox(current)) => self
-                .account_of(current)
-                .map(MailboxEntry::label)
-                .unwrap_or_default(),
+            Some(Place::Mailbox(current)) => self.account_of(current).map_or_default(MailboxEntry::label),
             Some(Place::Unified(role)) => unified_label(role).to_owned(),
             None => String::new(),
         };
@@ -2115,24 +2116,24 @@ impl Render for Inbox {
             .key_context(WINDOW_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
                 this.reader
-                    .update(cx, |reader, cx| reader.toggle_remote_content(cx));
+                    .update(cx, super::reader::Reader::toggle_remote_content);
             }))
             .on_action(cx.listener(|this, _: &RetryRemoteContent, _, cx| {
                 this.reader
-                    .update(cx, |reader, cx| reader.retry_remote_content(cx));
+                    .update(cx, super::reader::Reader::retry_remote_content);
             }))
             .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
-                this.reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+                this.reader.update(cx, super::reader::Reader::toggle_simplified);
             }))
             .on_action(cx.listener(|this, _: &ToggleQuoted, _, cx| {
-                this.reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+                this.reader.update(cx, super::reader::Reader::toggle_quoted);
             }))
             .on_action(cx.listener(|this, _: &AlwaysLoadRemoteContent, _, cx| {
                 this.reader
                     .update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
             }))
             .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
-                this.reader.update(cx, |reader, cx| reader.unsubscribe(cx));
+                this.reader.update(cx, super::reader::Reader::unsubscribe);
             }))
             .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
                 this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
@@ -2594,7 +2595,7 @@ mod tests {
         };
         let listed = run(cx, &|inbox, window, cx| {
             inbox.list.update(cx, |list, cx| {
-                list.set_selected_index(Some(IndexPath::new(0)), window, cx)
+                list.set_selected_index(Some(IndexPath::new(0)), window, cx);
             });
         });
         let archived = run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
@@ -2616,7 +2617,7 @@ mod tests {
                 },
                 window,
                 cx,
-            )
+            );
         });
         cx.executor().advance_clock(Duration::from_secs(6));
         cx.run_until_parked();
@@ -2693,7 +2694,7 @@ mod tests {
             cx.update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
                     inbox.list.update(cx, |list, cx| {
-                        list.set_selected_index(Some(IndexPath::new(row)), window, cx)
+                        list.set_selected_index(Some(IndexPath::new(row)), window, cx);
                     });
                     inbox.show_selected(cx);
                 });
@@ -2765,7 +2766,7 @@ mod tests {
         let (window, view) = opening.await.expect("open the inbox window");
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
-                inbox.select(Place::Unified(MailboxRole::Inbox), window, cx)
+                inbox.select(Place::Unified(MailboxRole::Inbox), window, cx);
             });
             window.render_frame(cx);
         })
@@ -2827,7 +2828,7 @@ mod tests {
             mail.update(cx, |mail, _| {
                 mail.accounts()
                     .iter()
-                    .map(|state| state.label())
+                    .map(super::super::mail::AccountState::label)
                     .collect::<Vec<_>>()
             })
         };

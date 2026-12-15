@@ -56,7 +56,7 @@ pub trait Net: Send + Sync + 'static {
 }
 
 /// The IMAP server for `email`, or `None` when no lookup found one. Blocks until it is decided.
-pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
+pub fn lookup(email: &str, net: &Arc<dyn Net>) -> Option<Found> {
     let email = email.trim();
     let domain = domain_of(email)?;
     let candidates = [
@@ -73,7 +73,7 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
             Source::DomainOverHttp,
         ),
         Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
-        Candidate::Mx(domain.clone()),
+        Candidate::Mx(domain),
     ];
     let count = candidates.len();
     let (answers, answered) = mpsc::channel();
@@ -296,7 +296,7 @@ mod tests {
     const LISTED: &str = "https://autoconfig.thunderbird.net/v1.1/example.org";
 
     fn found(net: FakeNet) -> Option<Found> {
-        lookup("ada@example.org", Arc::new(net))
+        lookup("ada@example.org", &(Arc::new(net) as Arc<dyn Net>))
     }
 
     fn host_and_source(found: Option<Found>) -> Option<(String, Source)> {
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn only_the_domain_is_sent() {
         let net = Arc::new(FakeNet::default().mx("example.org", "mx.provider.net"));
-        lookup("ada.lovelace@example.org", net.clone());
+        lookup("ada.lovelace@example.org", &(net.clone() as Arc<dyn Net>));
         let asked = net.asked.lock().unwrap().clone();
         assert!(
             asked.len() > 4 && asked.iter().all(|asked| !asked.contains("ada")),
@@ -449,7 +449,7 @@ mod tests {
             "ada@exa mple.org",
             "ada@-x.org",
         ] {
-            assert_eq!(lookup(email, net.clone()), None, "{email}");
+            assert_eq!(lookup(email, &(net.clone() as Arc<dyn Net>)), None, "{email}");
         }
         assert!(net.asked.lock().unwrap().is_empty());
     }
