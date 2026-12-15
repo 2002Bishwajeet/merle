@@ -494,6 +494,25 @@ impl SettingsScreen {
         cx.notify();
     }
 
+    /// Asks before removing one of the user's own certificates: its private key goes with it.
+    fn confirm_remove_certificate(&mut self, removed: Removed, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, removed) = (this.clone(), removed.clone());
+            alert
+                .title("Remove this certificate?")
+                .description("Its private key is deleted from this computer. Without another copy, mail encrypted to it can't be read again.")
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx)).ok();
+                    true
+                })
+        });
+    }
+
     fn remove_certificate(&mut self, removed: &Removed, cx: &mut Context<Self>) {
         let done = self.mail.update(cx, |mail, _| match removed {
             Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
@@ -1125,23 +1144,55 @@ fn key_item(
 
 /// Contacts' keys, listed virtually: Autocrypt keeps one for every sender that offers a key.
 fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    contacts_list(
+        "contact-keys",
+        keys,
+        loading,
+        "No contacts' keys yet.",
+        move |key| {
+            let (email, this) = (key.email.clone(), this.clone());
+            (
+                key.email.clone(),
+                spaced(&key.fingerprint.0),
+                Button::new(SharedString::from(format!("copy-key-{email}")))
+                    .outline()
+                    .small()
+                    .label("Copy public key")
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
+                    }),
+            )
+        },
+    )
+}
+
+/// `items` listed virtually, each as an address over a description beside a button, or
+/// `empty` once loaded with none.
+fn contacts_list<T: 'static>(
+    id: &'static str,
+    items: Rc<[T]>,
+    loading: bool,
+    empty: &'static str,
+    row: impl Fn(&T) -> (String, String, Button) + 'static,
+) -> SettingItem {
+    let row = Rc::new(row);
     SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
-        if keys.is_empty() {
+        if items.is_empty() {
             return div()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
-                .when(!loading, |empty| empty.child("No contacts' keys yet."))
+                .when(!loading, |list| list.child(empty))
                 .into_any_element();
         }
-        let (keys, this) = (keys.clone(), this.clone());
-        uniform_list("contact-keys", keys.len(), move |range, _, cx| {
+        let (items, row) = (items.clone(), row.clone());
+        uniform_list(id, items.len(), move |range, _, cx| {
             let theme = cx.theme();
             let space = theme.spacing_tokens();
-            keys[range]
+            items[range]
                 .iter()
-                .map(|key| {
-                    let (email, this) = (key.email.clone(), this.clone());
+                .map(|item| {
+                    let (email, description, button) = row(item);
                     h_flex()
                         .w_full()
                         .justify_between()
@@ -1150,23 +1201,15 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                         .child(
                             v_flex()
                                 .min_w_0()
-                                .child(div().text_role(TextRole::Chrome).child(key.email.clone()))
+                                .child(div().text_role(TextRole::Chrome).child(email))
                                 .child(
                                     div()
                                         .text_role(TextRole::Meta)
                                         .text_color(theme.muted_foreground)
-                                        .child(spaced(&key.fingerprint.0)),
+                                        .child(description),
                                 ),
                         )
-                        .child(
-                            Button::new(SharedString::from(format!("copy-key-{email}")))
-                                .outline()
-                                .small()
-                                .label("Copy public key")
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
-                                }),
-                        )
+                        .child(button)
                 })
                 .collect()
         })
@@ -1331,9 +1374,12 @@ fn remove_certificate_button(
     .outline()
     .small()
     .label("Remove")
-    .on_click(move |_, _, cx| {
-        this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
-            .ok();
+    .on_click(move |_, window, cx| {
+        this.update(cx, |this, cx| match removed {
+            Removed::Own(_) => this.confirm_remove_certificate(removed.clone(), window, cx),
+            Removed::Contact(_) => this.remove_certificate(&removed, cx),
+        })
+        .ok();
     })
 }
 
@@ -1359,51 +1405,19 @@ fn contact_certificate_list(
     loading: bool,
     this: WeakEntity<SettingsScreen>,
 ) -> SettingItem {
-    SettingItem::render(move |_, _, cx| {
-        let theme = cx.theme();
-        if certificates.is_empty() {
-            return div()
-                .text_role(TextRole::Chrome)
-                .text_color(theme.muted_foreground)
-                .when(!loading, |empty| empty.child("No contacts' certificates yet."))
-                .into_any_element();
-        }
-        let (certificates, this) = (certificates.clone(), this.clone());
-        uniform_list("contact-certificates", certificates.len(), move |range, _, cx| {
-            let theme = cx.theme();
-            let space = theme.spacing_tokens();
-            certificates[range]
-                .iter()
-                .map(|(email, cert)| {
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap(space.sm)
-                        .py(space.xs)
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(div().text_role(TextRole::Chrome).child(email.clone()))
-                                .child(
-                                    div()
-                                        .text_role(TextRole::Meta)
-                                        .text_color(theme.muted_foreground)
-                                        .child(certificate_description(cert)),
-                                ),
-                        )
-                        .child(remove_certificate_button(
-                            cert,
-                            Removed::Contact(email.clone()),
-                            this.clone(),
-                        ))
-                })
-                .collect()
-        })
-        .with_sizing_behavior(ListSizingBehavior::Infer)
-        .w_full()
-        .max_h(theme::contact_keys_height())
-        .into_any_element()
-    })
+    contacts_list(
+        "contact-certificates",
+        certificates,
+        loading,
+        "No contacts' certificates yet.",
+        move |(email, cert)| {
+            (
+                email.clone(),
+                certificate_description(cert),
+                remove_certificate_button(cert, Removed::Contact(email.clone()), this.clone()),
+            )
+        },
+    )
 }
 
 fn pkcs12_form(import: &Pkcs12Import, this: WeakEntity<SettingsScreen>) -> SettingItem {

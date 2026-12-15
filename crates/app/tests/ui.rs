@@ -1297,7 +1297,7 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_shows_an_smime_certificate_and_removes_it(cx: &mut TestAppContext) {
+async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut TestAppContext) {
     let ann = mail_smime::testing::Ca::new("Test CA").issue("ann@example.org");
     let fingerprint = ann.certificate().fingerprint();
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
@@ -1316,11 +1316,18 @@ async fn settings_shows_an_smime_certificate_and_removes_it(cx: &mut TestAppCont
     })
     .unwrap();
     settle(cx, *window);
-    let kept = cx.update(|cx| {
-        let mail = inbox.read(cx).mail().read(cx);
-        mail.store().smime_identities().unwrap()
-    });
-    assert_eq!(kept, Vec::new());
+    let kept = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let mail = inbox.read(cx).mail().read(cx);
+            mail.store().smime_identities().unwrap().len()
+        })
+    };
+    let asked = cx
+        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
+    let before = kept(cx);
+    click(cx, *window, "ok");
+    assert_eq!((asked, before, kept(cx)), (true, 1, 0));
 }
 
 #[gpui_kit::test]
