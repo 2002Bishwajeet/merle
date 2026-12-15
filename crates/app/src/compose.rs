@@ -182,9 +182,10 @@ fn format_action(format: Format) -> Box<dyn Action> {
     }
 }
 
-/// The Markdown that shows `image` in a rich draft's text.
+/// The Markdown that shows `image` in a rich draft's text, its name without brackets.
 fn image_markdown(image: &InlineImage) -> String {
-    format!("![{}](cid:{})", image.name, image.content_id)
+    let name = image.name.replace(['[', ']'], "");
+    format!("![{name}](cid:{})", image.content_id)
 }
 
 /// `bytes` as an image for a rich draft's text, if it is a type mail clients show inline.
@@ -495,7 +496,7 @@ impl Compose {
             .draft
             .inline
             .iter()
-            .filter(|image| text.contains(&image_markdown(image)))
+            .filter(|image| text.contains(&format!("cid:{}", image.content_id)))
             .cloned()
             .collect();
         LocalDraft {
@@ -1731,6 +1732,7 @@ mod tests {
     ) {
         let opened = opened(cx, |_, account, _| LocalDraft {
             account,
+            text: String::new(),
             plain: false,
             ..draft()
         })
@@ -1746,6 +1748,8 @@ mod tests {
         cx.run_until_parked();
         opened
     }
+
+    const SELECT_ALL: &str = secondary!("a");
 
     fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
@@ -1765,14 +1769,9 @@ mod tests {
     #[gpui_kit::test]
     async fn formatting_keys_mark_up_the_selected_text(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = written("milk", cx).await;
-        let select_all = if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        };
         let [bold, list, link] = [Format::Bold, Format::Bullets, Format::Link]
             .map(|format| FORMATS.iter().find(|row| row.0 == format).map_or("", |row| row.1));
-        press(window, &[select_all, bold, select_all, list], cx);
+        press(window, &[SELECT_ALL, bold, SELECT_ALL, list], cx);
         let listed = written_text(&compose, cx);
         press(window, &["end", "enter"], cx);
         cx.update_window(window, |_, window, cx| window.input("notes", cx))
@@ -1811,7 +1810,7 @@ mod tests {
         let pasted = cx.update(|cx| compose.read(cx).draft(cx));
         let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
         let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
-        press(window, &["backspace"; 2], cx);
+        press(window, &[SELECT_ALL, "backspace"], cx);
         let deleted = cx.update(|cx| compose.read(cx).draft(cx));
         assert_eq!(
             (

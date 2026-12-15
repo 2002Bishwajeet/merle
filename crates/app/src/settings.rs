@@ -631,7 +631,7 @@ impl SettingsScreen {
                     "Plain text",
                     SettingField::render(move |_, _, cx| {
                         let mail = mail.clone();
-                        Switch::new("compose-plain")
+                        Switch::new("plain-text-default")
                             .checked(mail.read(cx).settings().compose_plain)
                             .on_click(move |on, _, cx| {
                                 change(&mail, cx, |settings| settings.compose_plain = *on)
