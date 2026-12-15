@@ -3391,6 +3391,71 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn mail_scheduled_for_later_is_listed_and_quitting_leaves_it_to_its_time(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let scheduled = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let at = SystemTime::now() + Duration::from_secs(60 * 60);
+            mail.schedule(local_draft(account, "demo1@example.org", Vec::new()), at, cx)
+                .unwrap();
+            drop(mail.send_held_now());
+            let listed: Vec<u64> = mail
+                .store
+                .scheduled_drafts()
+                .unwrap()
+                .into_iter()
+                .map(|(draft, _)| draft.id)
+                .collect();
+            (
+                listed,
+                mail.store.next_send_at(account).unwrap().is_some(),
+                mail.busy(),
+            )
+        });
+        assert_eq!(scheduled, (vec![41], true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn snoozed_mail_that_came_due_while_closed_is_back_unread_at_launch(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 3).unwrap();
+        let (inbox, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let read_all = Action::Flag {
+            messages: Messages {
+                mailbox: "INBOX".into(),
+                uid_validity: UidValidity::new(1).unwrap(),
+                uids: store.uids(inbox).unwrap(),
+            },
+            mode: StoreMode::Add,
+            flags: engine::Flags {
+                seen: true,
+                ..engine::Flags::default()
+            },
+        };
+        store.queue(account, &read_all).unwrap();
+        let thread = store.threads(inbox).unwrap()[0];
+        let while_closed = SystemTime::now() - Duration::from_secs(60);
+        store.snooze(inbox, thread, while_closed).unwrap();
+        let listed_while_snoozed = store.threads(inbox).unwrap().contains(&thread);
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let back = cx.update(|cx| {
+            let store = mail.read(cx).store();
+            let row = store.thread_rows(inbox, &[thread]).unwrap();
+            (store.snoozed().unwrap().len(), row.first().map(|row| row.unread))
+        });
+        assert_eq!((listed_while_snoozed, back), (false, (0, Some(true))));
+    }
+
+    #[gpui_kit::test]
     async fn a_discarded_draft_is_no_longer_resumed(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let resumed = mail.update(cx, |mail, cx| {

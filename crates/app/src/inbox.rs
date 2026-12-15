@@ -2845,6 +2845,106 @@ mod tests {
         );
     }
 
+    type Step<'a> = &'a dyn Fn(&mut Inbox, &mut Window, &mut Context<Inbox>);
+
+    /// An inbox window over a demo account.
+    struct Demo {
+        _directory: tempfile::TempDir,
+        mail: Entity<Mail>,
+        window: gpui_kit::AnyWindowHandle,
+        inbox: Entity<Inbox>,
+    }
+
+    impl Demo {
+        async fn open(cx: &mut TestAppContext, count: usize) -> Demo {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::init(cx);
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let profile = crate::Profile::scratch(directory.path());
+            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+            crate::demo::seed(&mut store, count).unwrap();
+            drop(store);
+            let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+            let opening = cx.update(|cx| {
+                let mail = mail.clone();
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| Inbox::new(mail, window, cx))
+                })
+            });
+            let (window, inbox) = opening.await.expect("open the inbox window");
+            Demo {
+                _directory: directory,
+                mail,
+                window,
+                inbox,
+            }
+        }
+
+        /// Runs `step` in the window and answers with the rows listed afterwards.
+        fn run(&self, cx: &mut TestAppContext, step: Step) -> usize {
+            cx.update_window(self.window, |_, window, cx| {
+                self.inbox.update(cx, |inbox, cx| step(inbox, window, cx));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| self.inbox.read(cx).row_count(cx))
+        }
+    }
+
+    fn select_first(inbox: &mut Inbox, window: &mut Window, cx: &mut Context<Inbox>) {
+        inbox.list.update(cx, |list, cx| {
+            list.set_selected_index(Some(IndexPath::new(0)), window, cx)
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_until_undone(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let listed = demo.run(cx, &select_first);
+        let in_inbox = demo.run(cx, &|inbox, window, cx| {
+            let targets = inbox
+                .targets(cx)
+                .into_iter()
+                .map(|(row, account, _)| (account, row.mailbox, row.thread))
+                .collect();
+            let until = SystemTime::now() + Duration::from_secs(60 * 60);
+            inbox.snooze_until(targets, until, false, window, cx);
+        });
+        let snoozed = demo.run(cx, &|inbox, window, cx| {
+            inbox.show_local(Some(LocalView::Snoozed), window, cx)
+        });
+        let after_undo = demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        assert_eq!((in_inbox, snoozed, after_undo), (listed - 1, 1, 0));
+    }
+
+    #[gpui_kit::test]
+    async fn a_scheduled_message_is_listed_until_opened_to_edit(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = demo.mail.update(cx, |mail, cx| {
+            let state = &mail.accounts()[0];
+            let (account, identity) = (state.account.id, state.account.identities.default_identity());
+            let mut draft = mail_mime::Draft::new(&identity);
+            draft.subject = "Lunch on Friday".into();
+            let draft = compose::local_draft(mail.new_draft_id(), account, None, draft);
+            let at = SystemTime::now() + Duration::from_secs(60 * 60);
+            mail.schedule(draft.clone(), at, cx).unwrap();
+            draft
+        });
+        let scheduled = demo.run(cx, &|inbox, window, cx| {
+            inbox.show_local(Some(LocalView::Scheduled), window, cx);
+            select_first(inbox, window, cx);
+        });
+        let after_edit = demo.run(cx, &|inbox, window, cx| inbox.edit_scheduled(window, cx));
+        let editing = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose().expect("the compose pane is open");
+            compose.read(cx).draft(cx).id
+        });
+        assert_eq!((scheduled, after_edit, editing), (1, 0, draft.id));
+    }
+
     #[gpui_kit::test]
     async fn always_loading_from_a_sender_loads_their_next_message_too(cx: &mut TestAppContext) {
         cx.update(|cx| {
