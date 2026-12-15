@@ -426,14 +426,20 @@ impl Store {
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
-        self.write_body(id, raw, &parsed.plain_text(), &parsed.attachments, true)
+        self.write_body(id, raw, &parsed.agent_text().text, &parsed.attachments, true)
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
     /// attachments, unless the raw message is stored already.
     pub fn save_text_parts(&mut self, id: MessageId, readable: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(readable);
-        self.write_body(id, readable, &parsed.plain_text(), &parsed.attachments, false)
+        self.write_body(
+            id,
+            readable,
+            &parsed.agent_text().text,
+            &parsed.attachments,
+            false,
+        )
     }
 
     fn write_body(
