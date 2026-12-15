@@ -21,9 +21,9 @@ pub const THUMBNAIL: u32 = 208;
 const THUMBNAILS: usize = 16;
 /// The most bytes of inline images left on the server fetched to show a message's body.
 const INLINE_ON_DEMAND: usize = 16 << 20;
-/// The most encoded bytes of one stored inline image held whole for the body; a larger one is
-/// listed and previewed from its stored content instead, which never holds it decoded.
-const INLINE_HELD: usize = 2 << 20;
+/// The most encoded bytes of stored inline images held decoded for a message's body, in all; the
+/// ones past it are listed and previewed from their stored content instead.
+const INLINE_HELD: usize = 16 << 20;
 
 /// What the reader shows of a message's attachments.
 #[derive(Debug, Clone, Default)]
@@ -93,16 +93,18 @@ impl Attachments {
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
         let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
         let mut images = vec![None; message.attachments.len()];
+        let mut held = 0;
         for &index in inline {
             let Some(attachment) = message.attachments.get(index).filter(|a| a.stored) else {
                 continue;
             };
             let Some(encoded) = raw
                 .get(attachment.body.clone())
-                .filter(|encoded| encoded.len() <= INLINE_HELD)
+                .filter(|encoded| held + encoded.len() <= INLINE_HELD)
             else {
                 continue;
             };
+            held += encoded.len();
             let mut decoded = Vec::with_capacity(match attachment.encoding {
                 TransferEncoding::Base64 => encoded.len() / 4 * 3 + 3,
                 _ => encoded.len(),
@@ -616,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_inline_image_past_the_limit_is_not_held_whole_for_the_body() {
+    fn stored_inline_images_are_held_for_the_body_up_to_a_total_limit() {
         let filler = base64_of(&vec![7u8; INLINE_HELD]);
         let raw = [
             &b"Subject: Big\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
@@ -631,6 +633,18 @@ mod tests {
         assert_eq!(attachments.files.len(), 1);
         assert!(attachments.files[0].inline.is_some());
         assert_eq!(attachments.images[..], [None]);
+
+        let small = base64_of(&vec![7u8; 3 << 20]);
+        let raw = [
+            &b"Subject: Big\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+            --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:big\">\r\n\
+            --r\r\nContent-Type: image/png\r\nContent-ID: <big>\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                [..],
+            &small,
+            b"\r\n--r--\r\n",
+        ]
+        .concat();
+        assert_eq!(read(&raw).images[0].as_ref().map(|image| image.len()), Some(3 << 20));
     }
 
     #[test]
@@ -661,6 +675,68 @@ mod tests {
         let previews = previews(&raw, &attachments.to_preview());
         let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
         assert_eq!(sizes, [i32::try_from(THUMBNAIL).unwrap()]);
+    }
+
+    struct Counting;
+
+    thread_local! {
+        static LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[allow(unsafe_code)]
+    // SAFETY: forwards every call to `System` and only counts bytes in thread-local cells.
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let live = LIVE.get() + layout.size();
+            LIVE.set(live);
+            PEAK.set(PEAK.get().max(live));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            LIVE.set(LIVE.get().saturating_sub(layout.size()));
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    #[test]
+    fn perf_a_20_mb_stored_jpeg_in_a_25_mb_message_previews_within_10_mb() {
+        let mut seed = 1u32;
+        let image = image::RgbImage::from_fn(1600, 1600, |_, _| {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u8::try_from(seed >> 24).unwrap()
+            };
+            image::Rgb([next(), next(), next()])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&image)
+            .unwrap();
+        drop(image);
+        jpeg.resize(20 << 20, 0);
+        let raw = [
+            &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+            --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
+            --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
+            &base64_of(&jpeg),
+            b"\r\n--m--\r\n",
+        ]
+        .concat();
+        drop(jpeg);
+        assert!(raw.len() > 25 << 20);
+        let attachments = read(&raw);
+        let wanted = attachments.to_preview();
+        let baseline = LIVE.get();
+        PEAK.set(baseline);
+        let previews = previews(&raw, &wanted);
+        let peak = PEAK.get() - baseline;
+        assert_eq!(previews.len(), 1);
+        assert!(peak < 10 << 20, "previewing allocated {peak} bytes at its peak");
     }
 
     fn base64_of(bytes: &[u8]) -> Vec<u8> {
