@@ -1,14 +1,17 @@
 //! The reader pane. HTML bodies are laid out by Blitz (`mail-render`) at the pane's width and
-//! shown as images with a hotspot over each link, or as simplified Markdown when the user asks
-//! for it or Blitz fails (ADR-0004). Plain-text bodies are shown as they are, a few thousand
+//! shown as tiles of pixels around the viewport with a hotspot over each link, or as simplified
+//! Markdown when the user asks for it or Blitz fails (ADR-0004). Text on a page is selected,
+//! copied and found through the laid-out document. Plain-text bodies are shown as they are, a few thousand
 //! bytes of lines at a time, so only the lines on screen are laid out and painted.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine::{AccountId, MailKey, MessageId};
 use gpui_kit::assets::IconName;
@@ -18,6 +21,7 @@ use gpui_kit::component::attachment::{
     AttachmentMedia, AttachmentStatus, AttachmentTitle,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -25,19 +29,20 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Axis, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
-    Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
+    RenderImage, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, img, list,
+    point, prelude::FluentBuilder as _, px,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
-use mail_render::{Bytes, FailedRemote, Link, Remote, Session};
+use mail_render::{Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
-use crate::mail::Download;
+use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -46,6 +51,16 @@ actions!(
         ToggleRemoteContent,
         RetryRemoteContent,
         ToggleSimplified,
+        /// Shows or folds away the quoted history at the end of the message.
+        ToggleQuoted,
+        /// Loads remote content in this message and in all mail from its sender from now on.
+        AlwaysLoadRemoteContent,
+        /// Leaves the mailing list the message came from, once confirmed.
+        Unsubscribe,
+        /// Copies the text selected in the message.
+        CopySelection,
+        /// Finds text in the message.
+        FindInMessage,
         /// Opens the message after the shown one in its thread.
         NextInThread,
         /// Opens the message before the shown one in its thread.
@@ -61,6 +76,15 @@ pub(crate) const KEY_CONTEXT: &str = "Reader";
 
 /// The most bytes of a plain-text body laid out as one piece.
 const PIECE: usize = 4096;
+
+/// Tiles kept painted beyond the viewport, above and below it, while the reader is in use.
+const OVERSCAN_TILES: u32 = 1;
+
+/// How long the tiles beyond the viewport are kept after the last scroll.
+const IDLE: Duration = Duration::from_secs(5);
+
+/// How often the progress of downloading attachments is drawn.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How an HTML body is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,33 +104,91 @@ pub enum Body {
     Failed(SharedString),
     /// Downloaded, and being read.
     Preparing,
-    Html(Arc<SanitizedHtml>),
-    Text(SharedString),
+    Html {
+        html: Arc<SanitizedHtml>,
+        /// The same body without the quoted history at its end, when it has one.
+        unquoted: Option<Arc<SanitizedHtml>>,
+    },
+    Text {
+        text: SharedString,
+        /// Where the quoted history at its end starts, when it has one.
+        quote_start: Option<usize>,
+    },
     Empty,
 }
 
-impl Body {
-    /// The readable part of a raw message, its HTML sanitised or else its plain text, and its
-    /// attachments, without previews. Parses the message: call it off the UI thread.
-    pub fn parse(raw: &[u8]) -> (Body, Attachments) {
-        let message = mail_mime::parse(raw);
-        if let Some(html) = message.html.as_deref() {
-            let html = mail_mime::sanitize_html(html, &message.attachments);
-            let attachments = Attachments::read(raw, &message, Some(&html));
-            return (Body::Html(Arc::new(html)), attachments);
+/// What reading a downloaded message gives the reader.
+#[derive(Debug, Clone)]
+pub struct Parsed {
+    pub body: Body,
+    pub unsubscribe: Option<mail_mime::Unsubscribe>,
+    /// Without previews.
+    pub attachments: Attachments,
+}
+
+impl From<Body> for Parsed {
+    fn from(body: Body) -> Parsed {
+        Parsed {
+            body,
+            unsubscribe: None,
+            attachments: Attachments::default(),
         }
-        let attachments = Attachments::read(raw, &message, None);
-        let body = match message.text {
-            Some(text) if !text.trim().is_empty() => Body::Text(text.into()),
+    }
+}
+
+impl Body {
+    /// The readable part of a raw message: its HTML, sanitised, or else its plain text; how to
+    /// leave the list it came from; and its attachments. Parses the message: call it off the UI
+    /// thread.
+    pub fn parse(raw: &[u8]) -> Parsed {
+        let message = mail_mime::parse(raw);
+        let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
+        let html = message.html.as_deref().map(|html| (sanitized(html), html));
+        let attachments = Attachments::read(raw, &message, html.as_ref().map(|(sanitized, _)| &**sanitized));
+        let body = match (html, message.text) {
+            (Some((sanitized_html, html)), _) => Body::Html {
+                html: sanitized_html,
+                unquoted: mail_mime::html_quote_start(html).map(|start| sanitized(&html[..start])),
+            },
+            (None, Some(text)) if !text.trim().is_empty() => Body::Text {
+                quote_start: mail_mime::text_quote_start(&text),
+                text: text.into(),
+            },
             _ => Body::Empty,
         };
-        (body, attachments)
+        Parsed {
+            body,
+            unsubscribe: message.unsubscribe,
+            attachments,
+        }
+    }
+
+    /// Plain text without quoted history.
+    pub fn text(text: impl Into<SharedString>) -> Body {
+        Body::Text {
+            text: text.into(),
+            quote_start: None,
+        }
     }
 
     fn waiting(&self) -> bool {
         matches!(
             self,
             Body::Fetching | Body::Offline | Body::Failed(_) | Body::Preparing
+        )
+    }
+
+    /// Whether there is quoted history to fold away.
+    fn quotes(&self) -> bool {
+        matches!(
+            self,
+            Body::Html {
+                unquoted: Some(_),
+                ..
+            } | Body::Text {
+                quote_start: Some(_),
+                ..
+            }
         )
     }
 
@@ -118,7 +200,7 @@ impl Body {
             Body::Failed(error) => format!("The message didn't download: {error}").into(),
             Body::Empty => "This message has no text.".into(),
             Body::Preparing => "Rendering the message…".into(),
-            Body::Html(_) | Body::Text(_) => return None,
+            Body::Html { .. } | Body::Text { .. } => return None,
         };
         Some(notice)
     }
@@ -135,10 +217,15 @@ pub struct OpenMessage {
     pub sender: SharedString,
     pub date: SharedString,
     pub body: Body,
+    /// The sender's address, which remote content can be always loaded for.
+    pub sender_email: Option<SharedString>,
+    /// Whether the sender's remote content loads without asking.
+    pub loads_remote_content: bool,
+    pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Read with the body, so empty until it is.
     pub attachments: Attachments,
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
-    /// reader lists them above the message so each can be opened.
+    /// reader stacks the others, collapsed, above and below it, so each can be opened.
     pub thread: Vec<ThreadEntry>,
 }
 
@@ -158,12 +245,21 @@ pub struct ThreadEntry {
     pub unread: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderEvent {
     /// The user asked to download the shown message again after it failed.
     Retry { account: AccountId, message: MessageId },
     /// The user picked another message of the thread to read.
     Open(MessageId),
+    /// The user asked for mail from `sender` to load its remote content without asking, or with
+    /// `load` false to ask again.
+    LoadRemoteContentFrom { sender: SharedString, load: bool },
+    /// The user asked to leave the mailing list the shown message came from.
+    Unsubscribe {
+        key: MailKey,
+        sender: SharedString,
+        how: mail_mime::Unsubscribe,
+    },
 }
 
 /// Writes an attachment of the shown message to a file. The window hands the reader one that asks
@@ -181,22 +277,43 @@ struct Target {
     key: MailKey,
     viewport: Viewport,
     remote: Remote,
+    quoted: bool,
 }
+
+type Opened = Result<Option<(mail_render::Page, Document)>, mail_render::Error>;
 
 struct Page {
     target: Target,
-    width: f32,
-    height: f32,
-    bands: Vec<Band>,
-    truncated: bool,
-    links: Vec<Link>,
-    failed_remote: FailedRemote,
+    layout: mail_render::Page,
+    document: Arc<Document>,
+    /// The painted tiles, by index; only those `kept`.
+    tiles: BTreeMap<u32, Arc<RenderImage>>,
+    /// The tile on its way.
+    painting: Option<u32>,
+    /// Tiles painted, or on their way, before the selection's highlight over them changed.
+    stale: BTreeSet<u32>,
+    /// Every tile asked of the document, in order.
+    #[cfg(test)]
+    asked: Vec<u32>,
+    /// The tiles the viewport shows.
+    visible: Range<u32>,
+    kept: Range<u32>,
 }
 
-struct Band {
-    image: Arc<RenderImage>,
-    top: f32,
-    height: f32,
+/// What changes the selection, done in order on the page's document.
+enum Gesture {
+    Press(f32, f32),
+    Drag(f32, f32),
+    Find(String, usize),
+}
+
+type Selected = Result<(Option<Option<Found>>, Option<Range<f32>>), mail_render::Error>;
+
+struct FindBar {
+    input: Entity<InputState>,
+    /// The match selected, once the query has been looked for.
+    found: Option<Option<Found>>,
+    _subscription: Subscription,
 }
 
 enum RemoteState {
@@ -226,16 +343,27 @@ pub struct Reader {
     placeholder: SharedString,
     view: BodyView,
     remote: Remote,
+    /// Whether the quoted history at the end of the body is shown.
+    quoted: bool,
     viewport: Option<Viewport>,
     page: Option<Page>,
     failure: Option<mail_render::Error>,
     markdown: Option<SharedString>,
     plain_text: Option<PlainText>,
-    thread_scroll: ScrollHandle,
+    older_scroll: ScrollHandle,
+    newer_scroll: ScrollHandle,
     markdown_in_flight: bool,
     _markdown: Option<Task<()>>,
     render_in_flight: Option<Target>,
     _render: Option<Task<()>>,
+    _idle: Option<Task<()>>,
+    gestures: VecDeque<Gesture>,
+    _gesture: Option<Task<()>>,
+    /// Where the page's top left corner was last drawn, in the window.
+    page_origin: Rc<Cell<Point<Pixels>>>,
+    find: Option<FindBar>,
+    /// The find bar's input, kept to notice it was dropped while focused.
+    find_focus: Option<FocusHandle>,
     session: Session,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -243,7 +371,9 @@ pub struct Reader {
     revealed_link: Option<usize>,
     downloader: Option<Downloader>,
     /// The attachments of the shown message being saved or opened, by index.
-    downloading: HashSet<usize>,
+    downloading: HashMap<usize, Arc<Transfer>>,
+    /// Whether the reader is drawn again now and then for the progress of downloads.
+    showing_progress: bool,
     /// Where opened attachments are written, removed on quit.
     staging: Option<tempfile::TempDir>,
     _quitting: Subscription,
@@ -258,23 +388,32 @@ impl Reader {
             placeholder: "No message selected.".into(),
             view: BodyView::Original,
             remote: Remote::Blocked,
+            quoted: false,
             viewport: None,
             page: None,
             failure: None,
             markdown: None,
             plain_text: None,
-            thread_scroll: ScrollHandle::new(),
+            older_scroll: ScrollHandle::new(),
+            newer_scroll: ScrollHandle::new(),
             markdown_in_flight: false,
             _markdown: None,
             render_in_flight: None,
             _render: None,
+            _idle: None,
+            gestures: VecDeque::new(),
+            _gesture: None,
+            page_origin: Rc::default(),
+            find: None,
+            find_focus: None,
             session: Session::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             link_focus: Vec::new(),
             revealed_link: None,
             downloader: None,
-            downloading: HashSet::new(),
+            downloading: HashMap::new(),
+            showing_progress: false,
             staging: None,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
@@ -287,8 +426,9 @@ impl Reader {
         self.downloader = Some(downloader);
     }
 
-    /// Shows `message`, with its remote content blocked. Shown again, its thread is updated, and
-    /// its body only if that was still on its way. A UID names one message only within one
+    /// Shows `message`, with its quoted history folded and its remote content blocked unless its
+    /// sender's always loads. Shown again, its thread is updated, and its body only if that was
+    /// still on its way. A UID names one message only within one
     /// UIDVALIDITY, so a message under the same key but with another id is another message.
     pub fn show(&mut self, message: OpenMessage, cx: &mut Context<Self>) {
         if let Some(current) = self
@@ -300,7 +440,14 @@ impl Reader {
             cx.notify();
             if current.body.waiting() {
                 current.body = message.body;
+                current.unsubscribe = message.unsubscribe;
+                drop_previews(
+                    std::mem::replace(&mut current.attachments, message.attachments),
+                    cx,
+                );
                 self.update_body(cx);
+            } else {
+                drop_previews(message.attachments, cx);
             }
             return;
         }
@@ -309,12 +456,18 @@ impl Reader {
             .iter()
             .position(|entry| entry.message == message.message)
         {
-            self.thread_scroll.scroll_to_item(at);
+            self.older_scroll.scroll_to_item(at.saturating_sub(1));
+            self.newer_scroll.scroll_to_item(0);
         }
+        self.remote = if message.loads_remote_content {
+            Remote::Allowed
+        } else {
+            Remote::Blocked
+        };
         self.drop_previews(cx);
         self.downloading.clear();
         self.message = Some(message);
-        self.remote = Remote::Blocked;
+        self.quoted = false;
         self.restart_session();
         self._render = None;
         self.render_in_flight = None;
@@ -322,28 +475,27 @@ impl Reader {
         self.markdown = None;
         self.plain_text = None;
         self.drop_page(cx);
+        self.find = None;
         self.revealed_link = None;
         self.scroll = ScrollHandle::new();
         self.update_body(cx);
     }
 
-    /// Puts `body` and `attachments` in place of those of `message` under `key`, if that is still
-    /// shown and its body still on its way.
-    pub fn set_body(
-        &mut self,
-        key: MailKey,
-        message: MessageId,
-        (body, attachments): (Body, Attachments),
-        cx: &mut Context<Self>,
-    ) {
+    /// Puts what was read in place of the body of `message` under `key`, if that is still shown
+    /// and its body still on its way.
+    pub fn set_body(&mut self, key: MailKey, message: MessageId, parsed: Parsed, cx: &mut Context<Self>) {
         let shown = self.message.as_mut().filter(|shown| shown.id() == (key, message));
         match shown.filter(|message| message.body.waiting()) {
             Some(message) => {
-                message.body = body;
-                message.attachments = attachments;
+                message.body = parsed.body;
+                message.unsubscribe = parsed.unsubscribe;
+                drop_previews(
+                    std::mem::replace(&mut message.attachments, parsed.attachments),
+                    cx,
+                );
                 self.update_body(cx);
             }
-            None => drop_previews(attachments, cx),
+            None => drop_previews(parsed.attachments, cx),
         }
     }
 
@@ -419,9 +571,11 @@ impl Reader {
             .is_some_and(|message| message.body.waiting())
     }
 
-    /// Whether a Blitz layout or a Markdown conversion is under way.
+    /// Whether a Blitz layout, a tile's paint or a Markdown conversion is under way.
     pub fn rendering(&self) -> bool {
-        self.render_in_flight.is_some() || self.markdown_in_flight
+        self.render_in_flight.is_some()
+            || self.markdown_in_flight
+            || self.page.as_ref().is_some_and(|page| page.painting.is_some())
     }
 
     /// Flips remote content, but only while the remote content bar is on screen to show it.
@@ -435,6 +589,55 @@ impl Reader {
         };
         self.restart_session();
         self.update_body(cx);
+    }
+
+    /// Loads remote content in this message and, from now on, in all mail from its sender; or
+    /// with `load` false blocks it and asks again for the sender's mail.
+    pub fn load_remote_content_from_sender(&mut self, load: bool, cx: &mut Context<Self>) {
+        let Some(message) = self.message.as_mut() else {
+            return;
+        };
+        let Some(sender) = message.sender_email.clone() else {
+            return;
+        };
+        message.loads_remote_content = load;
+        cx.emit(ReaderEvent::LoadRemoteContentFrom { sender, load });
+        let remote = if load { Remote::Allowed } else { Remote::Blocked };
+        if self.remote != remote {
+            self.remote = remote;
+            self.restart_session();
+        }
+        self.update_body(cx);
+    }
+
+    /// Shows or folds away the quoted history at the end of the body.
+    pub fn toggle_quoted(&mut self, cx: &mut Context<Self>) {
+        if !self.message.as_ref().is_some_and(|message| message.body.quotes()) {
+            return;
+        }
+        self.quoted = !self.quoted;
+        self.markdown = None;
+        self.plain_text = None;
+        self.scroll = ScrollHandle::new();
+        self.update_body(cx);
+    }
+
+    /// Whether the quoted history at the end of the body is shown.
+    pub fn shows_quoted(&self) -> bool {
+        self.quoted
+    }
+
+    /// Asks to leave the mailing list the shown message came from.
+    pub fn unsubscribe(&mut self, cx: &mut Context<Self>) {
+        if let Some(message) = &self.message
+            && let Some(how) = message.unsubscribe.clone()
+        {
+            cx.emit(ReaderEvent::Unsubscribe {
+                key: message.key,
+                sender: message.sender.clone(),
+                how,
+            });
+        }
     }
 
     fn restart_session(&mut self) {
@@ -470,12 +673,12 @@ impl Reader {
             (Remote::Blocked, _) => RemoteState::Blocked,
             (Remote::Allowed, None) => RemoteState::Loading,
             (Remote::Allowed, Some(page))
-                if page.failed_remote.total() > 0 && self.render_in_flight.is_some() =>
+                if page.layout.failed_remote.total() > 0 && self.render_in_flight.is_some() =>
             {
                 RemoteState::Loading
             }
-            (Remote::Allowed, Some(page)) if page.failed_remote.total() > 0 => {
-                RemoteState::Failed(page.failed_remote)
+            (Remote::Allowed, Some(page)) if page.layout.failed_remote.total() > 0 => {
+                RemoteState::Failed(page.layout.failed_remote)
             }
             (Remote::Allowed, Some(_)) => RemoteState::Loaded,
         }
@@ -508,7 +711,7 @@ impl Reader {
             return Some(self.placeholder.clone());
         };
         match &message.body {
-            Body::Html(_)
+            Body::Html { .. }
                 if self.page.is_none() && self.view == BodyView::Original && self.failure.is_none() =>
             {
                 Body::Preparing.notice()
@@ -517,9 +720,26 @@ impl Reader {
         }
     }
 
+    /// The HTML on screen: without its quoted history unless that is shown.
     fn html(&self) -> Option<Arc<SanitizedHtml>> {
         match &self.message.as_ref()?.body {
-            Body::Html(html) => Some(html.clone()),
+            Body::Html {
+                unquoted: Some(unquoted),
+                ..
+            } if !self.quoted => Some(unquoted.clone()),
+            Body::Html { html, .. } => Some(html.clone()),
+            _ => None,
+        }
+    }
+
+    /// The plain text on screen: without its quoted history unless that is shown.
+    fn text(&self) -> Option<SharedString> {
+        match &self.message.as_ref()?.body {
+            Body::Text {
+                text,
+                quote_start: Some(start),
+            } if !self.quoted => Some(text[..*start].trim_end().to_owned().into()),
+            Body::Text { text, .. } => Some(text.clone()),
             _ => None,
         }
     }
@@ -529,6 +749,7 @@ impl Reader {
             key: self.key()?,
             viewport: self.viewport?,
             remote: self.remote,
+            quoted: self.quoted,
         })
     }
 
@@ -545,10 +766,10 @@ impl Reader {
 
     fn update_body_with(&mut self, force: bool, cx: &mut Context<Self>) {
         cx.notify();
-        if let Some(Body::Text(text)) = self.message.as_ref().map(|message| &message.body)
-            && self.plain_text.is_none()
+        if self.plain_text.is_none()
+            && let Some(text) = self.text()
         {
-            self.plain_text = Some(PlainText::new(text.clone()));
+            self.plain_text = Some(PlainText::new(text));
         }
         let Some(html) = self.html() else {
             return;
@@ -556,7 +777,7 @@ impl Reader {
         if self.view == BodyView::Simplified || self.failure.is_some() {
             if self.markdown.is_none() && !self.markdown_in_flight {
                 self.markdown_in_flight = true;
-                let shown = self.shown();
+                let shown = (self.shown(), self.quoted);
                 let conversion = cx
                     .background_executor()
                     .spawn(async move { mail_render::to_markdown(&html.html) });
@@ -585,9 +806,10 @@ impl Reader {
             .as_ref()
             .map(|message| message.attachments.images.clone())
             .unwrap_or_default();
-        let render = cx
-            .background_executor()
-            .spawn(async move { render_page(&html, &images, target, &session) });
+        let render = cx.background_executor().spawn(async move {
+            let Viewport { width, scale } = target.viewport;
+            mail_render::open(&html, &images, width, scale, target.remote, &session)
+        });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
             this.update(cx, |this, cx| this.rendered(target, page, cx)).ok();
@@ -596,12 +818,12 @@ impl Reader {
 
     fn converted(
         &mut self,
-        converted: Option<(MailKey, MessageId)>,
+        converted: (Option<(MailKey, MessageId)>, bool),
         markdown: String,
         cx: &mut Context<Self>,
     ) {
         self.markdown_in_flight = false;
-        if converted == self.shown() {
+        if converted == (self.shown(), self.quoted) {
             self.markdown = Some(markdown.into());
         } else {
             self.update_body(cx);
@@ -609,24 +831,31 @@ impl Reader {
         cx.notify();
     }
 
-    fn rendered(
-        &mut self,
-        target: Target,
-        page: Result<Option<Page>, mail_render::Error>,
-        cx: &mut Context<Self>,
-    ) {
+    fn rendered(&mut self, target: Target, opened: Opened, cx: &mut Context<Self>) {
         self.render_in_flight = None;
-        let shows_this_content = self
-            .target()
-            .is_some_and(|now| (now.key, now.remote) == (target.key, target.remote));
+        let shows_this_content = self.target().is_some_and(|now| {
+            (now.key, now.remote, now.quoted) == (target.key, target.remote, target.quoted)
+        });
         if shows_this_content {
-            match page {
-                Ok(Some(page)) => {
+            match opened {
+                Ok(Some((layout, document))) => {
                     self.drop_page(cx);
-                    let handles = self.link_focus.len().max(page.links.len());
+                    let handles = self.link_focus.len().max(layout.links.len());
                     self.link_focus
                         .resize_with(handles, || cx.focus_handle().tab_stop(true));
-                    self.page = Some(page);
+                    self.page = Some(Page {
+                        target,
+                        layout,
+                        document: Arc::new(document),
+                        tiles: BTreeMap::new(),
+                        painting: None,
+                        stale: BTreeSet::new(),
+                        #[cfg(test)]
+                        asked: Vec::new(),
+                        visible: 0..0,
+                        kept: 0..0,
+                    });
+                    self.show_tiles(0..1, cx);
                 }
                 Ok(None) => {}
                 Err(error) => self.failure = Some(error),
@@ -656,17 +885,22 @@ impl Reader {
 
     fn drawn_link_count(&self) -> usize {
         match &self.page {
-            Some(page) if self.shows_page() => page.links.len(),
+            Some(page) if self.shows_page() => page.layout.links.len(),
             _ => 0,
         }
     }
 
     /// GPUI dispatches keys from the window root when the focused handle isn't drawn, which
     /// skips the Inbox and Reader key contexts.
-    fn refocus_body_if_focused_link_hidden(&self, window: &mut Window, cx: &mut App) {
+    fn refocus_body_if_focus_hidden(&mut self, window: &mut Window, cx: &mut App) {
+        let find_hidden = self.message.is_none() || self.find.is_none();
+        let find = self.find_focus.as_ref().filter(|_| find_hidden);
         let hidden = &self.link_focus[self.drawn_link_count()..];
-        if hidden.iter().any(|focus| focus.is_focused(window)) {
+        if hidden.iter().chain(find).any(|focus| focus.is_focused(window)) {
             window.focus(&self.focus_handle, cx);
+        }
+        if self.find.is_none() {
+            self.find_focus = None;
         }
     }
 
@@ -676,25 +910,293 @@ impl Reader {
             return;
         }
         self.revealed_link = focused;
-        let rect = focused.and_then(|ix| self.page.as_ref()?.links.get(ix)?.rects.first().copied());
+        let rect = focused.and_then(|ix| self.page.as_ref()?.layout.links.get(ix)?.rects.first().copied());
         if let Some(rect) = rect {
-            let offset = self.scroll.offset();
-            let room = window.line_height();
-            let top = revealed_scroll_top(
-                -offset.y,
-                self.scroll.bounds().size.height,
-                px(rect.y) - room,
-                px(rect.y + rect.height) + room,
-            );
-            self.scroll.set_offset(point(offset.x, -top));
+            self.reveal(rect, window.line_height());
         }
+    }
+
+    /// Scrolls `rect` of the page into view with `room` around it.
+    fn reveal(&self, rect: mail_render::Rect, room: Pixels) {
+        let offset = self.scroll.offset();
+        let top = revealed_scroll_top(
+            -offset.y,
+            self.scroll.bounds().size.height,
+            px(rect.y) - room,
+            px(rect.y + rect.height) + room,
+        );
+        self.scroll.set_offset(point(offset.x, -top));
     }
 
     /// GPUI keeps an image in its atlas until told to drop it.
     fn drop_page(&mut self, cx: &mut App) {
-        for band in self.page.take().into_iter().flat_map(|page| page.bands) {
-            cx.drop_image(band.image, None);
+        for image in self
+            .page
+            .take()
+            .into_iter()
+            .flat_map(|page| page.tiles.into_values())
+        {
+            cx.drop_image(image, None);
         }
+        self._idle = None;
+        self.gestures.clear();
+        self._gesture = None;
+    }
+
+    /// Keeps the tiles of `visible` and one each side of them painted, and after [`IDLE`]
+    /// without another change only those of `visible`.
+    fn show_tiles(&mut self, visible: Range<u32>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.visible = visible.clone();
+        let kept = visible.start.saturating_sub(OVERSCAN_TILES)
+            ..(visible.end + OVERSCAN_TILES).min(page.layout.tiles());
+        self.keep_tiles(kept, cx);
+        self._idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE).await;
+            this.update(cx, |this, cx| this.keep_tiles(visible, cx)).ok();
+        }));
+    }
+
+    /// Frees the tiles outside `kept` and paints those of it that aren't yet.
+    fn keep_tiles(&mut self, kept: Range<u32>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.tiles.retain(|index, image| {
+            let keep = kept.contains(index);
+            if !keep {
+                cx.drop_image(image.clone(), None);
+            }
+            keep
+        });
+        page.stale.retain(|index| kept.contains(index));
+        page.kept = kept;
+        self.paint_next(cx);
+    }
+
+    /// Paints the next kept tile that is missing or stale, visible ones first, once none is on
+    /// its way: a tile scrolled past before its turn is never painted, and only one paint at a
+    /// time waits on the document.
+    fn paint_next(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.as_mut().filter(|page| page.painting.is_none()) else {
+            return;
+        };
+        let Some(index) = page.visible.clone().chain(page.kept.clone()).find(|index| {
+            page.kept.contains(index) && (!page.tiles.contains_key(index) || page.stale.contains(index))
+        }) else {
+            return;
+        };
+        page.stale.remove(&index);
+        page.painting = Some(index);
+        #[cfg(test)]
+        page.asked.push(index);
+        let document = page.document.clone();
+        let paint = cx.background_executor().spawn({
+            let document = document.clone();
+            async move { document.paint(index).map(|tile| tile.and_then(render_image)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let tile = paint.await;
+            this.update(cx, |this, cx| this.painted(&document, index, tile, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn painted(
+        &mut self,
+        document: &Arc<Document>,
+        index: u32,
+        tile: Result<Option<Arc<RenderImage>>, mail_render::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self
+            .page
+            .as_mut()
+            .filter(|page| Arc::ptr_eq(&page.document, document))
+        else {
+            return;
+        };
+        page.painting = None;
+        match tile {
+            Ok(Some(image)) if page.kept.contains(&index) => {
+                if let Some(old) = page.tiles.insert(index, image) {
+                    cx.drop_image(old, None);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => return self.renderer_failed(error, cx),
+        }
+        self.paint_next(cx);
+        cx.notify();
+    }
+
+    /// Falls back to the simplified text once the page's document stops.
+    fn renderer_failed(&mut self, error: mail_render::Error, cx: &mut Context<Self>) {
+        self.failure = Some(error);
+        self.update_body(cx);
+    }
+
+    /// Paints again the kept tiles that cover `rows` of the page.
+    fn repaint(&mut self, rows: Range<f32>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let covering = tiles_covering(rows, page.layout.scale, page.layout.tiles());
+        page.stale
+            .extend(covering.filter(|index| page.tiles.contains_key(index) || page.painting == Some(*index)));
+        self.paint_next(cx);
+    }
+
+    /// Changes the selection after the changes before it, a drag replacing the one waiting.
+    fn gesture(&mut self, gesture: Gesture, cx: &mut Context<Self>) {
+        if let (Gesture::Drag(..), Some(Gesture::Drag(..))) = (&gesture, self.gestures.back()) {
+            self.gestures.pop_back();
+        }
+        self.gestures.push_back(gesture);
+        self.next_gesture(cx);
+    }
+
+    fn next_gesture(&mut self, cx: &mut Context<Self>) {
+        if self._gesture.is_some() {
+            return;
+        }
+        let Some(page) = &self.page else {
+            self.gestures.clear();
+            return;
+        };
+        let Some(gesture) = self.gestures.pop_front() else {
+            return;
+        };
+        let document = page.document.clone();
+        let selected = cx.background_executor().spawn({
+            let document = document.clone();
+            async move {
+                match gesture {
+                    Gesture::Press(x, y) => document.press(x, y).map(|rows| (None, rows)),
+                    Gesture::Drag(x, y) => document.drag(x, y).map(|rows| (None, rows)),
+                    Gesture::Find(query, index) => document
+                        .find(&query, index)
+                        .map(|(found, rows)| (Some(found), rows)),
+                }
+            }
+        });
+        self._gesture = Some(cx.spawn(async move |this, cx| {
+            let selected = selected.await;
+            this.update(cx, |this, cx| this.selected(&document, selected, cx))
+                .ok();
+        }));
+    }
+
+    fn selected(&mut self, document: &Arc<Document>, selected: Selected, cx: &mut Context<Self>) {
+        self._gesture = None;
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|page| Arc::ptr_eq(&page.document, document))
+        {
+            match selected {
+                Ok((found, rows)) => {
+                    if let Some(rows) = rows {
+                        self.repaint(rows, cx);
+                    }
+                    if let (Some(found), Some(find)) = (found, &mut self.find) {
+                        find.found = Some(found);
+                        if let Some(found) = found {
+                            self.reveal(found.rect, px(found.rect.height));
+                        }
+                    }
+                }
+                Err(error) => self.renderer_failed(error, cx),
+            }
+        }
+        self.next_gesture(cx);
+        cx.notify();
+    }
+
+    fn on_page(&self, position: Point<Pixels>) -> (f32, f32) {
+        let at = position - self.page_origin.get();
+        (f32::from(at.x), f32::from(at.y))
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let (x, y) = self.on_page(event.position);
+        self.gesture(Gesture::Press(x, y), cx);
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button == Some(MouseButton::Left) {
+            let (x, y) = self.on_page(event.position);
+            self.gesture(Gesture::Drag(x, y), cx);
+        }
+    }
+
+    /// Puts the text selected on the page on the clipboard.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.as_ref().filter(|_| self.shows_page()) else {
+            return;
+        };
+        let document = page.document.clone();
+        let text = cx
+            .background_executor()
+            .spawn(async move { document.selected_text() });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(text)) = text.await {
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the find bar over the page, or focuses it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_page() {
+            return;
+        }
+        let find = self.find.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in message"));
+            let subscription = cx.subscribe_in(&input, window, Self::on_find_event);
+            FindBar {
+                input,
+                found: None,
+                _subscription: subscription,
+            }
+        });
+        find.input.update(cx, |input, cx| input.focus(window, cx));
+        self.find_focus = Some(find.input.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_find_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match event {
+            InputEvent::Change => 0,
+            InputEvent::PressEnter { .. } => self
+                .find
+                .as_ref()
+                .and_then(|find| find.found.flatten())
+                .map_or(0, |found| found.index + 1),
+            InputEvent::Focus | InputEvent::Blur => return,
+        };
+        let query = input.read(cx).value().to_string();
+        if let Some(find) = &mut self.find {
+            find.found = None;
+        }
+        self.gesture(Gesture::Find(query, next), cx);
     }
 
     fn drop_previews(&mut self, cx: &mut App) {
@@ -728,12 +1230,20 @@ impl Reader {
         let Some(name) = self.file(index).filter(|file| file.opens()).map(File::name) else {
             return;
         };
-        if self.downloading.contains(&index) {
+        if self.downloading.contains_key(&index) {
             return;
         }
         match self.stage(&name) {
             Ok(to) => self.download(index, to, true, window, cx),
             Err(error) => window.push_notification(format!("{name} can't be opened: {error}"), cx),
+        }
+    }
+
+    /// Stops downloading the attachment at `index`.
+    fn cancel(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(transfer) = self.downloading.remove(&index) {
+            transfer.cancel();
+            cx.notify();
         }
     }
 
@@ -759,19 +1269,22 @@ impl Reader {
         let Some(file) = message.attachments.files.get(index) else {
             return;
         };
+        if self.downloading.contains_key(&index) {
+            return;
+        }
         let shown = message.message;
         let name = file.name();
         let wants_preview = file.is_image() && file.preview.is_none();
+        let transfer = Arc::new(Transfer::default());
         let download = Download {
             account: message.key.account,
             message: shown,
             attachment: file.attachment.clone(),
             to: to.clone(),
+            transfer: transfer.clone(),
         };
-        if !self.downloading.insert(index) {
-            return;
-        }
-        cx.notify();
+        self.downloading.insert(index, transfer.clone());
+        self.show_progress(cx);
         let writing = downloader(download, cx);
         cx.spawn_in(window, async move |this, cx| {
             let written = writing.await;
@@ -788,20 +1301,25 @@ impl Reader {
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {
+                if this
+                    .downloading
+                    .get(&index)
+                    .is_some_and(|current| Arc::ptr_eq(current, &transfer))
+                {
+                    this.downloading.remove(&index);
+                }
                 let file = this
                     .message
                     .as_mut()
                     .filter(|message| message.message == shown)
                     .and_then(|message| message.attachments.files.get_mut(index));
                 match (file, preview) {
-                    (Some(file), preview) => {
-                        this.downloading.remove(&index);
-                        file.preview = file.preview.take().or(preview);
-                    }
+                    (Some(file), preview) => file.preview = file.preview.take().or(preview),
                     (None, Some(preview)) => cx.drop_image(preview, None),
                     (None, None) => {}
                 }
                 match written {
+                    _ if transfer.cancelled() => {}
                     Ok(()) if open => cx.open_with_system(&to),
                     Ok(()) => window.push_notification(format!("Saved {name}."), cx),
                     Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
@@ -809,6 +1327,28 @@ impl Reader {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Draws the reader again now and then while attachments download, so their progress shows.
+    fn show_progress(&mut self, cx: &mut Context<Self>) {
+        if self.showing_progress {
+            return;
+        }
+        self.showing_progress = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_INTERVAL).await;
+                let downloading = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.showing_progress = !this.downloading.is_empty();
+                    this.showing_progress
+                });
+                if !downloading.unwrap_or(false) {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -833,7 +1373,24 @@ impl Reader {
                         message.date.clone(),
                     )),
             )
-            .when(matches!(message.body, Body::Html(_)), |row| {
+            .when(message.body.quotes(), |row| {
+                row.child(
+                    Button::new("toggle-quoted")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::TextQuote))
+                        .label("Quoted text")
+                        .selected(self.quoted)
+                        .toggled(self.quoted)
+                        .tooltip_with_action(
+                            "Show the quoted messages",
+                            &ToggleQuoted,
+                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_quoted(cx))),
+                )
+            })
+            .when(matches!(message.body, Body::Html { .. }), |row| {
                 row.child(
                     Button::new("toggle-simplified")
                         .ghost()
@@ -850,10 +1407,28 @@ impl Reader {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_simplified(cx))),
                 )
             })
+            .when(message.unsubscribe.is_some(), |row| {
+                row.child(
+                    Button::new("unsubscribe")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::MailX))
+                        .label("Unsubscribe")
+                        .tooltip_with_action(
+                            "Leave this mailing list",
+                            &Unsubscribe,
+                            Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.unsubscribe(cx))),
+                )
+            })
     }
 
+    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
+    /// line each that opens it.
     /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
-    /// each with Save and, unless it is a program, Open.
+    /// each with Save and, unless it is a program, Open; while one downloads, how far it got and
+    /// Stop.
     fn render_attachments(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
         let laid_out = self.view == BodyView::Original && self.failure.is_none();
         let files: Vec<_> = message
@@ -871,6 +1446,7 @@ impl Reader {
         let card = |(index, file): (usize, &File)| {
             let name = file.name();
             let previewed = file.preview.is_some();
+            let transfer = self.downloading.get(&index);
             let button = |id: &'static str, icon: IconName, tooltip: String| {
                 Button::new(SharedString::from(format!("{id}-{index}")))
                     .ghost()
@@ -878,21 +1454,38 @@ impl Reader {
                     .icon(Icon::new(icon))
                     .tooltip(tooltip)
             };
-            let save = button("save-attachment", IconName::Download, format!("Save {name}"))
-                .on_click(cx.listener(move |this, _, window, cx| this.save(index, window, cx)));
-            let open = file.opens().then(|| {
-                button("open-attachment", IconName::ExternalLink, format!("Open {name}"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
-            });
+            let actions = match transfer {
+                Some(_) => vec![
+                    button(
+                        "cancel-attachment",
+                        IconName::Close,
+                        format!("Stop downloading {name}"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel(index, cx))),
+                ],
+                None => {
+                    let save = button("save-attachment", IconName::Download, format!("Save {name}"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.save(index, window, cx)));
+                    let open = file.opens().then(|| {
+                        button("open-attachment", IconName::ExternalLink, format!("Open {name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
+                    });
+                    std::iter::once(save).chain(open).collect()
+                }
+            };
             let media = match &file.preview {
                 Some(preview) => AttachmentMedia::new().src(preview.clone()),
                 None => AttachmentMedia::new().child(Icon::new(file.icon())),
             };
+            let size = file.attachment.size as u64;
             Attachment::new()
                 .id(SharedString::from(format!("attachment-{index}")))
                 .when(previewed, |card| card.axis(Axis::Vertical))
-                .when(self.downloading.contains(&index), |card| {
-                    card.status(AttachmentStatus::Processing)
+                .when_some(transfer, |card, transfer| {
+                    match progress(transfer.written(), size) {
+                        Some(percent) => card.status(AttachmentStatus::Uploading).progress(percent),
+                        None => card.status(AttachmentStatus::Processing),
+                    }
                 })
                 .media(media)
                 .content(
@@ -910,8 +1503,7 @@ impl Reader {
                                 .border_color(theme.border)
                                 .bg(theme.background)
                         })
-                        .child(save)
-                        .children(open),
+                        .children(actions),
                 )
         };
         let (previews, others): (Vec<_>, Vec<_>) =
@@ -936,18 +1528,32 @@ impl Reader {
         )
     }
 
-    fn render_thread(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
-        if message.thread.len() < 2 {
+    fn render_collapsed(
+        &self,
+        message: &OpenMessage,
+        older: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let at = message
+            .thread
+            .iter()
+            .position(|entry| entry.message == message.message)?;
+        let (entries, id, scroll) = if older {
+            (&message.thread[..at], "older-messages", &self.older_scroll)
+        } else {
+            (&message.thread[at + 1..], "newer-messages", &self.newer_scroll)
+        };
+        if entries.is_empty() {
             return None;
         }
-        let space = cx.theme().spacing_tokens();
-        let rows = message.thread.iter().map(|entry| {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let rows = entries.iter().map(|entry| {
             let id = entry.message;
             MessageRow::new(entry.sender.clone(), entry.subject.clone(), entry.date.clone())
                 .unread(entry.unread)
                 .density(Density::Compact)
                 .list_item(("thread-message", id.0), cx)
-                .selected(id == message.message)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
         });
         Some(
@@ -955,36 +1561,127 @@ impl Reader {
                 .relative()
                 .flex_shrink_0()
                 .mx(space.xl)
-                .mt(space.md)
+                .when(older, |stack| stack.mt(space.md).border_b_1())
+                .when(!older, |stack| stack.mb(space.md).border_t_1())
+                .border_color(theme.border)
                 .child(
                     v_flex()
-                        .id("thread")
+                        .id(id)
+                        .role(Role::List)
+                        .aria_label(if older {
+                            "Earlier messages"
+                        } else {
+                            "Later messages"
+                        })
                         .max_h(theme::thread_list_height())
                         .overflow_y_scroll()
-                        .track_scroll(&self.thread_scroll)
+                        .track_scroll(scroll)
                         .children(rows),
                 )
-                .vertical_scrollbar(&self.thread_scroll),
+                .vertical_scrollbar(scroll),
         )
     }
 
-    fn render_remote_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    /// Notes where the page is drawn, and asks for the tiles the viewport has moved onto.
+    fn tile_probe(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement {
+        let (origin, scroll, reader) = (
+            self.page_origin.clone(),
+            self.scroll.clone(),
+            cx.entity().downgrade(),
+        );
+        let (shown, scale, tiles) = (page.visible.clone(), page.layout.scale, page.layout.tiles());
+        canvas(
+            move |bounds, _, cx| {
+                origin.set(bounds.origin);
+                let viewport = scroll.bounds();
+                let top = f32::from(viewport.top() - bounds.top());
+                let visible = tiles_covering(top..top + f32::from(viewport.size.height), scale, tiles);
+                if visible != shown {
+                    cx.defer(move |cx| {
+                        reader
+                            .update(cx, |reader, cx| reader.show_tiles(visible, cx))
+                            .ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// What the find bar says of its query: which match is selected, or that there is none.
+    fn find_result(&self, cx: &App) -> Option<SharedString> {
+        let find = self.find.as_ref()?;
+        match find.found {
+            Some(Some(found)) => Some(format!("{} of {}", found.index + 1, found.total).into()),
+            Some(None) if !find.input.read(cx).value().is_empty() => Some("No matches".into()),
+            _ => None,
+        }
+    }
+
+    fn render_find_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let find = self.find.as_ref()?;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let result = self.find_result(cx);
+        Some(
+            h_flex()
+                .id("find-bar")
+                .test_support()
+                .mx(space.xl)
+                .mb(space.md)
+                .gap(space.sm)
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
+                .child(
+                    div().flex_1().child(
+                        Input::new(&find.input)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).small())
+                            .aria_label("Find in message"),
+                    ),
+                )
+                .children(result.map(|result| {
+                    div()
+                        .id("find-result")
+                        .test_support()
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(result)
+                }))
+                .child(
+                    Button::new("close-find")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Close))
+                        .tooltip("Close find (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                ),
+        )
+    }
+
+    fn render_remote_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
         if !self.remote_bar_shown() {
             return None;
         }
         let state = self.remote_content_state();
-        let text: Cow<str> = match state {
-            RemoteState::Blocked => "Remote images and styles are blocked.".into(),
-            RemoteState::Loading => "Loading remote content…".into(),
-            RemoteState::Loaded => "Remote images and styles are loaded.".into(),
-            RemoteState::Failed(failed) => failed_text(failed).into(),
+        let sender = message.sender_email.clone();
+        let always = message.loads_remote_content && self.remote == Remote::Allowed;
+        let text: Cow<str> = match (&state, &sender) {
+            (RemoteState::Blocked, _) => "Remote images and styles are blocked.".into(),
+            (RemoteState::Loading, _) => "Loading remote content…".into(),
+            (RemoteState::Loaded, Some(sender)) if always => {
+                format!("Remote images and styles from {sender} always load.").into()
+            }
+            (RemoteState::Loaded, _) => "Remote images and styles are loaded.".into(),
+            (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
         };
-        let action = match state {
-            RemoteState::Blocked => "Load remote content",
-            _ => "Block remote content",
-        };
+        let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let button = |id: &'static str, label: SharedString| Button::new(id).ghost().small().label(label);
         Some(
             h_flex()
                 .flex_wrap()
@@ -1002,10 +1699,7 @@ impl Reader {
                 .child(div().flex_1().min_w(theme::reader_wrap_width()).child(text))
                 .when(self.can_retry(), |bar| {
                     bar.child(
-                        Button::new("retry-remote-content")
-                            .ghost()
-                            .small()
-                            .label("Retry")
+                        button("retry-remote-content", "Retry".into())
                             .tooltip_with_action(
                                 "Retry loading remote content",
                                 &RetryRemoteContent,
@@ -1014,18 +1708,47 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
-                .child(
-                    Button::new("toggle-remote-content")
-                        .ghost()
-                        .small()
-                        .label(action)
+                .when(!always, |bar| {
+                    let action = if blocked {
+                        "Load remote content"
+                    } else {
+                        "Block remote content"
+                    };
+                    bar.child(
+                        button("toggle-remote-content", action.into())
+                            .tooltip_with_action(
+                                action,
+                                &ToggleRemoteContent,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
+                    )
+                })
+                .when_some(sender.filter(|_| blocked), |bar, sender| {
+                    bar.child(
+                        button(
+                            "always-load-remote-content",
+                            format!("Always load from {sender}").into(),
+                        )
                         .tooltip_with_action(
-                            action,
-                            &ToggleRemoteContent,
+                            "Always load remote content from this sender",
+                            &AlwaysLoadRemoteContent,
                             Some(crate::inbox::WINDOW_KEY_CONTEXT),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
-                ),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_remote_content_from_sender(true, cx);
+                        })),
+                    )
+                })
+                .when(always, |bar| {
+                    bar.child(
+                        button("ask-remote-content", "Ask every time".into())
+                            .tooltip("Block remote content from this sender until you load it")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_remote_content_from_sender(false, cx);
+                            })),
+                    )
+                }),
         )
     }
 
@@ -1043,7 +1766,7 @@ impl Reader {
                 message: message.message,
             };
             return notice
-                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry)))
+                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry.clone())))
                 .into_any_element();
         }
         if let (BodyView::Simplified, _) | (_, Some(_)) = (self.view, &self.failure) {
@@ -1077,8 +1800,13 @@ impl Reader {
         match &self.page {
             Some(page) => v_flex()
                 .gap(space.md)
-                .child(render_page_element(page, id, &self.link_focus, window, cx))
-                .when(page.truncated, |body| {
+                .child(
+                    render_page_element(page, id, &self.link_focus, window, cx)
+                        .child(self.tile_probe(page, cx))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                        .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx))),
+                )
+                .when(page.layout.truncated, |body| {
                     body.child(
                         div()
                             .id(("truncated-notice", id))
@@ -1102,10 +1830,12 @@ impl Focusable for Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refocus_body_if_focus_hidden(window, cx);
         let Some(message) = self.message.clone() else {
             return v_flex()
                 .flex_1()
                 .min_w_0()
+                .track_focus(&self.focus_handle)
                 .child(EmptyState::new(self.placeholder.clone()));
         };
         let space = cx.theme().spacing_tokens();
@@ -1130,7 +1860,6 @@ impl Render for Reader {
         .absolute()
         .size_full();
         let id = message.message.0;
-        self.refocus_body_if_focused_link_hidden(window, cx);
         self.reveal_focused_link(window);
         let body_focus_visible = self.focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let body = div()
@@ -1140,6 +1869,12 @@ impl Render for Reader {
             .key_context(KEY_CONTEXT)
             .role(Role::Document)
             .aria_label(message.subject.clone())
+            .when(self.shows_page(), |body| {
+                body.aria_description(
+                    "The message is shown as its sender laid it out. Press V for the simplified text, which a screen reader reads in order.",
+                )
+            })
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &LineUp, window, cx| {
                 this.scroll_by(-window.line_height(), cx);
             }))
@@ -1172,10 +1907,11 @@ impl Render for Reader {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .children(self.render_thread(&message, cx))
+            .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
             .children(self.render_attachments(&message, cx))
-            .children(self.render_remote_bar(cx))
+            .children(self.render_remote_bar(&message, cx))
+            .children(self.render_find_bar(cx))
             .child(
                 v_flex()
                     .relative()
@@ -1195,6 +1931,7 @@ impl Render for Reader {
                         frame.vertical_scrollbar(&self.scroll)
                     }),
             )
+            .children(self.render_collapsed(&message, false, cx))
     }
 }
 
@@ -1267,8 +2004,9 @@ fn render_page_element(
     link_focus: &[FocusHandle],
     window: &Window,
     cx: &App,
-) -> impl IntoElement {
-    let hotspots = page
+) -> gpui_kit::Div {
+    let layout = &page.layout;
+    let hotspots = layout
         .links
         .iter()
         .zip(link_focus)
@@ -1308,10 +2046,11 @@ fn render_page_element(
                     }
                 })
         });
+    let scale = layout.scale;
     div()
         .relative()
-        .w(px(page.width))
-        .h(px(page.height))
+        .w(px(layout.width))
+        .h(px(layout.height))
         .child(
             div()
                 .id(("page", id))
@@ -1319,18 +2058,27 @@ fn render_page_element(
                 .size_full()
                 .rounded(cx.theme().radius)
                 .overflow_hidden()
-                .children(page.bands.iter().map(|band| {
-                    img(band.image.clone())
+                .children(page.tiles.iter().map(|(&index, image)| {
+                    img(image.clone())
                         .absolute()
                         .left_0()
-                        .top(px(band.top))
-                        .w(px(page.width))
-                        .h(px(band.height))
+                        .top(px((index * TILE_ROWS) as f32 / scale))
+                        .w(px(layout.width))
+                        .h(px(image.size(0).height.0 as f32 / scale))
                         .object_fit(ObjectFit::Fill)
                 }))
                 .test_support(),
         )
         .children(hotspots)
+}
+
+/// The tiles of a page `tiles` tall, `scale` physical pixels per logical one, that cover `rows`
+/// (logical pixels): at least one.
+fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
+    let tile = TILE_ROWS as f32 / scale;
+    let first = ((rows.start.max(0.) / tile) as u32).min(tiles.saturating_sub(1));
+    let end = ((rows.end / tile).ceil() as u32).min(tiles).max(first + 1);
+    first..end
 }
 
 fn failed_text(failed: FailedRemote) -> String {
@@ -1367,39 +2115,14 @@ fn failed_text(failed: FailedRemote) -> String {
     }
 }
 
-fn render_page(
-    html: &SanitizedHtml,
-    images: &[Option<Bytes>],
-    target: Target,
-    session: &Session,
-) -> Result<Option<Page>, mail_render::Error> {
-    let Viewport { width, scale } = target.viewport;
-    let Some(page) = mail_render::render(html, images, width, scale, target.remote, session)? else {
-        return Ok(None);
-    };
-    let mut top = 0.;
-    let bands = page
-        .bands
-        .into_iter()
-        .map(|band| {
-            let height = band.height as f32 / scale;
-            let image = RgbaImage::from_raw(band.width, band.height, band.rgba)?;
-            let image = attachments::render_image(image);
-            let band = Band { image, top, height };
-            top += height;
-            Some(band)
-        })
-        .collect::<Option<_>>()
-        .ok_or_else(|| mail_render::Error("a band's pixels don't match its size".into()))?;
-    Ok(Some(Page {
-        target,
-        width: page.width,
-        height: page.height,
-        bands,
-        truncated: page.truncated,
-        links: page.links,
-        failed_remote: page.failed_remote,
-    }))
+fn render_image(tile: mail_render::Tile) -> Option<Arc<RenderImage>> {
+    RgbaImage::from_raw(tile.width, tile.height, tile.rgba).map(attachments::render_image)
+}
+
+/// How far a download of `size` bytes got once `written` were written, in percent, below 100
+/// until it is done; `None` when its size is unknown.
+fn progress(written: u64, size: u64) -> Option<f32> {
+    (size > 0).then(|| (written as f32 * 100. / size as f32).min(99.))
 }
 
 fn drop_previews(attachments: Attachments, cx: &mut App) {
@@ -1419,8 +2142,8 @@ mod tests {
     use engine::{MailboxId, Uid};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent,
-        TestAppContext, WindowBounds, WindowOptions, point,
+        AnyWindowHandle, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext,
+        WindowBounds, WindowOptions, point,
     };
 
     use super::*;
@@ -1446,6 +2169,9 @@ mod tests {
             sender: "Example News".into(),
             date: "18:00".into(),
             body,
+            sender_email: Some("news@example.com".into()),
+            loads_remote_content: false,
+            unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
         }
@@ -1453,11 +2179,10 @@ mod tests {
 
     /// Corpus newsletter `index` (0 to 4) as message `index + 1`.
     fn newsletter(index: usize) -> OpenMessage {
-        let (body, attachments) = Body::parse(crate::demo::NEWSLETTERS[index]);
-        OpenMessage {
-            attachments,
-            ..message(index as u32 + 1, body)
-        }
+        message(
+            index as u32 + 1,
+            Body::parse(crate::demo::NEWSLETTERS[index]).body,
+        )
     }
 
     fn html(uid: u32, html: &str, remote_resources: Vec<String>) -> OpenMessage {
@@ -1466,7 +2191,13 @@ mod tests {
             remote_resources,
             ..SanitizedHtml::default()
         };
-        message(uid, Body::Html(Arc::new(html)))
+        message(
+            uid,
+            Body::Html {
+                html: Arc::new(html),
+                unquoted: None,
+            },
+        )
     }
 
     fn missing_image_server() -> (String, Arc<AtomicUsize>) {
@@ -1504,6 +2235,32 @@ mod tests {
         (window, reader)
     }
 
+    /// The demo Inbox in a window opened with `options`, and its reader.
+    async fn open_inbox(
+        cx: &mut TestAppContext,
+        options: WindowOptions,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| crate::Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| crate::Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, inbox) = opening.await.expect("open the inbox window");
+        cx.run_until_parked();
+        let reader = cx.update(|cx| inbox.read(cx).reader().clone());
+        (directory, window, reader)
+    }
+
     struct InboxWindow {
         _directory: tempfile::TempDir,
         window: AnyWindowHandle,
@@ -1514,25 +2271,8 @@ mod tests {
     impl InboxWindow {
         /// The demo Inbox, its reader showing a message whose one remote image fails to load.
         async fn open(cx: &mut TestAppContext) -> InboxWindow {
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::init(cx);
-            });
-            let directory = tempfile::tempdir().unwrap();
-            let profile = crate::Profile::scratch(directory.path());
-            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
-            crate::demo::seed(&mut store, 0).unwrap();
-            drop(store);
-            let mail = cx.update(|cx| crate::Mail::open(profile, cx)).unwrap();
-            let opening = cx.update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| crate::Inbox::new(mail, window, cx))
-                })
-            });
-            let (window, inbox) = opening.await.expect("open the inbox window");
-            cx.run_until_parked();
+            let (directory, window, reader) = open_inbox(cx, WindowOptions::default()).await;
             let (url, requests) = missing_image_server();
-            let reader = cx.update(|cx| inbox.read(cx).reader().clone());
             reader.update(cx, |reader, cx| {
                 reader.show(
                     html(
@@ -1704,30 +2444,11 @@ mod tests {
         cx.update(|cx| reader.read(cx).page.as_ref().map(|page| page.target))
     }
 
-    #[test]
-    fn pages_cut_by_the_pixel_cap_are_marked_truncated_at_scale_1_and_2() {
-        let html = SanitizedHtml {
-            html: r#"<div style="height:90000px"></div>"#.to_owned(),
-            ..SanitizedHtml::default()
-        };
-        let truncated = |scale| {
-            let target = Target {
-                key: key(1),
-                viewport: Viewport { width: 300., scale },
-                remote: Remote::Blocked,
-            };
-            render_page(&html, &[], target, &Session::default())
-                .unwrap()
-                .unwrap()
-                .truncated
-        };
-        assert_eq!((truncated(1.), truncated(2.)), (true, true));
-    }
-
     #[gpui_kit::test]
     async fn a_truncated_page_shows_a_notice(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (window, _) = open_reader(cx, html(1, r#"<div style="height:90000px"></div>"#, Vec::new())).await;
+        let (window, _) =
+            open_reader(cx, html(1, r#"<div style="height:300000px"></div>"#, Vec::new())).await;
         let notice = cx
             .update_window(window, |_, window, _| {
                 window.try_find(("truncated-notice", 1u64)).is_some()
@@ -1740,7 +2461,7 @@ mod tests {
     async fn plain_text_messages_show_their_text(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSee you on Thursday.\r\n";
-        let (window, _) = open_reader(cx, message(7, Body::parse(raw).0)).await;
+        let (window, _) = open_reader(cx, message(7, Body::parse(raw).body)).await;
         let text = cx
             .update_window(window, |_, window, _| {
                 window.try_find(("plain-text", 7u64)).is_some()
@@ -1752,15 +2473,15 @@ mod tests {
     #[test]
     fn a_message_with_html_is_read_as_html() {
         assert!(matches!(
-            Body::parse(crate::demo::NEWSLETTERS[0]).0,
-            Body::Html(_)
+            Body::parse(crate::demo::NEWSLETTERS[0]).body,
+            Body::Html { .. }
         ));
     }
 
     #[test]
     fn a_message_without_text_is_empty() {
         let raw = b"Content-Type: text/plain\r\n\r\n  \r\n";
-        assert!(matches!(Body::parse(raw).0, Body::Empty));
+        assert!(matches!(Body::parse(raw).body, Body::Empty));
     }
 
     #[gpui_kit::test]
@@ -1795,7 +2516,7 @@ mod tests {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
             reader.show(message(1, Body::Fetching), cx);
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
         });
         assert_eq!(cx.update(|cx| reader.read(cx).notice()), None);
     }
@@ -1805,15 +2526,10 @@ mod tests {
         let reader = cx.new(Reader::new);
         let notices = reader.update(cx, |reader, cx| {
             reader.show(message(1, Body::Preparing), cx);
-            reader.set_body(
-                key(1),
-                MessageId(1),
-                (Body::Text("Hello".into()), Attachments::default()),
-                cx,
-            );
+            reader.set_body(key(1), MessageId(1), Body::text("Hello").into(), cx);
             let arrived = reader.notice();
-            reader.set_body(key(1), MessageId(1), (Body::Empty, Attachments::default()), cx);
-            reader.set_body(key(2), MessageId(2), (Body::Empty, Attachments::default()), cx);
+            reader.set_body(key(1), MessageId(1), Body::Empty.into(), cx);
+            reader.set_body(key(2), MessageId(2), Body::Empty.into(), cx);
             (arrived, reader.notice())
         });
         assert_eq!(notices, (None, None));
@@ -1828,90 +2544,14 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    async fn another_message_under_the_uid_on_screen_replaces_it(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(renumbered(1, 1, "Lunch", Body::Text("Noon?".into())), cx);
-            reader.show(renumbered(1, 2, "Invoice", Body::Fetching), cx);
-        });
-        let shown = cx.update(|cx| {
-            let reader = reader.read(cx);
-            let message = reader.message.as_ref().unwrap();
-            (message.message, message.subject.clone(), reader.waits_for_body())
-        });
-        assert_eq!(shown, (MessageId(2), "Invoice".into(), true));
-    }
-
-    #[gpui_kit::test]
-    async fn a_body_parsed_for_another_message_under_the_same_uid_is_dropped(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        let waiting = reader.update(cx, |reader, cx| {
-            reader.show(renumbered(1, 2, "Invoice", Body::Preparing), cx);
-            reader.set_body(
-                key(1),
-                MessageId(1),
-                (Body::Text("Noon?".into()), Attachments::default()),
-                cx,
-            );
-            reader.waits_for_body()
-        });
-        assert!(waiting);
-    }
-
-    fn entry(uid: u32, unread: bool) -> ThreadEntry {
-        ThreadEntry {
-            message: MessageId(uid.into()),
-            sender: "Ada Lovelace".into(),
-            subject: "Lunch".into(),
-            date: "12:00".into(),
-            unread,
-        }
-    }
-
-    #[gpui_kit::test]
-    async fn the_thread_is_listed_and_kept_up_to_date_while_its_message_is_shown(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::Text("Hello".into()));
-        shown.thread = vec![entry(1, true), entry(2, false)];
-        let (window, reader) = open_reader(cx, shown.clone()).await;
-        shown.thread[0].unread = false;
-        shown.body = Body::Fetching;
-        reader.update(cx, |reader, cx| reader.show(shown, cx));
-        let thread = cx.update(|cx| {
-            let message = reader.read(cx).message.clone().unwrap();
-            (message.thread[0].unread, message.body.waiting())
-        });
-        let listed = cx
-            .update_window(window, |_, window, _| {
-                window.try_find(("thread-message", 1u64)).is_some()
-            })
-            .unwrap();
-        assert_eq!((thread, listed), ((false, false), true));
-    }
-
-    #[gpui_kit::test]
-    async fn clicking_a_message_of_the_thread_asks_to_open_it(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let mut shown = message(2, Body::Text("Hello".into()));
-        shown.thread = vec![entry(1, true), entry(2, false)];
-        let (window, reader) = open_reader(cx, shown).await;
-        let opened = Rc::new(Cell::new(None));
-        cx.update(|cx| {
-            let opened = opened.clone();
-            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| opened.set(Some(*event)))
-                .detach();
-        });
-        cx.update_window(window, |_, window, cx| window.click(("thread-message", 1u64), cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(opened.get(), Some(ReaderEvent::Open(MessageId(1))));
-    }
-
     /// `demo::PHOTOS` as message 3, its previews decoded.
     fn photos_message() -> OpenMessage {
         let raw = crate::demo::PHOTOS;
-        let (body, mut attachments) = Body::parse(raw);
+        let Parsed {
+            body,
+            mut attachments,
+            ..
+        } = Body::parse(raw);
         for (index, preview) in attachments::previews(raw, &attachments.to_preview()) {
             attachments.files[index].preview = Some(preview);
         }
@@ -1923,7 +2563,9 @@ mod tests {
 
     /// The reader on `demo::PHOTOS`, with a downloader that writes `CSV` to the file asked for,
     /// and the downloads it was asked for.
-    async fn photos(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<RefCell<Vec<Download>>>) {
+    async fn photos(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Reader>, Rc<RefCell<Vec<Download>>>) {
         const CSV: &[u8] = b"day,place\n";
         cx.update(gpui_kit::init);
         let (window, reader) = open_reader(cx, photos_message()).await;
@@ -1936,7 +2578,7 @@ mod tests {
                 Task::ready(written)
             }));
         });
-        (window, asked)
+        (window, reader, asked)
     }
 
     fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
@@ -1946,21 +2588,26 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn found(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
     #[gpui_kit::test]
-    async fn photos_are_previewed_and_every_attachment_but_a_program_can_be_opened(cx: &mut TestAppContext) {
-        let (window, _) = photos(cx).await;
-        let found = cx
-            .update_window(window, |_, window, _| {
-                [
-                    "attachment-0",
-                    "attachment-1",
-                    "attachment-4",
-                    "save-attachment-4",
-                    "open-attachment-4",
-                ]
-                .map(|id| window.try_find(SharedString::from(id)).is_some())
-            })
-            .unwrap();
+    async fn every_attachment_can_be_saved_and_all_but_a_program_opened(cx: &mut TestAppContext) {
+        let (window, _, _) = photos(cx).await;
+        let found = [
+            "save-attachment-0",
+            "open-attachment-0",
+            "save-attachment-1",
+            "save-attachment-4",
+            "open-attachment-4",
+        ]
+        .map(|id| found(cx, window, id));
         assert_eq!(found, [true, true, true, true, false]);
     }
 
@@ -1984,22 +2631,15 @@ mod tests {
         .map(|(name, inline, preview)| (name.to_owned(), inline, preview));
         assert_eq!(listed[..5], expected);
         assert!(listed[5].1 && listed.len() == 6, "{listed:?}");
-        assert!(matches!(body, Body::Html(_)));
+        assert!(matches!(body, Body::Html { .. }));
         assert!(attachments.images[0].is_some());
         cx.update(|cx| drop_previews(attachments, cx));
     }
 
     #[gpui_kit::test]
     async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (window, reader) = open_reader(cx, photos_message()).await;
-        let banner_listed = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, _| {
-                window.try_find(SharedString::from("attachment-5")).is_some()
-            })
-            .unwrap()
-        };
-        let laid_out = banner_listed(cx);
+        let (window, reader, _) = photos(cx).await;
+        let laid_out = found(cx, window, "save-attachment-5");
         reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
         cx.run_until_parked();
         let previewed = cx.update(|cx| {
@@ -2008,14 +2648,19 @@ mod tests {
                 .file(5)
                 .is_some_and(|file| file.inline && file.preview.is_some())
         });
-        assert_eq!((laid_out, banner_listed(cx), previewed), (false, true, true));
+        assert_eq!(
+            (laid_out, found(cx, window, "save-attachment-5"), previewed),
+            (false, true, true)
+        );
     }
 
     #[gpui_kit::test]
     async fn previews_of_a_message_no_longer_shown_are_dropped(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let raw = crate::demo::PHOTOS;
-        let (body, attachments) = Body::parse(raw);
+        let Parsed {
+            body, attachments, ..
+        } = Body::parse(raw);
         let previews = attachments::previews(raw, &attachments.to_preview());
         let (_, reader) = open_reader(
             cx,
@@ -2035,7 +2680,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn save_writes_the_attachment_where_the_user_chose(cx: &mut TestAppContext) {
-        let (window, asked) = photos(cx).await;
+        let (window, _, asked) = photos(cx).await;
         let directory = tempfile::tempdir().unwrap();
         let chosen = directory.path().join("plan.csv");
         click(cx, window, "save-attachment-2");
@@ -2052,7 +2697,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn open_hands_a_private_copy_to_the_system(cx: &mut TestAppContext) {
-        let (window, asked) = photos(cx).await;
+        let (window, _, asked) = photos(cx).await;
         click(cx, window, "open-attachment-3");
         let opened = cx.opened_path().unwrap();
         assert_eq!(
@@ -2067,15 +2712,27 @@ mod tests {
         assert_eq!((staged, opened.parent().unwrap().exists()), (true, false));
     }
 
-    #[gpui_kit::test]
-    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
+    /// The reader on `demo::PHOTOS` with a downloader that never finishes, and the transfers it
+    /// was handed.
+    async fn stalled(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Reader>, Rc<RefCell<Vec<Arc<Transfer>>>>) {
         cx.update(gpui_kit::init);
         let (window, reader) = open_reader(cx, photos_message()).await;
+        let transfers = Rc::new(RefCell::new(Vec::new()));
+        let handed = transfers.clone();
         reader.update(cx, |reader, _| {
-            reader.set_downloader(Rc::new(|_: Download, cx: &mut App| {
+            reader.set_downloader(Rc::new(move |download: Download, cx: &mut App| {
+                handed.borrow_mut().push(download.transfer);
                 cx.background_executor().spawn(std::future::pending())
             }));
         });
+        (window, reader, transfers)
+    }
+
+    #[gpui_kit::test]
+    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
+        let (window, reader, _) = stalled(cx).await;
         click(cx, window, "open-attachment-3");
         click(cx, window, "open-attachment-3");
         let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
@@ -2083,10 +2740,118 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
+        let (window, reader, transfers) = stalled(cx).await;
+        click(cx, window, "open-attachment-3");
+        let stoppable = found(cx, window, "cancel-attachment-3");
+        click(cx, window, "cancel-attachment-3");
+        let downloading = cx.update(|cx| reader.read(cx).downloading.contains_key(&3));
+        assert_eq!(
+            (
+                stoppable,
+                transfers.borrow()[0].cancelled(),
+                downloading,
+                found(cx, window, "open-attachment-3")
+            ),
+            (true, true, false, true)
+        );
+    }
+
+    #[test]
+    fn progress_stays_below_done_until_the_download_ends() {
+        assert_eq!(
+            [
+                progress(0, 200),
+                progress(50, 200),
+                progress(400, 200),
+                progress(10, 0)
+            ],
+            [Some(0.), Some(25.), Some(99.), None]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn another_message_under_the_uid_on_screen_replaces_it(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(renumbered(1, 1, "Lunch", Body::text("Noon?")), cx);
+            reader.show(renumbered(1, 2, "Invoice", Body::Fetching), cx);
+        });
+        let shown = cx.update(|cx| {
+            let reader = reader.read(cx);
+            let message = reader.message.as_ref().unwrap();
+            (message.message, message.subject.clone(), reader.waits_for_body())
+        });
+        assert_eq!(shown, (MessageId(2), "Invoice".into(), true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_body_parsed_for_another_message_under_the_same_uid_is_dropped(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let waiting = reader.update(cx, |reader, cx| {
+            reader.show(renumbered(1, 2, "Invoice", Body::Preparing), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Noon?").into(), cx);
+            reader.waits_for_body()
+        });
+        assert!(waiting);
+    }
+
+    fn entry(uid: u32, unread: bool) -> ThreadEntry {
+        ThreadEntry {
+            message: MessageId(uid.into()),
+            sender: "Ada Lovelace".into(),
+            subject: "Lunch".into(),
+            date: "12:00".into(),
+            unread,
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_thread_is_listed_and_kept_up_to_date_while_its_message_is_shown(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut shown = message(2, Body::text("Hello"));
+        shown.thread = vec![entry(1, true), entry(2, false)];
+        let (window, reader) = open_reader(cx, shown.clone()).await;
+        shown.thread[0].unread = false;
+        shown.body = Body::Fetching;
+        reader.update(cx, |reader, cx| reader.show(shown, cx));
+        let thread = cx.update(|cx| {
+            let message = reader.read(cx).message.clone().unwrap();
+            (message.thread[0].unread, message.body.waiting())
+        });
+        let listed = cx
+            .update_window(window, |_, window, _| {
+                window.try_find(("thread-message", 1u64)).is_some()
+            })
+            .unwrap();
+        assert_eq!((thread, listed), ((false, false), true));
+    }
+
+    #[gpui_kit::test]
+    async fn clicking_a_message_of_the_thread_asks_to_open_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut shown = message(2, Body::text("Hello"));
+        shown.thread = vec![entry(1, true), entry(2, false)];
+        let (window, reader) = open_reader(cx, shown).await;
+        let opened = Rc::new(Cell::new(None));
+        cx.update(|cx| {
+            let opened = opened.clone();
+            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                opened.set(Some(event.clone()))
+            })
+            .detach();
+        });
+        cx.update_window(window, |_, window, cx| window.click(("thread-message", 1u64), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.take(), Some(ReaderEvent::Open(MessageId(1))));
+    }
+
+    #[gpui_kit::test]
     async fn a_shown_body_is_kept_when_the_same_message_is_shown_again(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
             reader.show(message(1, Body::Fetching), cx);
         });
         assert!(!cx.update(|cx| reader.read(cx).waits_for_body()));
@@ -2100,7 +2865,7 @@ mod tests {
         cx.update(|cx| {
             let retried = retried.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                retried.set(Some(*event))
+                retried.set(Some(event.clone()))
             })
             .detach();
         });
@@ -2108,7 +2873,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(
-            retried.get(),
+            retried.take(),
             Some(ReaderEvent::Retry {
                 account: AccountId(1),
                 message: MessageId(3)
@@ -2128,6 +2893,7 @@ mod tests {
             key: key(1),
             viewport: VIEWPORT,
             remote: Remote::Blocked,
+            quoted: false,
         };
         reader.update(cx, |reader, cx| {
             reader.rendered(target, Err(mail_render::Error("boom".into())), cx)
@@ -2143,10 +2909,13 @@ mod tests {
 
     fn deep_html(word: &str) -> Body {
         let depth = 10_000;
-        Body::Html(Arc::new(mail_mime::sanitize_html(
-            &format!("{}{word}{}", "<div>".repeat(depth), "</div>".repeat(depth)),
-            &[],
-        )))
+        Body::Html {
+            html: Arc::new(mail_mime::sanitize_html(
+                &format!("{}{word}{}", "<div>".repeat(depth), "</div>".repeat(depth)),
+                &[],
+            )),
+            unquoted: None,
+        }
     }
 
     fn markdown(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Option<String> {
@@ -2213,6 +2982,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn showing_the_quote_mid_conversion_converts_the_body_with_it(cx: &mut TestAppContext) {
+        let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &[]));
+        let body = Body::Html {
+            html: sanitized("<p>Sure.</p><blockquote type=cite>Lunch?</blockquote>"),
+            unquoted: Some(sanitized("<p>Sure.</p>")),
+        };
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message(1, body), cx);
+            reader.toggle_simplified(cx);
+            reader.toggle_quoted(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            markdown(cx, &reader).is_some_and(|markdown| markdown.contains("Lunch?")),
+            "{:?}",
+            markdown(cx, &reader)
+        );
+    }
+
+    #[gpui_kit::test]
     async fn the_next_message_renders_without_waiting_for_the_last(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
@@ -2234,7 +3024,7 @@ mod tests {
         let mut archived = message(1, Body::Fetching);
         archived.key.mailbox = MailboxId(2);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::Text("Hello".into())), cx);
+            reader.show(message(1, Body::text("Hello")), cx);
             reader.show(archived, cx);
         });
         assert!(cx.update(|cx| reader.read(cx).waits_for_body()));
@@ -2257,7 +3047,7 @@ mod tests {
                 mailbox: MailboxId(mailbox),
                 ..key(12)
             },
-            ..message(12, Body::Text("A line of the message\n".repeat(400).into()))
+            ..message(12, Body::text("A line of the message\n".repeat(400)))
         };
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -2312,7 +3102,7 @@ mod tests {
         let log = "cron: backup finished in 4 s\n".repeat(50_000);
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
-            reader.show(message(9, Body::Text(log.into())), cx);
+            reader.show(message(9, Body::text(log)), cx);
             reader
         });
         let pieces = cx.update(|cx| reader.read(cx).plain_text.as_ref().unwrap().pieces.len());
@@ -2356,7 +3146,7 @@ mod tests {
     async fn the_next_and_previous_message_of_the_thread_are_asked_for_and_none_past_its_ends(
         cx: &mut TestAppContext,
     ) {
-        let mut shown = message(2, Body::Text("Hello".into()));
+        let mut shown = message(2, Body::text("Hello"));
         shown.thread = vec![entry(1, true), entry(2, false), entry(3, true)];
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -2367,7 +3157,7 @@ mod tests {
         cx.update(|cx| {
             let opened = opened.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.borrow_mut().push(*event)
+                opened.borrow_mut().push(event.clone())
             })
             .detach();
         });
@@ -2375,7 +3165,7 @@ mod tests {
             reader.open_in_thread(true, cx);
             reader.open_in_thread(false, cx);
         });
-        let mut oldest = message(1, Body::Text("Hi".into()));
+        let mut oldest = message(1, Body::text("Hi"));
         oldest.thread = vec![entry(1, false), entry(2, false)];
         reader.update(cx, |reader, cx| {
             reader.show(oldest, cx);
@@ -2399,17 +3189,21 @@ mod tests {
             key: key(1),
             viewport: VIEWPORT,
             remote: Remote::Allowed,
+            quoted: false,
         };
-        let page = Page {
-            target,
-            width: VIEWPORT.width,
-            height: 1.,
-            bands: Vec::new(),
-            truncated: false,
-            links: Vec::new(),
-            failed_remote: FailedRemote::default(),
+        let html = SanitizedHtml {
+            html: "<p>Hello</p>".to_owned(),
+            ..SanitizedHtml::default()
         };
-        reader.update(cx, |reader, cx| reader.rendered(target, Ok(Some(page)), cx));
+        let opened = mail_render::open(
+            &html,
+            &[],
+            VIEWPORT.width,
+            1.,
+            Remote::Allowed,
+            &Session::default(),
+        );
+        reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
     }
 
@@ -2561,13 +3355,328 @@ mod tests {
             html: "<p>Hello</p>".to_owned(),
             ..SanitizedHtml::default()
         };
-        let first_renders = mail_render::render(&html, &[], 100., 1., Remote::Blocked, &first_session);
+        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &first_session);
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),
                 shown(cx, &reader).map(|target| target.key)
             ),
             (true, Some(key(2)))
+        );
+    }
+
+    #[test]
+    fn the_tiles_covering_rows_are_at_least_one_and_never_past_the_last() {
+        let tile = TILE_ROWS as f32;
+        assert_eq!(
+            [
+                tiles_covering(0.0..tile, 1., 10),
+                tiles_covering(tile * 1.5..tile * 3.5, 1., 10),
+                tiles_covering(tile..tile, 2., 10),
+                tiles_covering(-50.0..tile * 20., 1., 10),
+                tiles_covering(tile * 30.0..tile * 31., 1., 10),
+            ],
+            [0..1, 1..4, 2..3, 0..10, 9..10]
+        );
+    }
+
+    /// Draws `window` and runs its tasks until no layout or tile paint of `reader` is under way.
+    fn settle_tiles(cx: &mut TestAppContext, window: AnyWindowHandle, reader: &Entity<Reader>) {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            if !cx.update(|cx| reader.read(cx).rendering()) {
+                return;
+            }
+        }
+        panic!("still rendering");
+    }
+
+    /// The page's scale, the tiles the viewport shows, those held and their bytes.
+    fn held_tiles(cx: &mut TestAppContext, reader: &Entity<Reader>) -> (f32, Range<u32>, Vec<u32>, usize) {
+        cx.update(|cx| {
+            let page = reader.read(cx).page.as_ref().expect("a page");
+            let bytes = page
+                .tiles
+                .values()
+                .map(|image| {
+                    let size = image.size(0);
+                    size.width.0 as usize * size.height.0 as usize * 4
+                })
+                .sum();
+            (
+                page.layout.scale,
+                page.visible.clone(),
+                page.tiles.keys().copied().collect(),
+                bytes,
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn a_long_newsletter_holds_the_tiles_by_the_viewport_and_only_the_visible_once_idle(
+        cx: &mut TestAppContext,
+    ) {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let (_directory, window, reader) = open_inbox(cx, options).await;
+        let items = r#"<p style="margin:0;padding:24px;background:#eef">This week's news, a line or two about it.</p>"#
+            .repeat(200);
+        let newsletter = format!(r#"<div style="max-width:600px;margin:auto">{items}</div>"#);
+        reader.update(cx, |reader, cx| reader.show(html(1, &newsletter, Vec::new()), cx));
+        settle_tiles(cx, window, &reader);
+        reader.update(cx, |reader, cx| reader.scroll_by(Pixels::from(5000.), cx));
+        settle_tiles(cx, window, &reader);
+        let (scale, visible, scrolled, bytes) = held_tiles(cx, &reader);
+        cx.executor().advance_clock(IDLE);
+        settle_tiles(cx, window, &reader);
+        let (_, _, idle, _) = held_tiles(cx, &reader);
+        assert_eq!(
+            (
+                scale,
+                visible.start > 1,
+                scrolled == (visible.start - 1..visible.end + 1).collect::<Vec<_>>(),
+                bytes <= 16 << 20,
+                idle == visible.clone().collect::<Vec<_>>()
+            ),
+            (2., true, true, true, true),
+            "visible {visible:?}, held {scrolled:?} ({bytes} bytes), idle {idle:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_fling_paints_only_the_tiles_it_stops_at_visible_ones_first(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, reader) =
+            open_reader(cx, html(1, r#"<div style="height:30000px"></div>"#, Vec::new())).await;
+        settle_tiles(cx, window, &reader);
+        let page = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let page = reader.read(cx).page.as_ref().expect("a page");
+                (
+                    TILE_ROWS as f32 / page.layout.scale,
+                    page.visible.clone(),
+                    page.asked.clone(),
+                )
+            })
+        };
+        reader.update(cx, |reader, _| {
+            reader.page.as_mut().expect("a page").asked.clear()
+        });
+        let (tile, ..) = page(cx);
+        let mut first = None;
+        for start in (55..=150).step_by(5) {
+            cx.update_window(window, |_, window, cx| {
+                let offset = point(Pixels::ZERO, Pixels::from(-(start as f32) * tile));
+                reader.update(cx, |reader, _| reader.scroll.set_offset(offset));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            first.get_or_insert(page(cx).1.start);
+        }
+        cx.run_until_parked();
+        let (_, visible, asked) = page(cx);
+        let expected: Vec<u32> = first
+            .into_iter()
+            .chain(visible.clone())
+            .chain([visible.start - 1, visible.end])
+            .collect();
+        assert_eq!((visible.start > 140, asked), (true, expected));
+    }
+
+    #[gpui_kit::test]
+    async fn quoted_history_is_folded_until_asked_for(cx: &mut TestAppContext) {
+        let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSounds good.\r\n\r\nOn Mon, Bob wrote:\r\n> Lunch?\r\n";
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message(1, Body::parse(raw).body), cx)
+        });
+        let text = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let plain_text = reader.read(cx).plain_text.as_ref();
+                plain_text.map(|plain_text| plain_text.text.to_string())
+            })
+        };
+        let folded = text(cx);
+        reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+        let shown = text(cx);
+        assert_eq!(
+            (
+                folded.as_deref(),
+                shown.is_some_and(|text| text.contains("> Lunch?"))
+            ),
+            (Some("Sounds good."), true)
+        );
+    }
+
+    const SELECTABLE: &str = r#"<p style="margin:0;font-size:20px">Hello there world</p>"#;
+
+    /// A reader showing `html`, with the text of its first line dragged across.
+    async fn selected_page(cx: &mut TestAppContext, html: &str) -> (AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let (window, reader) = open_reader(cx, self::html(1, html, Vec::new())).await;
+        cx.update_window(window, |_, window, cx| {
+            let page = window.find(("page", 1u64)).bounds();
+            let (line, inset) = (page.center().y, page.size.height / 4.);
+            window.drag(
+                point(page.left() + inset, line),
+                point(page.right() - inset, line),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (window, reader)
+    }
+
+    fn copy(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
+        cx.update_window(window, |_, window, cx| window.press(crate::inbox::COPY_KEY, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+    }
+
+    #[gpui_kit::test]
+    async fn dragging_across_the_page_and_copying_puts_the_text_on_the_clipboard(cx: &mut TestAppContext) {
+        let (window, _) = selected_page(cx, SELECTABLE).await;
+        assert_eq!(copy(cx, window).as_deref(), Some("Hello there world"));
+    }
+
+    #[gpui_kit::test]
+    async fn copying_in_the_simplified_view_leaves_the_hidden_pages_selection_alone(cx: &mut TestAppContext) {
+        let (window, reader) = selected_page(cx, SELECTABLE).await;
+        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        cx.run_until_parked();
+        assert_eq!(copy(cx, window).as_deref(), Some("kept"));
+    }
+
+    #[gpui_kit::test]
+    async fn find_counts_the_matches_and_enter_moves_to_the_next(cx: &mut TestAppContext) {
+        let (window, reader) =
+            selected_page(cx, r#"<p style="margin:0">An apple.</p><p>Another Apple.</p>"#).await;
+        let result = |cx: &mut TestAppContext| cx.update(|cx| reader.read(cx).find_result(cx));
+        cx.update_window(window, |_, window, cx| {
+            reader.update(cx, |reader, cx| reader.open_find(window, cx));
+            window.render_frame(cx);
+            window.input("apple", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let first = result(cx);
+        cx.update_window(window, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (first.as_deref(), result(cx).as_deref()),
+            (Some("1 of 2"), Some("2 of 2"))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn dropping_a_focused_find_bar_gives_focus_back_to_the_reader(cx: &mut TestAppContext) {
+        for leave in [
+            (|reader, cx| reader.show(message(2, Body::text("Another")), cx))
+                as fn(&mut Reader, &mut Context<Reader>),
+            |reader, cx| reader.clear("No message selected.", cx),
+        ] {
+            let (window, reader) = selected_page(cx, "<p>An apple.</p>").await;
+            let focused = cx
+                .update_window(window, |_, window, cx| {
+                    reader.update(cx, |reader, cx| reader.open_find(window, cx));
+                    window.render_frame(cx);
+                    reader.update(cx, leave);
+                    window.render_frame(cx);
+                    reader.focus_handle(cx).is_focused(window)
+                })
+                .unwrap();
+            assert!(focused);
+        }
+    }
+
+    fn events(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Rc<RefCell<Vec<ReaderEvent>>> {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(reader, move |_, event: &ReaderEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        events
+    }
+
+    #[gpui_kit::test]
+    async fn always_loading_a_senders_remote_content_loads_it_here_too(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let events = events(cx, &reader);
+        reader.update(cx, |reader, cx| {
+            reader.show(newsletter(0), cx);
+            reader.load_remote_content_from_sender(true, cx);
+        });
+        assert_eq!(
+            (cx.update(|cx| reader.read(cx).remote()), events.take()),
+            (
+                Remote::Allowed,
+                vec![ReaderEvent::LoadRemoteContentFrom {
+                    sender: "news@example.com".into(),
+                    load: true
+                }]
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_sender_that_always_loads_opens_allowed_and_offers_to_ask_again(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (url, _) = missing_image_server();
+        let mut message = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
+        message.loads_remote_content = true;
+        let (window, reader) = open_reader(cx, message).await;
+        let buttons = cx
+            .update_window(window, |_, window, _| {
+                (
+                    window.try_find("ask-remote-content").is_some(),
+                    window.try_find("always-load-remote-content").is_some(),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            (cx.update(|cx| reader.read(cx).remote()), buttons),
+            (Remote::Allowed, (true, false))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn unsubscribing_asks_to_leave_the_list_the_message_offers(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let events = events(cx, &reader);
+        let how = mail_mime::Unsubscribe::OneClick("https://lists.example.com/u/1".into());
+        let mut offering = message(1, Body::text("Hello"));
+        offering.unsubscribe = Some(how.clone());
+        reader.update(cx, |reader, cx| {
+            reader.show(message(2, Body::text("No list")), cx);
+            reader.unsubscribe(cx);
+            reader.show(offering, cx);
+            reader.unsubscribe(cx);
+        });
+        assert_eq!(
+            events.take(),
+            [ReaderEvent::Unsubscribe {
+                key: key(1),
+                sender: "Example News".into(),
+                how
+            }]
         );
     }
 

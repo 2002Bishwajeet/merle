@@ -1,6 +1,7 @@
 //! Mail engine: domain types and sync orchestration, independent of any UI.
 
 mod actions;
+pub mod autoconfig;
 mod bodies;
 mod compose;
 mod drafts;
@@ -12,6 +13,7 @@ mod pacing;
 mod search;
 mod send;
 mod server_search;
+mod settings;
 mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -26,7 +28,7 @@ pub use compose::{
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
-pub use imap::{IdleEvent, ImapSession};
+pub use imap::{IdleEvent, ImapSession, PartBytes};
 pub use notifications::{
     Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
     is_automated,
@@ -35,6 +37,7 @@ pub use pacing::{Check, Pacing, server_busy};
 pub use search::{Day, Query, Searchable, Term};
 pub use send::{Delivery, Outbox, Outgoing, Rejected, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
+pub use settings::{Accent, Agents, Appearance, Density, MailboxAccess, Settings};
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,

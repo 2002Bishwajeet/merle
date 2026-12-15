@@ -5,7 +5,8 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, Section, StoreMode, SyncState, Uid, UidRange,
+    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, PartBytes, Section, StoreMode, SyncState,
+    Uid, UidRange,
 };
 use fixture::Account;
 use imap::Session;
@@ -278,7 +279,10 @@ async fn a_part_streams_in_chunks_that_add_up_to_its_body() {
     let mut body = Vec::new();
     loop {
         let offset = u64::try_from(body.len()).unwrap();
-        let chunk = session.fetch_part_chunk(uid(22), &[3], offset, 16).await.unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(22), &[3], offset, 16, PartBytes::Encoded)
+            .await
+            .unwrap();
         let last = chunk.len() < 16;
         body.extend_from_slice(&chunk);
         if last {

@@ -11,10 +11,10 @@ use std::time::{Duration, SystemTime};
 use common::{Fixture, key, open, search};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, SyncEvent, Uid, fetch_bodies,
+    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, PartBytes, SyncEvent, Uid, fetch_bodies,
     fetch_body, fetch_part, fetch_source, sync_account,
 };
-use mail_mime::TransferDecoder;
+use mail_mime::{TransferDecoder, TransferEncoding};
 use mail_store::Store;
 use tempfile::TempDir;
 
@@ -208,12 +208,24 @@ async fn streamed(server: &FakeServer, store: &mut Store, message: MessageId, pa
     let stored = store.body(message).unwrap().unwrap();
     let listed = mail_mime::parse(&stored).attachments;
     let attachment = listed.iter().find(|a| a.part == part).unwrap();
-    let mut decoder = TransferDecoder::new(attachment.encoding);
+    let mut decoder = None;
     let mut out = Vec::new();
-    fetch_part(&mut session(server).await, store, message, part, |chunk| {
-        decoder.decode(chunk, &mut out);
-        Ok(())
-    })
+    fetch_part(
+        &mut session(server).await,
+        store,
+        message,
+        part,
+        |chunk, bytes| {
+            let encoding = match bytes {
+                PartBytes::Encoded => attachment.encoding,
+                PartBytes::Decoded => TransferEncoding::Plain,
+            };
+            decoder
+                .get_or_insert_with(|| TransferDecoder::new(encoding))
+                .decode(chunk, &mut out);
+            Ok(())
+        },
+    )
     .await
     .unwrap();
     out
@@ -234,6 +246,30 @@ async fn attachment_left_on_the_server_streams_whole() {
 }
 
 #[tokio::test]
+async fn attachment_streams_decoded_from_a_server_offering_binary() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
+async fn attachment_the_server_will_not_decode_streams_encoded() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    server.fail_next(
+        "fetch_part_chunk",
+        Error::Deferred("[UNKNOWN-CTE] can't decode it".into()),
+    );
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
 async fn streaming_an_attachment_stores_nothing() {
     let (server, mut store) = synced(&[report(1)]).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;
@@ -248,7 +284,10 @@ async fn part_of_a_message_the_server_lost_is_gone() {
     let (server, mut store) = synced(&[report(1)]).await;
     let message = id(&store, 1);
     server.fail_next("fetch_part_chunk", Error::NotFound("UID 1".into()));
-    let result = fetch_part(&mut session(&server).await, &mut store, message, &[2], |_| Ok(())).await;
+    let result = fetch_part(&mut session(&server).await, &mut store, message, &[2], |_, _| {
+        Ok(())
+    })
+    .await;
     assert_eq!(result, Err(Error::Gone));
 }
 

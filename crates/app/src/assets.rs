@@ -28,6 +28,8 @@ icon_assets!(
         Download,
         FileImage,
         FileArchive,
+        MailX,
+        TextQuote,
         FolderInput,
         FolderPlus,
         MailCheck

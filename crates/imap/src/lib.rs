@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use engine::{
     Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary, ModSeq,
-    Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    PartBytes, Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -277,22 +277,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         Ok(uids)
     }
 
-    /// Up to `max_len` bytes of `section` from `offset` (BODY.PEEK[section]<offset.max_len>).
-    async fn chunk(&mut self, uid: Uid, section: &Section, offset: u64, max_len: u32) -> Result<Vec<u8>> {
+    /// Up to `max_len` bytes from `offset` of what `item` names given that range: a
+    /// `BODY.PEEK[section]<offset.max_len>` or `BINARY.PEEK[part]<offset.max_len>`.
+    async fn chunk(
+        &mut self,
+        uid: Uid,
+        offset: u64,
+        max_len: u32,
+        item: impl FnOnce((u32, NonZeroU32)) -> Result<MessageDataItemName<'static>>,
+    ) -> Result<Vec<u8>> {
         let offset = u32::try_from(offset)
             .map_err(|_| Error::Protocol("IMAP partial fetch offsets stop at 4 GiB".into()))?;
         let Some(len) = NonZeroU32::new(max_len) else {
             return Ok(Vec::new());
         };
         let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
-        let items = vec![
-            MessageDataItemName::Uid,
-            MessageDataItemName::BodyExt {
-                section: convert::imap_section(section)?,
-                partial: Some((offset, len)),
-                peek: true,
-            },
-        ];
+        let items = vec![MessageDataItemName::Uid, item((offset, len))?];
         let fetched = self.fetch(set, items, Vec::new()).await?;
         fetched
             .iter()
@@ -437,7 +437,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
     }
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
-        self.chunk(uid, &Section::Full, offset, max_len).await
+        self.chunk(uid, offset, max_len, |partial| body_item(&Section::Full, partial))
+            .await
     }
 
     async fn fetch_part_chunk(
@@ -446,9 +447,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         part: &[u32],
         offset: u64,
         max_len: u32,
+        bytes: PartBytes,
     ) -> Result<Vec<u8>> {
-        self.chunk(uid, &Section::Part(part.to_vec()), offset, max_len)
-            .await
+        self.chunk(uid, offset, max_len, |partial| match bytes {
+            PartBytes::Encoded => body_item(&Section::Part(part.to_vec()), partial),
+            PartBytes::Decoded => Ok(MessageDataItemName::Binary {
+                section: convert::part_numbers(part)?,
+                partial: Some(partial),
+                peek: true,
+            }),
+        })
+        .await
+    }
+
+    fn can_decode(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| *c == Capability::Binary || c.to_string().eq_ignore_ascii_case("IMAP4rev2"))
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
@@ -761,6 +776,15 @@ fn uid_label(uid: Uid) -> String {
     format!("UID {}", uid.get())
 }
 
+/// `BODY.PEEK[section]<offset.len>`.
+fn body_item(section: &Section, partial: (u32, NonZeroU32)) -> Result<MessageDataItemName<'static>> {
+    Ok(MessageDataItemName::BodyExt {
+        section: convert::imap_section(section)?,
+        partial: Some(partial),
+        peek: true,
+    })
+}
+
 fn refused(err: &ImapClientError) -> bool {
     err.status().is_some_and(|status| status.kind == StatusKind::No)
 }
@@ -957,6 +981,32 @@ mod tests {
         session.select("INBOX").await.unwrap();
         let result = session.fetch_body_chunk(uid(1), 0, 3).await;
         assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_decoded_part_is_fetched_with_binary() {
+        let reply = "* 1 FETCH (UID 1 BINARY[2]<0> ~{5}\r\nhello)\r\nTAG OK done\r\n";
+        let (mut session, sent) = scripted_with("IMAP4rev1 BINARY", &[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(1), &[2], 0, 16, PartBytes::Decoded)
+            .await;
+        assert_eq!(
+            (chunk, sent.lock().unwrap().last().cloned()),
+            (
+                Ok(b"hello".to_vec()),
+                Some("UID FETCH 1 (UID BINARY.PEEK[2]<0.16>)".to_owned())
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn parts_are_decoded_by_servers_offering_binary_or_imap4rev2() {
+        let mut offered = Vec::new();
+        for capabilities in ["IMAP4rev1 CONDSTORE", "IMAP4rev1 BINARY", "IMAP4rev2"] {
+            offered.push(scripted_with(capabilities, &[]).await.0.can_decode());
+        }
+        assert_eq!(offered, [false, true, true]);
     }
 
     #[tokio::test]

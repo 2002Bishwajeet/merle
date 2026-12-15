@@ -1,9 +1,12 @@
 //! HTML email shown without a webview (ADR-0004). Blitz lays out sanitised HTML with Stylo,
-//! Taffy and Parley, and vello_cpu rasterises it into bands of pixels the UI shows as images.
-//! [`to_markdown`] is the fallback for when that fails or is turned off.
+//! Taffy and Parley on the message's own thread, which keeps the [`Document`] while the message
+//! is open. vello_cpu paints the tiles of it the reader has on screen, and the reader's text
+//! selection, copy and find go to it. [`to_markdown`] is the fallback for when that fails or
+//! is turned off.
 //!
 //! The approach follows Aviary's reader (Apache-2.0, see `THIRD_PARTY_NOTICES.md`).
 
+mod document;
 mod markdown;
 mod net;
 
@@ -18,29 +21,33 @@ use blitz_dom::util::Color;
 use blitz_dom::{DocumentConfig, FontContext, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
+use blitz_traits::net::AbortSignal;
 pub use blitz_traits::net::Bytes;
-use blitz_traits::net::{AbortController, AbortSignal};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use mail_mime::SanitizedHtml;
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use peniko::Fill;
 use peniko::kurbo::Rect as KurboRect;
 
+pub use document::{Document, Found, open};
 pub use markdown::to_markdown;
+pub use net::unsubscribe_one_click;
 
-/// Physical pixel rows per band. GPU textures are bounded (often to 8192 rows); 2048 fits all.
-pub const BAND_ROWS: u32 = 2048;
-/// Bytes of pixels a page may hold. Longer pages are cut off, so a hostile message can't
-/// allocate without bound at any width or scale factor.
-const MAX_PAGE_BYTES: u64 = 64 << 20;
+/// Physical pixel rows per tile. The reader holds the tiles on screen and one either side, so
+/// at scale 2 a full-height reader 720 logical pixels wide holds at most ten tiles, 14 MiB of
+/// pixels, however long the message is.
+pub const TILE_ROWS: u32 = 256;
+/// Physical pixel rows a page may have: only its tiles on screen are painted, but a hostile
+/// message could lay out absurdly tall. Longer pages are cut off.
+const MAX_PAGE_ROWS: u32 = 1 << 18;
 /// Height of the viewport CSS `vh` units and `height: 100%` resolve against.
 const VIEWPORT_HEIGHT: f32 = 800.;
-/// How long remote resources may take, all together, before the page is painted without them.
+/// How long remote resources may take, all together, before the page is laid out without them.
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Email is written for a white page; dark themes show it on white too.
 const PAPER: Color = Color::WHITE;
 /// Blitz recurses per element level. The sanitiser caps nesting, but at that cap a debug
-/// build overflows a 2 MiB thread stack, so pages lay out on their own thread. Untouched
+/// build overflows a 2 MiB thread stack, so documents live on their own thread. Untouched
 /// pages of the stack are never committed, so this costs address space, not memory.
 const RENDER_STACK_BYTES: usize = 64 << 20;
 /// Defaults for email on top of the browser's, from Aviary's `MAIL_UA_CSS`: the sanitiser drops
@@ -76,21 +83,32 @@ pub enum Remote {
     Allowed,
 }
 
-/// A rendered message body.
+/// A laid-out message body; its pixels come a [`Tile`] at a time from its [`Document`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     /// Logical pixels.
     pub width: f32,
     /// Logical pixels.
     pub height: f32,
-    /// The page from top to bottom.
-    pub bands: Vec<Band>,
-    /// The message runs on past the last band: the page hit its pixel cap.
+    /// Physical pixels per logical one.
+    pub scale: f32,
+    /// The message runs on past the bottom: the page hit its cap on rows.
     pub truncated: bool,
     /// Links to web pages and mail addresses, in document order.
     pub links: Vec<Link>,
     /// Remote resources that did not load.
     pub failed_remote: FailedRemote,
+}
+
+impl Page {
+    /// How many tiles cover the page.
+    pub fn tiles(&self) -> u32 {
+        self.height_px().div_ceil(TILE_ROWS)
+    }
+
+    fn height_px(&self) -> u32 {
+        ((self.height * self.scale).ceil() as u32).clamp(1, MAX_PAGE_ROWS)
+    }
 }
 
 /// Remote resources a page could not load, by why.
@@ -110,17 +128,18 @@ impl FailedRemote {
     }
 }
 
-/// A horizontal strip of the page in physical pixels: opaque RGBA, 4 bytes per pixel.
+/// [`TILE_ROWS`] rows of the page, fewer at its bottom, in physical pixels: opaque RGBA,
+/// 4 bytes per pixel.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Band {
+pub struct Tile {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
 }
 
-impl std::fmt::Debug for Band {
+impl std::fmt::Debug for Tile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Band({}x{})", self.width, self.height)
+        write!(f, "Tile({}x{})", self.width, self.height)
     }
 }
 
@@ -143,9 +162,9 @@ pub struct Rect {
 }
 
 /// The renders of one message. [Cancelling](Self::cancel) it stops them while they wait on the
-/// network and between paint bands. While remote content is allowed they share what they fetch,
-/// so laying the message out again at another width fetches nothing new, and its cap on
-/// requests and bytes holds across them.
+/// network. While remote content is allowed they share what they fetch, so laying the message
+/// out again at another width fetches nothing new, and its cap on requests and bytes holds
+/// across them.
 #[derive(Clone, Default)]
 pub struct Session {
     cancelled: Arc<AtomicBool>,
@@ -174,52 +193,23 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Lays out and paints `html` `width` logical pixels wide at `scale` physical pixels per
-/// logical one, or `None` once `session` is cancelled. `images` are what its `attachment:N`
-/// URLs load, by N, `None` for one the message doesn't hold. Blocking and CPU-bound, and with
-/// [`Remote::Allowed`] it waits on the network: call it off the UI thread. Fetches still
-/// waiting when it returns are dropped.
-pub fn render(
-    html: &SanitizedHtml,
-    images: &[Option<Bytes>],
-    width: f32,
-    scale: f32,
-    remote: Remote,
-    session: &Session,
-) -> Result<Option<Page>, Error> {
-    let fetches = AbortController::default();
-    let content = Content { html, images, remote };
-    let page = on_render_thread(|| render_page(&content, width, scale, session, &fetches.signal));
-    fetches.abort();
-    page
-}
-
-/// What a render lays out and may load.
-struct Content<'a> {
-    html: &'a SanitizedHtml,
-    images: &'a [Option<Bytes>],
+/// What a render lays out and may load: `images` are what its `attachment:N` URLs load, by N,
+/// `None` for one the message doesn't hold.
+struct Content {
+    html: SanitizedHtml,
+    images: Vec<Option<Bytes>>,
     remote: Remote,
 }
 
-fn on_render_thread<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("mail-render".into())
-            .stack_size(RENDER_STACK_BYTES)
-            .spawn_scoped(scope, f)
-            .map_err(|error| Error(error.to_string()))?
-            .join()
-            .map_err(|panic| Error(panic_message(panic.as_ref())))
-    })
-}
-
-fn render_page(
+/// Lays `content` out `width` logical pixels wide at `scale`, after its images and its remote
+/// content, when that is allowed, arrive, or `None` once `session` is cancelled.
+fn lay_out(
     content: &Content,
     width: f32,
     scale: f32,
     session: &Session,
     fetches: &AbortSignal,
-) -> Option<Page> {
+) -> Option<(Page, HtmlDocument)> {
     let width_px = (width * scale).ceil().max(1.) as u32;
     let loads = content.remote == Remote::Allowed || content.images.iter().any(Option::is_some);
     let net = loads.then(|| {
@@ -251,26 +241,21 @@ fn render_page(
     }
 
     let root = doc.root_element();
-    let max_rows = (MAX_PAGE_BYTES / (u64::from(width_px) * 4)) as u32;
     // Newsletters often set `html, body { height: 100% }`, which keeps the root one viewport
     // tall while the content runs on below; the overflow (physical pixels) has the real extent.
     let full_height = (root.final_layout().size.height)
         .max((root.scrollable_overflow().y1 / f64::from(scale)) as f32)
         .max(1.);
-    let truncated = (full_height * scale).ceil() as u64 > u64::from(max_rows);
-    let height = full_height.min(max_rows as f32 / scale);
-    let height_px = ((height * scale).ceil() as u32).min(max_rows);
-    let links = links(&doc);
-    let failed_remote = net.as_ref().map(|net| net.failed()).unwrap_or_default();
-    let bands = paint_bands(&mut doc, scale, width_px, height_px, || session.cancelled())?;
-    Some(Page {
+    let truncated = (full_height * scale).ceil() > MAX_PAGE_ROWS as f32;
+    let page = Page {
         width,
-        height,
-        bands,
+        height: full_height.min(MAX_PAGE_ROWS as f32 / scale),
+        scale,
         truncated,
-        links,
-        failed_remote,
-    })
+        links: links(&doc),
+        failed_remote: net.as_ref().map(|net| net.failed()).unwrap_or_default(),
+    };
+    Some((page, doc))
 }
 
 fn document(html: &str, width_px: u32, scale: f32, net: Option<Arc<net::RemoteNet>>) -> HtmlDocument {
@@ -293,23 +278,12 @@ fn document(html: &str, width_px: u32, scale: f32, net: Option<Arc<net::RemoteNe
     doc
 }
 
-/// Paints `height_px` rows band by band, or `None` once `cancelled` says so before a band.
-fn paint_bands(
-    doc: &mut HtmlDocument,
-    scale: f32,
-    width_px: u32,
-    height_px: u32,
-    cancelled: impl Fn() -> bool,
-) -> Option<Vec<Band>> {
-    (0..height_px)
-        .step_by(BAND_ROWS as usize)
-        .map(|top| {
-            (!cancelled()).then(|| paint_band(doc, scale, width_px, top, BAND_ROWS.min(height_px - top)))
-        })
-        .collect()
-}
-
-fn paint_band(doc: &mut HtmlDocument, scale: f32, width: u32, top: u32, rows: u32) -> Band {
+/// Paints tile `index` of `page`, or nothing past its last tile.
+fn paint_tile(doc: &mut HtmlDocument, page: &Page, index: u32) -> Option<Tile> {
+    let width = (page.width * page.scale).ceil().max(1.) as u32;
+    let top = index.checked_mul(TILE_ROWS)?;
+    let rows = TILE_ROWS.min(page.height_px().checked_sub(top).filter(|&rows| rows > 0)?);
+    let scale = page.scale;
     doc.set_viewport_scroll(blitz_dom::Point {
         x: 0.,
         y: f64::from(top) / f64::from(scale),
@@ -330,11 +304,11 @@ fn paint_band(doc: &mut HtmlDocument, scale: f32, width: u32, top: u32, rows: u3
         rows,
     );
     doc.set_viewport_scroll(blitz_dom::Point::ZERO);
-    Band {
+    Some(Tile {
         width,
         height: rows,
         rgba,
-    }
+    })
 }
 
 /// Whether a link in a message may be opened: http, https and mailto go to the system's
@@ -395,21 +369,58 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    fn page(html: &str, width: f32, scale: f32) -> Page {
-        let html = SanitizedHtml {
+    /// `html` laid out, with every tile of it painted.
+    pub(crate) fn painted(
+        html: &SanitizedHtml,
+        width: f32,
+        scale: f32,
+        remote: Remote,
+        session: &Session,
+    ) -> (Page, Vec<Tile>) {
+        let (page, document) = open(html, &[], width, scale, remote, session)
+            .expect("renders")
+            .expect("not cancelled");
+        let tiles = (0..page.tiles())
+            .map(|index| document.paint(index).expect("paints").expect("a tile"))
+            .collect();
+        (page, tiles)
+    }
+
+    fn sanitized(html: &str) -> SanitizedHtml {
+        SanitizedHtml {
             html: html.to_owned(),
             ..SanitizedHtml::default()
-        };
-        render(&html, &[], width, scale, Remote::Blocked, &Session::default())
-            .expect("renders")
-            .expect("not cancelled")
+        }
+    }
+
+    fn page(html: &str, width: f32, scale: f32) -> (Page, Vec<Tile>) {
+        painted(
+            &sanitized(html),
+            width,
+            scale,
+            Remote::Blocked,
+            &Session::default(),
+        )
+    }
+
+    fn document(html: &str, width: f32) -> (Page, Document) {
+        open(
+            &sanitized(html),
+            &[],
+            width,
+            1.,
+            Remote::Blocked,
+            &Session::default(),
+        )
+        .expect("renders")
+        .expect("not cancelled")
     }
 
     /// RGB of the physical pixel at (x, y), counted from the top of the page.
-    pub(crate) fn pixel(page: &Page, x: u32, y: u32) -> [u8; 3] {
-        let band = &page.bands[(y / BAND_ROWS) as usize];
-        let at = (((y % BAND_ROWS) * band.width + x) * 4) as usize;
-        [band.rgba[at], band.rgba[at + 1], band.rgba[at + 2]]
+    pub(crate) fn pixel(tiles: &[Tile], x: u32, y: u32) -> [u8; 3] {
+        let tile = &tiles[(y / TILE_ROWS) as usize];
+        let at = (((y % TILE_ROWS) * tile.width + x) * 4) as usize;
+        [tile.rgba[at], tile.rgba[at + 1], tile.rgba[at + 2]]
     }
 
     #[test]
@@ -417,49 +428,44 @@ mod tests {
         let depth = 10_000;
         let body = format!("{}deep{}", "<div>".repeat(depth), "</div>".repeat(depth));
         let html = mail_mime::sanitize_html(&body, &[]);
-        let page = render(&html, &[], 320., 1., Remote::Blocked, &Session::default())
-            .expect("renders")
-            .expect("not cancelled");
-        assert!(!page.bands.is_empty());
+        let (_, tiles) = painted(&html, 320., 1., Remote::Blocked, &Session::default());
+        assert!(!tiles.is_empty());
     }
 
     #[test]
     fn page_has_the_requested_width() {
-        let page = page("<p>Hello</p>", 320., 1.);
-        assert_eq!((page.width, page.bands[0].width), (320., 320));
+        let (page, tiles) = page("<p>Hello</p>", 320., 1.);
+        assert_eq!((page.width, tiles[0].width), (320., 320));
     }
 
     #[test]
-    fn bands_are_in_physical_pixels() {
-        let page = page(r#"<div style="height:100px"></div>"#, 320., 2.);
+    fn tiles_are_in_physical_pixels() {
+        let (page, tiles) = page(r#"<div style="height:100px"></div>"#, 320., 2.);
         assert_eq!(
-            (
-                page.bands[0].width,
-                page.bands.iter().map(|b| b.height).sum::<u32>()
-            ),
+            (tiles[0].width, tiles.iter().map(|tile| tile.height).sum::<u32>()),
             (640, (page.height * 2.).ceil() as u32)
         );
     }
 
     #[test]
     fn paints_backgrounds() {
-        let page = page(
+        let (_, tiles) = page(
             r#"<div style="margin:0;height:50px;background:#ff0000"></div>"#,
             100.,
             1.,
         );
-        assert_eq!(pixel(&page, 50, 20), [255, 0, 0]);
+        assert_eq!(pixel(&tiles, 50, 20), [255, 0, 0]);
     }
 
     #[test]
     fn the_body_has_no_margin() {
-        let page = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
-        assert_eq!(pixel(&page, 0, 0), [255, 0, 0]);
+        let (_, tiles) = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
+        assert_eq!(pixel(&tiles, 0, 0), [255, 0, 0]);
     }
 
     #[test]
     fn wide_layout_tables_shrink_to_the_page() {
-        let page = page(
+        let (page, _) = page(
             r#"<table width="600"><tr><td><a href="https://example.com/" style="display:block">x</a></td></tr></table>"#,
             300.,
             1.,
@@ -470,7 +476,7 @@ mod tests {
 
     #[test]
     fn wide_tables_nested_in_padded_cells_shrink_to_the_page() {
-        let page = page(
+        let (page, _) = page(
             r#"<table width="100%"><tr><td style="padding:24px 12px">
             <table width="600"><tr><td style="padding:0 32px">
             <a href="https://example.com/" style="display:block">x</a>
@@ -484,7 +490,7 @@ mod tests {
 
     #[test]
     fn centred_tables_sit_in_the_middle() {
-        let page = page(
+        let (page, _) = page(
             r#"<table align="center" width="100"><tr><td><a href="https://example.com/" style="display:block">x</a></td></tr></table>"#,
             300.,
             1.,
@@ -494,92 +500,84 @@ mod tests {
 
     #[test]
     fn paints_the_page_white_where_the_message_does_not() {
-        let page = page(r#"<div style="height:50px"></div>"#, 100., 1.);
-        assert_eq!(pixel(&page, 50, 20), [255, 255, 255]);
+        let (_, tiles) = page(r#"<div style="height:50px"></div>"#, 100., 1.);
+        assert_eq!(pixel(&tiles, 50, 20), [255, 255, 255]);
     }
 
     #[test]
     fn paints_text() {
-        let page = page(
+        let (_, tiles) = page(
             r#"<p style="margin:0;font-size:40px;color:#000">MMMM</p>"#,
             200.,
             1.,
         );
         let dark = (0..40).flat_map(|y| (0..100).map(move |x| (x, y)));
-        assert!(dark.into_iter().any(|(x, y)| pixel(&page, x, y)[0] < 100));
+        assert!(dark.into_iter().any(|(x, y)| pixel(&tiles, x, y)[0] < 100));
     }
 
     #[test]
-    fn tall_pages_are_split_into_bands() {
-        let page = page(r#"<div style="height:5000px"></div>"#, 100., 1.);
-        let heights: Vec<_> = page.bands.iter().map(|band| band.height).collect();
-        assert_eq!(heights, [2048, 2048, page.height.ceil() as u32 - 4096]);
+    fn tall_pages_are_split_into_tiles() {
+        let (page, tiles) = page(r#"<div style="height:600px"></div>"#, 100., 1.);
+        let heights: Vec<_> = tiles.iter().map(|tile| tile.height).collect();
+        assert_eq!(heights, [256, 256, page.height.ceil() as u32 - 512]);
     }
 
     #[test]
-    fn later_bands_paint_their_own_rows() {
-        let page = page(
-            r#"<body style="margin:0"><div style="height:3000px"></div><div style="height:100px;background:#0000ff"></div></body>"#,
+    fn a_tile_paints_its_own_rows_and_none_comes_past_the_last() {
+        let (page, document) = document(
+            r#"<div style="height:3000px"></div><div style="height:100px;background:#0000ff"></div>"#,
             100.,
-            1.,
         );
-        assert_eq!(pixel(&page, 50, 3050), [0, 0, 255]);
+        let tile = document.paint(3050 / TILE_ROWS).unwrap().unwrap();
+        let past = document.paint(page.tiles()).unwrap();
+        assert_eq!((pixel(&[tile], 50, 3050 % TILE_ROWS), past), ([0, 0, 255], None));
     }
 
     #[test]
     fn root_height_100_percent_does_not_cut_the_page() {
-        let page = page(
+        let (page, _) = document(
             r#"<html style="height:100%"><body style="height:100%;margin:0"><div style="height:3000px"></div></body></html>"#,
             100.,
-            1.,
         );
         assert!(page.height >= 3000., "{}", page.height);
     }
 
     #[test]
-    fn huge_pages_are_cut_off_at_the_same_number_of_bytes_at_any_scale() {
+    fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
         let cut = |scale: f32| {
-            let page = page(r#"<div style="height:90000px"></div>"#, 300., scale);
-            let rows: u32 = page.bands.iter().map(|band| band.height).sum();
-            let bytes: u64 = page.bands.iter().map(|band| band.rgba.len() as u64).sum();
-            let row_bytes = u64::from(page.bands[0].width) * 4;
-            (
-                bytes <= MAX_PAGE_BYTES && bytes + row_bytes > MAX_PAGE_BYTES,
-                rows == (page.height * scale).ceil() as u32,
-            )
+            let html = sanitized(r#"<div style="height:900000px"></div>"#);
+            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
+                .unwrap()
+                .unwrap();
+            (page.truncated, page.tiles() * TILE_ROWS)
         };
-        assert_eq!((cut(1.), cut(2.)), ((true, true), (true, true)));
+        assert_eq!((cut(1.), cut(2.)), ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS)));
     }
 
     #[test]
-    fn pages_cut_by_the_cap_are_marked_truncated_at_any_scale() {
-        let truncated = |scale: f32| {
-            let long = page(r#"<div style="height:90000px"></div>"#, 300., scale).truncated;
-            let short = page(r#"<div style="height:900px"></div>"#, 300., scale).truncated;
-            (long, short)
-        };
-        assert_eq!((truncated(1.), truncated(2.)), ((true, false), (true, false)));
+    fn short_pages_are_not_truncated() {
+        let (page, _) = document(r#"<div style="height:900px"></div>"#, 300.);
+        assert!(!page.truncated);
     }
 
     #[test]
     fn content_wider_than_the_page_is_clipped_not_scrolled() {
-        let page = page(
+        let (page, tiles) = page(
             r#"<div style="width:900px;height:20px;background:#ff0000"></div>"#,
             300.,
             1.,
         );
         assert_eq!(
-            (page.width, page.bands[0].width, pixel(&page, 299, 10)),
+            (page.width, tiles[0].width, pixel(&tiles, 299, 10)),
             (300., 300, [255, 0, 0])
         );
     }
 
     #[test]
     fn collects_links_with_their_text_and_box() {
-        let page = page(
+        let (page, _) = document(
             r#"<body style="margin:0"><p style="margin:0">Go to <a href="https://example.com/a">the  site</a></p></body>"#,
             400.,
-            1.,
         );
         let link = &page.links[0];
         assert_eq!(
@@ -591,10 +589,9 @@ mod tests {
 
     #[test]
     fn a_wrapped_link_has_a_box_per_line() {
-        let page = page(
+        let (page, _) = document(
             r#"<p><a href="https://example.com/">one two three four five six seven eight</a></p>"#,
             60.,
-            1.,
         );
         assert!(page.links[0].rects.len() > 1, "{:?}", page.links);
     }
@@ -602,24 +599,22 @@ mod tests {
     #[test]
     fn link_boxes_are_in_logical_pixels() {
         let at = |scale| {
-            page(
+            let html = sanitized(
                 r#"<body style="margin:0"><div style="height:500px"></div><a href="https://example.com/">x</a></body>"#,
-                200.,
-                scale,
-            )
-            .links[0]
-                .rects[0]
-                .y
+            );
+            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, &Session::default())
+                .unwrap()
+                .unwrap();
+            page.links[0].rects[0].y
         };
         assert_eq!(at(1.), at(2.));
     }
 
     #[test]
     fn links_to_other_schemes_are_left_out() {
-        let page = page(
+        let (page, _) = document(
             r#"<a href="mailto:a@example.org">a</a><a href="ssh://example.org">b</a><a href="tel:123">c</a>"#,
             200.,
-            1.,
         );
         let hrefs: Vec<_> = page.links.iter().map(|link| link.href.as_str()).collect();
         assert_eq!(hrefs, ["mailto:a@example.org"]);
@@ -642,33 +637,87 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_session_renders_nothing() {
+    fn a_cancelled_session_lays_out_nothing() {
         let session = Session::default();
         session.cancel();
-        let html = SanitizedHtml {
-            html: "<p>Hello</p>".to_owned(),
-            ..SanitizedHtml::default()
-        };
-        assert_eq!(render(&html, &[], 100., 1., Remote::Blocked, &session), Ok(None));
-    }
-
-    #[test]
-    fn cancelling_stops_painting_before_the_next_band() {
-        let mut doc = document(r#"<div style="height:20000px"></div>"#, 100, 1., None);
-        let checks = std::cell::Cell::new(0);
-        let cancelled_after_two_bands = || {
-            checks.set(checks.get() + 1);
-            checks.get() > 2
-        };
-        let bands = paint_bands(&mut doc, 1., 100, 20_000, cancelled_after_two_bands);
-        assert_eq!((bands, checks.get()), (None, 3));
-    }
-
-    #[test]
-    fn panics_become_errors() {
-        assert_eq!(
-            on_render_thread::<()>(|| panic!("boom")),
-            Err(Error("boom".to_owned()))
+        let opened = open(
+            &sanitized("<p>Hello</p>"),
+            &[],
+            100.,
+            1.,
+            Remote::Blocked,
+            &session,
         );
+        assert!(matches!(opened, Ok(None)));
+    }
+
+    #[test]
+    fn pressing_and_dragging_selects_text() {
+        let (_, document) = document(
+            r#"<p style="margin:0;font-size:20px">Hello there world</p>"#,
+            400.,
+        );
+        document.press(1., 10.).unwrap();
+        let changed = document.drag(399., 10.).unwrap();
+        assert_eq!(
+            (document.selected_text().unwrap().as_deref(), changed.is_some()),
+            (Some("Hello there world"), true)
+        );
+    }
+
+    #[test]
+    fn pressing_where_there_is_no_text_clears_the_selection() {
+        let (_, document) = document(
+            r#"<p style="margin:0;font-size:20px">Hello</p><div style="height:200px"></div>"#,
+            400.,
+        );
+        document.find("Hello", 0).unwrap();
+        document.press(10., 150.).unwrap();
+        assert_eq!(document.selected_text().unwrap(), None);
+    }
+
+    #[test]
+    fn find_selects_each_match_in_turn_ignoring_case() {
+        let (_, document) = document(
+            r#"<p style="margin:0">An apple.</p><div style="height:300px"></div><p>Another Apple.</p>"#,
+            400.,
+        );
+        let (first, _) = document.find("APPLE", 0).unwrap();
+        let (second, _) = document.find("APPLE", 1).unwrap();
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(
+            (
+                (first.index, first.total),
+                (second.index, second.total),
+                document.selected_text().unwrap().as_deref(),
+                second.rect.y > first.rect.y + 250.,
+            ),
+            ((0, 2), (1, 2), Some("Apple"), true)
+        );
+    }
+
+    #[test]
+    fn find_wraps_around_after_the_last_match() {
+        let (_, document) = document("<p>one two one</p>", 400.);
+        let (found, _) = document.find("one", 2).unwrap();
+        assert_eq!(found.map(|found| found.index), Some(0));
+    }
+
+    #[test]
+    fn finding_nothing_clears_the_selection() {
+        let (_, document) = document("<p>one two</p>", 400.);
+        document.find("two", 0).unwrap();
+        let (found, _) = document.find("three", 0).unwrap();
+        assert_eq!((found, document.selected_text().unwrap()), (None, None));
+    }
+
+    #[test]
+    fn a_found_match_is_painted_highlighted() {
+        let html = r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p>"#;
+        let (_, plain) = page(html, 300., 1.);
+        let (_, document) = document(html, 300.);
+        document.find("MMMM", 0).unwrap();
+        let highlighted = document.paint(0).unwrap().unwrap();
+        assert_ne!(highlighted.rgba, plain[0].rgba);
     }
 }

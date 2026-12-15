@@ -133,6 +133,30 @@ pub fn set_unread(count: usize, cx: &mut App) {
     }
 }
 
+/// Whether new Inbox mail shows a notification, as the tray menu and Settings set it.
+pub fn notifies(cx: &App) -> bool {
+    cx.try_global::<Desktop>()
+        .is_none_or(|desktop| !desktop.notifier.quiet)
+}
+
+pub fn set_notifies(notifies: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        handle(Request::SetQuiet(!notifies), cx);
+    }
+}
+
+/// Whether the user wants closing the last window to leave the app in the tray.
+pub fn wants_to_keep_running(cx: &App) -> bool {
+    cx.try_global::<Desktop>()
+        .is_none_or(|desktop| desktop.keep_running)
+}
+
+pub fn set_keep_running(keep_running: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        handle(Request::SetKeepRunning(keep_running), cx);
+    }
+}
+
 /// Whether closing the last window leaves the app running in the tray.
 pub fn keeps_running(cx: &App) -> bool {
     cx.try_global::<Desktop>()

@@ -9,9 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{key, open};
 use engine::{
     AccountId, Action, ByteBudget, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxId,
-    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Pacing, Query, Result, SERVER_PAGE,
-    Section, ServerSearch, StoreMode, SyncEvent, SyncState, Uid, UidRange, UidValidity, Wake, fetch_bodies,
-    fetch_body, fetch_source, replay, sync_account, watch_inbox,
+    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Pacing, PartBytes, Query, Result,
+    SERVER_PAGE, Section, ServerSearch, StoreMode, SyncEvent, SyncState, Uid, UidRange, UidValidity, Wake,
+    fetch_bodies, fetch_body, fetch_source, replay, sync_account, watch_inbox,
 };
 use fixture::{ALICE, Account, BOB};
 use imap::Session;
@@ -496,8 +496,11 @@ impl ImapSession for Imap {
         part: &[u32],
         offset: u64,
         max_len: u32,
+        bytes: PartBytes,
     ) -> Result<Vec<u8>> {
-        self.session.fetch_part_chunk(uid, part, offset, max_len).await
+        self.session
+            .fetch_part_chunk(uid, part, offset, max_len, bytes)
+            .await
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
@@ -542,6 +545,10 @@ impl ImapSession for Imap {
 
     fn can_idle(&self) -> bool {
         self.session.can_idle()
+    }
+
+    fn can_decode(&self) -> bool {
+        self.session.can_decode()
     }
 
     async fn idle(&mut self, timeout: Duration, wake: impl Future<Output = ()> + Send) -> Result<IdleEvent> {

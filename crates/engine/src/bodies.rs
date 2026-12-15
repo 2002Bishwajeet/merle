@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use crate::sync::report_failure;
 use crate::{
     AccountId, BodyPart, Error, ImapSession, LocalStore, Mailbox, MailboxId, MailboxRole, MessageId,
-    MessageStructure, Result, Section, SyncEvent, Uid, UidValidity,
+    MessageStructure, PartBytes, Result, Section, SyncEvent, Uid, UidValidity,
 };
 
 /// Messages up to this size are fetched whole.
@@ -301,24 +301,33 @@ pub async fn fetch_source(
 }
 
 /// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
-/// at most 1 MiB and in its transfer encoding, as for saving an attachment the store doesn't
-/// hold. Copies the server no longer has go as in [`fetch_body`], as long as nothing was written
-/// yet; an error from `write` stops the download.
+/// at most 1 MiB, as for saving an attachment the store doesn't hold: decoded by the server when
+/// it can, or else in its transfer encoding, as each chunk says. A server that won't decode the
+/// part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no longer has
+/// go as in [`fetch_body`], as long as nothing was written yet; an error from `write` stops the
+/// download.
 pub async fn fetch_part(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
     message: MessageId,
     part: &[u32],
-    mut write: impl FnMut(&[u8]) -> Result<()>,
+    mut write: impl FnMut(&[u8], PartBytes) -> Result<()>,
 ) -> Result<()> {
+    let mut bytes = if imap.can_decode() {
+        PartBytes::Decoded
+    } else {
+        PartBytes::Encoded
+    };
     loop {
         let copy = select_copy(imap, store, message).await?;
         let mut offset = 0;
         let fetched = async {
             loop {
-                let chunk = imap.fetch_part_chunk(copy.1, part, offset, BODY_CHUNK).await?;
+                let chunk = imap
+                    .fetch_part_chunk(copy.1, part, offset, BODY_CHUNK, bytes)
+                    .await?;
                 offset += chunk.len() as u64;
-                write(&chunk)?;
+                write(&chunk, bytes)?;
                 if chunk.len() < BODY_CHUNK as usize {
                     return Ok(());
                 }
@@ -328,8 +337,15 @@ pub async fn fetch_part(
         if offset > 0 {
             return fetched;
         }
-        if unless_gone(store, message, copy, fetched)?.is_some() {
-            return Ok(());
+        match fetched {
+            Err(Error::Deferred(_) | Error::Protocol(_)) if bytes == PartBytes::Decoded => {
+                bytes = PartBytes::Encoded;
+            }
+            fetched => {
+                if unless_gone(store, message, copy, fetched)?.is_some() {
+                    return Ok(());
+                }
+            }
         }
     }
 }

@@ -14,6 +14,15 @@ pub enum IdleEvent {
     Woken,
 }
 
+/// How the bytes of a part come from [`ImapSession::fetch_part_chunk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartBytes {
+    /// In the part's Content-Transfer-Encoding, as the message carries them.
+    Encoded,
+    /// Decoded by the server (RFC 3516 BINARY).
+    Decoded,
+}
+
 /// One IMAP connection. Commands after `select` act on the selected mailbox.
 /// Implementations sit behind this trait so the IMAP crate can be swapped (ADR-0002).
 pub trait ImapSession: Send {
@@ -76,15 +85,21 @@ pub trait ImapSession: Send {
     ) -> impl Future<Output = Result<Vec<u8>>> + Send;
 
     /// Up to `max_len` bytes from `offset` of the body of the part at `part`, numbered from 1 as
-    /// in `1.2`, in its transfer encoding (BODY.PEEK[part]<offset.max_len>), as
-    /// [`fetch_body_chunk`](Self::fetch_body_chunk) reads the whole message.
+    /// in `1.2`, as [`fetch_body_chunk`](Self::fetch_body_chunk) reads the whole message: in its
+    /// transfer encoding (BODY.PEEK[part]<offset.max_len>), or decoded by the server
+    /// (BINARY.PEEK[part]<offset.max_len>, RFC 3516).
     fn fetch_part_chunk(
         &mut self,
         uid: Uid,
         part: &[u32],
         offset: u64,
         max_len: u32,
+        bytes: PartBytes,
     ) -> impl Future<Output = Result<Vec<u8>>> + Send;
+
+    /// Whether the server decodes parts for [`fetch_part_chunk`](Self::fetch_part_chunk) (RFC
+    /// 3516 BINARY; part of IMAP4rev2).
+    fn can_decode(&self) -> bool;
 
     /// Size and BODYSTRUCTURE of the messages in `uids` that still exist, in one FETCH.
     fn fetch_structures(

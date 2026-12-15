@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
 use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
-use crate::{TransferEncoding, html_to_text};
+use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct ParsedMessage {
     pub html: Option<String>,
     pub attachments: Vec<Attachment>,
     pub pgp: Option<Pgp>,
+    /// How to leave the mailing list it came from, when its header says.
+    pub unsubscribe: Option<Unsubscribe>,
 }
 
 impl ParsedMessage {
@@ -80,6 +82,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     let pgp = pgp_mime(message.root_part())
         .map(|(kind, _)| kind)
         .or_else(|| text.as_deref().and_then(inline_pgp));
+    let fields = header_fields(raw);
     ParsedMessage {
         envelope: Envelope {
             from: addresses(message.from()),
@@ -100,13 +103,14 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .references()
                 .map(|ids| ids.iter().map(str::to_owned).collect())
                 .unwrap_or_default(),
-            bulk: sent_in_bulk(&header_fields(raw)),
+            bulk: sent_in_bulk(&fields),
         },
         reply_to: addresses(message.reply_to()),
         text,
         html,
         attachments: attachments.into_iter().map(attachment).collect(),
         pgp,
+        unsubscribe: Unsubscribe::from_fields(&fields),
     }
 }
 

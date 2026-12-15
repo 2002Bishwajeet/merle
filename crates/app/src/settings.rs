@@ -1,0 +1,890 @@
+//! The settings screen (#26): accounts, appearance, notifications, encryption keys, what agents
+//! may do, and about. Every change applies at once and is kept in the store; the notification
+//! switches are the tray menu's, kept with the notification queue (#22).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use engine::{Accent, AccountId, Address, Appearance, Density, Settings};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::setting::{
+    SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel,
+};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
+    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+};
+use mail_pgp::PublicKey;
+
+use crate::desktop;
+use crate::mail::Mail;
+use crate::theme::{self, StyledText as _, TextRole};
+
+actions!(settings, [CloseSettings]);
+
+const KEY_CONTEXT: &str = "Settings";
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
+}
+
+/// The settings in effect, for views that don't hold the profile.
+#[derive(Default)]
+struct Current(Settings);
+
+impl Global for Current {}
+
+/// Makes `settings` the ones in effect and redraws every window with them.
+pub(crate) fn publish(settings: &Settings, cx: &mut App) {
+    cx.set_global(Current(settings.clone()));
+    theme::apply(settings, cx);
+    cx.refresh_windows();
+}
+
+pub fn appearance(cx: &App) -> Appearance {
+    cx.try_global::<Current>()
+        .map_or_else(Appearance::default, |current| current.0.appearance)
+}
+
+pub fn density(cx: &App) -> Density {
+    cx.try_global::<Current>()
+        .map_or_else(Density::default, |current| current.0.density)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEvent {
+    Close,
+    AddAccount,
+    EditAccount(AccountId),
+}
+
+enum Check {
+    Running,
+    Passed,
+    Failed(SharedString),
+}
+
+struct Import {
+    key: Entity<TextareaState>,
+    passphrase: Entity<InputState>,
+    importing: Option<Task<()>>,
+}
+
+pub struct SettingsScreen {
+    mail: Entity<Mail>,
+    focus: FocusHandle,
+    checks: HashMap<AccountId, Check>,
+    keys: Vec<PublicKey>,
+    /// What the last key action did, and whether it failed.
+    keys_note: Option<(SharedString, bool)>,
+    import: Option<Import>,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsScreen {}
+
+impl Focusable for SettingsScreen {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SettingsScreen {
+    pub fn new(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut screen = Self {
+            mail,
+            focus,
+            checks: HashMap::new(),
+            keys: Vec::new(),
+            keys_note: None,
+            import: None,
+        };
+        screen.reload_keys(cx);
+        screen
+    }
+
+    /// Whether a connection test or a key import is under way.
+    pub fn checking(&self) -> bool {
+        self.checks.values().any(|check| matches!(check, Check::Running))
+            || self
+                .import
+                .as_ref()
+                .is_some_and(|import| import.importing.is_some())
+    }
+
+    fn reload_keys(&mut self, cx: &mut Context<Self>) {
+        match self.mail.update(cx, |mail, _| mail.public_keys()) {
+            Ok(keys) => self.keys = keys,
+            Err(error) => self.keys_note = Some((error.into(), true)),
+        }
+    }
+
+    fn check(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let testing = self.mail.update(cx, |mail, cx| mail.test_account(account, cx));
+        cx.spawn(async move |this, cx| {
+            let result = testing.await;
+            this.update(cx, |this, cx| {
+                let check = match result {
+                    Ok(()) => Check::Passed,
+                    Err(error) => Check::Failed(error.into()),
+                };
+                this.checks.insert(account, check);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.checks.insert(account, Check::Running);
+        cx.notify();
+    }
+
+    fn confirm_remove(
+        &mut self,
+        account: AccountId,
+        email: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(format!("Remove {email}?"))
+                .description("Its mail is deleted from this computer and its password from the keyring. Mail on the server stays.")
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.remove(account, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        self.checks.remove(&account);
+        self.mail
+            .update(cx, |mail, cx| mail.remove_account(account, cx))
+            .detach();
+        cx.notify();
+    }
+
+    fn generate(&mut self, owner: Address, cx: &mut Context<Self>) {
+        self.keys_note = Some(match self.mail.update(cx, |mail, _| mail.generate_key(&owner)) {
+            Ok(_) => (format!("Generated a key for {}.", owner.email).into(), false),
+            Err(error) => (error.into(), true),
+        });
+        self.reload_keys(cx);
+        cx.notify();
+    }
+
+    fn copy(&mut self, key: &PublicKey, cx: &mut Context<Self>) {
+        self.keys_note = Some(match key.to_armored() {
+            Ok(armored) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(armored));
+                ("Copied the public key.".into(), false)
+            }
+            Err(error) => (error.to_string().into(), true),
+        });
+        cx.notify();
+    }
+
+    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        let passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Empty if it has none")
+        });
+        key.update(cx, |key, cx| key.focus(window, cx));
+        self.import = Some(Import {
+            key,
+            passphrase,
+            importing: None,
+        });
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    fn finish_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(import) = self.import.as_mut().filter(|import| import.importing.is_none()) else {
+            return;
+        };
+        let armored = import.key.read(cx).value().to_string();
+        let passphrase = import.passphrase.read(cx).value().to_string();
+        let importing = self.mail.read(cx).import_key(armored, passphrase, cx);
+        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
+            let imported = importing.await;
+            this.update_in(cx, |this, window, cx| {
+                match imported {
+                    Ok(key) => {
+                        let owner = key.emails().first().cloned().unwrap_or_default();
+                        this.keys_note = Some((format!("Imported the key for {owner}.").into(), false));
+                        this.import = None;
+                        this.focus.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.keys_note = Some((error.into(), true));
+                        if let Some(import) = &mut this.import {
+                            import.importing = None;
+                        }
+                    }
+                }
+                this.reload_keys(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    fn accounts_page(&self, cx: &Context<Self>) -> SettingPage {
+        let this = cx.entity().downgrade();
+        let mail = self.mail.read(cx);
+        let groups = mail
+            .accounts()
+            .iter()
+            .map(|state| {
+                let id = state.account.id;
+                let email: SharedString = state.email().into();
+                let server: SharedString = format!(
+                    "{}:{} as {}",
+                    state.account.host, state.account.port, state.account.username
+                )
+                .into();
+                let status: SharedString = state
+                    .status_line()
+                    .unwrap_or_else(|| "Up to date.".to_owned())
+                    .into();
+                let check: Option<(SharedString, bool)> = match self.checks.get(&id) {
+                    Some(Check::Running) => Some(("Connecting…".into(), false)),
+                    Some(Check::Passed) => Some(("Connected. The server accepted the login.".into(), false)),
+                    Some(Check::Failed(error)) => Some((error.clone(), true)),
+                    None => None,
+                };
+                let testing = matches!(self.checks.get(&id), Some(Check::Running));
+                let this = this.clone();
+                SettingGroup::new()
+                    .title(email.clone())
+                    .item(SettingItem::render(move |_, _, cx| {
+                        let theme = cx.theme();
+                        let space = theme.spacing_tokens();
+                        let (on_test, on_edit, on_remove) = (this.clone(), this.clone(), this.clone());
+                        let email = email.clone();
+                        v_flex()
+                            .w_full()
+                            .gap(space.sm)
+                            .child(div().text_role(TextRole::Chrome).child(server.clone()))
+                            .child(
+                                div()
+                                    .text_role(TextRole::Chrome)
+                                    .text_color(theme.muted_foreground)
+                                    .child(status.clone()),
+                            )
+                            .when_some(check.clone(), |column, (line, failed)| {
+                                column.child(
+                                    div()
+                                        .id(SharedString::from(format!("account-check-{}", id.0)))
+                                        .test_support()
+                                        .text_role(TextRole::Chrome)
+                                        .text_color(if failed {
+                                            theme.danger
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(line),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .gap(space.sm)
+                                    .child(
+                                        Button::new(SharedString::from(format!("test-account-{}", id.0)))
+                                            .outline()
+                                            .small()
+                                            .label("Test connection")
+                                            .disabled(testing)
+                                            .on_click(move |_, _, cx| {
+                                                on_test.update(cx, |this, cx| this.check(id, cx)).ok();
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("edit-account-{}", id.0)))
+                                            .outline()
+                                            .small()
+                                            .label("Edit")
+                                            .on_click(move |_, _, cx| {
+                                                on_edit
+                                                    .update(cx, |_, cx| {
+                                                        cx.emit(SettingsEvent::EditAccount(id))
+                                                    })
+                                                    .ok();
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("remove-account-{}", id.0)))
+                                            .ghost()
+                                            .small()
+                                            .label("Remove")
+                                            .on_click(move |_, window, cx| {
+                                                let email = email.clone();
+                                                on_remove
+                                                    .update(cx, |this, cx| {
+                                                        this.confirm_remove(id, email, window, cx)
+                                                    })
+                                                    .ok();
+                                            }),
+                                    ),
+                            )
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let add = SettingGroup::new().item(SettingItem::render(move |_, _, _| {
+            let this = this.clone();
+            h_flex().child(
+                Button::new("settings-add-account")
+                    .outline()
+                    .small()
+                    .label("Add account")
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |_, cx| cx.emit(SettingsEvent::AddAccount)).ok();
+                    }),
+            )
+        }));
+        SettingPage::new("Accounts")
+            .description("The accounts rust-mail syncs. Passwords stay in the system keyring.")
+            .groups(groups)
+            .group(add)
+    }
+
+    fn appearance_page(&self) -> SettingPage {
+        let mail = self.mail.clone();
+        let item = |title: &str, description: &str, choices: Vec<Choice>| {
+            let mail = mail.clone();
+            SettingItem::new(
+                title.to_owned(),
+                SettingField::render(move |_, _, cx| choose(&mail, choices.clone(), cx)),
+            )
+            .description(description.to_owned())
+        };
+        let appearance = |value: Appearance, label: &'static str| Choice {
+            id: format!("appearance-{}", value.key()),
+            label,
+            chosen: Rc::new(move |settings| settings.appearance == value),
+            choose: Rc::new(move |settings| settings.appearance = value),
+        };
+        let density = |value: Density, label: &'static str| Choice {
+            id: format!("density-{}", value.key()),
+            label,
+            chosen: Rc::new(move |settings| settings.density == value),
+            choose: Rc::new(move |settings| settings.density = value),
+        };
+        let accent = |value: Accent, label: &'static str| Choice {
+            id: format!("accent-{}", value.key()),
+            label,
+            chosen: Rc::new(move |settings| settings.accent == value),
+            choose: Rc::new(move |settings| settings.accent = value),
+        };
+        SettingPage::new("Appearance").group(
+            SettingGroup::new()
+                .item(item(
+                    "Theme",
+                    "Light, dark, or as the system has it.",
+                    vec![
+                        appearance(Appearance::System, "System"),
+                        appearance(Appearance::Light, "Light"),
+                        appearance(Appearance::Dark, "Dark"),
+                    ],
+                ))
+                .item(item(
+                    "Density",
+                    "Comfortable shows the subject under the sender; compact fits more messages.",
+                    vec![
+                        density(Density::Comfortable, "Comfortable"),
+                        density(Density::Compact, "Compact"),
+                    ],
+                ))
+                .item(item(
+                    "Accent",
+                    "For selection, focus and the main button.",
+                    vec![
+                        accent(Accent::Violet, "Blue-violet"),
+                        accent(Accent::Blue, "Blue"),
+                        accent(Accent::Green, "Green"),
+                        accent(Accent::Orange, "Orange"),
+                    ],
+                )),
+        )
+    }
+
+    fn notifications_page(&self) -> SettingPage {
+        SettingPage::new("Notifications").group(
+            SettingGroup::new()
+                .item(
+                    SettingItem::new(
+                        "New mail",
+                        SettingField::render(|_, _, cx| {
+                            Switch::new("notify-new-mail")
+                                .checked(desktop::notifies(cx))
+                                .on_click(|on, _, cx| desktop::set_notifies(*on, cx))
+                        }),
+                    )
+                    .description("Show a notification when mail arrives in an Inbox."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Keep running in the tray",
+                        SettingField::render(|_, _, cx| {
+                            Switch::new("keep-running")
+                                .checked(desktop::wants_to_keep_running(cx))
+                                .on_click(|on, _, cx| desktop::set_keep_running(*on, cx))
+                        }),
+                    )
+                    .description("Closing the window leaves rust-mail syncing and notifying."),
+                ),
+        )
+    }
+
+    fn encryption_page(&self, cx: &Context<Self>) -> SettingPage {
+        let this = cx.entity().downgrade();
+        let owners: Vec<Address> = self
+            .mail
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|state| state.account.identities.default_identity().address())
+            .collect();
+        let mut keys = SettingGroup::new()
+            .title("Keys")
+            .description("Your secret keys stay in the encrypted mail store on this computer.");
+        for owner in &owners {
+            let key = self
+                .keys
+                .iter()
+                .find(|key| key.emails().contains(&owner.email.to_lowercase()));
+            keys = keys.item(key_item(
+                owner.email.clone(),
+                key.cloned(),
+                Some(owner.clone()),
+                this.clone(),
+            ));
+        }
+        for key in &self.keys {
+            let owned = owners
+                .iter()
+                .any(|owner| key.emails().contains(&owner.email.to_lowercase()));
+            if !owned {
+                let emails = key.emails().join(", ");
+                keys = keys.item(key_item(emails, Some(key.clone()), None, this.clone()));
+            }
+        }
+        let import = match &self.import {
+            Some(import) => import_form(import, this.clone()),
+            None => SettingItem::render(move |_, _, _| {
+                let this = this.clone();
+                h_flex().child(
+                    Button::new("import-key")
+                        .outline()
+                        .small()
+                        .label("Import key")
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.start_import(window, cx)).ok();
+                        }),
+                )
+            }),
+        };
+        keys = keys.item(import);
+        if let Some((note, failed)) = self.keys_note.clone() {
+            keys = keys.item(SettingItem::render(move |_, _, cx| {
+                let theme = cx.theme();
+                div()
+                    .id("keys-note")
+                    .test_support()
+                    .text_role(TextRole::Chrome)
+                    .text_color(if failed {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(note.clone())
+            }));
+        }
+        let mail = self.mail.clone();
+        SettingPage::new("Encryption").group(keys).group(
+            SettingGroup::new().title("Sending").item(
+                SettingItem::new(
+                    "Encrypt automatically",
+                    SettingField::render(move |_, _, cx| {
+                        let mail = mail.clone();
+                        Switch::new("auto-encrypt")
+                            .checked(mail.read(cx).settings().auto_encrypt)
+                            .on_click(move |on, _, cx| {
+                                change(&mail, cx, |settings| settings.auto_encrypt = *on)
+                            })
+                    }),
+                )
+                .description("Encrypt a message when every recipient's key is known."),
+            ),
+        )
+    }
+
+    fn agents_page(&self, cx: &App) -> SettingPage {
+        let mail = self.mail.clone();
+        let switch = |id: String,
+                      on: fn(&Settings) -> bool,
+                      set: fn(&mut Settings, bool),
+                      enabled: fn(&Settings) -> bool| {
+            let mail = mail.clone();
+            SettingField::render(move |_, _, cx| {
+                let mail = mail.clone();
+                let settings = mail.read(cx).settings();
+                Switch::new(SharedString::from(id.clone()))
+                    .checked(on(settings))
+                    .disabled(!enabled(settings))
+                    .on_click(move |value, _, cx| change(&mail, cx, |settings| set(settings, *value)))
+            })
+        };
+        let access = SettingGroup::new()
+            .item(
+                SettingItem::new(
+                    "Let agents use rust-mail",
+                    switch(
+                        "agents-enabled".into(),
+                        |settings| settings.agents.enabled,
+                        |settings, on| settings.agents.enabled = on,
+                        |_| true,
+                    ),
+                )
+                .description(
+                    "Agents connect with rust-mail mcp and see only what you allow here. Every call is logged.",
+                ),
+            )
+            .item(
+                SettingItem::new(
+                    "Agents may ask to send mail",
+                    switch(
+                        "agents-send".into(),
+                        |settings| settings.agents.send_with_approval,
+                        |settings, on| settings.agents.send_with_approval = on,
+                        |settings| settings.agents.enabled,
+                    ),
+                )
+                .description("You approve each message in rust-mail before it goes."),
+            );
+        let mail_state = self.mail.read(cx);
+        let accounts = mail_state.accounts().iter().map(|state| {
+            let id = state.account.id;
+            let mailboxes: Vec<(String, Option<engine::MailboxRole>)> = mail_state
+                .store()
+                .mailboxes(id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, mailbox)| (mailbox.name, mailbox.role))
+                .collect();
+            let (visible, decrypt, folders) = (self.mail.clone(), self.mail.clone(), self.mail.clone());
+            SettingGroup::new()
+                .title(state.email())
+                .item(
+                    SettingItem::new(
+                        "Visible to agents",
+                        SettingField::render(move |_, _, cx| {
+                            let mail = visible.clone();
+                            let agents = &mail.read(cx).settings().agents;
+                            Switch::new(SharedString::from(format!("agents-account-{}", id.0)))
+                                .checked(agents.sees_account(id))
+                                .disabled(!agents.enabled)
+                                .on_click(move |on, _, cx| {
+                                    change(&mail, cx, |settings| settings.agents.show_account(id, *on));
+                                })
+                        }),
+                    ),
+                )
+                .item(
+                    SettingItem::new(
+                        "Read encrypted mail",
+                        SettingField::render(move |_, _, cx| {
+                            let mail = decrypt.clone();
+                            let agents = &mail.read(cx).settings().agents;
+                            Switch::new(SharedString::from(format!("agents-decrypt-{}", id.0)))
+                                .checked(agents.decrypts(id))
+                                .disabled(!agents.sees_account(id))
+                                .on_click(move |on, _, cx| {
+                                    change(&mail, cx, |settings| settings.agents.allow_decryption(id, *on));
+                                })
+                        }),
+                    )
+                    .description("Agents see this account's encrypted mail decrypted. Off, they see that it is encrypted."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Folders",
+                        SettingField::render(move |_, _, cx| {
+                            let agents = folders.read(cx).settings().agents.clone();
+                            v_flex()
+                                .items_start()
+                                .gap(cx.theme().spacing_tokens().xs)
+                                .children(mailboxes.iter().map(|(name, role)| {
+                                    let (mail, name, role) = (folders.clone(), name.clone(), *role);
+                                    Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
+                                        .label(role.map_or_else(
+                                            || name.clone(),
+                                            |role| crate::inbox::role_name(role).to_owned(),
+                                        ))
+                                        .checked(agents.sees_mailbox(id, &name, role))
+                                        .disabled(!agents.sees_account(id))
+                                        .on_click(move |on, _, cx| {
+                                            change(&mail, cx, |settings| {
+                                                settings.agents.show_mailbox(id, &name, *on)
+                                            });
+                                        })
+                                }))
+                        }),
+                    )
+                    .description("Junk and Trash are hidden unless you show them."),
+                )
+        });
+        SettingPage::new("Agents").group(access).groups(accounts)
+    }
+
+    fn about_page(&self, cx: &App) -> SettingPage {
+        let database: SharedString = self.mail.read(cx).database().display().to_string().into();
+        let text = |value: SharedString| SettingField::render(move |_, _, _| div().child(value.clone()));
+        SettingPage::new("About").group(
+            SettingGroup::new()
+                .item(SettingItem::new(
+                    "Version",
+                    text(env!("CARGO_PKG_VERSION").into()),
+                ))
+                .item(
+                    SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
+                        .description("rust-mail is free software."),
+                )
+                .item(
+                    SettingItem::new("Mail store", text(database))
+                        .description("Encrypted with SQLCipher. Its key is in the system keyring."),
+                ),
+        )
+    }
+}
+
+/// One option of a set the user picks one of, as a radio button.
+#[derive(Clone)]
+struct Choice {
+    id: String,
+    label: &'static str,
+    chosen: Rc<dyn Fn(&Settings) -> bool>,
+    choose: Rc<dyn Fn(&mut Settings)>,
+}
+
+fn choose(mail: &Entity<Mail>, choices: Vec<Choice>, cx: &App) -> RadioGroup {
+    let settings = mail.read(cx).settings();
+    let selected = choices.iter().position(|choice| (choice.chosen)(settings));
+    let group = choices
+        .first()
+        .map(|choice| choice.id.clone())
+        .unwrap_or_default();
+    let mail = mail.clone();
+    RadioGroup::horizontal(SharedString::from(format!("{group}-group")))
+        .children(
+            choices
+                .iter()
+                .map(|choice| Radio::new(SharedString::from(choice.id.clone())).label(choice.label)),
+        )
+        .selected_index(selected)
+        .on_click(move |index: &usize, _, cx| {
+            if let Some(choice) = choices.get(*index) {
+                let choose = choice.choose.clone();
+                change(&mail, cx, move |settings| choose(settings));
+            }
+        })
+}
+
+fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    mail.update(cx, |mail, cx| {
+        if let Err(error) = mail.change_settings(change, cx) {
+            log::warn!("can't save the settings: {error}");
+        }
+    });
+}
+
+/// An address's key, with a way to generate one when there is none.
+fn key_item(
+    title: String,
+    key: Option<PublicKey>,
+    owner: Option<Address>,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingItem {
+    let fingerprint: SharedString = key
+        .as_ref()
+        .map_or_else(|| "No key".to_owned(), |key| spaced(&key.fingerprint().0))
+        .into();
+    let id = owner
+        .as_ref()
+        .map_or_else(|| fingerprint.to_string(), |owner| owner.email.clone());
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| {
+            let this = this.clone();
+            match (&key, &owner) {
+                (Some(key), _) => {
+                    let key = key.clone();
+                    Button::new(SharedString::from(format!("copy-key-{id}")))
+                        .outline()
+                        .small()
+                        .label("Copy public key")
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| this.copy(&key, cx)).ok();
+                        })
+                }
+                (None, owner) => {
+                    let owner = owner.clone();
+                    Button::new(SharedString::from(format!("generate-key-{id}")))
+                        .outline()
+                        .small()
+                        .label("Generate key")
+                        .on_click(move |_, _, cx| {
+                            if let Some(owner) = owner.clone() {
+                                this.update(cx, |this, cx| this.generate(owner, cx)).ok();
+                            }
+                        })
+                }
+            }
+        }),
+    )
+    .description(fingerprint)
+}
+
+fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    let (key, passphrase) = (import.key.clone(), import.passphrase.clone());
+    let importing = import.importing.is_some();
+    SettingItem::render(move |_, _, cx| {
+        let space = cx.theme().spacing_tokens();
+        let (on_import, on_cancel) = (this.clone(), this.clone());
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(div().text_role(TextRole::Chrome).child("Armored secret key"))
+            .child(
+                div()
+                    .id("import-key-text")
+                    .test_support()
+                    .h(theme::quote_height())
+                    .child(Textarea::new(&key).h_full()),
+            )
+            .child(div().text_role(TextRole::Chrome).child("Passphrase"))
+            .child(
+                div()
+                    .id("import-key-passphrase")
+                    .test_support()
+                    .child(Input::new(&passphrase).mask_toggle()),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("cancel-import")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .disabled(importing)
+                            .on_click(move |_, _, cx| {
+                                on_cancel
+                                    .update(cx, |this, cx| {
+                                        this.import = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("finish-import")
+                            .primary()
+                            .small()
+                            .label(if importing { "Importing…" } else { "Import" })
+                            .disabled(importing)
+                            .on_click(move |_, window, cx| {
+                                on_import
+                                    .update(cx, |this, cx| this.finish_import(window, cx))
+                                    .ok();
+                            }),
+                    ),
+            )
+    })
+}
+
+/// A fingerprint in groups of four, as people read them out.
+fn spaced(fingerprint: &str) -> String {
+    fingerprint
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| String::from_utf8_lossy(chunk))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Render for SettingsScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let pages = [
+            self.accounts_page(cx),
+            self.appearance_page(),
+            self.notifications_page(),
+            self.encryption_page(cx),
+            self.agents_page(cx),
+            self.about_page(cx),
+        ];
+        v_flex()
+            .id("settings")
+            .track_focus(&self.focus)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .px(space.lg)
+                    .py(space.sm)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_role(TextRole::Title).child("Settings"))
+                    .child(
+                        Button::new("close-settings")
+                            .ghost()
+                            .small()
+                            .label("Close")
+                            .tooltip_with_action("Back to mail", &CloseSettings, Some(KEY_CONTEXT))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(SettingsPanel::new("settings-pages").pages(pages)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fingerprint_reads_in_groups_of_four() {
+        assert_eq!(spaced("ABCD1234EF"), "ABCD 1234 EF");
+    }
+}

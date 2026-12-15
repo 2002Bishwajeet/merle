@@ -4,7 +4,9 @@
 mod build;
 mod decode;
 mod parse;
+mod quote;
 mod sanitize;
+mod unsubscribe;
 
 pub use build::{
     Draft, NewAttachment, build_body, build_encrypted, build_message, build_signed, display_address,
@@ -14,4 +16,6 @@ pub use decode::{TransferDecoder, TransferEncoding};
 pub use parse::{
     Attachment, ParsedMessage, Pgp, PgpPayload, parse, part_content, pgp_payload, with_part_contents,
 };
+pub use quote::{html_quote_start, text_quote_start};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html};
+pub use unsubscribe::Unsubscribe;
