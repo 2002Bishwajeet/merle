@@ -90,6 +90,8 @@ pub struct Settings {
     pub auto_encrypt: bool,
     /// Look up a recipient's key on their domain (WKD) and keys.openpgp.org when they are added.
     pub find_keys: bool,
+    /// New messages are written in plain text, without formatting.
+    pub compose_plain: bool,
     pub agents: Agents,
 }
 
@@ -101,6 +103,7 @@ impl Default for Settings {
             accent: Accent::default(),
             auto_encrypt: true,
             find_keys: true,
+            compose_plain: false,
             agents: Agents::default(),
         }
     }

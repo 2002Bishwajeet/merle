@@ -14,6 +14,7 @@ fn changed() -> Settings {
         accent: Accent::Green,
         auto_encrypt: false,
         find_keys: false,
+        compose_plain: true,
         agents: Agents {
             enabled: true,
             send_with_approval: true,

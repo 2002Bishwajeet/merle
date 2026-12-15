@@ -300,6 +300,9 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             reply_to: None,
+            rich: false,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             attachments: vec![NewAttachment {
                 name: "notes.txt".into(),
                 content_type: "text/plain".into(),

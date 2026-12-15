@@ -61,8 +61,7 @@ async fn inbox(account: Account) -> (Session, SyncState) {
 }
 
 fn corpus(path: &str) -> Vec<u8> {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixture/corpus/");
-    std::fs::read(format!("{file}{path}")).unwrap()
+    std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
 }
 
 fn message(n: usize) -> Vec<u8> {
