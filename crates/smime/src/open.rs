@@ -182,7 +182,9 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
         status: SignatureStatus::Uncheckable,
         signer: signer.clone(),
     };
-    let (Some(cert), Some(hash)) = (&signer, Hash::of_digest(info.digest_alg.oid)) else {
+    let algorithm = info.signature_algorithm.oid;
+    let pkcs1 = algorithm == RSA_ENCRYPTION || Hash::of_signature(algorithm).is_some();
+    let (Some(cert), Some(hash), true) = (&signer, Hash::of_digest(info.digest_alg.oid), pkcs1) else {
         return uncheckable;
     };
     let Some(key) = cert.rsa_key() else {
@@ -290,4 +292,36 @@ where
         .map_err(|_| Error::NoDecryptionKey)?
         .decrypt_padded_vec_mut::<Pkcs7>(data)
         .map_err(|_| Error::NoDecryptionKey)
+}
+
+#[cfg(test)]
+mod tests {
+    use cms::signed_data::SignerInfos;
+    use const_oid::db::rfc5912::ID_RSASSA_PSS;
+    use der::asn1::SetOfVec;
+
+    use super::*;
+
+    #[test]
+    fn a_signature_made_with_rsassa_pss_is_uncheckable_not_invalid() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let signed = crate::protect::sign(b"hello", &ca.issue("ann@example.org"), true).unwrap();
+        let signed: SignedData = ContentInfo::from_der(&signed)
+            .unwrap()
+            .content
+            .decode_as()
+            .unwrap();
+        let mut infos = signed.signer_infos.0.clone().into_vec();
+        infos[0].signature_algorithm.oid = ID_RSASSA_PSS;
+        let pss = SignedData {
+            signer_infos: SignerInfos(SetOfVec::try_from(infos).unwrap()),
+            ..signed.clone()
+        };
+        let roots = [ca.certificate];
+        let status = |signed: &SignedData| check(signed, b"hello", &roots, SystemTime::now()).status;
+        assert_eq!(
+            (status(&signed), status(&pss)),
+            (SignatureStatus::Valid, SignatureStatus::Uncheckable)
+        );
+    }
 }

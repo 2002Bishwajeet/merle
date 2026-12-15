@@ -302,18 +302,23 @@ pub enum SmimePayload {
     Signed { content: Vec<u8>, signature: Vec<u8> },
 }
 
-/// The payload of the first S/MIME part of a raw message; `None` when there is none.
+/// The S/MIME payload of a raw message: the whole message when it is an `application/pkcs7-mime`
+/// object (RFC 8551 §3.3), else its first `multipart/signed` part with an S/MIME signature.
+/// `None` when there is neither; a `.p7m` attachment isn't the message's protection.
 pub fn smime_payload(raw: &[u8]) -> Option<SmimePayload> {
     let message = MessageParser::new().parse(raw)?;
-    let part = smime_part(message.root_part())?;
-    if !part.is_content_type("multipart", "signed") {
-        return Some(SmimePayload::Opaque(part.decoded().into_owned()));
+    let root = message.root_part();
+    if root.is_content_type("application", "pkcs7-mime")
+        || root.is_content_type("application", "x-pkcs7-mime")
+    {
+        return Some(SmimePayload::Opaque(root.decoded().into_owned()));
     }
+    let part = smime_signed(root)?;
     let (content, signature) = two_parts(raw, &part)?;
     Some(SmimePayload::Signed { content, signature })
 }
 
-fn smime_part(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
+fn smime_signed(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
     let signed = part.is_content_type("multipart", "signed")
         && part
             .content_type()
@@ -323,12 +328,10 @@ fn smime_part(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
                 protocol.eq_ignore_ascii_case("application/pkcs7-signature")
                     || protocol.eq_ignore_ascii_case("application/x-pkcs7-signature")
             });
-    let opaque = part.is_content_type("application", "pkcs7-mime")
-        || part.is_content_type("application", "x-pkcs7-mime");
-    if signed || opaque {
+    if signed {
         return Some(part);
     }
-    part.children().find_map(smime_part)
+    part.children().find_map(smime_signed)
 }
 
 fn pgp_mime(part: MessagePart<'_>) -> Option<(Pgp, MessagePart<'_>)> {
@@ -843,6 +846,25 @@ mod tests {
             "AQID",
         ]));
         assert_eq!(payload, Some(SmimePayload::Opaque(vec![1, 2, 3])));
+    }
+
+    #[test]
+    fn a_p7m_attachment_is_not_the_message_s_protection() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "Invoice attached",
+            "--b",
+            "Content-Type: application/pkcs7-mime; name=IT0123_001.xml.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+            "--b--",
+        ]));
+        assert_eq!(payload, None);
     }
 
     #[test]

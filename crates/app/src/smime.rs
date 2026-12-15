@@ -227,7 +227,7 @@ pub fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String>
 
 #[cfg(test)]
 mod tests {
-    use mail_smime::testing::{Ca, pkcs12, self_signed};
+    use mail_smime::testing::{Ca, forged, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
@@ -327,6 +327,28 @@ mod tests {
             (read.trust.signature, certificates(&bob_store).unwrap()),
             (
                 Signature::Unverified("ann".into(), "the certificate is self-signed".into()),
+                Vec::new()
+            )
+        );
+    }
+
+    #[test]
+    fn a_certificate_issued_by_one_that_is_no_authority_is_unverified_and_not_kept() {
+        let ca = Ca::new("Test CA");
+        let forger = forged(&ca.issue("eve@example.org"), ANN);
+        let (_eve_dir, eve_store) = with_identity(&forger);
+        let raw = send(&eve_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        let read = read(
+            raw,
+            Some(&address(ANN)),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(
+            (read.trust.signature, certificates(&bob_store).unwrap()),
+            (
+                Signature::Unverified("ann".into(), "no trusted authority issued the certificate".into()),
                 Vec::new()
             )
         );

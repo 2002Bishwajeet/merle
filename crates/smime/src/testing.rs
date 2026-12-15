@@ -3,6 +3,7 @@
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
+use const_oid::db::rfc5280::ID_KP_SERVER_AUTH;
 use der::Encode;
 use der::asn1::{BitString, Ia5String};
 use p12_keystore::{KeyStore, KeyStoreEntry, PrivateKeyChain};
@@ -15,8 +16,8 @@ use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
-use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{ExtendedKeyUsage, SubjectAltName};
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{DynSignatureAlgorithmIdentifier, SubjectPublicKeyInfoOwned};
@@ -26,54 +27,92 @@ use crate::{Certificate, Identity};
 
 const YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-/// A root certificate authority, to be trusted in place of the system's roots.
+/// A certificate authority: a root, to be trusted in place of the system's roots, or one a root
+/// issued.
 pub struct Ca {
     key: RsaPrivateKey,
     pub certificate: Certificate,
+    /// The authorities from this one up to its root, which stays out: sent beside the
+    /// certificates it issues.
+    chain: Vec<Certificate>,
 }
 
 impl Ca {
     pub fn new(name: &str) -> Ca {
         let key = rsa_key();
-        let subject = Name::from_str(&format!("CN={name}")).expect("a valid name");
         let certificate = certificate(
             Profile::Root,
-            subject,
+            ca_name(name),
             None,
             &key.to_public_key(),
             &key,
-            validity(SystemTime::now() - YEAR, SystemTime::now() + YEAR),
+            two_years(),
+            None,
         );
-        Ca { key, certificate }
+        Ca {
+            key,
+            certificate,
+            chain: Vec::new(),
+        }
+    }
+
+    /// An authority this one issued, with at most `path_len` authorities below it.
+    pub fn intermediate(&self, name: &str, path_len: Option<u8>) -> Ca {
+        let key = rsa_key();
+        let profile = Profile::SubCA {
+            issuer: self.certificate.0.tbs_certificate.subject.clone(),
+            path_len_constraint: path_len,
+        };
+        let certificate = certificate(
+            profile,
+            ca_name(name),
+            None,
+            &key.to_public_key(),
+            &self.key,
+            two_years(),
+            None,
+        );
+        let chain = [vec![certificate.clone()], self.chain.clone()].concat();
+        Ca {
+            key,
+            certificate,
+            chain,
+        }
     }
 
     /// A certificate for `email`, valid from a year ago for two years, and its key.
     pub fn issue(&self, email: &str) -> Identity {
-        self.issue_valid(email, SystemTime::now() - YEAR, SystemTime::now() + YEAR)
+        let cert = self.leaf(email, two_years(), None);
+        self.identity(cert)
     }
 
     /// A certificate for `email` that expired yesterday.
     pub fn issue_expired(&self, email: &str) -> Identity {
         let yesterday = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-        self.issue_valid(email, yesterday - YEAR, yesterday)
+        let cert = self.leaf(email, validity(yesterday - YEAR, yesterday), None);
+        self.identity(cert)
     }
 
-    fn issue_valid(&self, email: &str, from: SystemTime, to: SystemTime) -> Identity {
+    /// A certificate for `email` whose key is only for TLS servers.
+    pub fn issue_for_servers(&self, email: &str) -> Identity {
+        let servers = ExtendedKeyUsage(vec![ID_KP_SERVER_AUTH]);
+        let cert = self.leaf(email, two_years(), Some(servers));
+        self.identity(cert)
+    }
+
+    fn leaf(
+        &self,
+        email: &str,
+        validity: Validity,
+        usage: Option<ExtendedKeyUsage>,
+    ) -> (RsaPrivateKey, Certificate) {
         let key = rsa_key();
-        let profile = Profile::Leaf {
-            issuer: self.certificate.0.tbs_certificate.subject.clone(),
-            enable_key_agreement: false,
-            enable_key_encipherment: true,
-        };
-        let cert = certificate(
-            profile,
-            subject(email),
-            Some(email),
-            &key.to_public_key(),
-            &self.key,
-            validity(from, to),
-        );
-        identity(&key, cert)
+        let cert = issue(&self.certificate, &self.key, &key, email, validity, usage);
+        (key, cert)
+    }
+
+    fn identity(&self, (key, cert): (RsaPrivateKey, Certificate)) -> Identity {
+        identity(&key, [vec![cert], self.chain.clone()].concat())
     }
 
     /// A certificate revocation list naming `revoked`, signed by this authority.
@@ -102,6 +141,15 @@ impl Ca {
     }
 }
 
+/// A certificate for `email` that `holder`, who is no authority, issued with their key: what a
+/// forger makes of any certificate an authority gave them. It carries `holder`'s chain.
+pub fn forged(holder: &Identity, email: &str) -> Identity {
+    let issuer = holder.rsa_key().expect("an RSA key");
+    let key = rsa_key();
+    let cert = issue(holder.certificate(), &issuer, &key, email, two_years(), None);
+    identity(&key, [vec![cert], holder.chain().to_vec()].concat())
+}
+
 /// A self-signed certificate for `email`, and its key.
 pub fn self_signed(email: &str) -> Identity {
     let key = rsa_key();
@@ -111,9 +159,10 @@ pub fn self_signed(email: &str) -> Identity {
         Some(email),
         &key.to_public_key(),
         &key,
-        validity(SystemTime::now() - YEAR, SystemTime::now() + YEAR),
+        two_years(),
+        None,
     );
-    identity(&key, cert)
+    identity(&key, vec![cert])
 }
 
 /// `identity` as a PKCS#12 file protected with `password`.
@@ -134,9 +183,18 @@ fn rsa_key() -> RsaPrivateKey {
     RsaPrivateKey::new(&mut OsRng, 2048).expect("an RSA key")
 }
 
+fn ca_name(name: &str) -> Name {
+    Name::from_str(&format!("CN={name}")).expect("a valid name")
+}
+
 fn subject(email: &str) -> Name {
     let local = email.split('@').next().unwrap_or(email);
     Name::from_str(&format!("CN={local}")).expect("a valid name")
+}
+
+/// From a year ago for two years.
+fn two_years() -> Validity {
+    validity(SystemTime::now() - YEAR, SystemTime::now() + YEAR)
 }
 
 fn validity(from: SystemTime, to: SystemTime) -> Validity {
@@ -146,9 +204,34 @@ fn validity(from: SystemTime, to: SystemTime) -> Validity {
     }
 }
 
-fn identity(key: &RsaPrivateKey, cert: Certificate) -> Identity {
+fn identity(key: &RsaPrivateKey, chain: Vec<Certificate>) -> Identity {
     let der = key.to_pkcs8_der().expect("a PKCS#8 key").as_bytes().to_vec();
-    Identity::new(der, vec![cert]).expect("a certificate for the key")
+    Identity::new(der, chain).expect("a certificate for the key")
+}
+
+/// A certificate for `email` and `key`, that `issuer` signed with `issuer_key`.
+fn issue(
+    issuer: &Certificate,
+    issuer_key: &RsaPrivateKey,
+    key: &RsaPrivateKey,
+    email: &str,
+    validity: Validity,
+    usage: Option<ExtendedKeyUsage>,
+) -> Certificate {
+    let profile = Profile::Leaf {
+        issuer: issuer.0.tbs_certificate.subject.clone(),
+        enable_key_agreement: false,
+        enable_key_encipherment: true,
+    };
+    certificate(
+        profile,
+        subject(email),
+        Some(email),
+        &key.to_public_key(),
+        issuer_key,
+        validity,
+        usage,
+    )
 }
 
 fn certificate(
@@ -158,6 +241,7 @@ fn certificate(
     key: &RsaPublicKey,
     issuer: &RsaPrivateKey,
     validity: Validity,
+    usage: Option<ExtendedKeyUsage>,
 ) -> Certificate {
     let mut serial = [0u8; 8];
     OsRng.fill_bytes(&mut serial);
@@ -177,6 +261,9 @@ fn certificate(
             Ia5String::new(email).expect("an address"),
         )]);
         builder.add_extension(&san).expect("an extension");
+    }
+    if let Some(usage) = usage {
+        builder.add_extension(&usage).expect("an extension");
     }
     Certificate(
         builder

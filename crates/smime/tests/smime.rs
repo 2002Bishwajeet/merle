@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use engine::{Address, Identity as Sender};
 use mail_mime::Draft;
-use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
+use mail_smime::testing::{Ca, forged, opaque_signed, pkcs12, self_signed};
 use mail_smime::{Distrust, Error, Identity, Opened, Protection, SignatureStatus, open, protect, validate};
 
 const ANN: &str = "ann@example.org";
@@ -155,6 +155,50 @@ fn a_signer_no_trusted_root_issued_is_unverified() {
     assert_eq!(
         status(&opened),
         Some(SignatureStatus::Unverified(Distrust::Untrusted))
+    );
+}
+
+#[test]
+fn a_signer_an_intermediate_authority_issued_is_valid() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.intermediate("Test Mail CA", None).issue(ANN);
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ann).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(status(&opened), Some(SignatureStatus::Valid));
+}
+
+#[test]
+fn a_certificate_issued_by_one_that_is_no_authority_is_unverified() {
+    let ca = Ca::new("Test CA");
+    let eve = ca.issue("eve@example.org");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &forged(&eve, ANN)).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        status(&opened),
+        Some(SignatureStatus::Unverified(Distrust::Untrusted))
+    );
+}
+
+#[test]
+fn an_authority_below_one_whose_path_length_forbids_it_is_untrusted() {
+    let ca = Ca::new("Test CA");
+    let last = ca.intermediate("Last CA", Some(0));
+    let ann = last.intermediate("Too deep CA", None).issue(ANN);
+    let roots = [ca.certificate];
+    assert_eq!(
+        validate(ann.certificate(), ann.chain(), &roots, &[], SystemTime::now()),
+        Err(Distrust::Untrusted)
+    );
+}
+
+#[test]
+fn a_certificate_only_for_servers_is_untrusted_for_mail() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.issue_for_servers(ANN);
+    let roots = [ca.certificate];
+    assert_eq!(
+        validate(ann.certificate(), &[], &roots, &[], SystemTime::now()),
+        Err(Distrust::Untrusted)
     );
 }
 

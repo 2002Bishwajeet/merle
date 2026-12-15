@@ -199,10 +199,12 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
     }
     let key = if keys.smime { "certificate" } else { "key" };
     if draft.encrypt && !keys.missing.is_empty() {
-        return Some((
-            format!("No {key} for {missing}. Import it in Settings or turn off Encrypt."),
-            true,
-        ));
+        let fix = if keys.smime {
+            "Ask them to send you signed mail, or turn off Encrypt."
+        } else {
+            "Import it in Settings or turn off Encrypt."
+        };
+        return Some((format!("No {key} for {missing}. {fix}"), true));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
@@ -1170,6 +1172,26 @@ mod tests {
             key_note(&encrypted, &keys(true, &["alan@example.org"])),
             Some((
                 "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_with_smime_for_a_recipient_without_a_certificate_says_how_to_get_one() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        let smime = KeyStatus {
+            smime: true,
+            ..keys(true, &["alan@example.org"])
+        };
+        assert_eq!(
+            key_note(&encrypted, &smime),
+            Some((
+                "No certificate for alan@example.org. Ask them to send you signed mail, or turn off Encrypt."
+                    .into(),
                 true
             ))
         );

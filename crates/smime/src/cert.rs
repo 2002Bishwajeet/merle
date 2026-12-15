@@ -5,6 +5,7 @@ use cms::cert::IssuerAndSerialNumber;
 use const_oid::ObjectIdentifier;
 use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use const_oid::db::rfc4519::CN;
+use const_oid::db::rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_EMAIL_PROTECTION};
 use const_oid::db::rfc5912::{
     ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION,
     SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
@@ -17,7 +18,9 @@ use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use x509_cert::crl::CertificateList;
 use x509_cert::ext::pkix::name::GeneralName;
-use x509_cert::ext::pkix::{SubjectAltName, SubjectKeyIdentifier};
+use x509_cert::ext::pkix::{
+    BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName, SubjectKeyIdentifier,
+};
 use x509_cert::name::Name;
 
 use crate::{Error, Result};
@@ -117,6 +120,38 @@ impl Certificate {
         Some(ski.0.as_bytes().to_vec())
     }
 
+    /// Whether it may sign mail: it names no extended key usage, or names email protection or
+    /// any usage.
+    fn protects_email(&self) -> bool {
+        match self.0.tbs_certificate.get::<ExtendedKeyUsage>() {
+            Ok(None) => true,
+            Ok(Some((_, usage))) => usage
+                .0
+                .iter()
+                .any(|oid| *oid == ID_KP_EMAIL_PROTECTION || *oid == ANY_EXTENDED_KEY_USAGE),
+            Err(_) => false,
+        }
+    }
+
+    /// Whether it may issue a certificate with `below` authorities between it and the signer:
+    /// it is an authority whose key may sign certificates, and its path length allows that many.
+    fn may_issue(&self, below: usize) -> bool {
+        let tbs = &self.0.tbs_certificate;
+        let Ok(Some((_, constraints))) = tbs.get::<BasicConstraints>() else {
+            return false;
+        };
+        let signs_certificates = match tbs.get::<KeyUsage>() {
+            Ok(None) => true,
+            Ok(Some((_, usage))) => usage.key_cert_sign(),
+            Err(_) => false,
+        };
+        constraints.ca
+            && signs_certificates
+            && constraints
+                .path_len_constraint
+                .is_none_or(|length| below <= usize::from(length))
+    }
+
     /// Whether `issuer` made this certificate: it names it, and its key signed it.
     fn issued_by(&self, issuer: &Certificate) -> bool {
         let cert = &self.0;
@@ -199,7 +234,7 @@ impl Hash {
         }
     }
 
-    fn of_signature(oid: ObjectIdentifier) -> Option<Hash> {
+    pub(crate) fn of_signature(oid: ObjectIdentifier) -> Option<Hash> {
         match oid {
             SHA_1_WITH_RSA_ENCRYPTION => Some(Hash::Sha1),
             SHA_256_WITH_RSA_ENCRYPTION => Some(Hash::Sha256),
@@ -236,7 +271,7 @@ pub enum Distrust {
     /// It, or a certificate above it, is outside its validity period.
     Expired,
     SelfSigned,
-    /// It doesn't chain to a root the system trusts.
+    /// It doesn't chain to a root the system trusts, or it isn't for email.
     Untrusted,
     /// Its issuer revoked it.
     Revoked,
@@ -245,9 +280,10 @@ pub enum Distrust {
 /// The most certificates a chain may have between a signer and a root.
 const MAX_CHAIN: usize = 8;
 
-/// Checks that `cert` chains, through `intermediates`, to one of `roots`, each certificate
-/// within its validity period at `now`. Self-signed certificates are never trusted as signers.
-/// Revocation is known only from `crls`, the lists the message carries; nothing is fetched.
+/// Checks that `cert` may sign mail and chains, through the authorities among `intermediates`,
+/// to one of `roots`, each certificate within its validity period at `now`. Self-signed
+/// certificates are never trusted as signers. Revocation is known only from `crls`, the lists
+/// the message carries; nothing is fetched.
 pub fn validate(
     cert: &Certificate,
     intermediates: &[Certificate],
@@ -258,8 +294,11 @@ pub fn validate(
     if cert.issued_by(cert) {
         return Err(Distrust::SelfSigned);
     }
+    if !cert.protects_email() {
+        return Err(Distrust::Untrusted);
+    }
     let mut current = cert;
-    for _ in 0..MAX_CHAIN {
+    for below in 0..MAX_CHAIN {
         if !current.valid_at(now) {
             return Err(Distrust::Expired);
         }
@@ -268,7 +307,7 @@ pub fn validate(
             .or_else(|| {
                 intermediates
                     .iter()
-                    .find(|issuer| *issuer != current && current.issued_by(issuer))
+                    .find(|issuer| *issuer != current && issuer.may_issue(below) && current.issued_by(issuer))
             })
             .ok_or(Distrust::Untrusted)?;
         if current.revoked_by(issuer, crls) {
