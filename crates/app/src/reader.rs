@@ -2784,7 +2784,10 @@ mod tests {
     async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
         let (window, reader, _) = stalled(cx).await;
         click(cx, window, "open-attachment-3");
-        click(cx, window, "open-attachment-3");
+        cx.update_window(window, |_, window, cx| {
+            reader.update(cx, |reader, cx| reader.open(3, window, cx))
+        })
+        .unwrap();
         let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
         assert_eq!(std::fs::read_dir(staging).unwrap().count(), 1);
     }
