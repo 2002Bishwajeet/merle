@@ -24,8 +24,8 @@ pub use bodies::{
     ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part, fetch_source,
 };
 pub use compose::{
-    Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment, parse_address,
-    parse_addresses, split_typed,
+    Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment,
+    parse_address, parse_addresses, split_typed,
 };
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};

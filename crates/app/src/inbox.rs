@@ -1640,7 +1640,10 @@ impl Inbox {
                 return Some(draft);
             }
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
-            let draft = mail_mime::Draft::new(&state.account.identities.default_identity());
+            let draft = mail_mime::Draft {
+                rich: !mail.settings().compose_plain,
+                ..mail_mime::Draft::new(&state.account.identities.default_identity())
+            };
             Some(compose::local_draft(mail.new_draft_id(), account, None, draft))
         });
         if let Some(draft) = draft {
@@ -1668,6 +1671,7 @@ impl Inbox {
             return;
         };
         let identities = state.account.identities.clone();
+        let rich = !mail.settings().compose_plain;
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
             let original = bodies
@@ -1682,6 +1686,7 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
+            let draft = mail_mime::Draft { rich, ..draft };
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2889,6 +2894,9 @@ mod tests {
                 email: "demo1@example.org".into(),
             },
             to: Vec::new(),
+            plain: false,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
             subject: subject.into(),
@@ -2997,7 +3005,7 @@ mod tests {
                 mail.store_mut().dequeue(next.id).unwrap();
                 match next.action {
                     engine::Action::Delete { messages } => {
-                        queued.push(format!("delete {:?}", messages.uids.len()))
+                        queued.push(format!("delete {:?}", messages.uids.len()));
                     }
                     engine::Action::AppendDraft { replaces, .. } => {
                         queued.push(format!("append {}", replaces.len()));
@@ -3533,6 +3541,34 @@ mod tests {
             (draft.account, draft.from.email.as_str()),
             (AccountId(2), "lunch@example.org")
         );
+    }
+
+    #[gpui_kit::test]
+    async fn with_the_plain_text_setting_new_messages_replies_and_forwards_start_plain(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, view, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
+        mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.compose_plain = true, cx)
+        })
+        .unwrap();
+        let mut plain = Vec::new();
+        for answer in [None, Some(Answer::Reply), Some(Answer::Forward)] {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| match answer {
+                    None => inbox.new_message(&NewMessage, window, cx),
+                    Some(answer) => inbox.answer(answer, window, cx),
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            plain.push(cx.update(|cx| {
+                let compose = view.read(cx).compose().expect("the compose pane is open");
+                compose.read(cx).draft(cx).plain
+            }));
+        }
+        assert_eq!(plain, [true; 3]);
     }
 
     #[gpui_kit::test]

@@ -290,6 +290,9 @@ fn letter(subject: &str) -> Draft {
         in_reply_to: None,
         references: Vec::new(),
         reply_to: None,
+        rich: false,
+        quoted_html: String::new(),
+        inline: Vec::new(),
         attachments: vec![NewAttachment {
             name: "figures.csv".into(),
             content_type: "text/csv".into(),

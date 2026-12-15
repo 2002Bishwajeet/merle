@@ -722,12 +722,7 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             let (draft, message) = building.await;
             this.update(cx, |mail, cx| {
-                let still_written = mail
-                    .store
-                    .draft(draft.id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|kept| !kept.sending && !kept.encrypt);
+                let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
                 let save = Action::AppendDraft {
                     draft: draft.id,
                     message: message?,
@@ -2228,6 +2223,9 @@ fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, Stri
         in_reply_to: draft.in_reply_to.clone(),
         references: draft.references.clone(),
         attachments,
+        rich: !draft.plain,
+        quoted_html: draft.quoted_html.clone(),
+        inline: draft.inline.clone(),
         ..Draft::new(&identity)
     })
 }
@@ -2235,7 +2233,7 @@ fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, Stri
 /// The MIME type of a file by its extension.
 // Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
 // THIRD_PARTY_NOTICES.md.
-fn content_type(name: &str) -> &'static str {
+pub(crate) fn content_type(name: &str) -> &'static str {
     let extension = Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -3233,6 +3231,9 @@ mod tests {
             subject: "Notes".into(),
             text: "Here they are.".into(),
             quoted: String::new(),
+            plain: true,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
             attachments,

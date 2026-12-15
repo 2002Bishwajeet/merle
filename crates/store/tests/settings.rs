@@ -13,6 +13,7 @@ fn changed() -> Settings {
         density: Density::Compact,
         accent: Accent::Green,
         auto_encrypt: false,
+        compose_plain: true,
         agents: Agents {
             enabled: true,
             send_with_approval: true,
