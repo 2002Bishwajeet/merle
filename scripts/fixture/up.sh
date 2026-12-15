@@ -28,12 +28,17 @@ if ! jmap '[["x:Domain/query",{},"q"]]' | grep -q '"ids":\["'; then
 fi
 # Stalwart's default inbound throttles (5 connections per second per sender IP, 25 mails per sender
 # domain and recipient per hour) fail concurrent and repeated send tests with 452 4.4.5. Destroyed
-# defaults come back after a restart, so they are disabled instead, which is idempotent.
-jmap '[["x:MtaInboundThrottle/query",{},"q"],
-  ["x:MtaInboundThrottle/get",{"#ids":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"g"]]' |
-  object_ids |
-  while read -r id; do
+# defaults come back after a restart, so they are disabled instead, which is idempotent. A running
+# server may keep enforcing a throttle it loaded as enabled, so it restarts once after one was.
+throttles=$(jmap '[["x:MtaInboundThrottle/query",{},"q"],
+  ["x:MtaInboundThrottle/get",{"#ids":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"g"]]')
+if grep -q '"enable":true' <<<"$throttles"; then
+  object_ids <<<"$throttles" | while read -r id; do
     jmap '[["x:MtaInboundThrottle/set",{"update":{"'"$id"'":{"enable":false}}},"u"]]' >/dev/null
   done
+  podman restart "$NAME" >/dev/null
+  for _ in $(seq 240); do ready && break; sleep 0.5; done
+  ready || { echo "fixture: not ready after restart" >&2; exit 1; }
+fi
 
 echo "fixture: up (IMAPS 127.0.0.1:$IMAPS_PORT, SMTPS 127.0.0.1:$SMTPS_PORT)"
