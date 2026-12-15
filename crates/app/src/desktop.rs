@@ -206,11 +206,13 @@ fn handle(request: Request, cx: &mut App) {
             cx.global_mut::<Desktop>().notifier.quiet = quiet;
             save(cx);
             update_tray(cx);
+            cx.refresh_windows();
         }
         Request::SetKeepRunning(keep_running) => {
             cx.global_mut::<Desktop>().keep_running = keep_running;
             save(cx);
             update_tray(cx);
+            cx.refresh_windows();
         }
         Request::Shown(alert, id) => {
             let unwanted = cx.global_mut::<Desktop>().record_shown(alert, id);
@@ -547,5 +549,55 @@ mod tests {
             sound: false,
         };
         assert_eq!(text(&alert).0, "5 new messages");
+    }
+
+    struct Switches {
+        seen: std::rc::Rc<std::cell::Cell<(bool, bool)>>,
+    }
+
+    impl gpui_kit::Render for Switches {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            self.seen.set((notifies(cx), wants_to_keep_running(cx)));
+            gpui_kit::div()
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_notification_switches_redraw_when_changed(cx: &mut gpui_kit::TestAppContext) {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((true, true)));
+        let (notifier, _, keep_running) = load("");
+        let (requests, _received) = async_channel::unbounded();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Desktop {
+                notifier,
+                keep_running,
+                viewing: Vec::new(),
+                unread: 0,
+                saves: None,
+                shown: BTreeMap::new(),
+                requests,
+                #[cfg(target_os = "linux")]
+                tray: None,
+            });
+        });
+        let opening = cx.update(|cx| {
+            let seen = seen.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|_| Switches { seen })
+            })
+        });
+        opening.await.expect("open the window");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            set_notifies(false, cx);
+            set_keep_running(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.get(), (false, false));
     }
 }
