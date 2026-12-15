@@ -1863,8 +1863,6 @@ async fn woken_watcher_replays_without_waiting_for_the_next_poll() {
     assert_eq!(on_server(&server, "Archive").await.len(), 1);
 }
 
-/// Runs the watcher on `server`, made a server without IDLE, waking it after each pass with
-/// what `asked` returns for the number of that pass, until it returns `None`.
 async fn woken_after_each_pass(
     server: &FakeServer,
     store: &mut Store,
@@ -2116,7 +2114,6 @@ async fn save_queued_while_an_earlier_one_is_on_its_way_replaces_what_that_one_s
     assert_eq!(next, Some(expected));
 }
 
-/// Runs a future of the fake server, which never waits, to completion.
 fn at_once<T>(future: impl Future<Output = T>) -> T {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => value,
@@ -2169,8 +2166,6 @@ async fn account_sync_without_condstore_compares_every_flag() {
     assert_eq!(flagged_in_inbox(&store, &[1, 1001]), [true, true]);
 }
 
-/// Runs the watcher on `server` until it has watched `passes` times, calling `between` with the
-/// number of each pass after it reports `Watching`, and returns the mailboxes each pass opened.
 async fn opened_per_pass(
     server: &FakeServer,
     store: &mut Store,
@@ -2427,6 +2422,38 @@ async fn watcher_with_condstore_compares_every_flag_after_a_refused_actions_sync
     })
     .await;
     assert_eq!(flagged_in_inbox(&store, &[1]), [false]);
+}
+
+#[tokio::test]
+async fn watcher_without_condstore_compares_every_flag_after_a_refused_actions_sync_failed() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1500);
+    let fixture = open();
+    let mut app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    opened_per_pass(&server, &mut store, 3, |pass| {
+        if pass == 1 {
+            flag_on_server(&server, "INBOX", &[1]);
+            app.queue(ACCOUNT, &flag_oldest_of_inbox()).unwrap();
+            server.fail_next("store_flags", refusal());
+            server.fail_next("list_uids", Error::Protocol("list_uids failed".into()));
+        }
+    })
+    .await;
+    assert_eq!(flagged_in_inbox(&store, &[1]), [true]);
+}
+
+#[tokio::test]
+async fn watcher_sweeps_never_ask_the_status_of_the_selected_inbox() {
+    let server = server();
+    let mut store = open().store;
+    let mut statused = Vec::new();
+    opened_per_pass(&server, &mut store, 6, |_| {
+        statused.extend(server.take_statused())
+    })
+    .await;
+    assert!(!statused.is_empty() && !statused.contains(&"INBOX".to_owned()));
 }
 
 fn stale(action: Action) -> Action {
