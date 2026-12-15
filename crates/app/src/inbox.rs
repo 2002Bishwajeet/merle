@@ -1462,12 +1462,20 @@ impl Inbox {
         };
         match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
             Ok(Some(draft)) => {
+                self.forget_scheduled_undo(draft.id, window, cx);
                 self.refresh(window, cx);
                 self.open_compose(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
             }
             Ok(None) => window.push_notification("It's already on its way.", cx),
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+        }
+    }
+
+    fn forget_scheduled_undo(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.last_undo, Some(Undoable::Scheduled(id)) if id == draft) {
+            self.last_undo = None;
+            dismiss_undo_toast(window, cx);
         }
     }
 
@@ -1504,7 +1512,10 @@ impl Inbox {
                             Ok::<_, String>(unsent)
                         });
                         match deleted {
-                            Ok(true) => this.refresh(window, cx),
+                            Ok(true) => {
+                                this.forget_scheduled_undo(id, window, cx);
+                                this.refresh(window, cx);
+                            }
                             Ok(false) => window.push_notification("It's already on its way.", cx),
                             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
                         }

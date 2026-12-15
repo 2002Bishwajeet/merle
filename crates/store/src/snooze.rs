@@ -41,7 +41,7 @@ impl Store {
             "c.mailbox_id = ?1 AND m.thread_id = ?2",
             params![mailbox.0, thread.0],
         )?;
-        tell_server(&tx, copies, StoreMode::Add, snoozed_keyword())?;
+        tell_server(&tx, &copies, StoreMode::Add, snoozed_keyword())?;
         tx.commit()?;
         Ok(())
     }
@@ -59,7 +59,7 @@ impl Store {
              AND message_id IN (SELECT id FROM messages WHERE thread_id = ?2)",
             params![mailbox.0, thread.0],
         )?;
-        tell_server(&tx, copies, StoreMode::Remove, snoozed_keyword())?;
+        tell_server(&tx, &copies, StoreMode::Remove, snoozed_keyword())?;
         tx.commit()?;
         Ok(())
     }
@@ -73,9 +73,11 @@ impl Store {
         tx.execute("DELETE FROM snoozed WHERE until <= ?1", [now])?;
         let unread = Flags {
             seen: true,
-            ..snoozed_keyword()
+            ..Flags::default()
         };
-        let accounts = tell_server(&tx, copies, StoreMode::Remove, unread)?;
+        // Apart, so a server that refuses keywords doesn't refuse the unread mark with them.
+        let accounts = tell_server(&tx, &copies, StoreMode::Remove, unread)?;
+        tell_server(&tx, &copies, StoreMode::Remove, snoozed_keyword())?;
         tx.commit()?;
         Ok(accounts)
     }
@@ -152,7 +154,7 @@ fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> R
 /// Applies `flags` with `mode` to `copies` and queues the change for the server, one action per
 /// mailbox. Copies still being moved, with no UID yet, are left out. Returns the accounts with
 /// changes queued.
-fn tell_server(tx: &Transaction, copies: Vec<Copy>, mode: StoreMode, flags: Flags) -> Result<Vec<AccountId>> {
+fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: Flags) -> Result<Vec<AccountId>> {
     let mut batches: BTreeMap<(u64, String), (UidValidity, Vec<Uid>)> = BTreeMap::new();
     for copy in copies {
         let validity = copy.uid_validity.and_then(UidValidity::new);
@@ -160,7 +162,7 @@ fn tell_server(tx: &Transaction, copies: Vec<Copy>, mode: StoreMode, flags: Flag
             continue;
         };
         let (_, uids) = batches
-            .entry((copy.account.0, copy.mailbox))
+            .entry((copy.account.0, copy.mailbox.clone()))
             .or_insert((validity, Vec::new()));
         uids.push(uid);
     }

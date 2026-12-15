@@ -113,7 +113,7 @@ fn queued(store: &mut Store) -> Vec<Action> {
     actions
 }
 
-fn keyword_change(uids: &[u32], mode: StoreMode, seen: bool) -> Action {
+fn flag_change(uids: &[u32], mode: StoreMode, flags: Flags) -> Action {
     Action::Flag {
         messages: Messages {
             mailbox: "INBOX".into(),
@@ -121,12 +121,24 @@ fn keyword_change(uids: &[u32], mode: StoreMode, seen: bool) -> Action {
             uids: uids.iter().map(|&n| uid(n)).collect(),
         },
         mode,
-        flags: Flags {
-            seen,
-            keywords: vec![SNOOZED.into()],
-            ..Flags::default()
-        },
+        flags,
     }
+}
+
+fn keyword_change(uids: &[u32], mode: StoreMode) -> Action {
+    let snoozed = Flags {
+        keywords: vec![SNOOZED.into()],
+        ..Flags::default()
+    };
+    flag_change(uids, mode, snoozed)
+}
+
+fn unread_change(uids: &[u32]) -> Action {
+    let seen = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    flag_change(uids, StoreMode::Remove, seen)
 }
 
 #[test]
@@ -167,7 +179,7 @@ fn snoozing_marks_the_messages_for_the_server_in_the_same_change() {
     assert_eq!(
         (queued(&mut fixture.store), flags_at(&fixture, 2).keywords),
         (
-            vec![keyword_change(&[1, 2], StoreMode::Add, false)],
+            vec![keyword_change(&[1, 2], StoreMode::Add)],
             vec![SNOOZED.to_owned()]
         )
     );
@@ -198,7 +210,7 @@ fn at_its_time_a_snoozed_thread_is_back_in_the_inbox_unread() {
             vec![ACCOUNT],
             vec![id_at(&fixture, 1)],
             Flags::default(),
-            vec![keyword_change(&[1], StoreMode::Remove, true)]
+            vec![unread_change(&[1]), keyword_change(&[1], StoreMode::Remove)]
         )
     );
 }
@@ -232,7 +244,7 @@ fn unsnoozing_brings_the_thread_back_as_it_was() {
         (
             vec![id_at(&fixture, 1)],
             true,
-            vec![keyword_change(&[1], StoreMode::Remove, false)]
+            vec![keyword_change(&[1], StoreMode::Remove)]
         )
     );
 }
