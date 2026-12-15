@@ -634,7 +634,7 @@ impl SettingsScreen {
                         Switch::new("plain-text-default")
                             .checked(mail.read(cx).settings().compose_plain)
                             .on_click(move |on, _, cx| {
-                                change(&mail, cx, |settings| settings.compose_plain = *on)
+                                change(&mail, cx, |settings| settings.compose_plain = *on);
                             })
                     }),
                 )

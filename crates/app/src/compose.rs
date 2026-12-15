@@ -1955,7 +1955,7 @@ mod tests {
             compose.update(cx, |compose, cx| {
                 compose.paste(&ClipboardItem::new_image(&image), window, cx);
                 compose.dropped(vec![file], window, cx);
-            })
+            });
         })
         .unwrap();
         cx.run_until_parked();
