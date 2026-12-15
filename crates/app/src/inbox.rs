@@ -1842,6 +1842,9 @@ impl Inbox {
                 v_flex()
                     .w_full()
                     .gap(space.sm)
+                    .pt(space.sm)
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
                     .when(!compact, |footer| {
                         footer.children(statuses.into_iter().map(|status| {
                             div()

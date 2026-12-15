@@ -924,7 +924,7 @@ impl Mail {
         }
         let account = Account {
             id: account,
-            name: previous.name.clone(),
+            name: None,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -2507,6 +2507,33 @@ mod tests {
             (ids, restarted, cx.update(|cx| mail.read(cx).accounts().len())),
             (vec![AccountId(7)], (Status::Syncing, true), 1)
         );
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn editing_or_adding_an_account_again_keeps_its_name(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let names = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.rename_account(account.id, "Personal", cx).unwrap();
+            let names = |mail: &Mail| {
+                let shown = mail.accounts()[0].account.name.clone();
+                (shown, mail.store.accounts().unwrap()[0].name.clone())
+            };
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let edited = names(mail);
+            let again = Account {
+                id: AccountId(8),
+                ..account.clone()
+            };
+            mail.save_account(again, "secret".into(), cx).unwrap();
+            (edited, names(mail))
+        });
+        let personal = (Some("Personal".to_owned()), Some("Personal".to_owned()));
+        assert_eq!(names, (personal.clone(), personal));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
