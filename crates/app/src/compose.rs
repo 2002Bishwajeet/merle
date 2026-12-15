@@ -1422,7 +1422,8 @@ mod tests {
     async fn closing_the_window_within_the_autosave_keeps_the_draft_here_and_on_the_server(
         cx: &mut TestAppContext,
     ) {
-        let (_directory, mail, account, window, _compose) = typed_in(cx).await;
+        let (_directory, mail, account, window, compose) = typed_in(cx).await;
+        drop(compose);
         cx.update_window(window, |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
