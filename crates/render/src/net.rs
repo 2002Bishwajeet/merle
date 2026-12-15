@@ -1026,7 +1026,6 @@ mod tests {
             ..SanitizedHtml::default()
         };
         paint(&html, 100., Remote::Allowed, &Session::default());
-        std::thread::sleep(Duration::from_millis(200));
         let served = requests.served.load(Ordering::SeqCst);
         assert_eq!((served > 2, served <= MAX_REQUESTS), (true, true), "{served}");
     }
