@@ -3,6 +3,7 @@
 //! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store
 //! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -180,18 +181,38 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
             true,
         ));
     }
+    let unaccepted = keys.unaccepted.join(", ");
+    let without_keys: Vec<&str> = keys
+        .missing
+        .iter()
+        .filter(|email| !keys.unaccepted.contains(email))
+        .map(String::as_str)
+        .collect();
+    let lacking = match (without_keys.is_empty(), unaccepted.is_empty()) {
+        (_, true) => format!("No key for {missing}."),
+        (true, false) => format!("The key found for {unaccepted} isn't accepted yet."),
+        (false, false) => format!(
+            "No key for {}, and the key found for {unaccepted} isn't accepted yet.",
+            without_keys.join(", ")
+        ),
+    };
     if draft.encrypt && !keys.missing.is_empty() {
+        let fix = if unaccepted.is_empty() { "Import" } else { "Accept" };
         return Some((
-            format!("No key for {missing}. Import it in Settings or turn off Encrypt."),
+            format!("{lacking} {fix} it in Settings or turn off Encrypt."),
             true,
         ));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
-        (
-            format!("Won't be encrypted: there's no key for {missing}."),
-            false,
-        )
+        if unaccepted.is_empty() {
+            (
+                format!("Won't be encrypted: there's no key for {missing}."),
+                false,
+            )
+        } else {
+            (format!("Won't be encrypted. {lacking}"), false)
+        }
     })
 }
 
@@ -275,6 +296,8 @@ pub struct Compose {
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     protection_chosen: bool,
+    /// The recipients whose keys were asked to be looked up online since the pane opened.
+    looked_up: HashSet<String>,
     focus_handle: FocusHandle,
     _autosave: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -376,6 +399,7 @@ impl Compose {
             dragged_in: None,
             keys: KeyStatus::default(),
             protection_chosen,
+            looked_up: HashSet::new(),
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
@@ -424,6 +448,33 @@ impl Compose {
         if !self.keys.own {
             self.draft.sign = false;
         }
+        self.find_keys(cx);
+    }
+
+    /// Looks up online the keys of the recipients added without one, typed in full rather than
+    /// still being typed, then checks the keys again.
+    fn find_keys(&mut self, cx: &mut Context<Self>) {
+        let added: Vec<String> = [&self.to, &self.cc, &self.bcc]
+            .into_iter()
+            .flat_map(|field| field.read(cx).finished())
+            .map(|address| address.email.clone())
+            .filter(|email| self.keys.unknown.contains(email) && !self.looked_up.contains(email))
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        self.looked_up.extend(added.iter().cloned());
+        let finding = self.mail.update(cx, |mail, cx| mail.find_keys(added, cx));
+        cx.spawn(async move |this, cx| {
+            if finding.await {
+                this.update(cx, |this, cx| {
+                    this.check_keys(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
@@ -1015,7 +1066,45 @@ mod tests {
             own,
             encrypts: own,
             missing: missing.iter().map(|email| (*email).to_owned()).collect(),
+            ..KeyStatus::default()
         }
+    }
+
+    fn unaccepted(missing: &[&str], unaccepted: &[&str]) -> KeyStatus {
+        KeyStatus {
+            unaccepted: unaccepted.iter().map(|email| (*email).to_owned()).collect(),
+            ..keys(true, missing)
+        }
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_to_a_key_not_yet_accepted_asks_to_accept_it() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        assert_eq!(
+            key_note(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
+            Some((
+                "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_with_a_key_not_yet_accepted_says_why_it_goes_out_unencrypted() {
+        assert_eq!(
+            key_note(
+                &grace_and_alan(),
+                &unaccepted(&["alan@example.org"], &["alan@example.org"])
+            ),
+            Some((
+                "Won't be encrypted. The key found for alan@example.org isn't accepted yet.".into(),
+                false
+            ))
+        );
     }
 
     fn signing_only() -> KeyStatus {
@@ -1210,14 +1299,29 @@ mod tests {
         AnyWindowHandle,
         Entity<Compose>,
     ) {
+        opened_with(cx, |_| {}, prepare).await
+    }
+
+    /// [`opened`], on a scratch profile `adjust` changes.
+    async fn opened_with(
+        cx: &mut TestAppContext,
+        adjust: impl FnOnce(&mut crate::Profile),
+        prepare: impl FnOnce(&mut Mail, AccountId, &mut Context<Mail>) -> LocalDraft,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
         });
         let directory = tempfile::tempdir().unwrap();
-        let mail = cx
-            .update(|cx| Mail::open(crate::Profile::scratch(directory.path()), cx))
-            .unwrap();
+        let mut profile = crate::Profile::scratch(directory.path());
+        adjust(&mut profile);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let (account, draft) = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
             mail.reload(cx);
@@ -1275,6 +1379,93 @@ mod tests {
             let draft = &compose.read(cx).draft;
             (draft.encrypt, draft.sign)
         })
+    }
+
+    /// GnuPG's key for `Bob <bob@example.org>`.
+    const BOB_KEY: &str = include_str!("../../pgp/tests/fixtures/bob.pub.asc");
+    const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\
+                           jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+
+    fn bob() -> Address {
+        Address {
+            name: Some("Bob".into()),
+            email: "bob@example.org".into(),
+        }
+    }
+
+    /// A compose pane on a draft to bob, whose keys are looked up on `server`, with the key
+    /// lookup setting `find_keys`.
+    async fn to_bob(
+        cx: &mut TestAppContext,
+        server: &fixture::HttpServer,
+        find_keys: bool,
+    ) -> (tempfile::TempDir, Entity<Mail>, AnyWindowHandle, Entity<Compose>) {
+        cx.executor().allow_parking();
+        let base = server.base();
+        let (directory, mail, _, window, compose) = opened_with(
+            cx,
+            |profile| profile.keys = std::sync::Arc::new(mail_pgp::HttpsKeys::via(&base)),
+            |mail, account, cx| {
+                mail.change_settings(|settings| settings.find_keys = find_keys, cx)
+                    .unwrap();
+                LocalDraft {
+                    account,
+                    to: vec![bob()],
+                    ..draft()
+                }
+            },
+        )
+        .await;
+        (directory, mail, window, compose)
+    }
+
+    fn wait_until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if cx.update(|cx| done(cx)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it never happened");
+    }
+
+    #[gpui_kit::test]
+    async fn a_recipient_without_a_key_has_it_found_online_and_waiting_to_be_accepted(
+        cx: &mut TestAppContext,
+    ) {
+        let bob_key = mail_pgp::PublicKey::from_armored(BOB_KEY).unwrap();
+        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
+        let (_directory, mail, _window, compose) = to_bob(cx, &server, true).await;
+        wait_until(cx, |cx| !compose.read(cx).keys.unaccepted.is_empty());
+        let kept = cx.update(|cx| mail.read(cx).store().public_key("bob@example.org").unwrap());
+        assert_eq!(
+            kept.map(|kept| (kept.origin, kept.acceptance)),
+            Some((engine::KeyOrigin::Wkd, engine::Acceptance::Undecided))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_without_a_key_online_is_not_looked_up_again_the_same_day(cx: &mut TestAppContext) {
+        let server = fixture::HttpServer::start(Vec::new());
+        let (_directory, mail, _window, _compose) = to_bob(cx, &server, true).await;
+        wait_until(cx, |_| server.requested().len() == 3);
+        let again = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
+        assert_eq!((again.await, server.requested().len()), (false, 3));
+    }
+
+    #[gpui_kit::test]
+    async fn keys_are_not_looked_up_when_the_setting_is_off(cx: &mut TestAppContext) {
+        let server = fixture::HttpServer::start(Vec::new());
+        let (_directory, _mail, _window, compose) = to_bob(cx, &server, false).await;
+        cx.run_until_parked();
+        assert_eq!(
+            (
+                server.requested(),
+                cx.update(|cx| compose.read(cx).keys.unknown.clone())
+            ),
+            (Vec::<String>::new(), vec!["bob@example.org".to_owned()])
+        );
     }
 
     #[gpui_kit::test]

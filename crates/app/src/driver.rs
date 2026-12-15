@@ -228,6 +228,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.smtp = mail_smtp::Smtp::accepting_any_certificate;
     profile.autoconfig = Arc::new(DemoNet);
+    profile.keys = Arc::new(DemoKeys);
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
@@ -253,6 +254,20 @@ impl Net for DemoNet {
 
     fn mx(&self, domain: &str) -> Option<String> {
         (domain == "example.net").then(|| "mx.example.com".to_owned())
+    }
+}
+
+/// Key lookups for scripted runs, which must not reach the network: keys.openpgp.org knows
+/// alice@example.org.
+struct DemoKeys;
+
+const DEMO_KEY: &str = include_str!("../../pgp/tests/fixtures/alice.pub.asc");
+
+impl mail_pgp::KeyClient for DemoKeys {
+    fn get(&self, url: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
+        Ok(url
+            .ends_with("/by-email/alice%40example.org")
+            .then(|| DEMO_KEY.as_bytes().to_vec()))
     }
 }
 

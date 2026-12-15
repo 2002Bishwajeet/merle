@@ -40,6 +40,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Unsubscribe button (List-Unsubscribe, RFC 8058 one-click) | Gmail, Apple Mail | ✓ |
 | Calendar invite (iCalendar) display + accept/decline | all | ✓ |
 | Autocrypt headers and key gossip | Thunderbird, Delta Chat | ✓ |
+| Find recipients' keys (WKD, then keys.openpgp.org) and key acceptance | Thunderbird | ✓ (#160; Thunderbird parity, owner 2026-12-15) |
 | Import from Thunderbird/Apple Mail accounts | Thunderbird | ✓ |
 | Packaging: Flatpak, AppImage; macOS .app; Windows MSI; auto-update | all | ✓ |
 | Localisation | all | ✓ |

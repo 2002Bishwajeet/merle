@@ -6,7 +6,8 @@ use fixture::HttpServer;
 use mail_pgp::{HttpsKeys, PublicKey, find_key};
 
 const BOB: &str = include_str!("fixtures/bob.pub.asc");
-const ADVANCED: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+const ADVANCED: &str =
+    "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
 const DIRECT: &str = "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
 const KEYSERVER: &str = "/keys.openpgp.org/vks/v1/by-email/bob%40example.org";
 
@@ -45,10 +46,7 @@ fn the_direct_wkd_method_follows_the_advanced_one() {
     let found = origin(find_key("bob@example.org", &client));
     assert_eq!(
         (found, server.requested()),
-        (
-            Some(KeyOrigin::Wkd),
-            vec![ADVANCED.to_owned(), DIRECT.to_owned()]
-        )
+        (Some(KeyOrigin::Wkd), vec![ADVANCED.to_owned(), DIRECT.to_owned()])
     );
 }
 
@@ -118,7 +116,10 @@ fn redirects_are_not_followed() {
     ]);
     let found = find_key("bob@example.org", &client);
     assert_eq!(
-        (found.is_err(), server.requested().contains(&"/redirected".to_owned())),
+        (
+            found.is_err(),
+            server.requested().contains(&"/redirected".to_owned())
+        ),
         (true, false)
     );
 }

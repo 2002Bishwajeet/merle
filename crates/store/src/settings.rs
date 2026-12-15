@@ -1,6 +1,8 @@
 use std::time::SystemTime;
 
-use engine::{Acceptance, Accent, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings};
+use engine::{
+    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings,
+};
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::messages::unix_seconds;

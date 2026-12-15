@@ -2,7 +2,7 @@ mod common;
 
 use common::{account, message, open};
 use engine::{
-    Acceptance, Accent, AccountId, Action, Agents, Appearance, Density, KeyOrigin, Mailbox, MailboxAccess,
+    Accent, Acceptance, AccountId, Action, Agents, Appearance, Density, KeyOrigin, Mailbox, MailboxAccess,
     Messages, Settings, SyncState, Uid, UidValidity,
 };
 use mail_store::{KeptKey, Store};
@@ -247,10 +247,7 @@ fn a_found_key_never_replaces_one_the_user_decided_on() {
                 .unwrap(),
             store.public_key("bob@example.org").unwrap()
         ),
-        (
-            false,
-            Some(kept(b"first", KeyOrigin::Wkd, Acceptance::Rejected))
-        )
+        (false, Some(kept(b"first", KeyOrigin::Wkd, Acceptance::Rejected)))
     );
 }
 
@@ -300,7 +297,10 @@ fn an_accepted_autocrypt_key_stays_accepted_when_mail_offers_it_again() {
         .collect_autocrypt_key("bob@example.org", b"key", at(200))
         .unwrap();
     assert_eq!(
-        store.public_key("bob@example.org").unwrap().map(|kept| kept.acceptance),
+        store
+            .public_key("bob@example.org")
+            .unwrap()
+            .map(|kept| kept.acceptance),
         Some(Acceptance::Accepted)
     );
 }
@@ -319,7 +319,10 @@ fn a_different_autocrypt_key_is_undecided_again() {
         .collect_autocrypt_key("bob@example.org", b"other key", at(200))
         .unwrap();
     assert_eq!(
-        store.public_key("bob@example.org").unwrap().map(|kept| kept.acceptance),
+        store
+            .public_key("bob@example.org")
+            .unwrap()
+            .map(|kept| kept.acceptance),
         Some(Acceptance::Undecided)
     );
 }
@@ -331,7 +334,9 @@ fn an_address_is_looked_up_at_most_once_a_day() {
     let day = 24 * 60 * 60;
     let claims = [
         store.claim_key_lookup("bob@example.org", at(1000)).unwrap(),
-        store.claim_key_lookup("BOB@example.org", at(1000 + day - 1)).unwrap(),
+        store
+            .claim_key_lookup("BOB@example.org", at(1000 + day - 1))
+            .unwrap(),
         store.claim_key_lookup("carol@example.org", at(1001)).unwrap(),
         store.claim_key_lookup("bob@example.org", at(1000 + day)).unwrap(),
     ];

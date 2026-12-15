@@ -1,8 +1,9 @@
 # Settings (#26) on a demo account, which never syncs: open Settings from the sidebar and go
 # through each section. Pick compact rows and a green accent and see the list change at once
-# behind the screen; generate a key and open the import form; turn agents on and look at what
-# they may see. Then add an account whose server the provider database knows, and one whose
-# server was guessed from DNS, which asks to be checked first. Light and dark at each step.
+# behind the screen; generate a key, find a contact's key online and accept it, and open the
+# import form; turn agents on and look at what they may see. Then add an account whose server
+# the provider database knows, and one whose server was guessed from DNS, which asks to be
+# checked first. Light and dark at each step.
 seed 30
 wait-idle
 appearance light
@@ -34,6 +35,17 @@ click generate-key-demo1@example.org
 screenshot settings-05-encryption-light.png
 appearance dark
 screenshot settings-05-encryption-dark.png
+# Find a contact's key online: it is kept undecided, then accepted.
+click find-key-address
+type alice@example.org
+click find-key
+wait-idle
+screenshot settings-05-found-key-dark.png
+click accepted-alice@example.org
+wait-idle
+appearance light
+screenshot settings-05-accepted-key-light.png
+appearance dark
 click import-key
 screenshot settings-06-import-dark.png
 appearance light

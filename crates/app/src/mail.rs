@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime};
 
 use engine::autoconfig::{self, Found};
 use engine::{
-    Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
-    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, PartBytes,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, TlsMode, Transport, UidValidity, Undo, Wake,
-    fetch_body, fetch_part, watch_inbox,
+    Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
+    InboxChange, InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing,
+    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, TlsMode, Transport, UidValidity,
+    Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -436,6 +436,73 @@ impl Mail {
     /// What compose can do with the keys there are for mail from `from` to `recipients`.
     pub fn key_status(&mut self, from: &str, recipients: &[Address]) -> KeyStatus {
         openpgp::key_status(&mut self.store, from, recipients)
+    }
+
+    /// Looks up online the keys of `emails`, recipients just added without one: only when the
+    /// setting allows, and each address at most once a day. Resolves to whether any was looked up.
+    pub fn find_keys(&mut self, emails: Vec<String>, cx: &App) -> Task<bool> {
+        if !self.settings.find_keys {
+            return Task::ready(false);
+        }
+        let now = SystemTime::now();
+        let due: Vec<String> = emails
+            .into_iter()
+            .filter(|email| {
+                self.store
+                    .claim_key_lookup(email, now)
+                    .inspect_err(|error| log::warn!("can't record the key lookup of {email}: {error}"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if due.is_empty() {
+            return Task::ready(false);
+        }
+        let finding = self.on_key_thread(cx, move |store, client| {
+            for email in &due {
+                if let Err(error) = openpgp::find_key(store, client, email) {
+                    log::warn!("{error}");
+                }
+            }
+            Ok(String::new())
+        });
+        cx.background_spawn(async move { finding.await.is_ok() })
+    }
+
+    /// Looks up `email`'s key online now, as Settings' Find key asks: whatever the setting and
+    /// however recently it was looked up. Says what came of it.
+    pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
+        self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))
+    }
+
+    /// Runs `lookup` on a thread of its own, with a store connection of its own: it waits on the
+    /// network.
+    fn on_key_thread(
+        &self,
+        cx: &App,
+        lookup: impl FnOnce(&mut Store, &dyn mail_pgp::KeyClient) -> Result<String, String> + Send + 'static,
+    ) -> Task<Result<String, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let client = self.profile.keys.clone();
+        let (found, received) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = Store::open(&database, &key)
+                .map_err(|error| error.to_string())
+                .and_then(|mut store| lookup(&mut store, &*client));
+            drop(found.try_send(result));
+        });
+        cx.background_spawn(async move {
+            received
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The key lookup stopped.".into()))
+        })
+    }
+
+    /// Records what the user decided about the key kept for `email`.
+    pub fn set_acceptance(&mut self, email: &str, acceptance: Acceptance) -> Result<(), String> {
+        self.store
+            .set_acceptance(email, acceptance)
+            .map_err(|error| error.to_string())
     }
 
     /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with

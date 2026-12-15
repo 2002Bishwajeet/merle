@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use engine::{Accent, AccountId, Address, Appearance, Density, Settings};
+use engine::{Accent, Acceptance, AccountId, Address, Appearance, Density, Settings, is_valid_email};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -26,7 +26,7 @@ use mail_pgp::{Fingerprint, PublicKey};
 use crate::attachments::download_dir;
 use crate::desktop;
 use crate::mail::Mail;
-use crate::openpgp::ContactKey;
+use crate::openpgp::{ContactKey, origin_label};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(settings, [CloseSettings]);
@@ -99,6 +99,9 @@ pub struct SettingsScreen {
     keys_note: Option<(SharedString, bool)>,
     import: Option<Import>,
     export: Option<Export>,
+    /// The address whose key Find key looks up online.
+    find: Entity<InputState>,
+    finding: Option<Task<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -113,6 +116,7 @@ impl SettingsScreen {
     pub fn new(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let mut screen = Self {
             mail,
             focus,
@@ -123,12 +127,15 @@ impl SettingsScreen {
             keys_note: None,
             import: None,
             export: None,
+            find,
+            finding: None,
         };
         screen.reload_keys(cx);
         screen
     }
 
-    /// Whether a connection test, a key import or export, or reading contacts' keys is under way.
+    /// Whether a connection test, a key import, export or lookup, or reading contacts' keys is
+    /// under way.
     pub fn checking(&self) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
@@ -140,6 +147,7 @@ impl SettingsScreen {
                 .as_ref()
                 .is_some_and(|export| export.exporting.is_some())
             || self.loading_contacts.is_some()
+            || self.finding.is_some()
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -263,6 +271,46 @@ impl SettingsScreen {
             }
             Err(error) => (error.into(), true),
         });
+        cx.notify();
+    }
+
+    /// Looks up online the key of the address typed in Find key.
+    fn find_key(&mut self, cx: &mut Context<Self>) {
+        if self.finding.is_some() {
+            return;
+        }
+        let email = self.find.read(cx).value().trim().to_owned();
+        if !is_valid_email(&email) {
+            self.keys_note = Some(("Type the email address to find a key for.".into(), true));
+            cx.notify();
+            return;
+        }
+        let finding = self.mail.read(cx).find_key(email, cx);
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let found = finding.await;
+            this.update(cx, |this, cx| {
+                this.keys_note = Some(match found {
+                    Ok(note) => (note.into(), false),
+                    Err(error) => (error.into(), true),
+                });
+                this.finding = None;
+                this.reload_keys(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    fn set_acceptance(&mut self, email: &str, acceptance: Acceptance, cx: &mut Context<Self>) {
+        if let Err(error) = self
+            .mail
+            .update(cx, |mail, _| mail.set_acceptance(email, acceptance))
+        {
+            self.keys_note = Some((error.into(), true));
+        }
+        self.reload_keys(cx);
         cx.notify();
     }
 
@@ -661,12 +709,13 @@ impl SettingsScreen {
         }
         let contacts = SettingGroup::new()
             .title("Contacts' keys")
-            .description("Used to encrypt to people and check their signatures. Imported here, or collected from mail that offers one in its Autocrypt header.")
+            .description("Used to encrypt to people and check their signatures. Imported here, collected from mail that offers one in its Autocrypt header, or found online. A key found online is used once you accept it; verify it when you have compared its fingerprint with its owner.")
             .item(contact_list(
                 self.contact_keys.clone(),
                 self.loading_contacts.is_some(),
                 this.clone(),
-            ));
+            ))
+            .item(find_form(&self.find, self.finding.is_some(), this.clone()));
         let import = match &self.import {
             Some(import) => import_form(import, this.clone()),
             None => SettingItem::render(move |_, _, _| {
@@ -699,21 +748,38 @@ impl SettingsScreen {
             }));
         }
         let mail = self.mail.clone();
+        let finds = mail.clone();
         SettingPage::new("Encryption").group(keys).group(contacts).group(
-            SettingGroup::new().title("Sending").item(
-                SettingItem::new(
-                    "Encrypt automatically",
-                    SettingField::render(move |_, _, cx| {
-                        let mail = mail.clone();
-                        Switch::new("auto-encrypt")
-                            .checked(mail.read(cx).settings().auto_encrypt)
-                            .on_click(move |on, _, cx| {
-                                change(&mail, cx, |settings| settings.auto_encrypt = *on)
-                            })
-                    }),
+            SettingGroup::new()
+                .title("Sending")
+                .item(
+                    SettingItem::new(
+                        "Encrypt automatically",
+                        SettingField::render(move |_, _, cx| {
+                            let mail = mail.clone();
+                            Switch::new("auto-encrypt")
+                                .checked(mail.read(cx).settings().auto_encrypt)
+                                .on_click(move |on, _, cx| {
+                                    change(&mail, cx, |settings| settings.auto_encrypt = *on)
+                                })
+                        }),
+                    )
+                    .description("Encrypt and sign a message when every recipient's key is known."),
                 )
-                .description("Encrypt and sign a message when every recipient's key is known."),
-            ),
+                .item(
+                    SettingItem::new(
+                        "Find recipients' keys",
+                        SettingField::render(move |_, _, cx| {
+                            let mail = finds.clone();
+                            Switch::new("find-keys")
+                                .checked(mail.read(cx).settings().find_keys)
+                                .on_click(move |on, _, cx| {
+                                    change(&mail, cx, |settings| settings.find_keys = *on)
+                                })
+                        }),
+                    )
+                    .description("When you add a recipient without a key, look it up on their domain (Web Key Directory), then on keys.openpgp.org, at most once a day. Only that address is sent."),
+                ),
         )
     }
 
@@ -981,6 +1047,7 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                 .iter()
                 .map(|key| {
                     let (email, this) = (key.email.clone(), this.clone());
+                    let (decided, on_decide) = (email.clone(), this.clone());
                     h_flex()
                         .w_full()
                         .justify_between()
@@ -994,17 +1061,49 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                                     div()
                                         .text_role(TextRole::Meta)
                                         .text_color(theme.muted_foreground)
-                                        .child(spaced(&key.fingerprint.0)),
+                                        .child(format!(
+                                            "{} · {}",
+                                            spaced(&key.fingerprint.0),
+                                            origin_label(key.origin)
+                                        )),
                                 ),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("copy-key-{email}")))
-                                .outline()
-                                .small()
-                                .label("Copy public key")
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
-                                }),
+                            h_flex()
+                                .flex_none()
+                                .gap(space.sm)
+                                .child(
+                                    RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
+                                        .children(Acceptance::ALL.iter().map(|acceptance| {
+                                            Radio::new(SharedString::from(format!(
+                                                "{}-{email}",
+                                                acceptance.key()
+                                            )))
+                                            .label(acceptance_label(*acceptance))
+                                        }))
+                                        .selected_index(
+                                            Acceptance::ALL.iter().position(|a| *a == key.acceptance),
+                                        )
+                                        .on_click(move |index: &usize, _, cx| {
+                                            if let Some(acceptance) = Acceptance::ALL.get(*index) {
+                                                on_decide
+                                                    .update(cx, |this, cx| {
+                                                        this.set_acceptance(&decided, *acceptance, cx)
+                                                    })
+                                                    .ok();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("copy-key-{email}")))
+                                        .outline()
+                                        .small()
+                                        .label("Copy public key")
+                                        .on_click(move |_, _, cx| {
+                                            this.update(cx, |this, cx| this.copy_contact_key(&email, cx))
+                                                .ok();
+                                        }),
+                                ),
                         )
                 })
                 .collect()
@@ -1013,6 +1112,43 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
         .w_full()
         .max_h(theme::contact_keys_height())
         .into_any_element()
+    })
+}
+
+fn acceptance_label(acceptance: Acceptance) -> &'static str {
+    match acceptance {
+        Acceptance::Undecided => "Undecided",
+        Acceptance::Rejected => "Rejected",
+        Acceptance::Accepted => "Accepted",
+        Acceptance::Verified => "Verified",
+    }
+}
+
+/// Looks up the key of an address typed in, online.
+fn find_form(find: &Entity<InputState>, finding: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    let find = find.clone();
+    SettingItem::render(move |_, _, cx| {
+        let this = this.clone();
+        h_flex()
+            .w_full()
+            .gap(cx.theme().spacing_tokens().sm)
+            .child(
+                div()
+                    .id("find-key-address")
+                    .test_support()
+                    .flex_1()
+                    .child(Input::new(&find)),
+            )
+            .child(
+                Button::new("find-key")
+                    .outline()
+                    .small()
+                    .label(if finding { "Finding…" } else { "Find key" })
+                    .disabled(finding)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.find_key(cx)).ok();
+                    }),
+            )
     })
 }
 
