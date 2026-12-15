@@ -45,6 +45,8 @@ fn wrap(text: &str, selection: Range<usize>, mark: &str) -> Edit {
     if text[start..end].contains('\n') {
         return wrap_lines(text, start..end, mark);
     }
+    let start = past_marker(text, start);
+    let end = end.max(start);
     let marks = mark.len();
     let (before, after) = (stars(text[..start].chars().rev()), stars(text[end..].chars()));
     if marked(mark, before, after) {
@@ -85,6 +87,15 @@ fn wrap_lines(text: &str, range: Range<usize>, mark: &str) -> Edit {
     }
 }
 
+/// `at`, or the end of its line's list marker when `at` is before it: marks put before the
+/// marker would make the item a paragraph.
+fn past_marker(text: &str, at: usize) -> usize {
+    let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = text[at..].find('\n').map_or(text.len(), |newline| at + newline);
+    let (lead, _, _) = line_parts(&text[line_start..line_end]);
+    at.max(line_start + lead.len())
+}
+
 /// `line` split into its indent and list marker, its words, and the spaces after them.
 fn line_parts(line: &str) -> (&str, &str, &str) {
     let indent = line.len() - line.trim_start().len();
@@ -117,6 +128,8 @@ fn stars(chars: impl Iterator<Item = char>) -> usize {
 const ADDRESS: &str = "https://";
 
 fn link(text: &str, selection: Range<usize>) -> Edit {
+    let start = past_marker(text, selection.start);
+    let selection = start..selection.end.max(start);
     let label = &text[selection.clone()];
     let with = format!("[{label}]({ADDRESS})");
     let address = selection.start + label.len() + "[](".len();
@@ -184,6 +197,18 @@ mod tests {
         assert_eq!(
             applied("see you soon", 4..7, Format::Bold),
             ("see **you** soon".to_owned(), "you".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_whole_list_item_is_formatted_after_its_marker() {
+        assert_eq!(
+            [
+                applied("- milk", 0..6, Format::Bold).0,
+                applied("x\n2. eggs", 2..9, Format::Italic).0,
+                applied("- milk", 0..6, Format::Link).0,
+            ],
+            ["- **milk**", "x\n2. *eggs*", "- [milk](https://)"]
         );
     }
 

@@ -4,7 +4,10 @@
 //! [`Session`] answers them from a tokio TLS socket.
 
 mod convert;
+mod tls;
 mod updates;
+
+pub use tls::web_tls;
 
 use std::fmt::Display;
 use std::io;
@@ -65,6 +68,7 @@ pub struct Session<S = TlsStream<TcpStream>> {
     conn: Connection<S>,
     capabilities: Vec<Capability<'static>>,
     selected: Option<String>,
+    keywords_allowed: bool,
 }
 
 type Wake<'a> = Pin<&'a mut (dyn Future<Output = ()> + Send + 'a)>;
@@ -113,6 +117,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
             conn,
             capabilities: greeting.capability,
             selected: None,
+            keywords_allowed: true,
         })
     }
 
@@ -390,7 +395,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .map_err(|e| select_error(e, mailbox))?
             .data;
         self.selected = Some(mailbox.to_owned());
+        self.keywords_allowed = convert::keywords_allowed(&data);
         convert::sync_state(&data)
+    }
+
+    fn keywords_allowed(&self) -> bool {
+        self.keywords_allowed
     }
 
     async fn status(&mut self, mailbox: &str) -> Result<SyncState> {
@@ -430,6 +440,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .map_err(|e| select_error(e, mailbox))?
             .data;
         self.selected = Some(mailbox.to_owned());
+        self.keywords_allowed = convert::keywords_allowed(&data);
         let vanished = convert::uid_ranges(&data.vanished_earlier);
         Ok((convert::sync_state(&data)?, Some(vanished)))
     }

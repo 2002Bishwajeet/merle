@@ -4,7 +4,7 @@
 //! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
@@ -28,6 +28,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _,
 };
 
+use crate::labels;
 use crate::mail::{self, Mail};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
@@ -39,6 +40,8 @@ actions!(
     [
         /// Sends the draft, after asking about a missing subject or a forgotten attachment.
         Send,
+        /// Asks when to send the draft, then schedules it, after the same questions as Send.
+        SendLater,
         /// Closes the compose pane, keeping the draft.
         Close,
         AttachFiles,
@@ -68,6 +71,11 @@ const SEND_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
     "ctrl-enter"
+};
+const SEND_LATER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-enter"
+} else {
+    "ctrl-shift-enter"
 };
 const ATTACH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-a"
@@ -158,6 +166,7 @@ const QUOTE_LINES_SHOWN: usize = 200;
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SEND_KEY, Send, Some(KEY_CONTEXT)),
+        KeyBinding::new(SEND_LATER_KEY, SendLater, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new(ATTACH_KEY, AttachFiles, Some(KEY_CONTEXT)),
         KeyBinding::new(DISCARD_KEY, Discard, Some(KEY_CONTEXT)),
@@ -209,11 +218,13 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-/// The draft was handed over to be sent once `window` is over; until then it can be taken back.
+/// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
+/// can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub draft: u64,
     pub window: Duration,
+    pub scheduled: Option<SystemTime>,
 }
 
 /// What to ask before sending.
@@ -646,7 +657,29 @@ impl Compose {
         cx.emit(Closed);
     }
 
-    fn send(&mut self, confirmed: &[Check], window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks when to send the draft, then sends it then.
+    fn send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        crate::later::pick(
+            "Send at\u{2026}",
+            "Schedule",
+            move |at, window, cx| {
+                this.update(cx, |this, cx| this.send(&[], Some(at), window, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sends the draft, at `at` if given, once the questions not in `confirmed` are answered.
+    fn send(
+        &mut self,
+        confirmed: &[Check],
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.draft(cx);
         let checks = match before_sending(&draft) {
             Ok(checks) => checks,
@@ -663,20 +696,35 @@ impl Compose {
         if let Some(check) = checks.into_iter().find(|check| !confirmed.contains(check)) {
             let mut confirmed = confirmed.to_vec();
             confirmed.push(check);
-            self.ask(check, confirmed, window, cx);
+            self.ask(check, confirmed, at, window, cx);
             return;
         }
         let id = draft.id;
-        match self.mail.update(cx, |mail, cx| mail.send(draft, cx)) {
+        let handed_over = self.mail.update(cx, |mail, cx| match at {
+            Some(at) => mail.schedule(draft, at, cx).map(|()| Duration::ZERO),
+            None => mail.send(draft, cx),
+        });
+        match handed_over {
             Ok(window) => {
-                cx.emit(Sent { draft: id, window });
+                cx.emit(Sent {
+                    draft: id,
+                    window,
+                    scheduled: at,
+                });
                 cx.emit(Closed);
             }
             Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
         }
     }
 
-    fn ask(&mut self, check: Check, confirmed: Vec<Check>, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(
+        &mut self,
+        check: Check,
+        confirmed: Vec<Check>,
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (title, description, send) = match check {
             Check::NoSubject => (
                 "Send without a subject?",
@@ -702,7 +750,8 @@ impl Compose {
                 .on_ok(move |_, window, cx| {
                     let (this, confirmed) = (this.clone(), confirmed.clone());
                     window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| this.send(&confirmed, window, cx)).ok();
+                        this.update(cx, |this, cx| this.send(&confirmed, at, window, cx))
+                            .ok();
                     });
                     true
                 })
@@ -1009,13 +1058,22 @@ impl Compose {
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
+                button(
+                    "compose-send-later",
+                    IconName::CalendarClock,
+                    "Send later",
+                    &SendLater,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
+            )
+            .child(
                 Button::new("compose-send")
                     .primary()
                     .small()
                     .icon(Icon::new(IconName::Send))
                     .label("Send")
                     .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
             )
     }
 
@@ -1041,22 +1099,11 @@ impl Compose {
             (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
             let draft = self.headers(cx);
-            let names: Vec<String> = draft
-                .to
-                .iter()
-                .chain(&draft.cc)
-                .chain(&draft.bcc)
-                .map(|address| address.name.clone().unwrap_or_else(|| address.email.clone()))
-                .collect();
-            let recipients = if names.is_empty() {
-                "No recipients yet".to_owned()
-            } else {
-                names.join(", ")
-            };
-            let subject = match draft.subject.trim() {
-                "" => "(no subject)".to_owned(),
-                subject => subject.to_owned(),
-            };
+            let recipients = labels::recipients(
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+                "No recipients yet",
+            );
+            let subject = labels::subject(Some(&draft.subject));
             return h_flex()
                 .id("compose-header")
                 .test_support()
@@ -1187,14 +1234,32 @@ impl Compose {
         )
     }
 
+    /// The note on what the message carries, counting only the images the text still shows.
+    fn size_note(&self, cx: &App) -> (String, bool) {
+        let text = self.body.read(cx).value();
+        let (images, image_bytes) = self
+            .draft
+            .inline
+            .iter()
+            .filter(|image| image.shown_in(&text))
+            .fold((false, 0), |(_, total), image| {
+                (
+                    true,
+                    u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
+                )
+            });
+        let total = self
+            .draft
+            .attachments
+            .iter()
+            .map(|file| file.size)
+            .fold(image_bytes, u64::saturating_add);
+        attachments_note(self.draft.attachments.len(), images, total)
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let draft = &self.draft;
-        let (note, too_large) = attachments_note(
-            draft.attachments.len(),
-            !draft.inline.is_empty(),
-            draft.attachments_size(),
-        );
-        if draft.attachments.is_empty() && !too_large {
+        let (note, too_large) = self.size_note(cx);
+        if self.draft.attachments.is_empty() && !too_large {
             return None;
         }
         let theme = cx.theme();
@@ -1245,10 +1310,11 @@ impl Render for Compose {
             .size_full()
             .gap(space.md)
             .pb(space.md)
-            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], window, cx)))
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
+            .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
-                    this.send(&[], window, cx);
+                    this.send(&[], None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
@@ -1876,6 +1942,29 @@ mod tests {
                 deleted.inline.len()
             ),
             (true, b"png".as_slice(), 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_size_note_leaves_out_images_deleted_from_the_text(cx: &mut TestAppContext) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let file = directory.path().join("notes.txt");
+        std::fs::write(&file, b"notes").unwrap();
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx);
+                compose.dropped(vec![file], window, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let pasted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        assert_eq!(
+            (pasted.as_str(), deleted.as_str()),
+            ("1 file and images, 8 bytes", "1 file, 5 bytes")
         );
     }
 

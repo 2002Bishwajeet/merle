@@ -409,7 +409,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
- "webpki-roots",
  "zbus 6.6.0",
 ]
 
@@ -5031,8 +5030,10 @@ dependencies = [
  "fixture",
  "io-imap",
  "mail-parser",
+ "rustls",
  "tokio",
  "tokio-rustls",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5830,11 +5831,13 @@ dependencies = [
  "getrandom 0.4.4",
  "imap",
  "jiff 1.1.1",
+ "mail-mcp",
  "mail-mime",
  "mail-pgp",
  "mail-store",
  "rmcp",
  "rusqlite",
+ "rustls",
  "schemars",
  "serde",
  "serde_json",
@@ -5919,6 +5922,7 @@ dependencies = [
 name = "mail-store"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "engine",
  "fixture",
  "getrandom 0.4.4",
@@ -9953,6 +9957,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

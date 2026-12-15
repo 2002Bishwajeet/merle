@@ -9,7 +9,7 @@ use mail_builder::mime::{MimePart, make_boundary};
 
 use crate::parse::rfc822_date;
 use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
-use crate::sanitize::shallow;
+use crate::sanitize::{builder, shallow};
 use crate::{MAX_HTML_BYTES, ParsedMessage};
 
 /// An outgoing message, plain text or rich. Bcc recipients are not part of the message; the SMTP
@@ -204,12 +204,15 @@ impl Draft {
     }
 }
 
-/// A received message's HTML made safe to send on: no scripts, styles or event handlers, nested
-/// no deeper than the reader allows, and cut where the reader stops reading.
+/// A received message's HTML made safe to send on: cleaned as the reader cleans it, without
+/// linked stylesheets that would restyle the reply, nested no deeper than the reader allows, and cut where the reader stops reading.
 fn clean_html(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     let shallow = shallow(html);
-    ammonia::clean(shallow.as_deref().unwrap_or(html))
+    builder()
+        .rm_tags(&["link"])
+        .clean(shallow.as_deref().unwrap_or(html))
+        .to_string()
         .trim()
         .to_owned()
 }
@@ -775,7 +778,7 @@ mod tests {
     fn rich_reply() -> Draft {
         let mut original = original();
         original.html = Some(
-            "<html><head><style>p{}</style></head><body><p>Lunch <b>Friday</b>?</p><script>x()</script></body></html>"
+            "<html><head><title>Your receipt</title><style>p{}</style></head><body><p>Lunch <b>Friday</b>?</p><script>x()</script></body></html>"
                 .into(),
         );
         let mut identities = mine();

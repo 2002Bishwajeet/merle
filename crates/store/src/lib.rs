@@ -11,6 +11,7 @@ mod outbox;
 mod parts;
 mod search;
 mod settings;
+mod snooze;
 mod thread;
 
 use std::fs::File;
@@ -23,7 +24,10 @@ pub use agent_log::AgentCall;
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
-pub use key::{Key, KeySource, KeyringKey};
+pub use key::{
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    password_login, profile_directory,
+};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
@@ -76,7 +80,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_cached_parts.sql"),
     include_str!("../migrations/0014_account_name.sql"),
     include_str!("../migrations/0015_openpgp.sql"),
-    include_str!("../migrations/0016_rich_drafts.sql"),
+    include_str!("../migrations/0016_snooze_and_schedule.sql"),
+    include_str!("../migrations/0017_rich_drafts.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -425,6 +430,9 @@ mod tests {
             "messages",
             "outbox",
             "search",
+            "secret_keys",
+            "settings",
+            "snoozed",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

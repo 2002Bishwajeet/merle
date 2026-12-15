@@ -63,7 +63,27 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
     });
     let filter = Arc::clone(&resolver);
     let shallow_input = shallow(html);
-    let html = Builder::default()
+    let html = builder()
+        .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
+        .clean(shallow_input.as_deref().unwrap_or(html))
+        .to_string();
+    let html = cut_deep_nesting(&html);
+    let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
+    remote.sort_unstable_by_key(|&(_, index)| index);
+    let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
+    let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
+    SanitizedHtml {
+        html,
+        remote_resources,
+        inline,
+    }
+}
+
+/// What received HTML may keep, shown or sent on: no scripts, styles, titles or frames, and no
+/// event handlers.
+pub(crate) fn builder() -> Builder<'static> {
+    let mut builder = Builder::default();
+    builder
         .add_tags(&["font", "link", "tfoot", "caption"])
         .add_clean_content_tags(&["title", "iframe"])
         .add_generic_attributes(&[
@@ -84,20 +104,8 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         ])
         .add_tag_attributes("link", &["href", "rel", "media", "type"])
         .add_url_schemes(&["cid"])
-        .url_relative(UrlRelative::Deny)
-        .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
-        .clean(shallow_input.as_deref().unwrap_or(html))
-        .to_string();
-    let html = cut_deep_nesting(&html);
-    let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
-    remote.sort_unstable_by_key(|&(_, index)| index);
-    let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
-    let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
-    SanitizedHtml {
-        html,
-        remote_resources,
-        inline,
-    }
+        .url_relative(UrlRelative::Deny);
+    builder
 }
 
 /// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
