@@ -145,6 +145,9 @@ const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
 ];
 /// Image types pasted or dropped into a rich message's text; others are attached.
 const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// An image larger than this is attached rather than shown in the text, since the draft keeps a
+/// shown one in memory and in the store.
+const INLINE_MAX: u64 = 5_000_000;
 /// How often the draft is kept in the store while it changes.
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// After this many autosaves without a change, typing has paused: the draft goes to the server.
@@ -186,6 +189,10 @@ fn format_action(format: Format) -> Box<dyn Action> {
 fn image_markdown(image: &InlineImage) -> String {
     let name = image.name.replace(['[', ']'], "");
     format!("![{name}](cid:{})", image.content_id)
+}
+
+fn fits_inline(bytes: usize) -> bool {
+    u64::try_from(bytes).is_ok_and(|bytes| bytes <= INLINE_MAX)
 }
 
 /// `bytes` as an image for a rich draft's text, if it is a type mail clients show inline.
@@ -324,12 +331,15 @@ pub fn local_draft(
 }
 
 /// A file size as people read it.
-/// The line under `files` attachments of `total` bytes, and whether it warns that they are too
-/// large for many servers.
-fn attachments_note(files: usize, total: u64) -> (String, bool) {
-    let files = match files {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
+/// The line under `files` attachments and the `images` in the text, of `total` bytes, and
+/// whether it warns that they are too large for many servers.
+fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
+    let files = match (files, images) {
+        (0, _) => "Images".to_owned(),
+        (1, false) => "1 file".to_owned(),
+        (1, true) => "1 file and images".to_owned(),
+        (count, false) => format!("{count} files"),
+        (count, true) => format!("{count} files and images"),
     };
     if total > LARGE_ATTACHMENTS {
         let note = format!(
@@ -396,7 +406,13 @@ impl Compose {
     /// starts in To. A draft kept before, or one that starts encrypted, keeps its Encrypt and
     /// Sign; the keys decide them for a new one.
     pub fn new(mail: Entity<Mail>, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let kept = mail.read(cx).store().draft(draft.id).ok().flatten().is_some();
+        let kept = mail
+            .read(cx)
+            .store()
+            .draft_state(draft.id)
+            .ok()
+            .flatten()
+            .is_some();
         let protection_chosen = kept || draft.encrypt;
         let recipients =
             |id: &str, addresses: &[engine::Address], window: &mut Window, cx: &mut Context<Self>| {
@@ -499,7 +515,7 @@ impl Compose {
             .draft
             .inline
             .iter()
-            .filter(|image| text.contains(&format!("cid:{}", image.content_id)))
+            .filter(|image| image.shown_in(&text))
             .cloned()
             .collect();
         LocalDraft {
@@ -797,8 +813,19 @@ impl Compose {
         }
         let mut images = Vec::new();
         let mut files = Vec::new();
+        let mut refused = false;
         for entry in item.entries() {
             match entry {
+                ClipboardEntry::Image(image) if !fits_inline(image.bytes.len()) => {
+                    refused = true;
+                    window.push_notification(
+                        format!(
+                            "The pasted image is over {}. Save it to a file and attach that instead.",
+                            format_size(INLINE_MAX)
+                        ),
+                        cx,
+                    );
+                }
                 ClipboardEntry::Image(image) => {
                     let content_type = image.format.mime_type();
                     let name = format!("image.{}", content_type.trim_start_matches("image/"));
@@ -809,7 +836,7 @@ impl Compose {
             }
         }
         if images.is_empty() && files.is_empty() {
-            return false;
+            return refused;
         }
         self.show_images(images, window, cx);
         self.drop_into_text(files, window, cx);
@@ -826,12 +853,26 @@ impl Compose {
     }
 
     /// Shows the images among `paths` in the text of a rich draft, read off the UI thread, and
-    /// attaches the other files.
+    /// attaches the other files and the images too large to show.
     fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let (images, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
+        let (images, mut files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
         });
+        let (images, large): (Vec<PathBuf>, Vec<PathBuf>) = images
+            .into_iter()
+            .partition(|path| std::fs::metadata(path).map_or(true, |file| file.len() <= INLINE_MAX));
+        for path in &large {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            window.push_notification(
+                format!(
+                    "{name} is over {}, so it is attached rather than shown in the text.",
+                    format_size(INLINE_MAX)
+                ),
+                cx,
+            );
+        }
+        files.extend(large);
         if !files.is_empty() {
             self.attach(files, window, cx);
         }
@@ -1147,12 +1188,17 @@ impl Compose {
     }
 
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if self.draft.attachments.is_empty() {
+        let draft = &self.draft;
+        let (note, too_large) = attachments_note(
+            draft.attachments.len(),
+            !draft.inline.is_empty(),
+            draft.attachments_size(),
+        );
+        if draft.attachments.is_empty() && !too_large {
             return None;
         }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let (note, too_large) = attachments_note(self.draft.attachments.len(), self.draft.attachments_size());
         let chips = self.draft.attachments.iter().enumerate().map(|(index, file)| {
             Attachment::new()
                 .id(SharedString::from(format!("compose-attachment-{index}")))
@@ -1833,6 +1879,72 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn an_image_dropped_over_the_text_shows_in_it_and_one_dropped_elsewhere_is_attached(
+        cx: &mut TestAppContext,
+    ) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let small = directory.path().join("chart.png");
+        let large = directory.path().join("photo.png");
+        std::fs::write(&small, b"png").unwrap();
+        std::fs::write(&large, vec![0; usize::try_from(INLINE_MAX).unwrap() + 1]).unwrap();
+        let drop = |paths: Vec<PathBuf>, over_text: bool, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.over_text = over_text;
+                    compose.dropped(paths, window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| compose.read(cx).draft(cx))
+        };
+        let over_text = drop(vec![small.clone()], true, cx);
+        let elsewhere = drop(vec![small], false, cx);
+        let too_large = drop(vec![large], true, cx);
+        let shown = over_text.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let names = |draft: &LocalDraft| {
+            draft
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (
+                shown.len() == 1 && over_text.text == format!("See {}\n", shown[0]),
+                over_text.attachments.len(),
+                names(&elsewhere),
+                (names(&too_large), too_large.inline.len()),
+            ),
+            (
+                true,
+                0,
+                vec!["chart.png".to_owned()],
+                (vec!["chart.png".to_owned(), "photo.png".to_owned()], 1)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_too_large_to_show_is_refused(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let bytes = vec![0; usize::try_from(INLINE_MAX).unwrap() + 1];
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes);
+        let handled = cx
+            .update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.paste(&ClipboardItem::new_image(&image), window, cx)
+                })
+            })
+            .unwrap();
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (handled, draft.text.as_str(), draft.inline.len()),
+            (true, "See ", 0)
+        );
+    }
+
     #[test]
     fn sizes_read_in_bytes_kilobytes_and_megabytes() {
         assert_eq!(
@@ -1844,13 +1956,23 @@ mod tests {
     #[test]
     fn attachments_over_20_mb_in_total_warn() {
         assert_eq!(
-            [attachments_note(1, 20_000_000), attachments_note(3, 20_000_001)],
+            [
+                attachments_note(1, false, 20_000_000),
+                attachments_note(3, false, 20_000_001),
+                attachments_note(0, true, 40_000_000),
+                attachments_note(1, true, 1_000),
+            ],
             [
                 ("1 file, 20.0 MB".to_owned(), false),
                 (
                     "3 files, 20.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
                     true
                 ),
+                (
+                    "Images, 40.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
+                    true
+                ),
+                ("1 file and images, 1 KB".to_owned(), false),
             ]
         );
     }

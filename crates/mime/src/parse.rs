@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
 use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
-use crate::{TransferEncoding, Unsubscribe, html_to_text};
 use crate::rich::escape_html;
+use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

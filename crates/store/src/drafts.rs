@@ -85,6 +85,17 @@ impl Store {
         Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
 
+    /// Whether draft `id` is being sent and whether it goes out encrypted, read without its
+    /// text and images; `None` when it isn't kept.
+    pub fn draft_state(&self, id: u64) -> Result<Option<(bool, bool)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT sending, encrypt FROM drafts WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
     /// The draft of `account` that answers `answers` that way, or the newest new message when
     /// `answers` is `None`, unless it is being sent.
     pub fn draft_for(
@@ -478,6 +489,23 @@ mod tests {
                 store.drafts_to_send(AccountId(1)).unwrap()
             ),
             (None, vec![sending])
+        );
+    }
+
+    #[test]
+    fn the_state_of_a_draft_reads_without_the_draft() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        let before = store.draft_state(1).unwrap();
+        store.hand_over(1, None).unwrap();
+        assert_eq!(
+            [
+                before,
+                store.draft_state(1).unwrap(),
+                store.draft_state(2).unwrap()
+            ],
+            [Some((false, true)), Some((true, true)), None]
         );
     }
 

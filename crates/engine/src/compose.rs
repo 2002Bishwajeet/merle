@@ -33,6 +33,13 @@ pub struct InlineImage {
     pub data: Vec<u8>,
 }
 
+impl InlineImage {
+    /// Whether `text` still shows the image: a draft sends and keeps only those it does.
+    pub fn shown_in(&self, text: &str) -> bool {
+        text.contains(&format!("cid:{}", self.content_id))
+    }
+}
+
 /// A draft as it is being written, saved in the store every few seconds so it survives closing
 /// the compose pane or the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +81,17 @@ impl LocalDraft {
         self.to.iter().chain(&self.cc).chain(&self.bcc).cloned().collect()
     }
 
+    /// The bytes of the attached files and of the images in the text.
     pub fn attachments_size(&self) -> u64 {
-        self.attachments.iter().map(|file| file.size).sum()
+        let images = self
+            .inline
+            .iter()
+            .map(|image| u64::try_from(image.data.len()).unwrap_or(u64::MAX));
+        self.attachments
+            .iter()
+            .map(|file| file.size)
+            .chain(images)
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -297,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn recipients_are_every_to_cc_and_bcc_address() {
+    fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
         let draft = LocalDraft {
             id: 1,
             account: AccountId(1),
@@ -311,7 +327,12 @@ mod tests {
             plain: true,
             quoted: String::new(),
             quoted_html: String::new(),
-            inline: Vec::new(),
+            inline: vec![InlineImage {
+                content_id: "a@x".into(),
+                name: "a.png".into(),
+                content_type: "image/png".into(),
+                data: vec![0; 5],
+            }],
             in_reply_to: None,
             references: Vec::new(),
             attachments: vec![
@@ -339,7 +360,7 @@ mod tests {
                     "cc@example.org".to_owned(),
                     "bcc@example.org".to_owned()
                 ],
-                7
+                12
             )
         );
     }

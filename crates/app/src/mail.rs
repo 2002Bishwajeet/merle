@@ -653,12 +653,7 @@ impl Mail {
         cx.spawn(async move |this, cx| {
             let (draft, message) = building.await;
             this.update(cx, |mail, cx| {
-                let still_written = mail
-                    .store
-                    .draft(draft.id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|kept| !kept.sending && !kept.encrypt);
+                let still_written = mail.store.draft_state(draft.id).ok().flatten() == Some((false, false));
                 let save = Action::AppendDraft {
                     draft: draft.id,
                     message: message?,

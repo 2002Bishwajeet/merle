@@ -200,9 +200,7 @@ impl Draft {
     }
 
     fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
-        self.inline
-            .iter()
-            .filter(|image| self.text.contains(&format!("cid:{}", image.content_id)))
+        self.inline.iter().filter(|image| image.shown_in(&self.text))
     }
 }
 

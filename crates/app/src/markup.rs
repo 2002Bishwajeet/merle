@@ -21,14 +21,17 @@ pub struct Edit {
     pub selection: Range<usize>,
 }
 
-/// What `format` does to `selection` in `text`. Bold and italic wrap the selection in marks, or
-/// take them off when they are already there. A link wraps it as the link's text and selects the
-/// address to type. The lists mark each line the selection touches, or unmark them when every
-/// one is already marked.
+const BOLD: &str = "**";
+const ITALIC: &str = "*";
+
+/// What `format` does to `selection` in `text`. Bold and italic wrap the selection, without the
+/// spaces at its ends, in marks, or take them off when they are already there. A link wraps it
+/// as the link's text and selects the address to type. The lists mark each line the selection
+/// touches, or unmark them when every one is already marked.
 pub fn apply(text: &str, selection: Range<usize>, format: Format) -> Edit {
     match format {
-        Format::Bold => wrap(text, selection, "**"),
-        Format::Italic => wrap(text, selection, "_"),
+        Format::Bold => wrap(text, selection, BOLD),
+        Format::Italic => wrap(text, selection, ITALIC),
         Format::Link => link(text, selection),
         Format::Bullets => list(text, selection, |_| "- ".to_owned()),
         Format::Numbers => list(text, selection, |index| format!("{}. ", index + 1)),
@@ -36,23 +39,79 @@ pub fn apply(text: &str, selection: Range<usize>, format: Format) -> Edit {
 }
 
 fn wrap(text: &str, selection: Range<usize>, mark: &str) -> Edit {
-    let (start, end) = (selection.start, selection.end);
-    let before = start
-        .checked_sub(mark.len())
-        .filter(|&at| text.get(at..start) == Some(mark));
-    let after = text.get(end..end + mark.len()).filter(|&after| after == mark);
-    if let (Some(open), Some(_)) = (before, after) {
+    let selected = &text[selection.clone()];
+    let start = selection.start + selected.len() - selected.trim_start().len();
+    let end = (selection.start + selected.trim_end().len()).max(start);
+    if text[start..end].contains('\n') {
+        return wrap_lines(text, start..end, mark);
+    }
+    let marks = mark.len();
+    let (before, after) = (stars(text[..start].chars().rev()), stars(text[end..].chars()));
+    if marked(mark, before, after) {
         return Edit {
-            range: open..end + mark.len(),
+            range: start - marks..end + marks,
             with: text[start..end].to_owned(),
-            selection: open..end - mark.len(),
+            selection: start - marks..end - marks,
         };
     }
     Edit {
-        range: selection.clone(),
+        range: start..end,
         with: format!("{mark}{}{mark}", &text[start..end]),
-        selection: start + mark.len()..end + mark.len(),
+        selection: start + marks..end + marks,
     }
+}
+
+/// Wraps each line of `range` apart, after its list marker, since emphasis can't span a blank
+/// line or list items; or unwraps them all when every one is wrapped already.
+fn wrap_lines(text: &str, range: Range<usize>, mark: &str) -> Edit {
+    let lines: Vec<(&str, &str, &str)> = text[range.clone()].split('\n').map(line_parts).collect();
+    let unmark = lines
+        .iter()
+        .all(|(_, words, _)| words.is_empty() || inside(words, mark).is_some());
+    let with = lines
+        .iter()
+        .map(|&(lead, words, trail)| match (words.is_empty(), unmark) {
+            (true, _) => format!("{lead}{trail}"),
+            (false, true) => format!("{lead}{}{trail}", inside(words, mark).unwrap_or(words)),
+            (false, false) => format!("{lead}{mark}{words}{mark}{trail}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let selection = range.start..range.start + with.len();
+    Edit {
+        range,
+        with,
+        selection,
+    }
+}
+
+/// `line` split into its indent and list marker, its words, and the spaces after them.
+fn line_parts(line: &str) -> (&str, &str, &str) {
+    let indent = line.len() - line.trim_start().len();
+    let lead = indent + list_marker(&line[indent..]).map_or(0, str::len);
+    let words = line[lead..].trim_end();
+    (&line[..lead], words, &line[lead + words.len()..])
+}
+
+/// What `words` wrap in `mark`, if they are wrapped in it.
+fn inside<'a>(words: &'a str, mark: &str) -> Option<&'a str> {
+    let marks = mark.len();
+    let (before, after) = (stars(words.chars()), stars(words.chars().rev()));
+    (before < words.len() && marked(mark, before, after)).then(|| &words[marks..words.len() - marks])
+}
+
+/// Whether runs of `before` and `after` asterisks around some words make them bold (`**`, two
+/// of each run) or italic (`*`, one): `***` is both.
+fn marked(mark: &str, before: usize, after: usize) -> bool {
+    if mark == BOLD {
+        before >= 2 && after >= 2
+    } else {
+        before % 2 == 1 && after % 2 == 1
+    }
+}
+
+fn stars(chars: impl Iterator<Item = char>) -> usize {
+    chars.take_while(|&c| c == '*').count()
 }
 
 const ADDRESS: &str = "https://";
@@ -139,15 +198,58 @@ mod tests {
     #[test]
     fn italic_with_nothing_selected_puts_the_caret_between_its_marks() {
         let edit = apply("Hi ", 3..3, Format::Italic);
-        assert_eq!((edit.with.as_str(), edit.selection), ("__", 4..4));
+        assert_eq!((edit.with.as_str(), edit.selection), ("**", 4..4));
     }
 
     #[test]
-    fn italic_inside_bold_adds_its_own_marks() {
+    fn italic_inside_bold_adds_its_own_marks_and_takes_only_them_off() {
         assert_eq!(
             applied("**you**", 2..5, Format::Italic),
-            ("**_you_**".to_owned(), "you".to_owned())
+            ("***you***".to_owned(), "you".to_owned())
         );
+        assert_eq!(applied("***you***", 3..6, Format::Italic).0, "**you**");
+        assert_eq!(applied("***you***", 3..6, Format::Bold).0, "*you*");
+        assert_eq!(applied("**you**", 2..5, Format::Bold).0, "you");
+        let html = mail_mime::markdown_to_html("***you***");
+        assert!(html.contains("<em>") && html.contains("<strong>"), "{html}");
+    }
+
+    #[test]
+    fn italic_inside_a_word_is_emphasis() {
+        let (text, _) = applied("forward", 3..7, Format::Italic);
+        assert_eq!(text, "for*ward*");
+        assert!(
+            mail_mime::markdown_to_html(&text).contains("for<em>ward</em>"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_spaces_at_the_ends_of_the_selection_stay_outside_the_marks() {
+        let (text, selected) = applied("Agenda for today", 0..7, Format::Bold);
+        assert_eq!(
+            (text.as_str(), selected.as_str()),
+            ("**Agenda** for today", "Agenda")
+        );
+        assert!(mail_mime::markdown_to_html(&text).contains("<strong>Agenda</strong>"));
+        assert_eq!(applied(" ", 0..1, Format::Bold).0, " ****");
+    }
+
+    #[test]
+    fn a_selection_over_lines_marks_each_line_after_its_list_marker() {
+        let text = "- milk\n- eggs\n\nThanks";
+        let (bold, selected) = applied(text, 0..text.len(), Format::Bold);
+        assert_eq!(bold, "- **milk**\n- **eggs**\n\n**Thanks**");
+        assert_eq!(selected, bold);
+        let html = mail_mime::markdown_to_html(&bold);
+        assert!(
+            html.contains("<li><strong>milk</strong></li>")
+                && html.contains("<li><strong>eggs</strong></li>")
+                && html.contains("<strong>Thanks</strong>")
+                && !html.contains("**"),
+            "{html}"
+        );
+        assert_eq!(applied(&bold, 0..bold.len(), Format::Bold).0, text);
     }
 
     #[test]

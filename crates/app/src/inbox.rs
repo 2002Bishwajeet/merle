@@ -2877,6 +2877,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn with_the_plain_text_setting_new_messages_replies_and_forwards_start_plain(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, view, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
+        mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.compose_plain = true, cx)
+        })
+        .unwrap();
+        let mut plain = Vec::new();
+        for answer in [None, Some(Answer::Reply), Some(Answer::Forward)] {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| match answer {
+                    None => inbox.new_message(&NewMessage, window, cx),
+                    Some(answer) => inbox.answer(answer, window, cx),
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            plain.push(cx.update(|cx| {
+                let compose = view.read(cx).compose().expect("the compose pane is open");
+                compose.read(cx).draft(cx).plain
+            }));
+        }
+        assert_eq!(plain, [true; 3]);
+    }
+
+    #[gpui_kit::test]
     async fn a_renamed_account_is_listed_under_its_new_name(cx: &mut TestAppContext) {
         let (_directory, _window, view, _) = unified_inbox(cx).await;
         let mail = cx.update(|cx| view.read(cx).mail.clone());
