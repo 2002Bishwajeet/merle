@@ -823,11 +823,35 @@ mod tests {
     fn mail_signed_with_a_key_found_online_says_it_is_not_accepted() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Undecided);
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        let read = read(without_autocrypt(&raw), Some(&ann()), None, &mut bob_store);
         assert_eq!(
             read.trust.signature,
             Signature::Undecided("Ann".into(), "Web Key Directory")
         );
+    }
+
+    #[test]
+    fn the_senders_autocrypt_header_takes_over_an_undecided_key_found_online() {
+        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
+        found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Undecided);
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        assert_eq!(
+            read.trust.signature,
+            Signature::Undecided("Ann".into(), "Autocrypt")
+        );
+    }
+
+    fn without_autocrypt(raw: &[u8]) -> Vec<u8> {
+        let raw = String::from_utf8_lossy(raw);
+        let mut in_header = false;
+        let kept: Vec<&str> = raw
+            .split_inclusive('\n')
+            .filter(|line| {
+                in_header = line.starts_with("Autocrypt:") || (in_header && line.starts_with([' ', '\t']));
+                !in_header
+            })
+            .collect();
+        kept.concat().into_bytes()
     }
 
     #[test]
