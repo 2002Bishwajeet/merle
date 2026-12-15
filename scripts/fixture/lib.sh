@@ -21,3 +21,6 @@ jmap() {
   fi
   echo "$out"
 }
+
+# Ids of the objects in a JMAP get response on stdin; none is not an error.
+object_ids() { { grep -o '"id":"[a-z0-9]*"' || true; } | cut -d'"' -f4; }
