@@ -26,6 +26,15 @@ fn main() {
     #[cfg(not(feature = "driver"))]
     let profile = app::Profile::user();
 
+    #[cfg(not(feature = "driver"))]
+    let _instance = match app::desktop::claim_instance() {
+        Ok(instance) => instance,
+        Err(app::desktop::AlreadyRunning) => {
+            eprintln!("rust-mail is already running");
+            return;
+        }
+    };
+
     gpui_kit::application()
         .with_assets(app::AppAssets)
         .run(move |cx| {
