@@ -49,7 +49,14 @@ const VOID_ELEMENTS: &[&str] = &[
 
 /// Sanitises an HTML body. `attachments` are the message's, to resolve `cid:` images.
 pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
+    sanitize(html, attachments, false)
+}
+
+/// [`sanitize_html`], but a `style` that hides its element by `visibility`, `opacity` or a zero
+/// `font-size` also gets `display:none`, which the text converter honours.
+fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> SanitizedHtml {
     let resolver = Arc::new(Resolver {
+        hide_invisible,
         content_ids: attachments.iter().map(|a| a.content_id.clone()).collect(),
         remote: Mutex::default(),
         inline: Mutex::default(),
@@ -451,7 +458,14 @@ pub fn html_to_text(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     let shallow = shallow(html);
     let html = shallow.as_deref().unwrap_or(html);
+    to_text(html)
+}
+
+/// Plain text of `html`, hiding what inline styles hide. The sanitised HTML has no `<style>`
+/// blocks, so only `style` attributes apply.
+fn to_text(html: &str) -> String {
     let text = html2text::config::plain_no_decorate()
+        .use_doc_css()
         .raw_mode(true)
         .allow_width_overflow()
         .string_from_read(html.as_bytes(), 80)
@@ -461,7 +475,33 @@ pub fn html_to_text(html: &str) -> String {
         .collect()
 }
 
+/// The text a human sees in an HTML body, for agents: the sanitised HTML without what its inline
+/// styles hide. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
+pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
+    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
+    to_text(&sanitize(html, attachments, true).html)
+}
+
+fn hides_content(style: &str) -> bool {
+    style.split(';').any(|declaration| {
+        let Some((name, value)) = declaration.split_once(':') else {
+            return false;
+        };
+        let value = value.to_ascii_lowercase();
+        let value = value.split("!important").next().unwrap_or_default().trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "visibility" => matches!(value, "hidden" | "collapse"),
+            "opacity" | "font-size" => {
+                let number = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+                number.parse::<f64>().is_ok_and(|n| n == 0.0)
+            }
+            _ => false,
+        }
+    })
+}
+
 struct Resolver {
+    hide_invisible: bool,
     content_ids: Vec<Option<String>>,
     remote: Mutex<HashMap<String, usize>>,
     inline: Mutex<BTreeSet<usize>>,
@@ -474,7 +514,13 @@ impl Resolver {
             ("img", "src") | ("link", "href") | (_, "background")
         );
         if attribute == "style" {
-            rewrite_css_urls(value, |url| self.resolve(url)).map(Cow::Owned)
+            let hidden = self.hide_invisible && hides_content(value);
+            rewrite_css_urls(value, |url| self.resolve(url)).map(|mut css| {
+                if hidden {
+                    css.push_str(";display:none");
+                }
+                Cow::Owned(css)
+            })
         } else if loads_resource {
             self.resolve(value).map(Cow::Owned)
         } else {
@@ -859,6 +905,40 @@ mod tests {
             clean(r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#).html,
             "<img><img>"
         );
+    }
+
+    #[test]
+    fn visible_text_drops_what_inline_styles_hide() {
+        for style in [
+            "display:none",
+            "DISPLAY : NONE",
+            "visibility:hidden",
+            "visibility: collapse",
+            "font-size:0",
+            "font-size: 0px !important",
+            "color:red;font-size:0pt",
+            "opacity:0",
+        ] {
+            let html = format!(
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
+            );
+            let text = visible_text(&html, &[]);
+            assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(!text.contains("secret"), "{style}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_what_styles_leave_visible() {
+        let html = r#"<p style="font-size:0.8em">a</p><p style="font-size:12px;visibility:visible">b</p><p style="opacity:0.5">c</p>"#;
+        let text = visible_text(html, &[]);
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn sanitised_html_keeps_visibility_hidden_for_display() {
+        let html = clean(r#"<p style="visibility:hidden">x</p>"#).html;
+        assert!(!html.contains("display"), "{html}");
     }
 
     #[test]
