@@ -6,6 +6,10 @@ use rusqlite::params_from_iter;
 use crate::messages::{FLAGGED, MAILBOX_COLUMNS, SEEN, decode_addresses, non_zero, stored_mailbox};
 use crate::{Result, Store};
 
+/// Whether the copy `c` of a message is snoozed in its mailbox.
+pub(crate) const SNOOZED: &str =
+    "EXISTS (SELECT 1 FROM snoozed s WHERE s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id)";
+
 /// A thread as one mailbox lists it: its newest message there, and what its messages there are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
@@ -27,20 +31,21 @@ pub struct ThreadRow {
 }
 
 impl Store {
-    /// The threads with a message in `mailbox`, newest first by their newest message there;
-    /// undated messages sort last.
+    /// The threads with a message in `mailbox` that isn't snoozed, newest first by their newest
+    /// message there; undated messages sort last.
     pub fn threads(&self, mailbox: MailboxId) -> Result<Vec<ThreadId>> {
         let threads = self.threads_in(&[mailbox])?;
         Ok(threads.into_iter().map(|(_, thread)| thread).collect())
     }
 
-    /// The threads with a message in any of `mailboxes`, each with the mailbox it is listed in,
-    /// newest first by their newest message there, as one list; undated messages sort last.
+    /// The threads with a message in any of `mailboxes` that isn't snoozed, each with the mailbox
+    /// it is listed in, newest first by their newest message there, as one list; undated messages
+    /// sort last.
     pub fn threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<(MailboxId, ThreadId)>> {
         let placeholders = vec!["?"; mailboxes.len()].join(", ");
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT c.mailbox_id, m.thread_id FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id IN ({placeholders}) GROUP BY c.mailbox_id, m.thread_id
+             WHERE c.mailbox_id IN ({placeholders}) AND NOT {SNOOZED} GROUP BY c.mailbox_id, m.thread_id
              ORDER BY max(coalesce(m.date, -1)) DESC, max(m.id) DESC"
         ))?;
         let rows = stmt.query_map(
@@ -51,8 +56,18 @@ impl Store {
     }
 
     /// The rows of `threads` in `mailbox`, in the order given. A thread with no message there is
-    /// left out.
+    /// left out, and so are snoozed messages.
     pub fn thread_rows(&self, mailbox: MailboxId, threads: &[ThreadId]) -> Result<Vec<ThreadRow>> {
+        self.rows(mailbox, threads, false)
+    }
+
+    /// The rows of `threads` in `mailbox` made of its snoozed messages, or of the others.
+    pub(crate) fn rows(
+        &self,
+        mailbox: MailboxId,
+        threads: &[ThreadId],
+        snoozed: bool,
+    ) -> Result<Vec<ThreadRow>> {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
@@ -63,9 +78,12 @@ impl Store {
             "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
              count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0)
              FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id = ? AND m.thread_id IN ({placeholders}) GROUP BY m.thread_id"
+             WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
+             GROUP BY m.thread_id"
         ))?;
-        let arguments = std::iter::once(mailbox.0).chain(threads.iter().map(|thread| thread.0));
+        let arguments = [mailbox.0, u64::from(snoozed)]
+            .into_iter()
+            .chain(threads.iter().map(|thread| thread.0));
         let rows = stmt.query_map(params_from_iter(arguments), |row| {
             Ok(ThreadRow {
                 thread: ThreadId(row.get(0)?),
@@ -104,7 +122,7 @@ impl Store {
     pub fn mailboxes_with_unread(&self, account: AccountId) -> Result<Vec<(MailboxId, Mailbox, usize)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MAILBOX_COLUMNS}, (SELECT count(*) FROM mailbox_messages c
-                 WHERE c.mailbox_id = b.id AND c.flags & {SEEN} = 0)
+                 WHERE c.mailbox_id = b.id AND c.flags & {SEEN} = 0 AND NOT {SNOOZED})
              FROM mailboxes b WHERE b.account_id = ?1 ORDER BY b.name"
         ))?;
         let rows = stmt.query_map([account.0], |row| {

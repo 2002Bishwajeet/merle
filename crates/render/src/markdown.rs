@@ -30,6 +30,7 @@ pub fn to_markdown(html: &str) -> String {
     }
 }
 
+#[allow(clippy::unnecessary_wraps)] // guard: htmd handlers must return Option
 fn as_blocks(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
     let content = handlers.walk_children_content(element.node, Context::BLOCK);
     let content = content.trim_matches('\n');

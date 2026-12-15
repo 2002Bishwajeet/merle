@@ -69,6 +69,7 @@ struct State {
     uidplus: bool,
     move_cap: bool,
     binary: bool,
+    keywords: bool,
 }
 
 struct FakeMailbox {
@@ -113,6 +114,7 @@ impl FakeServer {
                 uidplus: true,
                 move_cap: true,
                 binary: false,
+                keywords: true,
             })),
         };
         server.add_mailbox("INBOX", Some(MailboxRole::Inbox));
@@ -157,6 +159,11 @@ impl FakeServer {
     /// Adds BINARY (RFC 3516): `can_decode` is true and parts come decoded when asked so.
     pub fn with_binary(&self) {
         self.lock().binary = true;
+    }
+
+    /// Keeps no keywords a client makes up: PERMANENTFLAGS without `\*`.
+    pub fn without_keywords(&self) {
+        self.lock().keywords = false;
     }
 
     /// Drops IDLE: `can_idle` is false and `idle` fails as a server answering BAD would.
@@ -283,7 +290,9 @@ impl FakeServer {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -779,6 +788,10 @@ impl ImapSession for FakeSession {
         self.server.lock().idle
     }
 
+    fn keywords_allowed(&self) -> bool {
+        self.server.lock().keywords
+    }
+
     fn can_decode(&self) -> bool {
         self.server.lock().binary
     }
@@ -816,9 +829,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         date: None,
         message_id: header("Message-ID").map(|v| bare_id(&v)),
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
-        references: header("References")
-            .map(|v| v.split_whitespace().map(bare_id).collect())
-            .unwrap_or_default(),
+        references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
         bulk: sent_in_bulk(&headers),
     }
 }

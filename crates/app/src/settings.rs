@@ -254,8 +254,8 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn generate(&mut self, owner: Address, cx: &mut Context<Self>) {
-        self.keys_note = Some(match self.mail.update(cx, |mail, _| mail.generate_key(&owner)) {
+    fn generate(&mut self, owner: &Address, cx: &mut Context<Self>) {
+        self.keys_note = Some(match self.mail.update(cx, |mail, _| mail.generate_key(owner)) {
             Ok(_) => (format!("Generated a key for {}.", owner.email).into(), false),
             Err(error) => (error.into(), true),
         });
@@ -528,7 +528,7 @@ impl SettingsScreen {
                                             .on_click(move |_, _, cx| {
                                                 on_edit
                                                     .update(cx, |_, cx| {
-                                                        cx.emit(SettingsEvent::EditAccount(id))
+                                                        cx.emit(SettingsEvent::EditAccount(id));
                                                     })
                                                     .ok();
                                             }),
@@ -542,7 +542,7 @@ impl SettingsScreen {
                                                 let named = named.clone();
                                                 on_rename
                                                     .update(cx, |this, cx| {
-                                                        this.ask_name(id, named, window, cx)
+                                                        this.ask_name(id, named, window, cx);
                                                     })
                                                     .ok();
                                             }),
@@ -556,7 +556,7 @@ impl SettingsScreen {
                                                 let label = label.clone();
                                                 on_remove
                                                     .update(cx, |this, cx| {
-                                                        this.confirm_remove(id, label, window, cx)
+                                                        this.confirm_remove(id, label, window, cx);
                                                     })
                                                     .ok();
                                             }),
@@ -717,7 +717,7 @@ impl SettingsScreen {
             ))
             .item(find_form(&self.find, self.finding.is_some(), this.clone()));
         let import = match &self.import {
-            Some(import) => import_form(import, this.clone()),
+            Some(import) => import_form(import, this),
             None => SettingItem::render(move |_, _, _| {
                 let this = this.clone();
                 h_flex().child(
@@ -760,7 +760,7 @@ impl SettingsScreen {
                             Switch::new("auto-encrypt")
                                 .checked(mail.read(cx).settings().auto_encrypt)
                                 .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.auto_encrypt = *on)
+                                    change(&mail, cx, |settings| settings.auto_encrypt = *on);
                                 })
                         }),
                     )
@@ -774,7 +774,7 @@ impl SettingsScreen {
                             Switch::new("find-keys")
                                 .checked(mail.read(cx).settings().find_keys)
                                 .on_click(move |on, _, cx| {
-                                    change(&mail, cx, |settings| settings.find_keys = *on)
+                                    change(&mail, cx, |settings| settings.find_keys = *on);
                                 })
                         }),
                     )
@@ -889,7 +889,7 @@ impl SettingsScreen {
                                         .disabled(!agents.sees_account(id))
                                         .on_click(move |on, _, cx| {
                                             change(&mail, cx, |settings| {
-                                                settings.agents.show_mailbox(id, &name, *on)
+                                                settings.agents.show_mailbox(id, &name, *on);
                                             });
                                         })
                                 }))
@@ -934,10 +934,7 @@ struct Choice {
 fn choose(mail: &Entity<Mail>, choices: Vec<Choice>, cx: &App) -> RadioGroup {
     let settings = mail.read(cx).settings();
     let selected = choices.iter().position(|choice| (choice.chosen)(settings));
-    let group = choices
-        .first()
-        .map(|choice| choice.id.clone())
-        .unwrap_or_default();
+    let group = choices.first().map_or_default(|choice| choice.id.clone());
     let mail = mail.clone();
     RadioGroup::horizontal(SharedString::from(format!("{group}-group")))
         .children(
@@ -1017,7 +1014,7 @@ fn key_item(
                         .label("Generate key")
                         .on_click(move |_, _, cx| {
                             if let Some(owner) = owner.clone() {
-                                this.update(cx, |this, cx| this.generate(owner, cx)).ok();
+                                this.update(cx, |this, cx| this.generate(&owner, cx)).ok();
                             }
                         })
                         .into_any_element()
@@ -1088,7 +1085,7 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                                             if let Some(acceptance) = Acceptance::ALL.get(*index) {
                                                 on_decide
                                                     .update(cx, |this, cx| {
-                                                        this.set_acceptance(&decided, *acceptance, cx)
+                                                        this.set_acceptance(&decided, *acceptance, cx);
                                                     })
                                                     .ok();
                                             }
@@ -1146,7 +1143,7 @@ fn find_form(find: &Entity<InputState>, finding: bool, this: WeakEntity<Settings
                     .label(if finding { "Finding…" } else { "Find key" })
                     .disabled(finding)
                     .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.find_key(cx)).ok();
+                        this.update(cx, SettingsScreen::find_key).ok();
                     }),
             )
     })

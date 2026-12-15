@@ -102,7 +102,7 @@ async fn fetch_all(server: &FakeServer, store: &mut Store, now: SystemTime) -> V
     let mut events = Vec::new();
     let budget = ByteBudget::new(BUDGET);
     fetch_bodies(&mut session(server).await, store, &budget, ACCOUNT, now, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();

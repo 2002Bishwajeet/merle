@@ -56,8 +56,7 @@ impl File {
             .name
             .as_deref()
             .and_then(|name| Path::new(name).extension()?.to_str())
-            .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| self.attachment.content_type.clone());
+            .map_or_else(|| self.attachment.content_type.clone(), str::to_ascii_uppercase);
         format!("{kind} · {}", format_size(self.attachment.size as u64))
     }
 
@@ -88,7 +87,7 @@ impl Attachments {
     /// The attachments of `message`, parsed from `raw`, without previews, and the bytes of the
     /// inline images it holds.
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
-        let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
+        let inline = html.map_or_default(|html| html.inline.as_slice());
         let held: Vec<usize> = inline
             .iter()
             .copied()

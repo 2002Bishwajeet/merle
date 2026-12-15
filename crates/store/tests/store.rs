@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::sync::{Barrier, Mutex};
+use std::sync::{Barrier, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -402,12 +402,12 @@ struct CreatedOnFirstUse(Mutex<Option<Key>>);
 
 impl KeySource for CreatedOnFirstUse {
     fn key(&self) -> mail_store::Result<Key> {
-        if let Some(key) = self.0.lock().unwrap().clone() {
+        if let Some(key) = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return Ok(key);
         }
         thread::sleep(Duration::from_millis(50));
         let key = Key::generate()?;
-        *self.0.lock().unwrap() = Some(key.clone());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key.clone());
         Ok(key)
     }
 }

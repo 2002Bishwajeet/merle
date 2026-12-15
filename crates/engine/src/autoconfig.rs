@@ -56,6 +56,7 @@ pub trait Net: Send + Sync + 'static {
 }
 
 /// The IMAP server for `email`, or `None` when no lookup found one. Blocks until it is decided.
+#[allow(clippy::needless_pass_by_value)] // guard: owned Arc keeps the engine API plain (ADR-0005)
 pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
     let email = email.trim();
     let domain = domain_of(email)?;
@@ -73,7 +74,7 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
             Source::DomainOverHttp,
         ),
         Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
-        Candidate::Mx(domain.clone()),
+        Candidate::Mx(domain),
     ];
     let count = candidates.len();
     let (answers, answered) = mpsc::channel();

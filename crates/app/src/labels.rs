@@ -12,6 +12,16 @@ pub(crate) fn sender(from: Option<&Address>) -> String {
     )
 }
 
+/// Everyone a message goes to, by name where they have one: "Ada Lovelace, bob@example.org", or
+/// `none` when it goes to nobody.
+pub(crate) fn recipients<'a>(to: impl IntoIterator<Item = &'a Address>, none: &str) -> String {
+    let names: Vec<String> = to.into_iter().map(|address| sender(Some(address))).collect();
+    match names.is_empty() {
+        true => none.to_owned(),
+        false => names.join(", "),
+    }
+}
+
 pub(crate) fn subject(subject: Option<&str>) -> String {
     subject
         .filter(|subject| !subject.trim().is_empty())
@@ -39,6 +49,21 @@ mod tests {
                 sender(Some(&ada(Some("  ")))),
             ],
             ["Ada Lovelace", "ada@example.org", "ada@example.org"]
+        );
+    }
+
+    #[test]
+    fn recipients_are_listed_by_name_or_else_address() {
+        let bob = Address {
+            name: None,
+            email: "bob@example.org".into(),
+        };
+        assert_eq!(
+            (
+                recipients(&[ada(Some("Ada Lovelace")), bob], "nobody"),
+                recipients(&[], "nobody")
+            ),
+            ("Ada Lovelace, bob@example.org".into(), "nobody".into())
         );
     }
 

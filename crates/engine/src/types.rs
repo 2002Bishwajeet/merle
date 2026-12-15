@@ -362,7 +362,7 @@ mod tests {
 
     fn keywords(list: &[&str]) -> Flags {
         Flags {
-            keywords: list.iter().map(|k| k.to_string()).collect(),
+            keywords: list.iter().map(std::string::ToString::to_string).collect(),
             ..Flags::default()
         }
     }

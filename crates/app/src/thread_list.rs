@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use engine::{MailboxId, MessageId, ServerHit, ThreadId};
+use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
@@ -58,6 +58,10 @@ pub(crate) enum Rows {
     Threads(Vec<(MailboxId, ThreadId)>),
     /// Search results, best first, one message each, then those only a server search found.
     Found(Vec<ThreadRow>, Vec<ServerHit>),
+    /// Snoozed threads, the soonest back first, each with when it is back.
+    Snoozed(Vec<(ThreadRow, SystemTime)>),
+    /// Scheduled messages, the soonest first, each with when it goes. They can't be marked.
+    Scheduled(Vec<(LocalDraft, SystemTime)>),
 }
 
 /// What a mark is kept under: the thread in a mailbox, whose newest message changes as mail
@@ -71,9 +75,10 @@ enum Mark {
 impl Rows {
     fn mark_at(&self, index: usize) -> Option<Mark> {
         match self {
-            Rows::Nothing => None,
+            Rows::Nothing | Rows::Scheduled(_) => None,
             Rows::Threads(threads) => threads.get(index).map(|&(_, thread)| Mark::Thread(thread)),
             Rows::Found(rows, _) => rows.get(index).map(|row| Mark::Message(row.message)),
+            Rows::Snoozed(rows) => rows.get(index).map(|(row, _)| Mark::Thread(row.thread)),
         }
     }
 
@@ -84,16 +89,19 @@ impl Rows {
 
     fn marks(&self) -> Box<dyn Iterator<Item = Mark> + '_> {
         match self {
-            Rows::Nothing => Box::new(std::iter::empty()),
+            Rows::Nothing | Rows::Scheduled(_) => Box::new(std::iter::empty()),
             Rows::Threads(threads) => Box::new(threads.iter().map(|&(_, thread)| Mark::Thread(thread))),
             Rows::Found(rows, _) => Box::new(rows.iter().map(|row| Mark::Message(row.message))),
+            Rows::Snoozed(rows) => Box::new(rows.iter().map(|(row, _)| Mark::Thread(row.thread))),
         }
     }
 
     fn mark_of(&self, row: &ThreadRow) -> Mark {
         match self {
             Rows::Found(..) => Mark::Message(row.message),
-            Rows::Nothing | Rows::Threads(..) => Mark::Thread(row.thread),
+            Rows::Nothing | Rows::Threads(..) | Rows::Snoozed(_) | Rows::Scheduled(_) => {
+                Mark::Thread(row.thread)
+            }
         }
     }
 }
@@ -148,6 +156,7 @@ impl ThreadList {
 
     /// The marked rows as the list has them now, in list order, those no longer listed left out.
     pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
+        #[allow(clippy::needless_collect)] // guard: `row` borrows self mutably while the marks borrow it
         let at: Vec<usize> = self
             .rows
             .marks()
@@ -193,7 +202,15 @@ impl ThreadList {
     pub(crate) fn found_rows(&self) -> &[ThreadRow] {
         match &self.rows {
             Rows::Found(rows, _) => rows,
-            Rows::Nothing | Rows::Threads(..) => &[],
+            _ => &[],
+        }
+    }
+
+    /// The scheduled message at `index`, with when it goes.
+    pub(crate) fn scheduled(&self, index: usize) -> Option<&(LocalDraft, SystemTime)> {
+        match &self.rows {
+            Rows::Scheduled(drafts) => drafts.get(index),
+            _ => None,
         }
     }
 
@@ -201,7 +218,7 @@ impl ThreadList {
     pub(crate) fn server_hit(&self, index: usize) -> Option<&ServerHit> {
         match &self.rows {
             Rows::Found(rows, hits) => hits.get(index.checked_sub(rows.len())?),
-            Rows::Nothing | Rows::Threads(..) => None,
+            _ => None,
         }
     }
 
@@ -210,13 +227,16 @@ impl ThreadList {
             Rows::Nothing => 0,
             Rows::Threads(threads) => threads.len(),
             Rows::Found(rows, hits) => rows.len() + hits.len(),
+            Rows::Snoozed(rows) => rows.len(),
+            Rows::Scheduled(drafts) => drafts.len(),
         }
     }
 
     pub(crate) fn row(&mut self, index: usize, cx: &App) -> Option<&ThreadRow> {
         let threads = match &self.rows {
-            Rows::Nothing => return None,
+            Rows::Nothing | Rows::Scheduled(_) => return None,
             Rows::Found(rows, _) => return rows.get(index),
+            Rows::Snoozed(rows) => return rows.get(index).map(|(row, _)| row),
             Rows::Threads(threads) => threads,
         };
         let page = index / PAGE;
@@ -258,9 +278,10 @@ impl ThreadList {
     /// Where `row` is now: its thread in a mailbox, or its message among search results.
     pub(crate) fn index_of(&self, row: &ThreadRow) -> Option<usize> {
         match &self.rows {
-            Rows::Nothing => None,
+            Rows::Nothing | Rows::Scheduled(_) => None,
             Rows::Threads(threads) => threads.iter().position(|&(_, thread)| thread == row.thread),
             Rows::Found(rows, _) => rows.iter().position(|found| found.message == row.message),
+            Rows::Snoozed(rows) => rows.iter().position(|(listed, _)| listed.thread == row.thread),
         }
     }
 }
@@ -306,8 +327,7 @@ impl ListDelegate for ThreadList {
             let envelope = &hit.summary.envelope;
             let date = envelope
                 .date
-                .map(|date| dates::short(date, now, &zone))
-                .unwrap_or_default();
+                .map_or_default(|date| dates::short(date, now, &zone));
             let id = format!(
                 "server/{}/{}/{}",
                 hit.account.0,
@@ -324,6 +344,19 @@ impl ListDelegate for ThreadList {
             .density(crate::settings::density(cx));
             return Some(message.list_item(id, cx));
         }
+        if let Some((draft, at)) = self.scheduled(index.row) {
+            let to = labels::recipients(
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+                "(no recipients)",
+            );
+            let message = MessageRow::new(
+                to,
+                labels::subject(Some(draft.subject.as_str())),
+                dates::when(*at, now, &zone),
+            )
+            .density(crate::settings::density(cx));
+            return Some(message.list_item(("scheduled", draft.id), cx));
+        }
         let at = index.row;
         let row = self.row(at, cx)?.clone();
         let checked = self.is_checked(&row);
@@ -337,10 +370,12 @@ impl ListDelegate for ThreadList {
             marked: checked,
         };
         let row = &row;
-        let date = row
-            .date
-            .map(|date| dates::short(date, now, &zone))
-            .unwrap_or_default();
+        let date = match &self.rows {
+            Rows::Snoozed(rows) => rows
+                .get(at)
+                .map_or_default(|(_, until)| dates::when(*until, now, &zone)),
+            _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
+        };
         let id = row.message.0;
         let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
             .unread(row.unread)
@@ -371,12 +406,15 @@ impl ListDelegate for ThreadList {
     }
 
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) -> impl IntoElement {
-        if !self.searching() {
-            return EmptyState::new("No messages here.");
+        match self.rows {
+            Rows::Snoozed(_) => return EmptyState::new("Nothing is snoozed. Press B to snooze a thread."),
+            Rows::Scheduled(_) => return EmptyState::new("Nothing is scheduled."),
+            _ if !self.searching() => return EmptyState::new("No messages here."),
+            _ => {}
         }
         let clear_search = self.clear_search.clone();
         EmptyState::new("No messages match.").action("clear-search", "Clear search", move |_, window, cx| {
-            clear_search(window, cx)
+            clear_search(window, cx);
         })
     }
 
