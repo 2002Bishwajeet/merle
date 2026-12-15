@@ -17,13 +17,16 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
-    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _, Render,
+    SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div,
+    prelude::FluentBuilder as _, uniform_list,
 };
-use mail_pgp::PublicKey;
+use mail_pgp::{Fingerprint, PublicKey};
 
+use crate::attachments::download_dir;
 use crate::desktop;
 use crate::mail::Mail;
+use crate::openpgp::ContactKey;
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(settings, [CloseSettings]);
@@ -76,14 +79,26 @@ struct Import {
     importing: Option<Task<()>>,
 }
 
+/// A secret key being exported to a file, protected with a passphrase.
+struct Export {
+    fingerprint: Fingerprint,
+    email: String,
+    passphrase: Entity<InputState>,
+    exporting: Option<Task<()>>,
+}
+
 pub struct SettingsScreen {
     mail: Entity<Mail>,
     focus: FocusHandle,
     checks: HashMap<AccountId, Check>,
     keys: Vec<PublicKey>,
+    contact_keys: Rc<[ContactKey]>,
+    /// Contacts' keys being read off the UI thread.
+    loading_contacts: Option<Task<()>>,
     /// What the last key action did, and whether it failed.
     keys_note: Option<(SharedString, bool)>,
     import: Option<Import>,
+    export: Option<Export>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -103,20 +118,28 @@ impl SettingsScreen {
             focus,
             checks: HashMap::new(),
             keys: Vec::new(),
+            contact_keys: Rc::from([]),
+            loading_contacts: None,
             keys_note: None,
             import: None,
+            export: None,
         };
         screen.reload_keys(cx);
         screen
     }
 
-    /// Whether a connection test or a key import is under way.
+    /// Whether a connection test, a key import or export, or reading contacts' keys is under way.
     pub fn checking(&self) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
                 .import
                 .as_ref()
                 .is_some_and(|import| import.importing.is_some())
+            || self
+                .export
+                .as_ref()
+                .is_some_and(|export| export.exporting.is_some())
+            || self.loading_contacts.is_some()
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
@@ -124,6 +147,19 @@ impl SettingsScreen {
             Ok(keys) => self.keys = keys,
             Err(error) => self.keys_note = Some((error.into(), true)),
         }
+        let loading = self.mail.read(cx).contact_keys(cx);
+        self.loading_contacts = Some(cx.spawn(async move |this, cx| {
+            let loaded = loading.await;
+            this.update(cx, |this, cx| {
+                match loaded {
+                    Ok(contact_keys) => this.contact_keys = contact_keys.into(),
+                    Err(error) => this.keys_note = Some((error.into(), true)),
+                }
+                this.loading_contacts = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn check(&mut self, account: AccountId, cx: &mut Context<Self>) {
@@ -219,24 +255,104 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn copy(&mut self, key: &PublicKey, cx: &mut Context<Self>) {
-        self.keys_note = Some(match key.to_armored() {
+    fn copy(&mut self, armored: Result<String, String>, cx: &mut Context<Self>) {
+        self.keys_note = Some(match armored {
             Ok(armored) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(armored));
                 ("Copied the public key.".into(), false)
             }
-            Err(error) => (error.to_string().into(), true),
+            Err(error) => (error.into(), true),
         });
         cx.notify();
     }
 
-    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+    fn copy_contact_key(&mut self, email: &str, cx: &mut Context<Self>) {
+        let armored = self.mail.read(cx).armored_contact_key(email);
+        self.copy(armored, cx);
+    }
+
+    fn start_export(&mut self, key: &PublicKey, window: &mut Window, cx: &mut Context<Self>) {
         let passphrase = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Empty if it has none")
+                .placeholder("Protects the exported key")
+        });
+        passphrase.update(cx, |passphrase, cx| passphrase.focus(window, cx));
+        self.export = Some(Export {
+            fingerprint: key.fingerprint(),
+            email: key.emails().first().cloned().unwrap_or_default(),
+            passphrase,
+            exporting: None,
+        });
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    /// Asks where to save the secret key being exported, then writes it there protected with the
+    /// passphrase typed.
+    fn finish_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(export) = self.export.as_mut().filter(|export| export.exporting.is_none()) else {
+            return;
+        };
+        let passphrase = export.passphrase.read(cx).value().to_string();
+        if passphrase.is_empty() {
+            self.keys_note = Some(("Choose a passphrase to protect the exported key.".into(), true));
+            cx.notify();
+            return;
+        }
+        let name = format!("{}-secret-key.asc", export.email);
+        let chosen = cx.prompt_for_new_path(&download_dir(), Some(&name));
+        let fingerprint = export.fingerprint.clone();
+        export.exporting = Some(cx.spawn_in(window, async move |this, cx| {
+            let saved = match chosen.await {
+                Ok(Ok(Some(to))) => {
+                    let exporting = this.update(cx, |this, cx| {
+                        this.mail
+                            .read(cx)
+                            .export_secret_key(fingerprint, passphrase, to.clone(), cx)
+                    });
+                    let Ok(exporting) = exporting else {
+                        return;
+                    };
+                    Some(
+                        exporting
+                            .await
+                            .map(|()| format!("Saved the secret key to {}.", to.display()))
+                            .map_err(|error| format!("The key wasn't saved: {error}")),
+                    )
+                }
+                _ => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                match saved {
+                    Some(Ok(note)) => {
+                        this.keys_note = Some((note.into(), false));
+                        this.export = None;
+                        this.focus.focus(window, cx);
+                    }
+                    Some(Err(error)) => this.keys_note = Some((error.into(), true)),
+                    None => {}
+                }
+                if let Some(export) = &mut this.export {
+                    export.exporting = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("-----BEGIN PGP PUBLIC KEY BLOCK----- or PRIVATE KEY BLOCK-----")
+        });
+        let passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Secret keys only; empty if it has none")
         });
         key.update(cx, |key, cx| key.focus(window, cx));
         self.import = Some(Import {
@@ -259,9 +375,8 @@ impl SettingsScreen {
             let imported = importing.await;
             this.update_in(cx, |this, window, cx| {
                 match imported {
-                    Ok(key) => {
-                        let owner = key.emails().first().cloned().unwrap_or_default();
-                        this.keys_note = Some((format!("Imported the key for {owner}.").into(), false));
+                    Ok(note) => {
+                        this.keys_note = Some((note.into(), false));
                         this.import = None;
                         this.focus.focus(window, cx);
                     }
@@ -541,6 +656,17 @@ impl SettingsScreen {
                 keys = keys.item(key_item(emails, Some(key.clone()), None, this.clone()));
             }
         }
+        if let Some(export) = &self.export {
+            keys = keys.item(export_form(export, this.clone()));
+        }
+        let contacts = SettingGroup::new()
+            .title("Contacts' keys")
+            .description("Used to encrypt to people and check their signatures. Imported here, or collected from mail that offers one in its Autocrypt header.")
+            .item(contact_list(
+                self.contact_keys.clone(),
+                self.loading_contacts.is_some(),
+                this.clone(),
+            ));
         let import = match &self.import {
             Some(import) => import_form(import, this.clone()),
             None => SettingItem::render(move |_, _, _| {
@@ -573,7 +699,7 @@ impl SettingsScreen {
             }));
         }
         let mail = self.mail.clone();
-        SettingPage::new("Encryption").group(keys).group(
+        SettingPage::new("Encryption").group(keys).group(contacts).group(
             SettingGroup::new().title("Sending").item(
                 SettingItem::new(
                     "Encrypt automatically",
@@ -586,7 +712,7 @@ impl SettingsScreen {
                             })
                     }),
                 )
-                .description("Encrypt a message when every recipient's key is known."),
+                .description("Encrypt and sign a message when every recipient's key is known."),
             ),
         )
     }
@@ -770,7 +896,7 @@ fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings))
     });
 }
 
-/// An address's key, with a way to generate one when there is none.
+/// An address's key, to export or copy, with a way to generate one when there is none.
 fn key_item(
     title: String,
     key: Option<PublicKey>,
@@ -783,21 +909,39 @@ fn key_item(
         .into();
     let id = owner
         .as_ref()
-        .map_or_else(|| fingerprint.to_string(), |owner| owner.email.clone());
+        .map_or_else(|| title.clone(), |owner| owner.email.clone());
     SettingItem::new(
         title,
-        SettingField::render(move |_, _, _| {
+        SettingField::render(move |_, _, cx| {
             let this = this.clone();
             match (&key, &owner) {
                 (Some(key), _) => {
-                    let key = key.clone();
-                    Button::new(SharedString::from(format!("copy-key-{id}")))
-                        .outline()
-                        .small()
-                        .label("Copy public key")
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| this.copy(&key, cx)).ok();
-                        })
+                    let (copied, exported) = (key.clone(), key.clone());
+                    let on_export = this.clone();
+                    h_flex()
+                        .gap(cx.theme().spacing_tokens().sm)
+                        .child(
+                            Button::new(SharedString::from(format!("export-key-{id}")))
+                                .outline()
+                                .small()
+                                .label("Export secret key")
+                                .on_click(move |_, window, cx| {
+                                    on_export
+                                        .update(cx, |this, cx| this.start_export(&exported, window, cx))
+                                        .ok();
+                                }),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("copy-key-{id}")))
+                                .outline()
+                                .small()
+                                .label("Copy public key")
+                                .on_click(move |_, _, cx| {
+                                    let armored = copied.to_armored().map_err(|error| error.to_string());
+                                    this.update(cx, |this, cx| this.copy(armored, cx)).ok();
+                                }),
+                        )
+                        .into_any_element()
                 }
                 (None, owner) => {
                     let owner = owner.clone();
@@ -810,11 +954,66 @@ fn key_item(
                                 this.update(cx, |this, cx| this.generate(owner, cx)).ok();
                             }
                         })
+                        .into_any_element()
                 }
             }
         }),
     )
     .description(fingerprint)
+}
+
+/// Contacts' keys, listed virtually: Autocrypt keeps one for every sender that offers a key.
+fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        if keys.is_empty() {
+            return div()
+                .text_role(TextRole::Chrome)
+                .text_color(theme.muted_foreground)
+                .when(!loading, |empty| empty.child("No contacts' keys yet."))
+                .into_any_element();
+        }
+        let (keys, this) = (keys.clone(), this.clone());
+        uniform_list("contact-keys", keys.len(), move |range, _, cx| {
+            let theme = cx.theme();
+            let space = theme.spacing_tokens();
+            keys[range]
+                .iter()
+                .map(|key| {
+                    let (email, this) = (key.email.clone(), this.clone());
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .gap(space.sm)
+                        .py(space.xs)
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().text_role(TextRole::Chrome).child(key.email.clone()))
+                                .child(
+                                    div()
+                                        .text_role(TextRole::Meta)
+                                        .text_color(theme.muted_foreground)
+                                        .child(spaced(&key.fingerprint.0)),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("copy-key-{email}")))
+                                .outline()
+                                .small()
+                                .label("Copy public key")
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
+                                }),
+                        )
+                })
+                .collect()
+        })
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .max_h(theme::contact_keys_height())
+        .into_any_element()
+    })
 }
 
 fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
@@ -826,7 +1025,11 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
         v_flex()
             .w_full()
             .gap(space.sm)
-            .child(div().text_role(TextRole::Chrome).child("Armored secret key"))
+            .child(
+                div()
+                    .text_role(TextRole::Chrome)
+                    .child("Armored public or secret key"),
+            )
             .child(
                 div()
                     .id("import-key-text")
@@ -851,10 +1054,11 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .small()
                             .label("Cancel")
                             .disabled(importing)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 on_cancel
                                     .update(cx, |this, cx| {
                                         this.import = None;
+                                        this.focus.focus(window, cx);
                                         cx.notify();
                                     })
                                     .ok();
@@ -870,6 +1074,64 @@ fn import_form(import: &Import, this: WeakEntity<SettingsScreen>) -> SettingItem
                                 on_import
                                     .update(cx, |this, cx| this.finish_import(window, cx))
                                     .ok();
+                            }),
+                    ),
+            )
+    })
+}
+
+fn export_form(export: &Export, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    let passphrase = export.passphrase.clone();
+    let exporting = export.exporting.is_some();
+    let title: SharedString = format!("Export the secret key of {}", export.email).into();
+    SettingItem::render(move |_, _, cx| {
+        let space = cx.theme().spacing_tokens();
+        let (on_save, on_cancel) = (this.clone(), this.clone());
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(div().text_role(TextRole::Chrome).child(title.clone()))
+            .child(
+                div()
+                    .text_role(TextRole::Chrome)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Anyone with the file and its passphrase can read your mail and sign as you."),
+            )
+            .child(div().text_role(TextRole::Chrome).child("Passphrase"))
+            .child(
+                div()
+                    .id("export-key-passphrase")
+                    .test_support()
+                    .child(Input::new(&passphrase).mask_toggle()),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("cancel-export")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .disabled(exporting)
+                            .on_click(move |_, window, cx| {
+                                on_cancel
+                                    .update(cx, |this, cx| {
+                                        this.export = None;
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("finish-export")
+                            .primary()
+                            .small()
+                            .label(if exporting { "Saving…" } else { "Save…" })
+                            .disabled(exporting)
+                            .on_click(move |_, window, cx| {
+                                on_save.update(cx, |this, cx| this.finish_export(window, cx)).ok();
                             }),
                     ),
             )

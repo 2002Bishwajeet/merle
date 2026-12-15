@@ -22,8 +22,8 @@ use engine::{
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
 use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
-use mail_pgp::{Fingerprint, PublicKey, SecretKeyStore};
-use mail_smtp::{Smtp, SmtpServer, outgoing, server_saves_sent};
+use mail_pgp::{Fingerprint, PublicKey};
+use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{Key, Store};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
@@ -32,6 +32,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
+use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -243,6 +244,27 @@ impl Bodies {
         self.with_store(|store| store.body(message).map_err(|error| error.to_string()))
     }
 
+    /// The message as the reader shows it, decrypted and checked with the keys in the store
+    /// ([`openpgp::read`]), if its body is stored. Call it off the UI thread.
+    pub fn open(&self, message: MessageId) -> Result<Option<Readable>, String> {
+        self.with_store(|store| {
+            let Some(raw) = store.body(message).map_err(|error| error.to_string())? else {
+                return Ok(None);
+            };
+            let envelope = store
+                .message(message)
+                .map_err(|error| error.to_string())?
+                .map(|stored| stored.envelope)
+                .unwrap_or_default();
+            Ok(Some(openpgp::read(
+                raw,
+                envelope.from.first(),
+                envelope.date,
+                store,
+            )))
+        })
+    }
+
     fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
@@ -392,7 +414,50 @@ impl Mail {
 
     /// The public keys of the secret keys in the store.
     pub fn public_keys(&mut self) -> Result<Vec<PublicKey>, String> {
-        mail_pgp::public_keys(&Keys(&mut self.store)).map_err(|error| error.to_string())
+        openpgp::own_keys(&mut self.store)
+    }
+
+    /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
+    /// sender that offered a key, each read and checked, so they load off the UI thread on a store
+    /// connection of their own.
+    pub fn contact_keys(&self, cx: &App) -> Task<Result<Vec<ContactKey>, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            openpgp::contact_keys(&store)
+        })
+    }
+
+    /// The key kept for a contact's `email`, armored.
+    pub fn armored_contact_key(&self, email: &str) -> Result<String, String> {
+        openpgp::armored_contact_key(&self.store, email)
+    }
+
+    /// What compose can do with the keys there are for mail from `from` to `recipients`.
+    pub fn key_status(&mut self, from: &str, recipients: &[Address]) -> KeyStatus {
+        openpgp::key_status(&mut self.store, from, recipients)
+    }
+
+    /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
+    /// `passphrase`, readable by the user alone. Protecting it runs the key's S2K, so it happens
+    /// off the UI thread on a store connection of its own.
+    pub fn export_secret_key(
+        &self,
+        fingerprint: Fingerprint,
+        passphrase: String,
+        to: PathBuf,
+        cx: &App,
+    ) -> Task<Result<(), String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            let armored = mail_pgp::export_secret_key(&fingerprint, &passphrase, &Keys(&mut store))
+                .map_err(|error| error.to_string())?;
+            let mut file = staged(&to).map_err(|error| error.to_string())?;
+            file.write_all(armored.as_bytes())
+                .map_err(|error| error.to_string())?;
+            put_in_place(file, &to).map_err(|error| error.to_string())
+        })
     }
 
     /// Generates a key for `owner`, keeping its secret key in the store.
@@ -400,21 +465,22 @@ impl Mail {
         mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(|error| error.to_string())
     }
 
-    /// Imports an armored secret key, keeping it in the store without its passphrase. Removing
-    /// the passphrase runs the key's S2K, which can take seconds, so it happens off the UI thread
-    /// on a store connection of its own.
-    pub fn import_key(
-        &self,
-        armored: String,
-        passphrase: String,
-        cx: &App,
-    ) -> Task<Result<PublicKey, String>> {
+    /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
+    /// store without its passphrase. Removing the passphrase runs the key's S2K, which can take
+    /// seconds, so it happens off the UI thread on a store connection of its own.
+    pub fn import_key(&self, armored: String, passphrase: String, cx: &App) -> Task<Result<String, String>> {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
-                "Couldn't import the key. Paste an armored secret key and check its passphrase.".to_owned()
-            })
+            if !armored.contains("PRIVATE KEY BLOCK") {
+                return openpgp::import_public_key(&mut store, &armored);
+            }
+            let key =
+                mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
+                    "Couldn't import the key. Paste an armored secret key and check its passphrase."
+                        .to_owned()
+                })?;
+            Ok(format!("Imported the key for {}.", key.emails().join(", ")))
         })
     }
 
@@ -569,8 +635,14 @@ impl Mail {
     }
 
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
-    /// built off the UI thread, unless it was sent or discarded meanwhile.
+    /// built off the UI thread, unless it was sent, discarded or set to be encrypted meanwhile. A
+    /// draft to be encrypted stays on this computer, and the saves made before it was are deleted.
     pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
+        // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
+        if draft.encrypt {
+            self.delete_saved_draft(draft.account, draft.id, cx);
+            return;
+        }
         let Some(account) = self.account(draft.account).cloned() else {
             return;
         };
@@ -586,7 +658,7 @@ impl Mail {
                     .draft(draft.id)
                     .ok()
                     .flatten()
-                    .is_some_and(|kept| !kept.sending);
+                    .is_some_and(|kept| !kept.sending && !kept.encrypt);
                 let save = Action::AppendDraft {
                     draft: draft.id,
                     message: message?,
@@ -764,8 +836,9 @@ impl Mail {
         cx.background_spawn(async move {
             if download.attachment.stored {
                 let raw = bodies
-                    .read(download.message)?
-                    .ok_or("the downloaded copy is missing")?;
+                    .open(download.message)?
+                    .ok_or("the downloaded copy is missing")?
+                    .raw;
                 let content = mail_mime::part_content(&raw, &download.attachment.part)
                     .ok_or("the downloaded copy doesn't hold it")?;
                 let mut file = staged(&download.to).map_err(|error| error.to_string())?;
@@ -1259,23 +1332,6 @@ impl Mail {
         cx: &mut Context<Self>,
     ) {
         self.receive(vec![Report::Body(account, message, result)], cx);
-    }
-}
-
-/// The store as rPGP's key store: secret keys stay inside the encrypted database (SPEC §3.6).
-struct Keys<'a>(&'a mut Store);
-
-impl SecretKeyStore for Keys<'_> {
-    fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
-        self.0
-            .save_secret_key(&fingerprint.0, &key)
-            .map_err(|error| mail_pgp::Error::Store(error.to_string()))
-    }
-
-    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
-        self.0
-            .secret_keys()
-            .map_err(|error| mail_pgp::Error::Store(error.to_string()))
     }
 }
 
@@ -1803,7 +1859,7 @@ impl Sender {
         drafts
             .into_iter()
             .map(|draft| {
-                let outcome = match self.message(submission, &draft) {
+                let outcome = match self.message(store, submission, &draft) {
                     Ok(message) => {
                         self.counted(store, &draft, message);
                         Sending::Waiting
@@ -1832,7 +1888,7 @@ impl Sender {
         let server = &submission.server;
         let mut outcomes = Vec::new();
         for draft in drafts {
-            let message = match self.message(submission, &draft) {
+            let message = match self.message(store, submission, &draft) {
                 Ok(message) => message,
                 Err(problem) => {
                     outcomes.push((draft.id, not_sent(store, draft, &problem)));
@@ -1891,13 +1947,25 @@ impl Sender {
     }
 
     /// The message `draft` goes out as: the one built for it before, or built now.
-    fn message(&self, submission: &Submission, draft: &LocalDraft) -> Result<Outgoing, String> {
-        match self.waiting.get(&draft.id) {
-            Some(waiting) => Ok(waiting.message.clone()),
-            None => {
-                mime_draft(&submission.account.identities, draft).map(|built| outgoing(&built, &draft.bcc))
-            }
+    fn message(
+        &self,
+        store: &mut Store,
+        submission: &Submission,
+        draft: &LocalDraft,
+    ) -> Result<Outgoing, String> {
+        if let Some(waiting) = self.waiting.get(&draft.id) {
+            return Ok(waiting.message.clone());
         }
+        let built = mime_draft(&submission.account.identities, draft)?;
+        Ok(Outgoing {
+            from: built.from.email.clone(),
+            recipients: draft
+                .recipients()
+                .into_iter()
+                .map(|address| address.email)
+                .collect(),
+            message: openpgp::outgoing(store, &built, draft)?,
+        })
     }
 
     /// The entry of `draft`, sent or waiting as `message`, counting its recipients the first time.
@@ -2983,6 +3051,8 @@ mod tests {
             references: Vec::new(),
             attachments,
             sending: false,
+            encrypt: false,
+            sign: false,
         }
     }
 
@@ -3361,6 +3431,119 @@ mod tests {
             (window, held, mail.store.next_send_at(account).unwrap())
         });
         assert_eq!(due, (Duration::ZERO, true, None));
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_turned_encrypted_has_its_plaintext_saves_deleted_from_the_server(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let next = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity: UidValidity::new(1).unwrap(),
+                uid: engine::Uid::new(7).unwrap(),
+            };
+            let save = Action::AppendDraft {
+                draft: draft.id,
+                message: b"Subject: plaintext\r\n\r\nHi".to_vec(),
+                replaces: vec![saved],
+            };
+            mail.store.queue(account, &save).unwrap();
+            let encrypted = LocalDraft {
+                encrypt: true,
+                ..draft
+            };
+            mail.save_draft_to_server(encrypted, cx);
+            mail.store
+                .next_action(account)
+                .unwrap()
+                .map(|queued| queued.action)
+        });
+        assert_eq!(
+            next,
+            Some(Action::Delete {
+                messages: Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![engine::Uid::new(7).unwrap()],
+                }
+            })
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_plaintext_save_built_while_the_draft_turned_encrypted_is_not_queued(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let account = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity: UidValidity::new(1).unwrap(),
+                uid: engine::Uid::new(7).unwrap(),
+            };
+            let save = Action::AppendDraft {
+                draft: draft.id,
+                message: b"Subject: plaintext\r\n\r\nHi".to_vec(),
+                replaces: vec![saved],
+            };
+            mail.store.queue(account, &save).unwrap();
+            mail.save_draft_to_server(draft.clone(), cx);
+            let encrypted = LocalDraft {
+                encrypt: true,
+                ..draft
+            };
+            mail.keep_draft(&encrypted).unwrap();
+            mail.save_draft_to_server(encrypted, cx);
+            account
+        });
+        cx.run_until_parked();
+        let queued = mail.update(cx, |mail, _| {
+            let mut queued = Vec::new();
+            while let Some(next) = mail.store.next_action(account).unwrap() {
+                mail.store.dequeue(next.id).unwrap();
+                queued.push(next.action);
+            }
+            queued
+        });
+        assert_eq!(
+            queued,
+            vec![Action::Delete {
+                messages: Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![engine::Uid::new(7).unwrap()],
+                }
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_exported_secret_key_is_readable_by_the_user_alone(cx: &mut TestAppContext) {
+        let (directory, mail) = open(cx);
+        let to = directory.path().join("secret-key.asc");
+        let exporting = mail.update(cx, |mail, cx| {
+            let owner = Address {
+                name: None,
+                email: "ada@example.org".into(),
+            };
+            let key = mail.generate_key(&owner).unwrap();
+            mail.export_secret_key(key.fingerprint(), "correct horse".into(), to.clone(), cx)
+        });
+        exporting.await.unwrap();
+        let armored = std::fs::read_to_string(&to).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(armored.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
     }
 
     #[gpui_kit::test]
