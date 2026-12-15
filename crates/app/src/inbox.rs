@@ -2594,9 +2594,10 @@ mod tests {
             cx.run_until_parked();
         };
         press(cx, "/");
-        cx.update_window(window, |_, window, cx| window.input("Invoice", cx))
+        cx.update_window(window, |_, window, cx| window.input("Build", cx))
             .unwrap();
         cx.run_until_parked();
+        assert!(cx.update(|cx| view.read(cx).row_count(cx)) > 0);
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.list.update(cx, |list, cx| {
