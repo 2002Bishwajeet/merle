@@ -221,7 +221,8 @@ impl BufRead for Decoded<'_> {
             self.chunk.clear();
             self.at = 0;
             let end = (self.next + ENCODED_CHUNK).min(self.encoded.len());
-            self.decoder.decode(&self.encoded[self.next..end], &mut self.chunk);
+            self.decoder
+                .decode(&self.encoded[self.next..end], &mut self.chunk);
             self.next = end;
         }
         Ok(&self.chunk[self.at..])
@@ -247,6 +248,9 @@ impl Seek for Decoded<'_> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the start"))?;
         if target < self.chunk_start {
             *self = Self::new(self.encoding, self.encoded);
+        }
+        if let Ok(within) = usize::try_from(target - self.chunk_start) {
+            self.at = within.min(self.chunk.len());
         }
         while self.position() < target {
             let skip = self.fill_buf()?.len();
@@ -624,7 +628,9 @@ mod tests {
 
     #[test]
     fn a_part_is_decoded_a_chunk_at_a_time_and_can_be_read_again() {
-        let content: Vec<u8> = (0..3 * ENCODED_CHUNK).map(|n| u8::try_from(n * 7 % 251).unwrap()).collect();
+        let content: Vec<u8> = (0..3 * ENCODED_CHUNK)
+            .map(|n| u8::try_from(n * 7 % 251).unwrap())
+            .collect();
         let encoded = base64_of(&content);
         let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
         let mut read = Vec::new();
@@ -639,11 +645,15 @@ mod tests {
         part.read_exact(&mut again).unwrap();
         assert_eq!(again, content[10..14]);
         assert_eq!(part.seek(SeekFrom::Current(-4)).unwrap(), 10);
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[10..14]);
     }
 
     #[test]
     fn a_stored_jpeg_is_previewed_from_its_encoded_content() {
-        let image = image::RgbImage::from_fn(640, 480, |x, y| image::Rgb([u8::try_from(x % 256).unwrap(), u8::try_from(y % 256).unwrap(), 7]));
+        let image = image::RgbImage::from_fn(640, 480, |x, y| {
+            image::Rgb([u8::try_from(x % 256).unwrap(), u8::try_from(y % 256).unwrap(), 7])
+        });
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
             .encode_image(&image)
@@ -659,7 +669,7 @@ mod tests {
         let attachments = read(&raw);
         let previews = previews(&raw, &attachments.to_preview());
         let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
-        assert_eq!(sizes, [160]);
+        assert_eq!(sizes, [THUMBNAIL]);
     }
 
     #[test]
