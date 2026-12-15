@@ -744,7 +744,8 @@ impl Mail {
     }
 
     /// Writes `download`'s attachment to its file off the UI thread: decoded from the stored
-    /// message when that holds it, otherwise streamed from the server.
+    /// message when that holds it, otherwise from the copy kept when it last downloaded, or
+    /// streamed from the server.
     pub fn download(&self, download: Download, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         if download.attachment.stored {
             let bodies = self.bodies();
@@ -1452,45 +1453,62 @@ fn cancelled() -> Error {
 async fn download_to_file(login: &Login, store: &mut Store, download: &Download) -> engine::Result<()> {
     let unwritten = |error: std::io::Error| Error::Store(error.to_string());
     let mut file = std::fs::File::create(&download.to).map_err(unwritten)?;
+    let (message, attachment, transfer) = (download.message, &download.attachment, &download.transfer);
+    let mut write = |decoded: &[u8]| {
+        file.write_all(decoded).map_err(unwritten)?;
+        transfer.wrote(decoded.len());
+        Ok(())
+    };
+    if store.cached_part(message, &attachment.part, &mut write)? {
+        return Ok(());
+    }
     let mut imap = login.connect().await?;
-    let (message, attachment) = (download.message, &download.attachment);
-    stream_part(
-        &mut imap,
-        store,
-        message,
-        attachment,
-        &download.transfer,
-        |decoded| file.write_all(decoded).map_err(unwritten),
-    )
-    .await
+    stream_part(&mut imap, store, message, attachment, transfer, write).await?;
+    let kept = std::fs::File::open(&download.to)
+        .map_err(|error| mail_store::Error::Database(error.to_string()))
+        .and_then(|written| store.cache_part(message, &attachment.part, written));
+    if let Err(error) = kept {
+        log::warn!("a downloaded attachment wasn't kept: {error}");
+    }
+    Ok(())
 }
 
-/// The inline `images` of `message`, by index, that download; on one connection.
+/// The inline `images` of `message`, by index, that are kept or download; on one connection.
 async fn download_inline(
     login: &Login,
     store: &mut Store,
     message: MessageId,
     images: Vec<(usize, Attachment)>,
 ) -> Vec<(usize, Vec<u8>)> {
-    let Ok(mut imap) = login.connect().await else {
-        return Vec::new();
-    };
+    let mut imap = None;
     let mut fetched = Vec::new();
     for (index, attachment) in images {
         let mut image = Vec::new();
-        let streamed = stream_part(
-            &mut imap,
-            store,
-            message,
-            &attachment,
-            &Transfer::default(),
-            |decoded| {
-                image.extend_from_slice(decoded);
-                Ok(())
+        let kept = store.cached_part(message, &attachment.part, |chunk| {
+            image.extend_from_slice(chunk);
+            Ok::<_, Error>(())
+        });
+        if kept.unwrap_or(false) {
+            fetched.push((index, image));
+            continue;
+        }
+        image.clear();
+        let session = match &mut imap {
+            Some(session) => session,
+            None => match login.connect().await {
+                Ok(session) => imap.insert(session),
+                Err(_) => break,
             },
-        )
-        .await;
+        };
+        let keep = |decoded: &[u8]| {
+            image.extend_from_slice(decoded);
+            Ok(())
+        };
+        let streamed = stream_part(session, store, message, &attachment, &Transfer::default(), keep).await;
         if streamed.is_ok() {
+            if let Err(error) = store.cache_part(message, &attachment.part, image.as_slice()) {
+                log::warn!("an inline image wasn't kept: {error}");
+            }
             fetched.push((index, image));
         }
     }
@@ -1523,9 +1541,7 @@ async fn stream_part(
         decoder
             .get_or_insert_with(|| TransferDecoder::new(encoding))
             .decode(chunk, &mut decoded);
-        write(&decoded)?;
-        transfer.wrote(decoded.len());
-        Ok(())
+        write(&decoded)
     });
     answer_while_answering(CHUNK_TIMEOUT, &answered, streaming).await
 }
@@ -2050,6 +2066,31 @@ mod tests {
         let to = directory.path().join("agenda.csv");
         download(&mail, attachment, to.clone(), cx).await.unwrap();
         assert_eq!(std::fs::read(to).unwrap(), b"time,topic\n9:00,standup\n");
+    }
+
+    #[test]
+    fn an_attachment_downloaded_before_is_written_from_the_store_without_the_server() {
+        let (directory, profile, mut store, submission) = handed_over();
+        let mut attachment = mail_mime::parse(WITH_ATTACHMENT).attachments.remove(0);
+        attachment.stored = false;
+        store
+            .cache_part(MessageId(1), &attachment.part, &b"time,topic\n"[..])
+            .unwrap();
+        let download = Download {
+            account: submission.account.id,
+            message: MessageId(1),
+            attachment,
+            to: directory.path().join("agenda.csv"),
+            transfer: Arc::default(),
+        };
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        runtime()
+            .block_on(download_to_file(&login, &mut store, &download))
+            .unwrap();
+        assert_eq!(
+            (std::fs::read(&download.to).unwrap(), download.transfer.written()),
+            (b"time,topic\n".to_vec(), 11)
+        );
     }
 
     #[gpui_kit::test]

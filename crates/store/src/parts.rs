@@ -1,0 +1,264 @@
+//! Attachments downloaded from the server, kept decoded and encrypted with the rest of the
+//! database (#24) until they are the least recently used past [`LIMIT`], go unused for [`AGE`] or
+//! their message is gone.
+
+use std::io::Read;
+use std::time::{Duration, SystemTime};
+
+use engine::MessageId;
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::messages::unix_seconds;
+use crate::{Error, Result, Store};
+
+const CHUNK: u64 = 1 << 20;
+const LIMIT: u64 = 256 << 20;
+const AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+impl Store {
+    /// Keeps `content`, the decoded `part` of `message`, in place of any copy kept before.
+    pub fn cache_part(&mut self, message: MessageId, part: &[u32], mut content: impl Read) -> Result<()> {
+        let now = unix_seconds(SystemTime::now());
+        let tx = self.write()?;
+        tx.execute(
+            "DELETE FROM cached_parts WHERE message_id = ?1 AND part = ?2",
+            params![message.0, section(part)],
+        )?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO cached_parts (message_id, part, size, used_at) VALUES (?1, ?2, 0, ?3)
+             RETURNING id",
+            params![message.0, section(part), now],
+            |row| row.get(0),
+        )?;
+        let mut size = 0;
+        let mut chunk = Vec::new();
+        for seq in 0.. {
+            chunk.clear();
+            (&mut content)
+                .take(CHUNK)
+                .read_to_end(&mut chunk)
+                .map_err(|error| Error::Database(format!("reading the attachment to keep: {error}")))?;
+            if chunk.is_empty() {
+                break;
+            }
+            tx.execute(
+                "INSERT INTO cached_chunks (part_id, seq, bytes) VALUES (?1, ?2, ?3)",
+                params![id, seq, chunk],
+            )?;
+            size += chunk.len();
+        }
+        tx.execute(
+            "UPDATE cached_parts SET size = ?2 WHERE id = ?1",
+            params![id, size],
+        )?;
+        evict(&tx, now, LIMIT)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Hands the kept `part` of `message` to `write` a chunk at a time; false when none is kept.
+    pub fn cached_part<E: From<Error>>(
+        &mut self,
+        message: MessageId,
+        part: &[u32],
+        mut write: impl FnMut(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        let found = |error: rusqlite::Error| E::from(error.into());
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "UPDATE cached_parts SET used_at = ?3 WHERE message_id = ?1 AND part = ?2 RETURNING id",
+                params![message.0, section(part), unix_seconds(SystemTime::now())],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(found)?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        let mut chunks = self
+            .conn
+            .prepare_cached("SELECT bytes FROM cached_chunks WHERE part_id = ?1 ORDER BY seq")
+            .map_err(found)?;
+        let mut rows = chunks.query([id]).map_err(found)?;
+        while let Some(row) = rows.next().map_err(found)? {
+            write(
+                row.get_ref(0)
+                    .and_then(|bytes| Ok(bytes.as_blob()?))
+                    .map_err(found)?,
+            )?;
+        }
+        Ok(true)
+    }
+}
+
+fn section(part: &[u32]) -> String {
+    part.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
+}
+
+fn evict(tx: &Transaction, now: u64, limit: u64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM cached_parts WHERE used_at < ?1",
+        [now.saturating_sub(AGE.as_secs())],
+    )?;
+    tx.execute(
+        "DELETE FROM cached_parts WHERE id IN (
+             SELECT id FROM (
+                 SELECT id, sum(size) OVER (ORDER BY used_at DESC, id DESC) AS kept FROM cached_parts
+             ) WHERE kept > ?1
+         )",
+        [limit],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::{
+        Account, AccountId, Envelope, Flags, Identities, Identity, Mailbox, MessageSummary, TlsMode, Uid,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{KeySource, TestKey};
+
+    fn store_with_messages(count: u32) -> (TempDir, Store, Vec<MessageId>) {
+        let dir = TempDir::new().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let identity = Identity {
+            name: None,
+            email: "a@example.com".into(),
+            reply_to: None,
+            signature: String::new(),
+        };
+        let account = Account {
+            id: AccountId(1),
+            host: "localhost".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "a".into(),
+            identities: Identities::new(identity),
+        };
+        store.save_account(&account).unwrap();
+        let inbox = Mailbox {
+            name: "INBOX".into(),
+            delimiter: None,
+            role: None,
+            sync: None,
+        };
+        let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();
+        let summaries: Vec<_> = (1..=count)
+            .map(|uid| MessageSummary {
+                uid: Uid::new(uid).unwrap(),
+                flags: Flags::default(),
+                envelope: Envelope::default(),
+                modseq: None,
+            })
+            .collect();
+        let ids = store.add_messages(inbox, &summaries).unwrap();
+        (dir, store, ids)
+    }
+
+    fn kept(store: &mut Store, message: MessageId, part: &[u32]) -> Option<(Vec<u8>, usize)> {
+        let mut content = Vec::new();
+        let mut chunks = 0;
+        let found = store
+            .cached_part(message, part, |chunk| {
+                content.extend_from_slice(chunk);
+                chunks += 1;
+                Ok::<_, Error>(())
+            })
+            .unwrap();
+        found.then_some((content, chunks))
+    }
+
+    fn kept_parts(store: &Store) -> Vec<(u64, String)> {
+        let mut parts = store
+            .conn
+            .prepare("SELECT message_id, part FROM cached_parts ORDER BY message_id, part")
+            .unwrap();
+        parts
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_kept_part_comes_back_a_mebibyte_at_a_time() {
+        let (_dir, mut store, ids) = store_with_messages(1);
+        let content: Vec<u8> = (0..(5 << 19)).map(|n: u32| n as u8).collect();
+        store.cache_part(ids[0], &[1, 2], content.as_slice()).unwrap();
+        assert_eq!(kept(&mut store, ids[0], &[1, 2]), Some((content, 3)));
+    }
+
+    #[test]
+    fn a_part_never_kept_is_not_found() {
+        let (_dir, mut store, ids) = store_with_messages(1);
+        store.cache_part(ids[0], &[2], &b"photo"[..]).unwrap();
+        assert_eq!(kept(&mut store, ids[0], &[1, 2]), None);
+    }
+
+    #[test]
+    fn keeping_a_part_again_replaces_it() {
+        let (_dir, mut store, ids) = store_with_messages(1);
+        store.cache_part(ids[0], &[2], &b"first"[..]).unwrap();
+        store.cache_part(ids[0], &[2], &b"second"[..]).unwrap();
+        assert_eq!(kept(&mut store, ids[0], &[2]), Some((b"second".to_vec(), 1)));
+    }
+
+    #[test]
+    fn kept_parts_go_with_their_message() {
+        let (_dir, mut store, ids) = store_with_messages(2);
+        store.cache_part(ids[0], &[2], &b"gone"[..]).unwrap();
+        store.cache_part(ids[1], &[2], &b"stays"[..]).unwrap();
+        store.remove_message(ids[0]).unwrap();
+        let chunks: u32 = store
+            .conn
+            .query_row("SELECT count(*) FROM cached_chunks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((kept_parts(&store), chunks), (vec![(ids[1].0, "2".into())], 1));
+    }
+
+    fn used_at(store: &mut Store, used: &[(u64, MessageId)]) {
+        for (_, id) in used {
+            store.cache_part(*id, &[2], &[0; 10][..]).unwrap();
+        }
+        for (seconds, id) in used {
+            store
+                .conn
+                .execute(
+                    "UPDATE cached_parts SET used_at = ?1 WHERE message_id = ?2",
+                    params![seconds, id.0],
+                )
+                .unwrap();
+        }
+    }
+
+    fn evict_at(store: &mut Store, now: u64, limit: u64) -> Vec<(u64, String)> {
+        let tx = store.write().unwrap();
+        evict(&tx, now, limit).unwrap();
+        tx.commit().unwrap();
+        kept_parts(store)
+    }
+
+    #[test]
+    fn the_least_recently_used_parts_go_past_the_limit() {
+        let (_dir, mut store, ids) = store_with_messages(3);
+        used_at(&mut store, &[(9, ids[0]), (2, ids[1]), (3, ids[2])]);
+        assert_eq!(
+            evict_at(&mut store, 10, 20),
+            vec![(ids[0].0, "2".into()), (ids[2].0, "2".into())]
+        );
+    }
+
+    #[test]
+    fn parts_unused_for_a_month_go() {
+        let (_dir, mut store, ids) = store_with_messages(2);
+        used_at(&mut store, &[(99, ids[0]), (100, ids[1])]);
+        assert_eq!(
+            evict_at(&mut store, AGE.as_secs() + 100, LIMIT),
+            vec![(ids[1].0, "2".into())]
+        );
+    }
+}
