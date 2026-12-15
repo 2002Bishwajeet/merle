@@ -171,9 +171,9 @@ mod tests {
     use super::{ring_provider, seeded, tls_config};
 
     #[test]
-    fn corpus_holds_fifty_seven_messages_across_three_mailboxes() {
+    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
         let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [37, 12, 8]);
+        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

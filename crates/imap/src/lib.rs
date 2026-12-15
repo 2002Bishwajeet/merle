@@ -119,7 +119,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
     }
 
     /// MOVE without MOVE: `\\Deleted` is set first so a replay after a failure can tell the copy
-    /// may exist already, and then copies only what `to` doesn't hold by Message-ID.
+    /// may exist already, and then copies only what `to` doesn't hold by Message-ID. The flag
+    /// stays only when the failed expunge will be retried ([`Error::is_retried`]).
     async fn copy_then_expunge(&mut self, uids: &[Uid], to: &str) -> Result<()> {
         let sources = self.fetch_summaries_of(uids).await?;
         let present = self.already_in(to, &sources).await?;
@@ -146,7 +147,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
                 return Err(e);
             }
         }
-        self.expunge(&live).await
+        if let Err(e) = self.expunge(&live).await {
+            if !e.is_retried() {
+                let _ = self.store_flags(&live, StoreMode::Remove, &deleted).await;
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// The `sources` already marked `\\Deleted` (an earlier move got that far) whose Message-ID
@@ -889,12 +896,14 @@ fn busy(err: &ImapClientError) -> Option<Error> {
     engine::server_busy(&with_response_code(err))
 }
 
-/// A tagged NO to a FETCH is the server turning it away for now, as Gmail's `[THROTTLED]` does,
-/// not an answer that can't be read (RFC 9051 §6.4.5).
+/// A tagged NO to a FETCH with a response code is the server turning it away for now, as
+/// Gmail's `[THROTTLED]` does (RFC 9051 §6.4.5). One without a code, or with `[SERVERBUG]`
+/// (RFC 5530 §3), is a message it can't fetch, so the caller isolates it.
 fn fetch_error(err: ImapClientError) -> Error {
     let refused = refused(&err);
+    let message_bug = code(&err).is_none_or(|code| code.eq_ignore_ascii_case("SERVERBUG"));
     match error(err) {
-        Error::Protocol(text) if refused => Error::Deferred(text),
+        Error::Protocol(text) if refused && !message_bug => Error::Deferred(text),
         other => other,
     }
 }
@@ -1095,6 +1104,19 @@ mod tests {
         assert!(matches!(result, Err(Error::Deferred(_))), "{result:?}");
     }
 
+    #[tokio::test]
+    async fn fetch_refused_without_a_usable_code_is_not_deferred() {
+        for reply in [
+            "TAG NO Some messages could not be FETCHed (Failure)\r\n",
+            "TAG NO [SERVERBUG] Internal error\r\n",
+        ] {
+            let mut session = scripted(&[SELECTED, reply]).await;
+            session.select("INBOX").await.unwrap();
+            let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
+            assert!(matches!(result, Err(Error::Protocol(_))), "{reply}: {result:?}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn idle_reports_an_exists_sent_with_an_earlier_fetch() {
         let fetch = "* 31 EXISTS\r\n* 5 FETCH (UID 5 FLAGS (\\Seen) MODSEQ (54))\r\nTAG OK done\r\n";
@@ -1222,23 +1244,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_whose_expunge_fails_keeps_deleted_so_a_replay_knows_the_copy_exists() {
+    async fn move_whose_expunge_is_deferred_keeps_deleted_so_a_replay_knows_the_copy_exists() {
         let fetch: &'static str = fetched("").leak();
         let replies = [
             fetch,
             "TAG OK stored\r\n",
             "TAG OK copied\r\n",
-            "TAG NO expunge failed\r\n",
+            "TAG NO [UNAVAILABLE] try later\r\n",
         ];
         let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
         assert_eq!(
-            (result.is_err(), kinds(&sent, 2)),
+            (matches!(result, Err(Error::Deferred(_))), kinds(&sent, 2)),
             (
                 true,
                 ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
                     .map(str::to_owned)
                     .to_vec()
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_whose_expunge_is_refused_clears_deleted_again() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG NO expunge failed\r\n",
+            "TAG OK stored\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (
+                matches!(result, Err(Error::Protocol(_))),
+                kinds(&sent, 4).last().cloned()
+            ),
+            (true, Some("UID STORE 1 -FLAGS.SILENT".to_owned()))
         );
     }
 

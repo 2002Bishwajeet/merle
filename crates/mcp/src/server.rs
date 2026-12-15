@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{Account, AccountId, Address, ImapSession, MailboxId, MessageId, Query, save_draft};
-use mail_mime::{Draft, ParsedMessage, Pgp, build_message, display_address, parse, references};
+use mail_mime::{AgentText, Draft, ParsedMessage, Pgp, build_message, display_address, parse, references};
 use mail_pgp::SecretKeyStore;
 use mail_store::{Order, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -215,14 +215,12 @@ impl<C: Connect> MailServer<C> {
             None => (parsed, None),
             Some(raw) if encrypted => self.decrypt(account_of(message, places), &raw, parsed),
             Some(_) => {
-                let body = parsed.plain_text();
+                let body = parsed.agent_text();
                 (parsed, Some(body))
             }
         };
-        let (body, truncated) = match body {
-            Some(body) => cut(body, max_chars),
-            None => (String::new(), false),
-        };
+        let body = body.unwrap_or_default();
+        let (text, truncated) = cut(body.text, max_chars);
         Ok(json!({
             "id": message.id.0,
             "thread": message.thread.0,
@@ -239,8 +237,10 @@ impl<C: Connect> MailServer<C> {
             "unread": !message.flags.seen,
             "encrypted": encrypted,
             "body_downloaded": message.body_fetched,
-            "body": body,
+            "body": text,
             "body_truncated": truncated,
+            "parts_diverge": body.parts_diverge,
+            "hidden_characters_stripped": body.stripped,
             "attachments": parsed.attachments.iter().map(|a| json!({
                 "name": a.name,
                 "content_type": a.content_type,
@@ -254,20 +254,20 @@ impl<C: Connect> MailServer<C> {
         account: Option<AccountId>,
         raw: &[u8],
         outer: ParsedMessage,
-    ) -> (ParsedMessage, Option<String>) {
+    ) -> (ParsedMessage, Option<AgentText>) {
         let allowed = self
             .decryption
             .as_deref()
             .filter(|d| account.is_some_and(|a| d.accounts.contains(&a)));
         let Some(decryption) = allowed else {
-            return (outer, Some(ENCRYPTED_PLACEHOLDER.into()));
+            return (outer, Some(notice(ENCRYPTED_PLACEHOLDER)));
         };
         match mail_pgp::open(raw, &[], decryption.keys.as_ref()) {
             Ok(opened) => {
-                let body = opened.message.plain_text();
+                let body = opened.message.agent_text();
                 (opened.message, Some(body))
             }
-            Err(_) => (outer, Some(UNDECRYPTABLE.into())),
+            Err(_) => (outer, Some(notice(UNDECRYPTABLE))),
         }
     }
 
@@ -362,7 +362,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Attachments are listed by name, type and size only. Reading does not mark it read.",
+        description = "One message: its headers (Message-ID, In-Reply-To, References, From, Reply-To, To, Cc, Subject, Date) and its body as plain text. HTML is converted to text and nothing remote is loaded. Hidden text and invisible characters are dropped as surface reduction, not a security boundary; parts_diverge is informational. Attachments are listed by name, type and size only. Reading does not mark it read.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_message(&self, Parameters(args): Parameters<MessageArgs>) -> Reply {
@@ -498,6 +498,13 @@ fn list_mailboxes(store: &Store) -> mail_store::Result<String> {
         }));
     }
     Ok(serde_json::to_string_pretty(&json!({ "accounts": accounts })).unwrap_or_default())
+}
+
+fn notice(text: &str) -> AgentText {
+    AgentText {
+        text: text.into(),
+        ..AgentText::default()
+    }
 }
 
 fn summary(message: &StoredMessage, places: &Places) -> Value {

@@ -13,10 +13,12 @@ const ANSWERS: [(Answer, &str); 3] = [
 ];
 
 /// The undo-send window unless the user chose another.
-const UNDO_SEND_SECONDS: u32 = 10;
+pub const UNDO_SEND_SECONDS: u32 = 10;
+pub const UNDO_SEND_MIN: u32 = 5;
+pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
 
 impl Store {
     /// Saves `draft` in place of the version saved before.
@@ -28,7 +30,7 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
             ))?
             .execute(params![
                 draft.id,
@@ -46,6 +48,8 @@ impl Store {
                 draft.references.join(" "),
                 encode_files(&draft.attachments),
                 draft.sending,
+                draft.encrypt,
+                draft.sign,
                 unix_seconds(SystemTime::now()),
             ])?;
         Ok(())
@@ -124,7 +128,7 @@ impl Store {
              ORDER BY send_at, id"
         ))?;
         let drafts = stmt.query_map([], |row| {
-            let at: u64 = row.get(15)?;
+            let at: u64 = row.get("send_at")?;
             Ok((draft(row)?, UNIX_EPOCH + Duration::from_secs(at)))
         })?;
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
@@ -191,7 +195,8 @@ impl Store {
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How long a sent message waits to be unsent, 0 for not at all: by default 10 seconds.
+    /// How long a sent message waits to be unsent, 5 to 30 seconds: by default 10. A stored value
+    /// outside that is read as the nearest one inside it.
     pub fn undo_send_seconds(&self) -> Result<u32> {
         let seconds: Option<String> = self
             .conn
@@ -199,7 +204,8 @@ impl Store {
                 row.get(0)
             })
             .optional()?;
-        Ok(seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS))
+        let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS);
+        Ok(seconds.clamp(UNDO_SEND_MIN, UNDO_SEND_MAX))
     }
 
     pub fn set_undo_send_seconds(&mut self, seconds: u32) -> Result<()> {
@@ -255,6 +261,8 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         references: refs.split_whitespace().map(String::from).collect(),
         attachments: decode_files(&row.get::<_, String>(13)?),
         sending: row.get(14)?,
+        encrypt: row.get(15)?,
+        sign: row.get(16)?,
     })
 }
 
@@ -342,6 +350,8 @@ mod tests {
                 },
             ],
             sending: false,
+            encrypt: true,
+            sign: true,
         }
     }
 
@@ -617,7 +627,21 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let default = store.undo_send_seconds().unwrap();
-        store.set_undo_send_seconds(0).unwrap();
-        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 0));
+        store.set_undo_send_seconds(15).unwrap();
+        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 15));
+    }
+
+    #[test]
+    fn undo_send_outside_5_to_30_is_read_as_the_nearest_valid_value() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let read = |store: &mut Store, seconds| {
+            store.set_undo_send_seconds(seconds).unwrap();
+            store.undo_send_seconds().unwrap()
+        };
+        assert_eq!(
+            [0, 4, 5, 30, 31, 600].map(|seconds| read(&mut store, seconds)),
+            [5, 5, 5, 30, 30, 30]
+        );
     }
 }

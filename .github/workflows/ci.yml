@@ -21,6 +21,7 @@ env:
   CARGO_TARGET_DIR: target
 
 jobs:
+  # The gate runs as two parallel jobs: lint (fmt, clippy, deny, boundaries, main sync, diff guard) and test.
   gate:
     name: gate
     runs-on: ubuntu-24.04
@@ -30,14 +31,42 @@ jobs:
         with:
           fetch-depth: 0
       - name: System libraries (GPUI)
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny
-      # PRs check only the crates they affect (scripts/affected.sh); main gets the full gate after each merge.
-      - run: scripts/gate.sh ${{ github.event_name == 'pull_request' && '--changed' || '' }}
+          tool: cargo-deny
+      # PRs and harness runs (workflow_dispatch from scripts/harness/ci-gate.sh) check only the crates they
+      # affect (scripts/affected.sh); main gets the full gate after each merge.
+      - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Line tables are enough for backtraces; full debug info makes GPUI test binaries slow to link.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: System libraries (GPUI)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+      - uses: rui314/setup-mold@v1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
 
   ui:
     name: ui
@@ -50,17 +79,20 @@ jobs:
       - name: Does this change touch the app?
         id: scope
         run: |
-          if [ "${{ github.event_name }}" != pull_request ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = push ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
           else echo "app not affected; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+      - if: steps.scope.outputs.run == 'true'
+        uses: rui314/setup-mold@v1
       - if: steps.scope.outputs.run == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           key: ui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: UI checks (screenshots + RSS budget)
         if: steps.scope.outputs.run == 'true'
         run: |

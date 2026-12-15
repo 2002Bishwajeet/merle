@@ -9,16 +9,12 @@ use crate::{
 
 /// More new messages than this for one account raise one summary instead of one each.
 pub const SUMMARY_OVER: usize = 3;
-// ponytail: a fixed cap; the oldest notified mail is forgotten first, so at worst it notifies
-// again after a restart.
 const MAX_QUEUED: usize = 1000;
 const FORMAT: &str = "rust-mail notifications 1";
 /// Subjects that header protection puts outside an encrypted message: "[...]" (RFC 9788
 /// §4.2.1) and the older "..." of Autocrypt and Enigmail.
 const PROTECTED_SUBJECTS: [&str; 2] = ["[...]", "..."];
 /// Local parts, without punctuation, of senders that are machines, not people.
-// ponytail: guesses from the address; Auto-Submitted (RFC 3834) and List-Id would be exact,
-// but sync stores only the envelope.
 const AUTOMATED_SENDERS: [&str; 7] = [
     "noreply",
     "donotreply",

@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use mail_mime::{ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
+use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
 use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Message};
 use pgp::packet::Signature;
 use pgp::types::{KeyDetails, Password};
@@ -11,11 +11,30 @@ use crate::{Error, Fingerprint, PublicKey, Result, SecretKeyStore};
 /// A received message with its OpenPGP protection removed and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
-    /// The decrypted content under the original envelope.
+    /// The decrypted content under the original envelope and List-Unsubscribe.
     pub message: ParsedMessage,
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
+    /// The PGP/MIME entity `message` was read from: the decrypted one, or the signed part of a
+    /// `multipart/signed` message. The part numbers of its attachments count within it. `None`
+    /// when `message` is the raw message itself, or inline PGP.
+    pub entity: Option<Vec<u8>>,
+    /// The attachments beside an inline PGP block, which it neither signs nor encrypts, numbered
+    /// in the raw message. They are kept out of `message` so none shows under its protection.
+    pub unprotected_attachments: Vec<Attachment>,
+}
+
+impl Opened {
+    fn unsigned(message: ParsedMessage, entity: Option<Vec<u8>>) -> Opened {
+        Opened {
+            message,
+            encrypted: false,
+            signature: None,
+            entity,
+            unprotected_attachments: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +106,13 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
             message: outer.clone(),
             encrypted: false,
             signature: None,
+            entity: None,
+            unprotected_attachments: Vec::new(),
         },
     };
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
+    opened.message.unsubscribe = outer.unsubscribe;
     Ok(opened)
 }
 
@@ -101,39 +123,41 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
     match pgp_payload(raw) {
         Some(PgpPayload::Encrypted(data)) => {
             let read = read_message(&data, keyring, store)?;
-            let mut inner = verify_mime(pgp_payload(&read.plain), &read.plain, keyring);
+            let mut inner = verify_mime(pgp_payload(&read.plain), read.plain, keyring);
             inner.encrypted |= read.encrypted;
             inner.signature = inner.signature.or(read.signature);
             Ok(inner)
         }
-        payload => Ok(verify_mime(payload, raw, keyring)),
+        Some(PgpPayload::Signed { content, signature }) => Ok(verify_signed(content, &signature, keyring)),
+        _ => Ok(Opened::unsigned(parse(raw), None)),
     }
 }
 
-fn verify_mime(payload: Option<PgpPayload>, raw: &[u8], keyring: &[PublicKey]) -> Opened {
+/// The decrypted `entity`, with its `multipart/signed` signature checked if it has one.
+fn verify_mime(payload: Option<PgpPayload>, entity: Vec<u8>, keyring: &[PublicKey]) -> Opened {
     match payload {
-        Some(PgpPayload::Signed { content, signature }) => {
-            let check = match DetachedSignature::from_reader_single(signature.as_slice()) {
-                Ok((detached, _)) => verify(&detached.signature, &content, keyring),
-                Err(_) => UNREADABLE_SIGNATURE,
-            };
-            Opened {
-                message: parse(&content),
-                encrypted: false,
-                signature: Some(check),
-            }
-        }
-        _ => Opened {
-            message: parse(raw),
-            encrypted: false,
-            signature: None,
-        },
+        Some(PgpPayload::Signed { content, signature }) => verify_signed(content, &signature, keyring),
+        _ => Opened::unsigned(parse(&entity), Some(entity)),
+    }
+}
+
+fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> Opened {
+    let check = match DetachedSignature::from_reader_single(signature) {
+        Ok((detached, _)) => verify(&detached.signature, &content, keyring),
+        Err(_) => UNREADABLE_SIGNATURE,
+    };
+    Opened {
+        message: parse(&content),
+        encrypted: false,
+        signature: Some(check),
+        entity: Some(content),
+        unprotected_attachments: Vec::new(),
     }
 }
 
 /// The message showing only `text` from the armored block: what surrounds the block, other
 /// body parts and attachments included, is neither signed nor encrypted, so it must not appear
-/// under the block's indicators.
+/// under the block's indicators. The attachments are listed apart, as unprotected.
 fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Option<SignatureCheck>) -> Opened {
     Opened {
         message: ParsedMessage {
@@ -143,6 +167,8 @@ fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Optio
         },
         encrypted,
         signature,
+        entity: None,
+        unprotected_attachments: outer.attachments.clone(),
     }
 }
 

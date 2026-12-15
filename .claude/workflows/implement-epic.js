@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Implement', detail: 'one worktree per issue, 2 at a time; model/effort follow Size' },
     { title: 'Simplify', detail: 'every change: the simplify skill plus comment-sicko and Rust rules, before checks and review' },
-    { title: 'Check', detail: 'scripts/gate.sh decides; a fresh reviewer reads every diff; blockers and should-fix both fixed; 2 fix rounds' },
+    { title: 'Check', detail: 'the CI gate (scripts/harness/ci-gate.sh) decides; a fresh reviewer reads every diff; blockers and should-fix both fixed; 2 fix rounds' },
     { title: 'Publish', detail: 'PR on pass, STOP comment + blocked label otherwise', model: 'haiku' },
     { title: 'CI fix', detail: 'PRs the lander labelled ci-failed come back as fix items; CI itself is waited on by scripts/harness/lander.sh, never by an agent' },
   ],
@@ -15,7 +15,7 @@ const REPO = '2002Bishwajeet/rust-mail'
 const MAX_FIX_ROUNDS = 5 // hard cap; the loop stops earlier once fixing stops making progress
 const MAX_SHOULD_FIX_ROUNDS = 2
 const MAX_FAILS_IN_A_ROW = 3
-const LANES = 3 // 16 GB machine: agents mostly think, and serial.sh runs one memory-capped (8 GB) build at a time
+const LANES = 5 // the full gate runs on GitHub CI (ci-gate.sh); locally agents mostly think and run targeted tests under serial.sh
 const { issues = [], repoRoot, deadline, epic } = args || {}
 
 const EFFORT = { S: 'medium', M: 'high', L: 'xhigh' }
@@ -90,7 +90,7 @@ const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 const cdInto = (impl) => `\`cd ${impl.worktreePath}\` first (if it no longer exists: \`git -C ${repoRoot} worktree add ${impl.worktreePath} ${impl.branch}\`, then cd)`
 const CLOCK = `The run has a deadline: \`${repoRoot}/scripts/harness/clock.sh ${deadline || ''}\` prints the time left. Check it when you start and before any long step, and size your work to fit.`
 const HEAVY = `Run cargo builds, tests and clippy only through \`scripts/harness/serial.sh <cmd> > /tmp/rm-<issue>-<step>.log 2>&1; echo exit=$?\` (machine-wide lock; the box has 16 GB), in the foreground with a 600000 ms timeout. If it timed out while the log shows only \`[heavy] waiting for lock\`, run it again (up to 3 times): waiting for the lock is never a failure. Read \`tail -40\` of the log, plus \`grep -nE '^error|warning: unused|FAIL|panicked' <log> | head -40\` when it failed.`
-const GATE = `\`scripts/harness/serial.sh scripts/gate.sh --changed\` is the local definition of done (fmt, clippy -D warnings, nextest and cargo-deny for the crates the branch touches, plus the diff guard); CI runs the full gate and UI checks on GitHub before merge. \`scripts/gate.sh -p <crate>\` is faster while iterating.`
+const GATE = `The full gate runs on GitHub, not on this machine: \`scripts/harness/ci-gate.sh > /tmp/rm-<issue>-ci.log 2>&1; echo exit=$?\` (600000 ms timeout, foreground) commits nothing itself but pushes the branch, runs CI's gate and ui jobs on it (fmt, clippy -D warnings, all tests including the GUI crates' and the UI flows, cargo-deny, crate boundaries, sync with main, the diff guard) and writes \`.harness/gate.json\`. exit=75 means CI is still running: run it again, up to 6 times; it waits on the same run. Commit before running it. Locally, build as little as you can, since every local build waits for one machine-wide lock: iterate with only the tests you are working on (\`scripts/harness/serial.sh cargo nextest run -p <crate> -E 'test(<name>)'\`) and \`serial.sh cargo clippy -p <crate> --all-targets -- -D warnings\` for the crates you touched. Never run \`scripts/gate.sh\` locally. Tests named \`perf_*\` assert wall-clock budgets and run on CI only; name any new timing test that way. A gate failure message says what to do instead; follow it rather than working around it.`
 const UI = `UI work is verified headlessly: GPUI/GPUI Kit test contexts for interaction, and for flows the GPUI Kit driver under a virtual display (\`xvfb-run -a -s '-screen 0 1280x800x24' env GPUI_KIT_DRIVER=stdin cargo run -p app --features driver < <script>\`, script ends with \`screenshot <path>.png\`). Save screenshots under \`evidence/<issue>/\` and open every one with the Read tool: blank, clipped or overlapping output is a failure. Run only the driver flows this issue adds or changes. Never run \`scripts/ui-check.sh\` locally, even if the issue lists it: CI's ui job runs the full suite on every PR, and the lander won't merge without it. Visual design is deferred until the owner's design session (docs/DESIGN.md, function first): use GPUI Kit defaults and theme tokens, and don't spend time polishing looks.`
 
 // Skill routing: every issue gets the Rust and simplicity skills; UI issues add the design skills.
@@ -120,7 +120,7 @@ ${skillsFor(issue)}
 
 Write tests first for logic, then the code. ${HEAVY} ${GATE} ${UI_AREAS.test((issue.area || '').toLowerCase()) ? UI : ''}
 
-Work only inside this worktree, never in ${repoRoot} itself. Commit on the branch with conventional commits referencing #${issue.number}. ${NO_ATTRIBUTION} Don't push or open a PR; a later stage does. Before returning, run \`scripts/harness/serial.sh scripts/gate.sh --changed\` and make sure it passes, or say exactly what still fails.`
+Work only inside this worktree, never in ${repoRoot} itself. Commit on the branch with conventional commits referencing #${issue.number}. ${NO_ATTRIBUTION} Don't push or open a PR; a later stage does. Before returning, commit and run \`scripts/harness/ci-gate.sh\` once and make sure it passes, or say exactly what still fails. (It pushes the branch; that's expected. Don't open a PR.)`
 }
 
 function simplifyPrompt(issue, impl) {
@@ -129,15 +129,15 @@ function simplifyPrompt(issue, impl) {
 1. Run the simplify skill (Skill tool, skill "simplify") on this branch's diff against origin/main (\`git diff origin/main...HEAD\`) and let it apply its fixes. If the Skill tool isn't available, do its job by hand: reuse, simplification, efficiency and altitude cleanups in the lines this branch added.
 2. Then apply the project rules it may not know: \`.claude/agents/comment-sicko.md\` (delete narrating comments; rename or extract instead) and \`${repoRoot}/.claude/skills/rust-best-practices/SKILL.md\` (needless clones and allocations, \`Box<dyn>\` where a concrete type works, single-use traits or wrappers, dead code). \`rg\` for existing helpers before keeping a near-copy.
 Keep behaviour, tests, and anything the spec or ADRs require.
-If anything changed: ${HEAVY} run \`scripts/harness/serial.sh scripts/gate.sh --changed\`; if it fails and you can't fix it quickly, \`git checkout -- .\` to drop the edits. Commit passing edits as \`refactor: simplify #${issue.number}\`. ${NO_ATTRIBUTION} Don't push.
+If anything changed: ${HEAVY} run clippy and the tests of the crates you edited only (\`serial.sh cargo clippy -p <crate> --all-targets -- -D warnings\` and \`serial.sh cargo nextest run -p <crate>\`); the checker runs the full gate next. If they fail and you can't fix it quickly, \`git checkout -- .\` to drop the edits. Commit passing edits as \`refactor: simplify #${issue.number}\`. ${NO_ATTRIBUTION} Don't push.
 Return the implementer fields (status "done") with summary = what was removed or changed, or "nothing to simplify".`
 }
 
 function checkPrompt(issue, impl) {
   return `Check issue #${issue.number} of ${REPO}, branch ${impl.branch}. ${cdInto(impl)} and work only there. Don't edit, commit or push.
 
-1. Run \`scripts/harness/serial.sh scripts/gate.sh --changed > /tmp/rm-${issue.number}-gate.log 2>&1; echo exit=$?\` (600000 ms timeout, foreground). Copy \`.harness/gate.json\` verbatim into gateJson, and every FAIL block from the log verbatim into gateFailures.
-2. Run the issue's \`## Verification\` commands other than \`scripts/gate.sh\` and \`scripts/ui-check.sh\` (CI's ui job runs that one and the lander won't merge without it), in order (\`gh issue view ${issue.number} -R ${REPO}\`). ${HEAVY}
+1. Run \`scripts/harness/ci-gate.sh > /tmp/rm-${issue.number}-gate.log 2>&1; echo exit=$?\` (600000 ms timeout, foreground; on exit=75 run it again, up to 6 times: CI is still running). It pushes the branch, which is fine. Copy \`.harness/gate.json\` verbatim into gateJson, and every FAIL block from the log verbatim into gateFailures.
+2. Run the issue's \`## Verification\` commands other than \`scripts/gate.sh\` and \`scripts/ui-check.sh\` (CI ran both in step 1), in order (\`gh issue view ${issue.number} -R ${REPO}\`). ${HEAVY}
 3. Go through each \`## Acceptance criteria\` box and decide from commands, tests and code whether it is met. List unmet ones with the evidence. Boxes only the owner can judge (taste, real accounts, real devices) go in ownerOnly.
 ${UI_AREAS.test((issue.area || '').toLowerCase()) ? `4. ${UI} List the screenshots you looked at.` : ''}
 Implementer summary: ${impl.summary}`
@@ -169,7 +169,7 @@ ${(check?.unmetCriteria || []).map((p) => `- ${p}`).join('\n') || '(none)'}
 Review findings:
 ${findings.map((f) => `- [${f.severity}] ${f.file}${f.line ? `:${f.line}` : ''}: ${f.problem} → ${f.fix}`).join('\n') || '(none)'}
 
-${HEAVY} Re-run \`scripts/harness/serial.sh scripts/gate.sh --changed\` before returning. Commit (\`fix: address checks on #${issue.number}\`). ${NO_ATTRIBUTION} Don't push. Return status "stopped" only if a STOP condition now applies.`
+${HEAVY} ${GATE} Re-run only what failed while fixing (the failing tests, clippy for crates you edited); the checker runs the CI gate after you, so don't run it yourself. Commit (\`fix: address checks on #${issue.number}\`). ${NO_ATTRIBUTION} Don't push. Return status "stopped" only if a STOP condition now applies.`
 }
 
 function publishPrompt(issue, impl, check, review) {
@@ -206,7 +206,7 @@ function ciFixPrompt(issue) {
   return `CI failed on PR ${issue.pr} (issue #${issue.number} of ${REPO}, branch ${issue.branch}). ${CLOCK}
 1. Find the worktree that has the branch: \`git -C ${repoRoot} worktree list --porcelain\` (the \`worktree\` line above \`branch refs/heads/${issue.branch}\`). If none, \`git -C ${repoRoot} fetch origin && git -C ${repoRoot} worktree add ${repoRoot}/.claude/worktrees/fix-${issue.number} ${issue.branch}\`. cd there, \`git fetch origin && git pull --ff-only\`.
 2. The failure is in the newest PR comment that starts with \`<!-- lander:ci-failed -->\` (\`gh pr view ${issue.pr} --comments\`). For more, \`gh pr checks ${issue.pr}\` and \`gh run view <id> --log-failed | tail -120\`.
-3. Fix it within the issue's scope. For a merge conflict, \`git merge origin/main\` and keep both sides' intent. ${HEAVY} Run \`scripts/harness/serial.sh scripts/gate.sh --changed\` until it passes (if CI's ui job failed, rerun only the failing test or driver flow locally, never all of \`scripts/ui-check.sh\`).
+3. Fix it within the issue's scope. For a merge conflict, \`git merge origin/main\` and keep both sides' intent. ${HEAVY} Rerun only the failing tests locally (non-GUI crates), then commit and run \`scripts/harness/ci-gate.sh\` until it passes (exit=75: run it again).
 4. Commit (\`fix: CI for #${issue.number}\`), \`git push\`, then \`gh pr edit ${issue.pr} -R ${REPO} --remove-label ci-failed\` so the lander picks it up again. Don't wait for CI. ${NO_ATTRIBUTION}
 Return status done, or stopped with the condition if a real STOP applies.`
 }
@@ -238,6 +238,7 @@ async function runIssue(issue) {
   let review = null
   let lastOpen = Infinity
   let stalls = 0
+  const rounds = [] // what sent each round back, for the run report's harness section
   for (let round = 0; impl.status === 'done'; round++) {
     const suffix = round ? ` (round ${round + 1})` : ''
     ;[check, review] = await parallel([
@@ -254,6 +255,7 @@ async function runIssue(issue) {
     const blockers = (review?.findings || []).filter((f) => f.severity === 'blocker')
     const shouldFix = (review?.findings || []).filter((f) => f.severity === 'should-fix')
     const passing = gatePassed && !extraFailed && !(check.unmetCriteria || []).length && !blockers.length
+    rounds.push({ gate: gatePassed ? '' : (check.gateFailures || '').match(/FAIL (\S+)/g)?.join(' ') || 'FAIL', extra: extraFailed, unmet: (check.unmetCriteria || []).length, blockers: blockers.length, shouldFix: shouldFix.length })
     if (passing && !shouldFix.length) break
     if (passing && round >= MAX_SHOULD_FIX_ROUNDS) break // remaining should-fix notes become a follow-up issue
     // Keep fixing while each round leaves fewer open problems; two rounds without progress, or the cap, hands
@@ -276,8 +278,8 @@ async function runIssue(issue) {
     label: `publish ${tag}`, phase: 'Publish', schema: PUBLISH_SCHEMA, model: 'haiku', effort: 'low',
   })
   const prUrl = pub?.result?.match(/https:\/\/github\.com\/\S+\/pull\/\d+/)?.[0]
-  if (!prUrl) return { issue: issue.number, merged: false, deadline: impl.condition === 'deadline', result: pub?.result || `publish failed (${impl.status})` }
-  return { issue: issue.number, published: true, result: `published: ${prUrl} (the lander merges it when CI is green)` }
+  if (!prUrl) return { issue: issue.number, merged: false, deadline: impl.condition === 'deadline', rounds, result: pub?.result || `publish failed (${impl.status})` }
+  return { issue: issue.number, published: true, rounds, result: `published: ${prUrl} (the lander merges it when CI is green)` }
 }
 
 if (!repoRoot) throw new Error('args.repoRoot is required')

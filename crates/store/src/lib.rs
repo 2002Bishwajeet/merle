@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_log::AgentCall;
+pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{Key, KeySource, KeyringKey};
@@ -29,6 +30,7 @@ pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
+pub use settings::KeptKey;
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -74,7 +76,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_remote_content.sql"),
     include_str!("../migrations/0013_cached_parts.sql"),
     include_str!("../migrations/0014_account_name.sql"),
-    include_str!("../migrations/0015_snooze_and_schedule.sql"),
+    include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_snooze_and_schedule.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

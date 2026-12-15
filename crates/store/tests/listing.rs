@@ -230,7 +230,7 @@ fn each_mailbox_comes_with_its_unseen_messages_counted() {
 }
 
 #[test]
-fn lists_and_pages_ten_thousand_messages_quickly() {
+fn perf_lists_and_pages_ten_thousand_messages_quickly() {
     let mut fixture = open();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let messages: Vec<MessageSummary> = (1..=10_000)

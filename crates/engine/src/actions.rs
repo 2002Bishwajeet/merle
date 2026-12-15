@@ -301,6 +301,9 @@ async fn replay_into(
                 return store.defer(id, deferrals + 1, retry_at);
             }
             Err(error) => {
+                if matches!(error, Error::Deferred(_)) {
+                    clear_deleted(imap, &action).await;
+                }
                 for mailbox in action.mailboxes() {
                     forget_sync_state(store, account, mailbox)?;
                 }
@@ -429,6 +432,27 @@ async fn perform(
         } => return save_draft(imap, message, replaces).await.map(Some),
     };
     made.map(|()| None)
+}
+
+/// A give-up of a deferred move or delete: the retry that would have set `\\Deleted` again will
+/// not run, so the flag a deferred expunge left behind is cleared. Best effort.
+async fn clear_deleted(imap: &mut impl ImapSession, action: &Action) {
+    let (Action::Move { messages, .. }
+    | Action::Delete { messages }
+    | Action::Trash { messages }
+    | Action::Archive { messages }) = action
+    else {
+        return;
+    };
+    let deleted = Flags {
+        deleted: true,
+        ..Flags::default()
+    };
+    if select(imap, messages).await.is_ok() {
+        let _ = imap
+            .store_flags(&messages.uids, StoreMode::Remove, &deleted)
+            .await;
+    }
 }
 
 /// Moves `messages` to the mailbox with `role`, creating one named after it when the server has

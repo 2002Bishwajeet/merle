@@ -57,7 +57,7 @@ with_and_without_condstore!(
     archive_creates_its_mailbox_when_the_server_has_none,
     action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
     syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
-    inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
+    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
 );
 
 /// Which fixture sync talks to. Stalwart can't turn CONDSTORE and QRESYNC off, so `Plain` hides
@@ -1015,7 +1015,7 @@ fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
     assert!(status.starts_with("OK"), "{status}");
 }
 
-async fn inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
+async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
     const HISTORY: usize = 10_000;
     if !fresh_fixture() {
         return;

@@ -32,8 +32,8 @@ use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    OpenMessage, PageDown, PageUp, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent, ThreadEntry,
-    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    OpenMessage, PageDown, PageUp, Parsed, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
+    ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
@@ -120,8 +120,8 @@ const UNDO_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-z"
 };
-/// The undo-send windows the palette offers, in seconds: off, or 5 to 30 (SPEC §3.7).
-const UNDO_SEND_CHOICES: [u32; 5] = [0, 5, 10, 20, 30];
+/// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
+const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
 
@@ -652,6 +652,7 @@ impl Inbox {
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
+            trust: None,
         };
         let id = (key, shown.message);
         let reader = self.reader.read(cx);
@@ -698,8 +699,14 @@ impl Inbox {
     fn parse_in_background(&mut self, key: MailKey, message: MessageId, cx: &mut Context<Self>) {
         let bodies = self.mail.read(cx).bodies();
         let parsing = cx.background_spawn(async move {
-            match bodies.read(message) {
-                Ok(Some(raw)) => (Body::parse(&raw), raw),
+            match bodies.open(message) {
+                Ok(Some(readable)) => {
+                    let parsed = Parsed {
+                        trust: Some(readable.trust),
+                        ..Body::read(&readable.raw, readable.message)
+                    };
+                    (parsed, readable.raw)
+                }
                 Ok(None) => (
                     Body::Failed("the downloaded copy is missing".into()).into(),
                     Vec::new(),
@@ -1232,9 +1239,6 @@ impl Inbox {
             );
             return;
         }
-        if sent.window.is_zero() {
-            return;
-        }
         self.offer_undo(Undoable::Send(sent.draft), "Sending\u{2026}", window, cx);
         self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(sent.window).await;
@@ -1659,26 +1663,30 @@ impl Inbox {
         let identities = state.account.identities.clone();
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
-            let raw = bodies
-                .read(message)?
+            let original = bodies
+                .open(message)?
                 .ok_or("Open the message once it has downloaded to answer it.")?;
-            let original = mail_mime::parse(&raw);
-            Ok::<_, String>(match answer {
+            let encrypted = original.trust.encrypted;
+            let original = original.message;
+            let draft = match answer {
                 Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
                 Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),
                 Answer::Forward => {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
-            })
+            };
+            Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
             this.update_in(cx, |this, window, cx| {
                 this.opening = None;
                 match prepared {
-                    Ok(draft) => {
+                    Ok((draft, encrypted)) => {
                         let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
-                        let draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        let mut draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        draft.encrypt = encrypted;
+                        draft.sign = encrypted;
                         this.open_compose(draft, window, cx);
                     }
                     Err(problem) => window.push_notification(problem, cx),
@@ -2515,10 +2523,7 @@ fn seen() -> Flags {
 }
 
 fn undo_send_label(seconds: u32) -> String {
-    match seconds {
-        0 => "Undo send: off".into(),
-        seconds => format!("Undo send: {seconds} seconds"),
-    }
+    format!("Undo send: {seconds} seconds")
 }
 
 pub(crate) fn role_name(role: MailboxRole) -> &'static str {
@@ -2604,6 +2609,18 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+
+    #[test]
+    fn undo_send_choices_stay_within_the_store_window_and_never_off() {
+        assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
+        assert!(
+            UNDO_SEND_CHOICES
+                .iter()
+                .all(|s| (mail_store::UNDO_SEND_MIN..=mail_store::UNDO_SEND_MAX).contains(s))
+        );
+        assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
+        assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
 
     struct Probe {
         typing: FocusHandle,
