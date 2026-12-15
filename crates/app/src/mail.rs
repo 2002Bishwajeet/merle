@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::{
     Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
-    InboxChanges, LocalDraft, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, PartBytes,
-    ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, TlsMode, Transport, UidValidity, Undo, Wake,
-    fetch_body, fetch_part, watch_inbox,
+    InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing,
+    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
+    UidValidity, Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -54,6 +54,16 @@ const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
+/// The longest snoozed or scheduled mail waits before the clock is read again.
+const WAKE_CHECK: Duration = Duration::from_secs(60);
+
+/// How long to wait for `at`, at most [`WAKE_CHECK`]: a timer's clock stops while the computer
+/// sleeps, so a long wait would end late.
+fn wait_for(at: SystemTime) -> Duration {
+    at.duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .min(WAKE_CHECK)
+}
 
 /// A page of a server search, with the search to go on with, or `None` if the mail runtime
 /// stopped before it answered.
@@ -307,6 +317,8 @@ pub struct Mail {
     pub(crate) fake_imap: Option<engine::testing::FakeServer>,
     _listening: Task<()>,
     _quitting: Subscription,
+    /// Wakes the snoozed mail next due.
+    waking: Option<Task<()>>,
 }
 
 impl EventEmitter<MailEvent> for Mail {}
@@ -355,8 +367,10 @@ impl Mail {
                 fake_imap: None,
                 _listening: listening,
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
+                waking: None,
             };
             mail.load_accounts();
+            mail.wake_snoozed(cx);
             mail
         }))
     }
@@ -714,6 +728,86 @@ impl Mail {
         Ok(hold)
     }
 
+    /// Hands `draft` over to its account's worker to send at `at`. Until then it is among the
+    /// store's scheduled drafts and [`Mail::unsend`] takes it back; quitting doesn't send it early.
+    pub fn schedule(
+        &mut self,
+        mut draft: LocalDraft,
+        at: SystemTime,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        draft.sending = false;
+        self.keep_draft(&draft)?;
+        self.store
+            .schedule(draft.id, at)
+            .map_err(|error| error.to_string())?;
+        if let Some(worker) = self.worker(draft.account) {
+            worker.send.notify_one();
+        }
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Snoozes `thread`'s messages in `mailbox`, of `account`, until `until`, when they come back
+    /// unread; snoozing again moves the time.
+    pub fn snooze(
+        &mut self,
+        account: AccountId,
+        mailbox: MailboxId,
+        thread: ThreadId,
+        until: SystemTime,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.store
+            .snooze(mailbox, thread, until)
+            .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        self.wake_snoozed_later(cx);
+        Ok(())
+    }
+
+    /// Brings `thread`'s snoozed messages in `mailbox`, of `account`, back now.
+    pub fn unsnooze(
+        &mut self,
+        account: AccountId,
+        mailbox: MailboxId,
+        thread: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.store
+            .unsnooze(mailbox, thread)
+            .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        self.wake_snoozed_later(cx);
+        Ok(())
+    }
+
+    /// Brings back the snoozed mail that is due, overdue mail too, and waits for the next.
+    fn wake_snoozed(&mut self, cx: &mut Context<Self>) {
+        match self.store.wake_snoozed(SystemTime::now()) {
+            Ok(accounts) => {
+                for account in accounts {
+                    self.changed(account, cx);
+                }
+            }
+            Err(error) => log::warn!("snoozed mail wasn't brought back: {error}"),
+        }
+        self.wake_snoozed_later(cx);
+    }
+
+    /// Wakes the snoozed mail when the next is due.
+    fn wake_snoozed_later(&mut self, cx: &mut Context<Self>) {
+        let next = self.store.next_wake().ok().flatten();
+        self.waking = next.map(|at| {
+            let wait = wait_for(at);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |mail, cx| mail.wake_snoozed(cx)).ok();
+            })
+        });
+    }
+
     /// Loads remote content in mail from `sender` from now on, or with `load` false blocks it.
     pub fn set_loads_remote_content(&mut self, sender: &str, load: bool) -> Result<(), String> {
         self.store
@@ -737,6 +831,21 @@ impl Mail {
         self.sending.remove(&draft);
         cx.notify();
         self.store.draft(draft).map_err(|error| error.to_string())
+    }
+
+    /// Cancels the scheduled `draft` of `account` and discards it, unless it is on its way:
+    /// whether it was.
+    pub fn delete_scheduled(
+        &mut self,
+        account: AccountId,
+        draft: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let unsent = self.unsend(draft, cx)?.is_some();
+        if unsent {
+            self.discard_draft(account, draft, cx);
+        }
+        Ok(unsent)
     }
 
     /// Sends at once the mail waiting out its undo-send window, as quitting asks. The future
@@ -1777,7 +1886,7 @@ async fn send_drafts(
         let held = store
             .as_ref()
             .and_then(|store| store.next_send_at(account).ok().flatten())
-            .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default());
+            .map(wait_for);
         let retry = waiting.then_some(SEND_RETRY);
         match held.into_iter().chain(retry).min() {
             Some(wait) => drop(tokio::time::timeout(wait, wake.notified()).await),
@@ -2502,6 +2611,16 @@ mod tests {
             .into_iter()
             .enumerate()
             .collect()
+    }
+
+    #[test]
+    fn a_far_off_time_is_waited_for_a_little_at_a_time() {
+        let tomorrow = SystemTime::now() + Duration::from_secs(9 * 3600);
+        assert_eq!(wait_for(tomorrow), WAKE_CHECK);
+        assert_eq!(
+            wait_for(SystemTime::now() - Duration::from_secs(1)),
+            Duration::ZERO
+        );
     }
 
     #[test]
@@ -3546,6 +3665,71 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(armored.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+    }
+
+    #[gpui_kit::test]
+    async fn mail_scheduled_for_later_is_listed_and_quitting_leaves_it_to_its_time(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let scheduled = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let at = SystemTime::now() + Duration::from_secs(60 * 60);
+            mail.schedule(local_draft(account, "demo1@example.org", Vec::new()), at, cx)
+                .unwrap();
+            drop(mail.send_held_now());
+            let listed: Vec<u64> = mail
+                .store
+                .scheduled_drafts()
+                .unwrap()
+                .into_iter()
+                .map(|(draft, _)| draft.id)
+                .collect();
+            (
+                listed,
+                mail.store.next_send_at(account).unwrap().is_some(),
+                mail.busy(),
+            )
+        });
+        assert_eq!(scheduled, (vec![41], true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn snoozed_mail_that_came_due_while_closed_is_back_unread_at_launch(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 3).unwrap();
+        let (inbox, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let read_all = Action::Flag {
+            messages: Messages {
+                mailbox: "INBOX".into(),
+                uid_validity: UidValidity::new(1).unwrap(),
+                uids: store.uids(inbox).unwrap(),
+            },
+            mode: StoreMode::Add,
+            flags: engine::Flags {
+                seen: true,
+                ..engine::Flags::default()
+            },
+        };
+        store.queue(account, &read_all).unwrap();
+        let thread = store.threads(inbox).unwrap()[0];
+        let while_closed = SystemTime::now() - Duration::from_secs(60);
+        store.snooze(inbox, thread, while_closed).unwrap();
+        let listed_while_snoozed = store.threads(inbox).unwrap().contains(&thread);
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let back = cx.update(|cx| {
+            let store = mail.read(cx).store();
+            let row = store.thread_rows(inbox, &[thread]).unwrap();
+            (store.snoozed().unwrap().len(), row.first().map(|row| row.unread))
+        });
+        assert_eq!((listed_while_snoozed, back), (false, (0, Some(true))));
     }
 
     #[gpui_kit::test]

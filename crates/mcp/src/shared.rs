@@ -38,6 +38,7 @@ impl LocalStore for Shared {
         (&) known_uids(mailbox: MailboxId) -> Vec<Uid>;
         (&) history_below(mailbox: MailboxId) -> Option<Uid>;
         (&mut) set_history_below(mailbox: MailboxId, below: Option<Uid>) -> ();
+        (&mut) set_keywords_allowed(mailbox: MailboxId, allowed: bool) -> ();
         (&mut) add_messages(mailbox: MailboxId, messages: &[MessageSummary]) -> ();
         (&mut) update_flags(mailbox: MailboxId, updates: &[FlagUpdate]) -> ();
         (&mut) remove_messages(mailbox: MailboxId, uids: &[Uid]) -> ();
