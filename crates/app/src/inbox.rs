@@ -171,10 +171,30 @@ struct FolderPrompt {
 /// A thread to act on, with the account and messages it has in its mailbox.
 type Target = (ThreadRow, AccountId, Messages);
 
+/// What the list shows while there is no search: one mailbox, or every account's mailbox of a
+/// role listed together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Mailbox(MailboxId),
+    Unified(MailboxRole),
+}
+
+impl Place {
+    fn lists(self, mailbox: &MailboxEntry) -> bool {
+        match self {
+            Place::Mailbox(id) => mailbox.id == id,
+            Place::Unified(role) => mailbox.role == Some(role),
+        }
+    }
+}
+
+/// The roles whose mailboxes the sidebar lists together across accounts, in its order.
+const UNIFIED: [MailboxRole; 3] = [MailboxRole::Inbox, MailboxRole::Drafts, MailboxRole::Sent];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Listing {
     Nothing,
-    Mailbox(MailboxId),
+    Place(Place),
     Search(String),
 }
 
@@ -197,15 +217,7 @@ impl MailboxEntry {
     }
 
     fn icon(&self) -> IconName {
-        match self.role {
-            Some(MailboxRole::Inbox) => IconName::Inbox,
-            Some(MailboxRole::Drafts) => IconName::FilePen,
-            Some(MailboxRole::Sent) => IconName::Send,
-            Some(MailboxRole::Archive) => IconName::Archive,
-            Some(MailboxRole::Junk) => IconName::OctagonAlert,
-            Some(MailboxRole::Trash) => IconName::Trash,
-            None => IconName::Folder,
-        }
+        role_icon(self.role)
     }
 
     fn order(&self) -> (usize, String) {
@@ -245,7 +257,7 @@ enum Undoable {
 pub struct Inbox {
     mail: Entity<Mail>,
     mailboxes: Vec<MailboxEntry>,
-    current: Option<MailboxId>,
+    current: Option<Place>,
     listing: Listing,
     /// No message matched every word of the search, so it lists those with any of them.
     any_word: bool,
@@ -389,9 +401,21 @@ impl Inbox {
         self.settings.as_ref()
     }
 
-    /// The mailbox the list shows, unless it shows search results.
+    /// The mailbox the list shows, unless it shows search results or several mailboxes.
     pub fn current_mailbox(&self) -> Option<MailboxId> {
-        self.current
+        match self.current? {
+            Place::Mailbox(mailbox) => Some(mailbox),
+            Place::Unified(_) => None,
+        }
+    }
+
+    /// The mailboxes `place` lists.
+    fn listed_mailboxes(&self, place: Place) -> Vec<MailboxId> {
+        self.mailboxes
+            .iter()
+            .filter(|mailbox| place.lists(mailbox))
+            .map(|mailbox| mailbox.id)
+            .collect()
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -410,16 +434,18 @@ impl Inbox {
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
-        let current_exists = self
-            .current
-            .is_some_and(|current| self.mailboxes.iter().any(|mailbox| mailbox.id == current));
+        let several = self.mail.read(cx).accounts().len() > 1;
+        let current_exists = self.current.is_some_and(|current| {
+            (several || matches!(current, Place::Mailbox(_)))
+                && self.mailboxes.iter().any(|mailbox| current.lists(mailbox))
+        });
         if !current_exists {
             self.current = self
                 .mailboxes
                 .iter()
                 .find(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
                 .or(self.mailboxes.first())
-                .map(|mailbox| mailbox.id);
+                .map(|mailbox| Place::Mailbox(mailbox.id));
         }
         self.refresh(window, cx);
     }
@@ -432,14 +458,13 @@ impl Inbox {
         }
         let listing = match self.current {
             _ if !query.is_empty() => Listing::Search(text),
-            Some(mailbox) => Listing::Mailbox(mailbox),
+            Some(place) => Listing::Place(place),
             None => Listing::Nothing,
         };
         let viewing = match listing {
-            Listing::Mailbox(mailbox) => Some(mailbox),
-            Listing::Search(_) | Listing::Nothing => None,
+            Listing::Place(place) => self.listed_mailboxes(place),
+            Listing::Search(_) | Listing::Nothing => Vec::new(),
         };
-        crate::desktop::set_viewing(viewing, cx);
         let unchanged = self.listing == listing;
         let new_search = !unchanged && matches!(listing, Listing::Search(_));
         let store = self.mail.read(cx).store();
@@ -468,9 +493,10 @@ impl Inbox {
                 }
                 Rows::Found(rows, found.server)
             }
-            Listing::Mailbox(mailbox) => Rows::Mailbox(mailbox, store.threads(mailbox).unwrap_or_default()),
+            Listing::Place(_) => Rows::Threads(store.threads_in(&viewing).unwrap_or_default()),
             Listing::Nothing => Rows::Nothing,
         };
+        crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
         self.list.update(cx, |list, cx| {
@@ -694,7 +720,7 @@ impl Inbox {
         };
         let id = message.id;
         let row = thread_list::found(message);
-        self.select_mailbox(key.mailbox, window, cx);
+        self.select(Place::Mailbox(key.mailbox), window, cx);
         let Some(index) = self.list.read(cx).delegate().index_of(&row) else {
             return;
         };
@@ -707,8 +733,8 @@ impl Inbox {
         self.mark_shown_read(window, cx);
     }
 
-    pub(crate) fn select_mailbox(&mut self, mailbox: MailboxId, window: &mut Window, cx: &mut Context<Self>) {
-        self.current = Some(mailbox);
+    pub(crate) fn select(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.current = Some(place);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.list.update(cx, |list, cx| {
@@ -1239,22 +1265,24 @@ impl Inbox {
     }
 
     fn mark_all_read(&mut self, _: &MarkAllRead, window: &mut Window, cx: &mut Context<Self>) {
-        let Listing::Mailbox(mailbox) = self.listing else {
+        let Listing::Place(place) = self.listing else {
             return;
         };
-        let uids = self
-            .mail
-            .read(cx)
-            .store()
-            .unread_uids(mailbox)
-            .unwrap_or_default();
-        if let Some((account, messages)) = self.messages(mailbox, uids) {
-            let action = MailAction::Flag {
-                messages,
-                mode: StoreMode::Add,
-                flags: seen(),
-            };
-            self.queue(account, action, window, cx);
+        for mailbox in self.listed_mailboxes(place) {
+            let uids = self
+                .mail
+                .read(cx)
+                .store()
+                .unread_uids(mailbox)
+                .unwrap_or_default();
+            if let Some((account, messages)) = self.messages(mailbox, uids) {
+                let action = MailAction::Flag {
+                    messages,
+                    mode: StoreMode::Add,
+                    flags: seen(),
+                };
+                self.queue(account, action, window, cx);
+            }
         }
     }
 
@@ -1356,7 +1384,7 @@ impl Inbox {
     /// The account a new message comes from: the shown mailbox's, or the first.
     fn sending_account(&self, cx: &App) -> Option<AccountId> {
         let shown = self
-            .current
+            .current_mailbox()
             .and_then(|current| self.account_of(current))
             .map(|mailbox| mailbox.account);
         shown.or_else(|| {
@@ -1476,8 +1504,7 @@ impl Inbox {
 
     /// The shown mailbox when it is one the user made: a special one can't be renamed or deleted.
     fn current_folder(&self) -> Option<&MailboxEntry> {
-        let current = self.current?;
-        self.account_of(current)
+        self.account_of(self.current_mailbox()?)
             .filter(|mailbox| mailbox.role.is_none() && mailbox.name != "INBOX")
     }
 
@@ -1562,7 +1589,7 @@ impl Inbox {
                 .find(|mailbox| mailbox.account == account && mailbox.name == name)
                 .map(|mailbox| mailbox.id);
             if let Some(created) = created {
-                this.select_mailbox(created, window, cx);
+                this.select(Place::Mailbox(created), window, cx);
             }
         };
         let prompt = FolderPrompt {
@@ -1707,15 +1734,21 @@ impl Inbox {
                 run: Run::UndoSend(seconds),
             }
         }));
+        if several_accounts {
+            entries.extend(self.unified_roles().map(|role| Entry {
+                label: format!("Go to {}", unified_label(role)).into(),
+                run: Run::Go(Place::Unified(role)),
+            }));
+        }
         let accounts = self.mail.read(cx).accounts();
         entries.extend(self.mailboxes.iter().map(|mailbox| {
             let label = match accounts.iter().find(|state| state.account.id == mailbox.account) {
-                Some(state) if several_accounts => format!("Go to {} – {}", mailbox.label(), state.email()),
+                Some(state) if several_accounts => format!("Go to {} – {}", mailbox.label(), state.label()),
                 _ => format!("Go to {}", mailbox.label()),
             };
             Entry {
                 label: label.into(),
-                run: Run::Mailbox(mailbox.id),
+                run: Run::Go(Place::Mailbox(mailbox.id)),
             }
         }));
         let list = self.list.read(cx).focus_handle(cx);
@@ -1729,51 +1762,83 @@ impl Inbox {
         );
     }
 
+    /// The roles listed together across accounts that some account has a mailbox for.
+    fn unified_roles(&self) -> impl Iterator<Item = MailboxRole> + '_ {
+        UNIFIED
+            .into_iter()
+            .filter(|&role| self.mailboxes.iter().any(|mailbox| mailbox.role == Some(role)))
+    }
+
+    fn unread_in(&self, place: Place) -> usize {
+        self.mailboxes
+            .iter()
+            .filter(|mailbox| place.lists(mailbox))
+            .map(|mailbox| mailbox.unread)
+            .sum()
+    }
+
     fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
         let mail = self.mail.read(cx);
+        let unified = (mail.accounts().len() > 1).then(|| {
+            let rows = self.unified_roles().map(|role| {
+                let place = Place::Unified(role);
+                let label = role_name(role);
+                SidebarMenuItem::from(
+                    MailboxRow::new(label, role_icon(Some(role)))
+                        .id(SharedString::from(format!("all/{label}")))
+                        .unread(self.unread_in(place))
+                        .active(!searching && self.current == Some(place)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
+            });
+            SidebarGroup::new("All accounts").child(SidebarMenu::new().children(rows))
+        });
         let groups: Vec<_> = mail
             .accounts()
             .iter()
             .map(|state| {
                 let email = state.email();
-                let rows = self
-                    .mailboxes
-                    .iter()
-                    .filter(|mailbox| mailbox.account == state.account.id)
-                    .map(|mailbox| {
-                        let id = mailbox.id;
-                        let label = mailbox.label();
-                        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                            let rows = match dragged.marked {
-                                true => this
-                                    .list
-                                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                                false => vec![dragged.row.clone()],
-                            };
-                            this.move_dragged(rows, id, window, cx);
+                let rows =
+                    self.mailboxes
+                        .iter()
+                        .filter(|mailbox| mailbox.account == state.account.id)
+                        .map(|mailbox| {
+                            let id = mailbox.id;
+                            let label = mailbox.label();
+                            let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+                                let rows = match dragged.marked {
+                                    true => this
+                                        .list
+                                        .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                                    false => vec![dragged.row.clone()],
+                                };
+                                this.move_dragged(rows, id, window, cx);
+                            });
+                            SidebarMenuItem::from(
+                                MailboxRow::new(label.clone(), mailbox.icon())
+                                    .id(SharedString::from(format!("{email}/{label}")))
+                                    .unread(mailbox.unread)
+                                    .active(!searching && self.current == Some(Place::Mailbox(id)))
+                                    .on_drop(drop),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(Place::Mailbox(id), window, cx)
+                            }))
                         });
-                        SidebarMenuItem::from(
-                            MailboxRow::new(label.clone(), mailbox.icon())
-                                .id(SharedString::from(format!("{email}/{label}")))
-                                .unread(mailbox.unread)
-                                .active(!searching && self.current == Some(id))
-                                .on_drop(drop),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_mailbox(id, window, cx)))
-                    });
-                SidebarGroup::new(email.clone()).child(SidebarMenu::new().children(rows))
+                SidebarGroup::new(state.label()).child(SidebarMenu::new().children(rows))
             })
             .collect();
         let statuses: Vec<_> = mail
             .accounts()
             .iter()
-            .filter_map(|state| Some(format!("{}: {}", state.email(), state.status_line()?)))
+            .filter_map(|state| Some(format!("{}: {}", state.label(), state.status_line()?)))
             .collect();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         Sidebar::new("mailboxes")
             .collapsed(compact)
+            .children(unified)
             .children(groups)
             .footer(
                 v_flex()
@@ -1822,18 +1887,16 @@ impl Inbox {
 
     fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
-        let title = if searching {
-            "Search".to_owned()
-        } else {
-            self.current
-                .and_then(|current| self.account_of(current))
+        let title = match self.current {
+            _ if searching => "Search".to_owned(),
+            Some(Place::Mailbox(current)) => self
+                .account_of(current)
                 .map(MailboxEntry::label)
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            Some(Place::Unified(role)) => unified_label(role).to_owned(),
+            None => String::new(),
         };
-        let unread = self
-            .current
-            .and_then(|current| self.account_of(current))
-            .map_or(0, |mailbox| mailbox.unread);
+        let unread = self.current.map_or(0, |place| self.unread_in(place));
         let rows = self.list.read(cx).delegate().len();
         let checked = self.list.read(cx).delegate().checked_count();
         let count = match (searching, rows, unread) {
@@ -2141,6 +2204,30 @@ pub(crate) fn role_name(role: MailboxRole) -> &'static str {
         MailboxRole::Trash => "Trash",
         MailboxRole::Archive => "Archive",
         MailboxRole::Junk => "Junk",
+    }
+}
+
+fn role_icon(role: Option<MailboxRole>) -> IconName {
+    match role {
+        Some(MailboxRole::Inbox) => IconName::Inbox,
+        Some(MailboxRole::Drafts) => IconName::FilePen,
+        Some(MailboxRole::Sent) => IconName::Send,
+        Some(MailboxRole::Archive) => IconName::Archive,
+        Some(MailboxRole::Junk) => IconName::OctagonAlert,
+        Some(MailboxRole::Trash) => IconName::Trash,
+        None => IconName::Folder,
+    }
+}
+
+/// What the list is titled when it shows every account's mailbox of `role`.
+fn unified_label(role: MailboxRole) -> &'static str {
+    match role {
+        MailboxRole::Inbox => "All inboxes",
+        MailboxRole::Drafts => "All drafts",
+        MailboxRole::Sent => "All sent",
+        MailboxRole::Archive => "All archives",
+        MailboxRole::Junk => "All junk",
+        MailboxRole::Trash => "All trash",
     }
 }
 
@@ -2616,6 +2703,143 @@ mod tests {
                 (Some(100), mail_render::Remote::Blocked),
                 (Some(101), mail_render::Remote::Allowed),
                 true
+            )
+        );
+    }
+
+    /// A window over two demo accounts, with a message to the second newer than any other, which
+    /// it returns, and the unified Inbox shown.
+    async fn unified_inbox(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui_kit::AnyWindowHandle,
+        Entity<Inbox>,
+        MessageId,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 3).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let raw =
+            "From: Grace <grace@example.org>\r\nTo: demo2@example.org\r\nSubject: Lunch?\r\n\r\nNoon?\r\n";
+        let delivered = crate::demo::deliver(&mut store, raw.as_bytes()).unwrap().unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.select(Place::Unified(MailboxRole::Inbox), window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (directory, window, view, delivered)
+    }
+
+    #[gpui_kit::test]
+    async fn the_unified_inbox_lists_every_accounts_inbox_together_newest_first(cx: &mut TestAppContext) {
+        let (_directory, _window, view, delivered) = unified_inbox(cx).await;
+        let listed = cx.update(|cx| {
+            let inbox = view.read(cx);
+            let store = inbox.mail.read(cx).store();
+            let inboxes: Vec<_> = inbox
+                .mailboxes
+                .iter()
+                .filter(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
+                .map(|mailbox| store.threads(mailbox.id).unwrap().len())
+                .collect();
+            (inboxes, inbox.row_count(cx))
+        });
+        let newest = cx.update(|cx| view.update(cx, |inbox, cx| inbox.message_at_row(0, cx)));
+        let (inboxes, rows) = listed;
+        assert_eq!(
+            (inboxes.len(), rows, newest),
+            (2, inboxes.iter().sum(), Some(delivered))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_in_the_unified_inbox_comes_from_the_account_the_message_arrived_at(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, view, _) = unified_inbox(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.answer(Answer::Reply, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let draft = cx.update(|cx| {
+            let compose = view.read(cx).compose().expect("the compose pane is open");
+            compose.read(cx).draft(cx)
+        });
+        assert_eq!(
+            (draft.account, draft.from.email.as_str()),
+            (AccountId(2), "demo2@example.org")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_renamed_account_is_listed_under_its_new_name(cx: &mut TestAppContext) {
+        let (_directory, _window, view, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
+        mail.update(cx, |mail, cx| mail.rename_account(AccountId(2), "  Work  ", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let labels = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, _| {
+                mail.accounts()
+                    .iter()
+                    .map(|state| state.label())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let named = labels(cx);
+        let kept = cx.update(|cx| mail.read(cx).store().accounts().unwrap()[1].name.clone());
+        mail.update(cx, |mail, cx| mail.rename_account(AccountId(2), " ", cx))
+            .unwrap();
+        assert_eq!(
+            (named, kept, labels(cx)),
+            (
+                vec!["demo1@example.org".to_owned(), "Work".to_owned()],
+                Some("Work".to_owned()),
+                vec!["demo1@example.org".to_owned(), "demo2@example.org".to_owned()],
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_unified_inbox_goes_back_to_an_inbox_once_one_account_is_left(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, _window, view, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
+        let unified = cx.update(|cx| view.read(cx).current);
+        mail.update(cx, |mail, cx| mail.remove_account(AccountId(2), cx))
+            .await;
+        cx.run_until_parked();
+        let left = cx.update(|cx| {
+            let inbox = view.read(cx);
+            inbox
+                .current_mailbox()
+                .and_then(|current| inbox.account_of(current))
+                .map(|mailbox| (mailbox.account, mailbox.role))
+        });
+        assert_eq!(
+            (unified, left),
+            (
+                Some(Place::Unified(MailboxRole::Inbox)),
+                Some((AccountId(1), Some(MailboxRole::Inbox)))
             )
         );
     }

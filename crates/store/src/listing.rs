@@ -43,9 +43,10 @@ impl Store {
              WHERE c.mailbox_id IN ({placeholders}) GROUP BY c.mailbox_id, m.thread_id
              ORDER BY max(coalesce(m.date, -1)) DESC, max(m.id) DESC"
         ))?;
-        let rows = stmt.query_map(params_from_iter(mailboxes.iter().map(|mailbox| mailbox.0)), |row| {
-            Ok((MailboxId(row.get(0)?), ThreadId(row.get(1)?)))
-        })?;
+        let rows = stmt.query_map(
+            params_from_iter(mailboxes.iter().map(|mailbox| mailbox.0)),
+            |row| Ok((MailboxId(row.get(0)?), ThreadId(row.get(1)?))),
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

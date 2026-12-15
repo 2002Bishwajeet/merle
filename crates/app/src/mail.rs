@@ -80,9 +80,14 @@ pub struct AccountState {
 }
 
 impl AccountState {
-    /// The account's address, as the sidebar names it.
+    /// The account's address.
     pub fn email(&self) -> String {
         self.account.identities.default_identity().email
+    }
+
+    /// What the sidebar calls the account: the name the user gave it, or its address.
+    pub fn label(&self) -> String {
+        self.account.name.clone().unwrap_or_else(|| self.email())
     }
 
     /// A short sentence on the sync, or `None` when it is up to date.
@@ -972,6 +977,29 @@ impl Mail {
         })
     }
 
+    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    pub fn rename_account(
+        &mut self,
+        account: AccountId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let state = self
+            .accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)
+            .ok_or("The account was removed.")?;
+        let mut renamed = state.account.clone();
+        renamed.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+        self.store
+            .save_account(&renamed)
+            .map_err(|error| error.to_string())?;
+        state.account = renamed;
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
+    }
+
     /// Takes `account`'s worker away, for its caller to wait until it stops.
     fn stop(&mut self, account: AccountId) -> Option<Worker> {
         self.accounts
@@ -1095,6 +1123,7 @@ impl Mail {
             });
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
+            account.name = self.accounts[index].account.name.clone();
             if !same_login(&self.accounts[index].account, &account) {
                 self.store
                     .forget_server(account.id)

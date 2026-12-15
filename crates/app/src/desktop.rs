@@ -35,7 +35,7 @@ enum Request {
 struct Desktop {
     notifier: Notifier,
     keep_running: bool,
-    viewing: Option<MailboxId>,
+    viewing: Vec<MailboxId>,
     unread: usize,
     /// Hands the state file's text to the thread that writes it.
     saves: Option<async_channel::Sender<String>>,
@@ -60,7 +60,7 @@ pub fn start(cx: &mut App) {
     cx.set_global(Desktop {
         notifier,
         keep_running,
-        viewing: None,
+        viewing: Vec::new(),
         unread: 0,
         saves: state_file.map(|path| spawn_writer(path, cx)),
         shown: BTreeMap::new(),
@@ -97,10 +97,13 @@ pub fn mail_changed(change: InboxChange, cx: &mut App) {
     let Some(desktop) = cx.try_global::<Desktop>() else {
         return;
     };
-    let viewing = desktop.viewing.filter(|_| cx.active_window().is_some());
+    let viewing = match cx.active_window() {
+        Some(_) => desktop.viewing.clone(),
+        None => Vec::new(),
+    };
     match change {
         InboxChange::Arrived(mail) => {
-            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&mail, viewing);
+            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&mail, &viewing);
             if !alerts.is_empty() {
                 save(cx);
                 show(alerts, cx);
@@ -115,10 +118,10 @@ pub fn read(key: MailKey, cx: &mut App) {
     withdraw(&[key], cx);
 }
 
-/// The mailbox whose list is on screen; its new mail doesn't notify while a window has focus.
-pub fn set_viewing(mailbox: Option<MailboxId>, cx: &mut App) {
+/// The mailboxes whose list is on screen; their new mail doesn't notify while a window has focus.
+pub fn set_viewing(mailboxes: Vec<MailboxId>, cx: &mut App) {
     if cx.has_global::<Desktop>() {
-        cx.global_mut::<Desktop>().viewing = mailbox;
+        cx.global_mut::<Desktop>().viewing = mailboxes;
     }
 }
 
@@ -447,7 +450,7 @@ mod tests {
         Desktop {
             notifier: Notifier::default(),
             keep_running: true,
-            viewing: None,
+            viewing: Vec::new(),
             unread: 0,
             saves: None,
             shown: BTreeMap::new(),
@@ -473,7 +476,7 @@ mod tests {
     #[test]
     fn quitting_closes_every_notification_the_server_shows() {
         let mut desktop = desktop();
-        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2)], None);
+        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2)], &[]);
         let unwanted: Vec<u32> = alerts
             .iter()
             .zip([7, 9])
@@ -487,7 +490,7 @@ mod tests {
     #[test]
     fn a_notification_whose_mail_went_on_its_way_is_closed_at_once() {
         let mut desktop = desktop();
-        let alerts = desktop.notifier.arrived(&[new_mail(1)], None);
+        let alerts = desktop.notifier.arrived(&[new_mail(1)], &[]);
         desktop.notifier.withdraw(&[new_mail(1).key]);
         assert_eq!(desktop.record_shown(alerts[0].id, 7), [7]);
         assert!(desktop.take_on_screen().is_empty());
@@ -524,7 +527,7 @@ mod tests {
             cx.set_global(desktop());
             let mail = crate::Mail::open(profile, cx).unwrap();
             crate::keep_mail(mail.clone(), cx);
-            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&[new_mail(1)], None);
+            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&[new_mail(1)], &[]);
             (mail, alerts[0].id)
         });
         let gone = InboxChange::Gone(vec![new_mail(1).key]);
