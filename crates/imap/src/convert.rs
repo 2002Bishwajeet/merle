@@ -323,7 +323,7 @@ impl<'a> Fetched<'a> {
         Some(MessageSummary {
             uid: self.uid?,
             flags: self.flags.unwrap_or_default(),
-            envelope: self.envelope.map(|e| envelope(e, self.body)).unwrap_or_default(),
+            envelope: self.envelope.map_or_default(|e| envelope(e, self.body)),
             modseq: self.modseq,
         })
     }
@@ -364,7 +364,7 @@ pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
 ];
 
 pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
-    let fields = header.map(header_fields).unwrap_or_default();
+    let fields = header.map_or_default(header_fields);
     Envelope {
         from: addresses(&envelope.from),
         to: addresses(&envelope.to),

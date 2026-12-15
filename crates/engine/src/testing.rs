@@ -290,7 +290,9 @@ impl FakeServer {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -827,9 +829,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         date: None,
         message_id: header("Message-ID").map(|v| bare_id(&v)),
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
-        references: header("References")
-            .map(|v| v.split_whitespace().map(bare_id).collect())
-            .unwrap_or_default(),
+        references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
         bulk: sent_in_bulk(&headers),
     }
 }

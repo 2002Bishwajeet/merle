@@ -378,7 +378,7 @@ async fn unchanged_mailbox_is_not_fetched_again() {
     }
     let mut events = Vec::new();
     let result = sync_account(&mut session(&server).await, &mut store, ACCOUNT, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await;
     assert_eq!((result, events), (Ok(()), vec![]));
@@ -2479,7 +2479,7 @@ async fn watcher_sweeps_never_ask_the_status_of_the_selected_inbox() {
     let mut store = open().store;
     let mut statused = Vec::new();
     opened_per_pass(&server, &mut store, 6, |_| {
-        statused.extend(server.take_statused())
+        statused.extend(server.take_statused());
     })
     .await;
     assert!(!statused.is_empty() && !statused.contains(&"INBOX".to_owned()));

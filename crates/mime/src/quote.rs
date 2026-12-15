@@ -135,10 +135,9 @@ fn nothing_below(html: &str) -> bool {
                 ended = true;
             }
             Some(name) if name.eq_ignore_ascii_case("div") => ended |= divs.pop().unwrap_or(false),
-            Some(_) => {}
             None if name.eq_ignore_ascii_case("blockquote") => blockquotes += 1,
             None if name.eq_ignore_ascii_case("div") => divs.push(quote_kind(inner).is_some()),
-            None => {}
+            Some(_) | None => {}
         }
     }
     true

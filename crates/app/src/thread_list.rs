@@ -156,6 +156,7 @@ impl ThreadList {
 
     /// The marked rows as the list has them now, in list order, those no longer listed left out.
     pub(crate) fn checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
+        #[allow(clippy::needless_collect)] // guard: `row` borrows self mutably while the marks borrow it
         let at: Vec<usize> = self
             .rows
             .marks()
@@ -326,8 +327,7 @@ impl ListDelegate for ThreadList {
             let envelope = &hit.summary.envelope;
             let date = envelope
                 .date
-                .map(|date| dates::short(date, now, &zone))
-                .unwrap_or_default();
+                .map_or_default(|date| dates::short(date, now, &zone));
             let id = format!(
                 "server/{}/{}/{}",
                 hit.account.0,
@@ -373,12 +373,8 @@ impl ListDelegate for ThreadList {
         let date = match &self.rows {
             Rows::Snoozed(rows) => rows
                 .get(at)
-                .map(|(_, until)| dates::when(*until, now, &zone))
-                .unwrap_or_default(),
-            _ => row
-                .date
-                .map(|date| dates::short(date, now, &zone))
-                .unwrap_or_default(),
+                .map_or_default(|(_, until)| dates::when(*until, now, &zone)),
+            _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
         let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
@@ -418,7 +414,7 @@ impl ListDelegate for ThreadList {
         }
         let clear_search = self.clear_search.clone();
         EmptyState::new("No messages match.").action("clear-search", "Clear search", move |_, window, cx| {
-            clear_search(window, cx)
+            clear_search(window, cx);
         })
     }
 
