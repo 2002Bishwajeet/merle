@@ -61,6 +61,7 @@ struct State {
     section_fetches: Vec<Vec<Uid>>,
     after: Vec<(&'static str, Hook)>,
     opened: Vec<String>,
+    statused: Vec<String>,
     idle_timeouts: Vec<Duration>,
     condstore: bool,
     qresync: bool,
@@ -103,6 +104,7 @@ impl FakeServer {
                 section_fetches: Vec::new(),
                 after: Vec::new(),
                 opened: Vec::new(),
+                statused: Vec::new(),
                 idle_timeouts: Vec::new(),
                 condstore: true,
                 qresync: true,
@@ -206,6 +208,11 @@ impl FakeServer {
     /// The mailboxes sessions selected since the last call, in order.
     pub fn take_opened(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().opened)
+    }
+
+    /// The mailboxes sessions asked the STATUS of since the last call, in order.
+    pub fn take_statused(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock().statused)
     }
 
     /// Delivers `raw` to `mailbox` as new mail, without a session.
@@ -444,6 +451,7 @@ impl ImapSession for FakeSession {
         self.server.injected_failure("status")?;
         let mut state = self.authenticated()?;
         let condstore = state.condstore;
+        state.statused.push(mailbox.to_owned());
         Ok(state.mailbox_mut(mailbox)?.sync_state(condstore))
     }
 
