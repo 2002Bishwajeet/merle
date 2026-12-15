@@ -68,9 +68,8 @@ impl ServerSearch {
         while hits.len() < SERVER_PAGE {
             match self.step(imap, &mut selected, SERVER_PAGE - hits.len()).await {
                 Ok(Some(page)) => hits.extend(page),
-                Ok(None) => break,
                 Err(error) if hits.is_empty() => return Err(error),
-                Err(_) => break,
+                Ok(None) | Err(_) => break,
             }
         }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.summary.envelope.date));

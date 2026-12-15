@@ -107,7 +107,7 @@ impl Page {
     }
 
     fn height_px(&self) -> u32 {
-        ((self.height * self.scale).ceil() as u32).clamp(1, MAX_PAGE_ROWS)
+        pixels((self.height * self.scale).ceil()).clamp(1, MAX_PAGE_ROWS)
     }
 }
 
@@ -210,7 +210,7 @@ fn lay_out(
     session: &Session,
     fetches: &AbortSignal,
 ) -> Option<(Page, HtmlDocument)> {
-    let width_px = (width * scale).ceil().max(1.) as u32;
+    let width_px = pixels((width * scale).ceil().max(1.));
     let loads = content.remote == Remote::Allowed || content.images.iter().any(Option::is_some);
     let net = loads.then(|| {
         Arc::new(net::RemoteNet::new(
@@ -253,7 +253,7 @@ fn lay_out(
         scale,
         truncated,
         links: links(&doc),
-        failed_remote: net.as_ref().map(|net| net.failed()).unwrap_or_default(),
+        failed_remote: net.as_ref().map_or_default(|net| net.failed()),
     };
     Some((page, doc))
 }
@@ -264,7 +264,7 @@ fn document(html: &str, width_px: u32, scale: f32, net: Option<Arc<net::RemoteNe
         DocumentConfig {
             viewport: Some(Viewport::new(
                 width_px,
-                (VIEWPORT_HEIGHT * scale) as u32,
+                pixels(VIEWPORT_HEIGHT * scale),
                 scale,
                 ColorScheme::Light,
             )),
@@ -278,9 +278,15 @@ fn document(html: &str, width_px: u32, scale: f32, net: Option<Arc<net::RemoteNe
     doc
 }
 
+/// `value` as whole pixels, nothing below zero.
+#[allow(clippy::cast_sign_loss)] // guard: clamped to at least zero, and a float cast saturates
+fn pixels(value: f32) -> u32 {
+    value.max(0.) as u32
+}
+
 /// Paints tile `index` of `page`, or nothing past its last tile.
 fn paint_tile(doc: &mut HtmlDocument, page: &Page, index: u32) -> Option<Tile> {
-    let width = (page.width * page.scale).ceil().max(1.) as u32;
+    let width = pixels((page.width * page.scale).ceil().max(1.));
     let top = index.checked_mul(TILE_ROWS)?;
     let rows = TILE_ROWS.min(page.height_px().checked_sub(top).filter(|&rows| rows > 0)?);
     let scale = page.scale;
@@ -443,7 +449,7 @@ mod tests {
         let (page, tiles) = page(r#"<div style="height:100px"></div>"#, 320., 2.);
         assert_eq!(
             (tiles[0].width, tiles.iter().map(|tile| tile.height).sum::<u32>()),
-            (640, (page.height * 2.).ceil() as u32)
+            (640, pixels((page.height * 2.).ceil()))
         );
     }
 
@@ -519,7 +525,7 @@ mod tests {
     fn tall_pages_are_split_into_tiles() {
         let (page, tiles) = page(r#"<div style="height:600px"></div>"#, 100., 1.);
         let heights: Vec<_> = tiles.iter().map(|tile| tile.height).collect();
-        assert_eq!(heights, [256, 256, page.height.ceil() as u32 - 512]);
+        assert_eq!(heights, [256, 256, pixels(page.height.ceil()) - 512]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod outbox;
 mod parts;
 mod search;
 mod settings;
+mod snooze;
 mod thread;
 
 use std::fs::File;
@@ -23,7 +24,10 @@ pub use agent_log::AgentCall;
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
-pub use key::{Key, KeySource, KeyringKey};
+pub use key::{
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    password_login, profile_directory,
+};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
@@ -76,6 +80,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_cached_parts.sql"),
     include_str!("../migrations/0014_account_name.sql"),
     include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_snooze_and_schedule.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -154,6 +159,7 @@ impl Store {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn lock_error(error: std::io::Error) -> Error {
     Error::Database(format!("cannot lock the database: {error}"))
 }
@@ -264,7 +270,7 @@ mod tests {
             .map(|name| fs::read_to_string(format!("{dir}/{name}")).unwrap())
             .collect();
         let expected: Vec<String> = (1..=MIGRATIONS.len()).map(|n| format!("{n:04}")).collect();
-        let migrations: Vec<String> = MIGRATIONS.iter().map(|sql| sql.to_string()).collect();
+        let migrations: Vec<String> = MIGRATIONS.iter().map(std::string::ToString::to_string).collect();
         assert_eq!((numbers, contents), (expected, migrations));
     }
 
@@ -423,6 +429,9 @@ mod tests {
             "messages",
             "outbox",
             "search",
+            "secret_keys",
+            "settings",
+            "snoozed",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

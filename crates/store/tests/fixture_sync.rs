@@ -1047,6 +1047,7 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(se
     );
 }
 
+#[allow(clippy::print_stderr)] // guard: the test reports its measured growth
 async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb(server: Server) {
     if !fresh_fixture() {
         return;
@@ -1072,7 +1073,7 @@ async fn fetch_all_bodies(imap: &mut impl ImapSession, store: &mut Store) -> Vec
     let mut events = Vec::new();
     let budget = ByteBudget::new(16 * 1024 * 1024);
     fetch_bodies(imap, store, &budget, ACCOUNT, SystemTime::now(), |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();

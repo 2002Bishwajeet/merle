@@ -255,6 +255,16 @@ impl Store {
         Ok(())
     }
 
+    /// Records whether the server keeps keywords a client makes up in `mailbox`; until told
+    /// otherwise the store assumes it does.
+    pub fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE mailboxes SET keywords = ?2 WHERE id = ?1 AND keywords != ?2",
+            params![mailbox.0, allowed],
+        )?;
+        Ok(())
+    }
+
     /// Sets the flags of the stored copies among `updates`, with the flag changes still queued
     /// for them made again on top; other UIDs are skipped.
     pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {
@@ -412,14 +422,20 @@ impl Store {
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
-        self.write_body(id, raw, &parsed.plain_text(), &parsed.attachments, true)
+        self.write_body(id, raw, &parsed.agent_text().text, &parsed.attachments, true)
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
     /// attachments, unless the raw message is stored already.
     pub fn save_text_parts(&mut self, id: MessageId, readable: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(readable);
-        self.write_body(id, readable, &parsed.plain_text(), &parsed.attachments, false)
+        self.write_body(
+            id,
+            readable,
+            &parsed.agent_text().text,
+            &parsed.attachments,
+            false,
+        )
     }
 
     fn write_body(

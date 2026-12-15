@@ -32,6 +32,11 @@ pub trait ImapSession: Send {
 
     fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<SyncState>> + Send;
 
+    /// Whether the selected mailbox keeps keywords a client makes up, as its PERMANENTFLAGS say.
+    fn keywords_allowed(&self) -> bool {
+        true
+    }
+
     /// The state of `mailbox` without selecting it (STATUS, RFC 9051 §6.3.11), with
     /// HIGHESTMODSEQ when the server has CONDSTORE. A mailbox that can't be selected is
     /// `NotFound`, or `Deferred` when it is in use or unavailable for now.
@@ -160,7 +165,8 @@ pub trait ImapSession: Send {
 }
 
 /// Sets `\Deleted` on `uids` in the selected mailbox and expunges them (RFC 4315 UID EXPUNGE).
-/// When the expunge fails the flag is cleared again, so the messages don't linger as deleted.
+/// When the expunge fails for good the flag is cleared again, so the messages don't linger as
+/// deleted; when [`Error::is_retried`] it stays, since the retry sets it and expunges again.
 pub(crate) async fn delete_messages(imap: &mut impl ImapSession, uids: &[Uid]) -> Result<()> {
     let deleted = Flags {
         deleted: true,
@@ -168,7 +174,9 @@ pub(crate) async fn delete_messages(imap: &mut impl ImapSession, uids: &[Uid]) -
     };
     imap.store_flags(uids, StoreMode::Add, &deleted).await?;
     if let Err(error) = imap.expunge(uids).await {
-        let _ = imap.store_flags(uids, StoreMode::Remove, &deleted).await;
+        if !error.is_retried() {
+            let _ = imap.store_flags(uids, StoreMode::Remove, &deleted).await;
+        }
         return Err(error);
     }
     Ok(())

@@ -13,7 +13,7 @@ use io_imap::types::core::{AString, Atom, IString, NString, NString8, QuotedChar
 use io_imap::types::datetime::NaiveDate;
 use io_imap::types::envelope::{Address as ImapAddress, Envelope as ImapEnvelope};
 use io_imap::types::fetch::{MessageDataItem, Part, Section as ImapSection};
-use io_imap::types::flag::{Flag, FlagFetch, FlagNameAttribute};
+use io_imap::types::flag::{Flag, FlagFetch, FlagNameAttribute, FlagPerm};
 use io_imap::types::mailbox::Mailbox as ImapMailbox;
 use io_imap::types::search::SearchKey;
 use io_imap::types::sequence::{SeqOrUid, Sequence, SequenceSet};
@@ -76,6 +76,14 @@ pub(crate) fn sync_state(data: &ImapMailboxSelectData) -> Result<SyncState> {
         message_count: data.exists.unwrap_or(0),
         highest_modseq,
     })
+}
+
+/// Whether the selected mailbox keeps keywords a client makes up: PERMANENTFLAGS lists `\*`, or
+/// is missing, which means every flag is kept (RFC 3501 §7.1).
+pub(crate) fn keywords_allowed(data: &ImapMailboxSelectData) -> bool {
+    data.permanent_flags
+        .as_ref()
+        .is_none_or(|flags| flags.contains(&FlagPerm::Asterisk))
 }
 
 pub(crate) fn status(items: &[StatusDataItem]) -> Result<SyncState> {
@@ -315,7 +323,7 @@ impl<'a> Fetched<'a> {
         Some(MessageSummary {
             uid: self.uid?,
             flags: self.flags.unwrap_or_default(),
-            envelope: self.envelope.map(|e| envelope(e, self.body)).unwrap_or_default(),
+            envelope: self.envelope.map_or_default(|e| envelope(e, self.body)),
             modseq: self.modseq,
         })
     }
@@ -356,7 +364,7 @@ pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
 ];
 
 pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
-    let fields = header.map(header_fields).unwrap_or_default();
+    let fields = header.map_or_default(header_fields);
     Envelope {
         from: addresses(&envelope.from),
         to: addresses(&envelope.to),
@@ -545,6 +553,20 @@ mod tests {
                 highest_modseq: ModSeq::new(53),
             }
         );
+    }
+
+    #[test]
+    fn new_keywords_are_allowed_unless_permanentflags_leaves_out_the_asterisk() {
+        let with = |permanent_flags| ImapMailboxSelectData {
+            permanent_flags,
+            ..Default::default()
+        };
+        assert!(keywords_allowed(&with(None)));
+        assert!(keywords_allowed(&with(Some(vec![
+            FlagPerm::Flag(Flag::Seen),
+            FlagPerm::Asterisk
+        ]))));
+        assert!(!keywords_allowed(&with(Some(vec![FlagPerm::Flag(Flag::Seen)]))));
     }
 
     #[test]

@@ -378,7 +378,7 @@ async fn unchanged_mailbox_is_not_fetched_again() {
     }
     let mut events = Vec::new();
     let result = sync_account(&mut session(&server).await, &mut store, ACCOUNT, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await;
     assert_eq!((result, events), (Ok(()), vec![]));
@@ -765,6 +765,35 @@ fn in_use() -> Error {
 
 fn queued_actions(store: &Store) -> Option<Action> {
     store.next_action(ACCOUNT).unwrap().map(|queued| queued.action)
+}
+
+#[tokio::test]
+async fn a_snooze_stays_local_where_the_server_keeps_no_keywords() {
+    let mut store = open().store;
+    let server = server();
+    server.without_keywords();
+    deliver(&server, "INBOX", [1]);
+    sync(&server, &mut store).await;
+    let inbox = mailbox(&store, "INBOX");
+    let now = std::time::SystemTime::now();
+    store.snooze(inbox, at(&store, "INBOX", 1).thread, now).unwrap();
+    let snoozed = queued_actions(&store);
+    store.wake_snoozed(now).unwrap();
+    let unread = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    assert_eq!(
+        (snoozed, queued_actions(&store)),
+        (
+            None,
+            Some(Action::Flag {
+                messages: inbox_messages(&[1]),
+                mode: StoreMode::Remove,
+                flags: unread,
+            })
+        )
+    );
 }
 
 #[tokio::test]
@@ -1863,8 +1892,6 @@ async fn woken_watcher_replays_without_waiting_for_the_next_poll() {
     assert_eq!(on_server(&server, "Archive").await.len(), 1);
 }
 
-/// Runs the watcher on `server`, made a server without IDLE, waking it after each pass with
-/// what `asked` returns for the number of that pass, until it returns `None`.
 async fn woken_after_each_pass(
     server: &FakeServer,
     store: &mut Store,
@@ -2116,7 +2143,6 @@ async fn save_queued_while_an_earlier_one_is_on_its_way_replaces_what_that_one_s
     assert_eq!(next, Some(expected));
 }
 
-/// Runs a future of the fake server, which never waits, to completion.
 fn at_once<T>(future: impl Future<Output = T>) -> T {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => value,
@@ -2169,8 +2195,6 @@ async fn account_sync_without_condstore_compares_every_flag() {
     assert_eq!(flagged_in_inbox(&store, &[1, 1001]), [true, true]);
 }
 
-/// Runs the watcher on `server` until it has watched `passes` times, calling `between` with the
-/// number of each pass after it reports `Watching`, and returns the mailboxes each pass opened.
 async fn opened_per_pass(
     server: &FakeServer,
     store: &mut Store,
@@ -2427,6 +2451,38 @@ async fn watcher_with_condstore_compares_every_flag_after_a_refused_actions_sync
     })
     .await;
     assert_eq!(flagged_in_inbox(&store, &[1]), [false]);
+}
+
+#[tokio::test]
+async fn watcher_without_condstore_compares_every_flag_after_a_refused_actions_sync_failed() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1500);
+    let fixture = open();
+    let mut app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    opened_per_pass(&server, &mut store, 3, |pass| {
+        if pass == 1 {
+            flag_on_server(&server, "INBOX", &[1]);
+            app.queue(ACCOUNT, &flag_oldest_of_inbox()).unwrap();
+            server.fail_next("store_flags", refusal());
+            server.fail_next("list_uids", Error::Protocol("list_uids failed".into()));
+        }
+    })
+    .await;
+    assert_eq!(flagged_in_inbox(&store, &[1]), [true]);
+}
+
+#[tokio::test]
+async fn watcher_sweeps_never_ask_the_status_of_the_selected_inbox() {
+    let server = server();
+    let mut store = open().store;
+    let mut statused = Vec::new();
+    opened_per_pass(&server, &mut store, 6, |_| {
+        statused.extend(server.take_statused());
+    })
+    .await;
+    assert!(!statused.is_empty() && !statused.contains(&"INBOX".to_owned()));
 }
 
 fn stale(action: Action) -> Action {
@@ -3003,6 +3059,117 @@ async fn delete_without_uidplus_is_refused_and_leaves_the_message_unflagged() {
         (replayed.refused.len(), on_server(&server, "INBOX").await),
         (1, vec![(1, Flags::default())])
     );
+}
+
+#[tokio::test]
+async fn delete_whose_expunge_is_refused_for_good_leaves_the_message_unflagged() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    server.fail_next("expunge", refusal());
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (_, replayed) = queue_and_replay(&server, &delete).await;
+    assert_eq!(
+        (replayed.refused.len(), on_server(&server, "INBOX").await),
+        (1, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn delete_whose_expunge_is_cut_off_stays_queued_and_finishes_on_the_retry() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    server.fail_next("expunge", Error::Network("connection reset".into()));
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (mut store, first) = queue_and_replay(&server, &delete).await;
+    let flagged = on_server(&server, "INBOX").await;
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            first.stopped.is_some(),
+            first.refused.len(),
+            flagged
+                .iter()
+                .map(|(uid, f)| (*uid, f.deleted))
+                .collect::<Vec<_>>(),
+            on_server(&server, "INBOX").await
+        ),
+        (true, 0, vec![(1, true)], vec![])
+    );
+}
+
+#[tokio::test]
+async fn delete_deferred_too_often_leaves_the_message_unflagged() {
+    let server = server();
+    deliver(&server, "INBOX", [1]);
+    let delete = Action::Delete {
+        messages: inbox_messages(&[1]),
+    };
+    let (replayed, store) = replay_deferred(&server, &delete, "expunge").await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            queued_actions(&store),
+            on_server(&server, "INBOX").await
+        ),
+        (1, None, vec![(1, Flags::default())])
+    );
+}
+
+#[tokio::test]
+async fn move_without_move_refused_for_good_leaves_the_source_unflagged_and_restores_it() {
+    let server = server();
+    server.without_move();
+    deliver(&server, "INBOX", [1]);
+    server.fail_next("expunge", refusal());
+    let (store, replayed) = queue_and_replay(&server, &archive(&[1])).await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            on_server(&server, "INBOX").await,
+            uids(&store, "INBOX")
+        ),
+        (1, vec![(1, Flags::default())], vec![1])
+    );
+}
+
+#[tokio::test]
+async fn move_without_move_deferred_too_often_leaves_the_source_unflagged_and_restores_it() {
+    let server = server();
+    server.without_move();
+    deliver(&server, "INBOX", [1]);
+    let (replayed, store) = replay_deferred(&server, &archive(&[1]), "expunge").await;
+    assert_eq!(
+        (
+            replayed.refused.len(),
+            on_server(&server, "INBOX").await,
+            uids(&store, "INBOX")
+        ),
+        (1, vec![(1, Flags::default())], vec![1])
+    );
+}
+
+async fn replay_deferred(server: &FakeServer, action: &Action, step: &'static str) -> (Replay, Store) {
+    let mut store = open().store;
+    sync(server, &mut store).await;
+    store.queue(ACCOUNT, action).unwrap();
+    let mut replayed = Replay::default();
+    for _ in 0..10 {
+        if let Some(held) = store.next_action(ACCOUNT).unwrap() {
+            store
+                .defer(held.id, held.deferrals, std::time::UNIX_EPOCH)
+                .unwrap();
+        }
+        server.fail_next(step, in_use());
+        replayed = replay(&mut session(server).await, &mut store, ACCOUNT).await;
+        if !replayed.refused.is_empty() {
+            break;
+        }
+    }
+    (replayed, store)
 }
 
 #[tokio::test]

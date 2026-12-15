@@ -420,7 +420,7 @@ fn file_locally(
 }
 
 /// Applies `action` to the stored messages and queues it, in `tx`.
-fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Undo> {
+pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Undo> {
     let mut filed_under = None;
     let (changed, reverse) = match action {
         Action::Flag {
