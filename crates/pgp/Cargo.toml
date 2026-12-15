@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Autocrypt key data; the version rPGP already builds.
+base64 = "0.22"
 engine = { path = "../engine" }
 mail-mime = { path = "../mime" }
 pgp = "0.22"

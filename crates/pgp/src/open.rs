@@ -16,6 +16,10 @@ pub struct Opened {
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
+    /// The PGP/MIME entity `message` was read from: the decrypted one, or the signed part of a
+    /// `multipart/signed` message. The part numbers of its attachments count within it. `None`
+    /// when `message` is the raw message itself, or inline PGP whose attachments aren't shown.
+    pub entity: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +91,7 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
             message: outer.clone(),
             encrypted: false,
             signature: None,
+            entity: None,
         },
     };
     opened.message.envelope = outer.envelope;
@@ -101,33 +106,44 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
     match pgp_payload(raw) {
         Some(PgpPayload::Encrypted(data)) => {
             let read = read_message(&data, keyring, store)?;
-            let mut inner = verify_mime(pgp_payload(&read.plain), &read.plain, keyring);
+            let mut inner = verify_mime(pgp_payload(&read.plain), read.plain, keyring);
             inner.encrypted |= read.encrypted;
             inner.signature = inner.signature.or(read.signature);
             Ok(inner)
         }
-        payload => Ok(verify_mime(payload, raw, keyring)),
-    }
-}
-
-fn verify_mime(payload: Option<PgpPayload>, raw: &[u8], keyring: &[PublicKey]) -> Opened {
-    match payload {
-        Some(PgpPayload::Signed { content, signature }) => {
-            let check = match DetachedSignature::from_reader_single(signature.as_slice()) {
-                Ok((detached, _)) => verify(&detached.signature, &content, keyring),
-                Err(_) => UNREADABLE_SIGNATURE,
-            };
-            Opened {
-                message: parse(&content),
-                encrypted: false,
-                signature: Some(check),
-            }
-        }
-        _ => Opened {
+        Some(PgpPayload::Signed { content, signature }) => Ok(verify_signed(content, &signature, keyring)),
+        _ => Ok(Opened {
             message: parse(raw),
             encrypted: false,
             signature: None,
+            entity: None,
+        }),
+    }
+}
+
+/// The decrypted `entity`, with its `multipart/signed` signature checked if it has one.
+fn verify_mime(payload: Option<PgpPayload>, entity: Vec<u8>, keyring: &[PublicKey]) -> Opened {
+    match payload {
+        Some(PgpPayload::Signed { content, signature }) => verify_signed(content, &signature, keyring),
+        _ => Opened {
+            message: parse(&entity),
+            encrypted: false,
+            signature: None,
+            entity: Some(entity),
         },
+    }
+}
+
+fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> Opened {
+    let check = match DetachedSignature::from_reader_single(signature) {
+        Ok((detached, _)) => verify(&detached.signature, &content, keyring),
+        Err(_) => UNREADABLE_SIGNATURE,
+    };
+    Opened {
+        message: parse(&content),
+        encrypted: false,
+        signature: Some(check),
+        entity: Some(content),
     }
 }
 
@@ -143,6 +159,7 @@ fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Optio
         },
         encrypted,
         signature,
+        entity: None,
     }
 }
 
