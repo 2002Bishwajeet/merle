@@ -588,7 +588,7 @@ fn words(state: &mut u64, vocabulary: &[String], count: usize) -> String {
 }
 
 #[test]
-fn searches_ten_thousand_messages_in_under_50_ms() {
+fn perf_searches_ten_thousand_messages_in_under_50_ms() {
     let mut fixture = open();
     let vocabulary: Vec<String> = (0..5000).map(|i| format!("w{i:x}ord")).collect();
     let mut state = 0x2545_f491_4f6c_dd1d;
