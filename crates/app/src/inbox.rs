@@ -2599,10 +2599,14 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
-                inbox.list.update(cx, |list, cx| list.focus(window, cx))
+                inbox.list.update(cx, |list, cx| {
+                    list.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                    list.focus(window, cx)
+                })
             });
         })
         .unwrap();
+        assert!(cx.update(|cx| view.read(cx).selected_row(cx).is_some()));
         let reader_focused = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
                 view.read(cx).reader.focus_handle(cx).is_focused(window)
