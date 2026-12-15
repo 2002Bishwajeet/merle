@@ -621,7 +621,9 @@ mod tests {
 
     #[test]
     fn a_large_part_is_read_through_a_buffer_far_smaller_than_itself() {
-        let content: Vec<u8> = (0..6_000_000u32).map(|n| u8::try_from(n % 251).unwrap()).collect();
+        let content: Vec<u8> = (0..6_000_000u32)
+            .map(|n| u8::try_from(n % 251).unwrap())
+            .collect();
         let encoded = base64_of(&content);
         let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
         let copied = std::io::copy(&mut part, &mut std::io::sink()).unwrap();
@@ -673,6 +675,27 @@ mod tests {
         let previews = previews(&raw, &attachments.to_preview());
         let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
         assert_eq!(sizes, [i32::try_from(THUMBNAIL).unwrap()]);
+    }
+
+    #[test]
+    fn a_stored_jpeg_larger_than_a_chunk_previews_as_it_does_whole() {
+        let mut seed = 1u32;
+        let image = image::RgbImage::from_fn(900, 900, |_, _| {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u8::try_from(seed >> 24).unwrap()
+            };
+            image::Rgb([next(), next(), next()])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&image)
+            .unwrap();
+        assert!(jpeg.len() > 4 * ENCODED_CHUNK);
+        let encoded = base64_of(&jpeg);
+        let streamed = preview(Decoded::new(TransferEncoding::Base64, &encoded)).unwrap();
+        let whole = preview(Cursor::new(jpeg)).unwrap();
+        assert!(streamed.as_bytes(0) == whole.as_bytes(0));
     }
 
     #[test]
