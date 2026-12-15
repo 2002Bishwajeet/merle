@@ -2,9 +2,10 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn object_ids(input: &str) -> (bool, String) {
-    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixture/lib.sh");
+    let lib = fixture::scripts().join("lib.sh");
     let mut child = Command::new("bash")
-        .args(["-c", &format!("source {lib}; object_ids")])
+        .args(["-c", r#"source "$1"; object_ids"#, "_"])
+        .arg(&lib)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
