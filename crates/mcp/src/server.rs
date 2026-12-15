@@ -78,14 +78,8 @@ pub struct MailServer<C> {
     connect: C,
     /// Whether the store's agent settings limit what is shown.
     follow_settings: bool,
-    decryption: Option<Arc<Decryption>>,
     imap_sessions: Arc<Semaphore>,
     tool_router: ToolRouter<Self>,
-}
-
-struct Decryption {
-    accounts: Vec<AccountId>,
-    keys: Box<dyn SecretKeyStore + Send + Sync>,
 }
 
 /// The secret keys read from the store; reading them is all the server does.
@@ -104,7 +98,7 @@ impl SecretKeyStore for StoredKeys {
 type Reply = Result<String, String>;
 
 /// Why a message's body was not downloaded, by message id.
-type Skipped = HashMap<u64, &'static str>;
+type Skipped = HashMap<u64, String>;
 
 const STORE_FAILED: &str = "The local mail store could not be read.";
 
@@ -165,24 +159,9 @@ impl<C: Connect> MailServer<C> {
             store: Shared::new(store),
             connect,
             follow_settings: false,
-            decryption: None,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             tool_router: Self::tool_router(),
         }
-    }
-
-    /// Lets agents read OpenPGP-encrypted messages of `accounts`, decrypted with `keys`. Other
-    /// accounts' encrypted messages are shown as a placeholder.
-    pub fn with_decryption(
-        mut self,
-        accounts: Vec<AccountId>,
-        keys: impl SecretKeyStore + Send + Sync + 'static,
-    ) -> Self {
-        self.decryption = Some(Arc::new(Decryption {
-            accounts,
-            keys: Box::new(keys),
-        }));
-        self
     }
 
     /// Shows only the accounts and mailboxes the user allowed agents in the store's settings,
@@ -239,14 +218,13 @@ impl<C: Connect> MailServer<C> {
         let (_, places) = self.readable(id).await?;
         let skipped = self.fetch_missing(&[id]).await?;
         let store = self.store();
-        let message =
-            stored(&store, id).map_err(|error| skipped.get(&id).map_or(error, |why| (*why).into()))?;
+        let message = stored(&store, id).map_err(|error| skipped.get(&id).cloned().unwrap_or(error))?;
         Ok(fenced(&self.message(
             &store,
             &message,
             &places,
             BODY_MAX_CHARS,
-            skipped.get(&id).copied(),
+            skipped.get(&id).map(String::as_str),
         )?))
     }
 
@@ -257,8 +235,12 @@ impl<C: Connect> MailServer<C> {
             let (thread, _) = visible_thread(&store, id, agents.as_ref(), &places)?;
             thread.iter().map(|m| m.id.0).collect()
         };
-        // One unreachable server must not hide the messages already stored.
-        let skipped = self.fetch_missing(&wanted).await.unwrap_or_default();
+        // One unreachable server must not hide the messages already stored: each one without a
+        // body says why instead.
+        let skipped = match self.fetch_missing(&wanted).await {
+            Ok(skipped) => skipped,
+            Err(why) => wanted.iter().map(|id| (*id, why.clone())).collect(),
+        };
         let store = self.store();
         let (thread, truncated) = visible_thread(&store, id, agents.as_ref(), &places)?;
         let messages = thread
@@ -269,7 +251,7 @@ impl<C: Connect> MailServer<C> {
                     m,
                     &places,
                     THREAD_BODY_MAX_CHARS,
-                    skipped.get(&m.id.0).copied(),
+                    skipped.get(&m.id.0).map(String::as_str),
                 )
             })
             .collect::<Result<Vec<Value>, String>>()?;
@@ -302,6 +284,7 @@ impl<C: Connect> MailServer<C> {
     ) -> Result<Value, String> {
         let envelope = &message.envelope;
         let raw = store.body(message.id).map_err(store_failed)?;
+        let has_body = raw.is_some();
         let parsed = raw.as_deref().map(parse).unwrap_or_default();
         let encrypted = matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted));
         let (parsed, body) = match raw {
@@ -332,7 +315,7 @@ impl<C: Connect> MailServer<C> {
             "unread": !message.flags.seen,
             "encrypted": encrypted,
             "body_downloaded": message.body_fetched,
-            "body_skipped": skipped,
+            "body_skipped": skipped.filter(|_| !has_body),
             "body": body,
             "body_truncated": truncated,
             "attachments": parsed.attachments.iter().map(|a| json!({
@@ -354,22 +337,11 @@ impl<C: Connect> MailServer<C> {
         let Some(account) = account else {
             return placeholder(outer);
         };
-        let opened = if self.follow_settings {
-            if !self.access(store)?.is_some_and(|agents| agents.decrypts(account)) {
-                return placeholder(outer);
-            }
-            let keys = StoredKeys(store.secret_keys().map_err(store_failed)?);
-            mail_pgp::open(raw, &[], &keys)
-        } else {
-            match self
-                .decryption
-                .as_deref()
-                .filter(|d| d.accounts.contains(&account))
-            {
-                Some(decryption) => mail_pgp::open(raw, &[], decryption.keys.as_ref()),
-                None => return placeholder(outer),
-            }
-        };
+        if !self.access(store)?.is_some_and(|agents| agents.decrypts(account)) {
+            return placeholder(outer);
+        }
+        let keys = StoredKeys(store.secret_keys().map_err(store_failed)?);
+        let opened = mail_pgp::open(raw, &[], &keys);
         Ok(match opened {
             Ok(opened) => {
                 let body = opened.message.plain_text();
@@ -480,13 +452,13 @@ impl<C: Connect> MailServer<C> {
                 match engine::fetch_body_up_to(session, &mut store, id, WHOLE_MESSAGE_MAX).await {
                     Ok(_) => {}
                     Err(engine::Error::Gone | engine::Error::NotFound(_)) => {
-                        skipped.insert(id.0, SKIPPED_GONE);
+                        skipped.insert(id.0, SKIPPED_GONE.into());
                     }
                     Err(engine::Error::TooLarge) => {
-                        skipped.insert(id.0, SKIPPED_TOO_LARGE);
+                        skipped.insert(id.0, SKIPPED_TOO_LARGE.into());
                     }
                     Err(engine::Error::UidValidityChanged { .. }) => {
-                        skipped.insert(id.0, SKIPPED_REBUILT);
+                        skipped.insert(id.0, SKIPPED_REBUILT.into());
                     }
                     Err(error) => return Err(error),
                 }

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::{Account, AccountId, TlsMode};
@@ -10,7 +9,7 @@ use crate::{Connect, MailServer, serve_stdio};
 
 /// `rust-mail-mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
-pub fn run_default() -> ExitCode {
+pub fn run_default() -> i32 {
     #[cfg(feature = "testing")]
     if std::env::var_os("RUST_MAIL_TEST_KEY").is_some() {
         return run(&mail_store::TestKey);
@@ -18,12 +17,12 @@ pub fn run_default() -> ExitCode {
     run(&KeyringKey::new(PROFILE))
 }
 
-fn run(keys: &dyn KeySource) -> ExitCode {
+fn run(keys: &dyn KeySource) -> i32 {
     match serve(keys) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("rust-mail-mcp: {error}");
-            ExitCode::FAILURE
+            1
         }
     }
 }

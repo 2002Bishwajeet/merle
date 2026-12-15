@@ -1,6 +1,6 @@
 # Using rust-mail from an agent (MCP)
 
-`rust-mail mcp` (the `rust-mail-mcp` binary installed beside the app) serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
+`rust-mail mcp` (also the separate `rust-mail-mcp` binary) serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
 same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the platform's data
 directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
 stdin. Start the app and add an account first: the server refuses to create a store.
@@ -11,8 +11,12 @@ hidden by default); the server reads them on every call.
 
 Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`. Everything that
 came from an email is fenced in `<untrusted-email-content id="...">` tags. A message whose body
-is not downloaded yet is fetched on demand (as the app does: a message over 2 MiB comes with its text parts only, and a signed or encrypted one over 8 MiB is not downloaded; one gone from the server, or whose mailbox was rebuilt, comes back
-with an empty body and a `body_skipped` reason). A refused sign-in is remembered until the server
+is not downloaded yet is fetched on demand, with attachments left out when it has text parts. One
+is not downloaded when the text it must fetch is over 8 MiB: a signed or encrypted one, or one
+of unreadable structure, over 8 MiB whole, and any other over 8 MiB of text parts. It, one gone
+from the server and one whose mailbox was rebuilt come back with an empty body and a
+`body_skipped` reason. So does every message without a body when the download itself fails
+(server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once. `create_draft` signs in with the
 account's password from the keyring and saves to the Drafts mailbox; nothing is ever sent.
 

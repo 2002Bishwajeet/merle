@@ -1,3 +1,3 @@
-fn main() -> std::process::ExitCode {
-    mail_mcp::run_default()
+fn main() {
+    std::process::exit(mail_mcp::run_default());
 }

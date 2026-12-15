@@ -438,25 +438,13 @@ async fn encrypted_message_is_a_placeholder_without_permission() {
 }
 
 #[tokio::test]
-async fn encrypted_message_is_decrypted_when_the_account_allows_it() {
+async fn encrypted_message_stays_a_placeholder_when_settings_are_not_followed() {
     let setup = setup();
-    let server = setup
-        .server()
-        .with_decryption(vec![AccountId(1)], setup.keys.clone());
-    let client = connect(server).await;
+    save_keys(&setup);
+    allow_decryption(&setup, true);
+    let client = connect(setup.server()).await;
     let result = call(&client, "read_message", json!({"id": 3})).await;
-    assert_eq!(body(&result).trim_end(), SECRET);
-}
-
-#[tokio::test]
-async fn decryption_allowed_for_another_account_keeps_the_placeholder() {
-    let setup = setup();
-    let server = setup
-        .server()
-        .with_decryption(vec![AccountId(2)], setup.keys.clone());
-    let client = connect(server).await;
-    let result = call(&client, "read_message", json!({"id": 3})).await;
-    assert!(!text(&result).contains(SECRET));
+    assert!(!text(&result).contains(SECRET) && body(&result).contains("encrypted"));
 }
 
 #[tokio::test]
@@ -833,15 +821,20 @@ async fn read_message_of_a_message_gone_from_the_server_says_so() {
 }
 
 #[tokio::test]
-async fn read_thread_still_returns_stored_messages_when_the_download_fails() {
+async fn read_thread_says_why_when_the_download_fails() {
     let setup = setup();
     let id = failing_download(&setup, engine::Error::Network("reset".into())).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_thread", json!({"id": id.0})).await;
     let messages = unfenced(&result)["messages"].clone();
     assert_eq!(
-        (messages[0]["subject"].as_str(), messages[0]["body"].as_str()),
-        (Some("On the server"), Some(""))
+        (
+            messages[0]["subject"].as_str(),
+            messages[0]["body_skipped"]
+                .as_str()
+                .map(|s| s.contains("could not be reached"))
+        ),
+        (Some("On the server"), Some(true))
     );
 }
 
