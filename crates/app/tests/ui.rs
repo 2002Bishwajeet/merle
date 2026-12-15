@@ -1297,10 +1297,10 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_shows_an_smime_certificate(cx: &mut TestAppContext) {
+async fn settings_shows_an_smime_certificate_and_removes_it(cx: &mut TestAppContext) {
     let ann = mail_smime::testing::Ca::new("Test CA").issue("ann@example.org");
     let fingerprint = ann.certificate().fingerprint();
-    let Opened { window, .. } = &open_with(cx, |store| {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
         app::demo::seed(store, 0).unwrap();
         store
             .save_smime_identity(&fingerprint, ann.key_der(), &ann.chain_der().unwrap())
@@ -1309,18 +1309,18 @@ async fn settings_shows_an_smime_certificate(cx: &mut TestAppContext) {
     .await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "0-3");
-    let remove = format!("remove-certificate-{fingerprint}");
-    let height = cx
-        .update_window(*window, |_, window, _| {
-            window
-                .try_find(ElementId::Name(remove.clone().into()))
-                .map(|button| button.bounds().size.height)
-        })
-        .unwrap();
-    assert!(
-        height.is_some_and(|height| height > px(0.)),
-        "no visible certificate row: {height:?}"
-    );
+    let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(remove, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let kept = cx.update(|cx| {
+        let mail = inbox.read(cx).mail().read(cx);
+        mail.store().smime_identities().unwrap()
+    });
+    assert_eq!(kept, Vec::new());
 }
 
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
