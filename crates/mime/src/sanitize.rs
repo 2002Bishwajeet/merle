@@ -490,6 +490,7 @@ fn hides_content(style: &str) -> bool {
         let value = value.to_ascii_lowercase();
         let value = value.split("!important").next().unwrap_or_default().trim();
         match name.trim().to_ascii_lowercase().as_str() {
+            "display" => value == "none",
             "visibility" => matches!(value, "hidden" | "collapse"),
             "opacity" | "font-size" => {
                 let number = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
@@ -515,14 +516,18 @@ impl Resolver {
         );
         if attribute == "style" {
             let rewritten = rewrite_css_urls(value, |url| self.resolve(url));
-            let hidden =
-                self.hide_invisible && (rewritten.is_none() || value.contains("/*") || hides_content(value));
-            if hidden {
-                let css = rewritten.map_or_else(|| "display:none".to_owned(), |css| css + ";display:none");
-                Some(Cow::Owned(css))
-            } else {
-                rewritten.map(Cow::Owned)
+            if !self.hide_invisible {
+                return rewritten.map(Cow::Owned);
             }
+            let css = match rewritten {
+                Some(css) if !value.contains("/*") && !hides_content(value) => css
+                    .split(';')
+                    .filter(|declaration| declaration.contains(':'))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+                _ => "display:none".to_owned(),
+            };
+            Some(Cow::Owned(css))
         } else if loads_resource {
             self.resolve(value).map(Cow::Owned)
         } else {
@@ -920,6 +925,12 @@ mod tests {
             "font-size: 0px !important",
             "color:red;font-size:0pt",
             "opacity:0",
+            "font-size:0;",
+            "visibility:hidden;",
+            "opacity:0;",
+            ";display:none",
+            "x;display:none",
+            "color:red;;font-size:0",
         ] {
             let html = format!(
                 r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
