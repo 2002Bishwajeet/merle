@@ -7,8 +7,9 @@ case $(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo missin
   true) ;;
   false) podman start "$NAME" >/dev/null ;;
   *)
+    # SUBMISSION_PORT is Stalwart's port 25 listener, the one that offers STARTTLS, standing in for 587.
     podman create --name "$NAME" -e STALWART_RECOVERY_ADMIN="$ADMIN" \
-      -p "127.0.0.1:$IMAPS_PORT:993" -p "127.0.0.1:$SMTPS_PORT:465" -p "127.0.0.1:$SUBMISSION_PORT:587" -p "127.0.0.1:$HTTP_PORT:8080" \
+      -p "127.0.0.1:$IMAPS_PORT:993" -p "127.0.0.1:$SMTPS_PORT:465" -p "127.0.0.1:$SUBMISSION_PORT:25" -p "127.0.0.1:$HTTP_PORT:8080" \
       "$IMAGE" >/dev/null
     podman cp "$DIR/stalwart.json" "$NAME:/etc/stalwart/config.json"
     podman start "$NAME" >/dev/null
