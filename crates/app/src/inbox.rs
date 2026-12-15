@@ -87,7 +87,7 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-k"
 };
-/// The input sends the same keys as a secondary Enter, so they search the server from there too.
+/// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
 const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
@@ -1981,8 +1981,11 @@ impl Inbox {
             .child(
                 div()
                     .key_context(LIST_KEY_CONTEXT)
-                    .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
-                        if this.selected_row(cx).is_some() {
+                    .capture_action(cx.listener(|this, action: &Confirm, window, cx| {
+                        if action.secondary {
+                            cx.stop_propagation();
+                            this.search_on_server(window, cx);
+                        } else if this.selected_row(cx).is_some() {
                             this.reader.focus_handle(cx).focus(window, cx);
                         }
                     }))
@@ -2554,14 +2557,66 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let before = listed(cx);
-        press(cx, "ctrl-enter");
+        press(cx, SERVER_SEARCH_KEY);
         let first_page = listed(cx);
-        press(cx, "ctrl-enter");
+        press(cx, SERVER_SEARCH_KEY);
         let zebra = Some("Zebra crossing".to_owned());
         assert_eq!(
             (before, first_page, listed(cx)),
             ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
         );
+    }
+
+    #[gpui_kit::test]
+    async fn search_on_server_key_works_with_the_list_focused_and_opens_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 3).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "/");
+        cx.update_window(window, |_, window, cx| window.input("Build", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| view.read(cx).row_count(cx)) > 0);
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, cx| {
+                    list.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                    list.focus(window, cx)
+                })
+            });
+        })
+        .unwrap();
+        assert!(cx.update(|cx| view.read(cx).selected_row(cx).is_some()));
+        let reader_focused = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                view.read(cx).reader.focus_handle(cx).is_focused(window)
+            })
+            .unwrap()
+        };
+        press(cx, SERVER_SEARCH_KEY);
+        let status = cx.update(|cx| view.read(cx).server_search_status());
+        assert_eq!((status.is_some(), reader_focused(cx)), (true, false));
     }
 
     #[gpui_kit::test]
