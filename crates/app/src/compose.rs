@@ -153,6 +153,12 @@ fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool
         && keys.missing.is_empty()
 }
 
+/// Whether Encrypt can be turned on: the sender has a key, and with S/MIME, which encrypts to
+/// certificates only, every recipient has a certificate.
+fn encrypt_offered(keys: &KeyStatus) -> bool {
+    keys.own && !(keys.smime && !keys.missing.is_empty())
+}
+
 /// The line about encryption under the headers, and whether it stops the draft being sent.
 fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
     let missing = keys.missing.join(", ");
@@ -427,7 +433,7 @@ impl Compose {
     }
 
     fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
-        if self.keys.own || self.draft.encrypt {
+        if encrypt_offered(&self.keys) || self.draft.encrypt {
             self.protection_chosen = true;
             self.draft.encrypt = !self.draft.encrypt;
             self.changed(cx);
@@ -645,23 +651,29 @@ impl Compose {
                 .accessibility_label(label)
                 .tooltip_with_action(label, action, Some(KEY_CONTEXT))
         };
-        let toggle =
-            |id: &'static str, icon: IconName, label: &'static str, on: bool, action: &dyn Action| {
-                let tooltip = if self.keys.own || on {
-                    label
-                } else {
-                    "Generate a key in Settings to encrypt and sign"
-                };
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(icon))
-                    .label(label)
-                    .selected(on)
-                    .toggled(on)
-                    .disabled(!self.keys.own && !on)
-                    .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+        let toggle = |id: &'static str,
+                      icon: IconName,
+                      label: &'static str,
+                      on: bool,
+                      offered: bool,
+                      action: &dyn Action| {
+            let tooltip = if offered || on {
+                label
+            } else if self.keys.own {
+                "Every recipient needs a certificate to encrypt"
+            } else {
+                "Generate a key in Settings to encrypt and sign"
             };
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .label(label)
+                .selected(on)
+                .toggled(on)
+                .disabled(!offered && !on)
+                .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+        };
         h_flex()
             .px(space.xl)
             .pt(space.md)
@@ -673,6 +685,7 @@ impl Compose {
                     IconName::Lock,
                     "Encrypt",
                     self.draft.encrypt,
+                    encrypt_offered(&self.keys),
                     &ToggleEncrypt,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
@@ -683,6 +696,7 @@ impl Compose {
                     IconName::ShieldCheck,
                     "Sign",
                     self.draft.sign,
+                    self.keys.own,
                     &ToggleSign,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
@@ -1015,7 +1029,24 @@ mod tests {
             own,
             encrypts: own,
             missing: missing.iter().map(|email| (*email).to_owned()).collect(),
+            smime: false,
         }
+    }
+
+    #[test]
+    fn smime_encrypt_is_offered_only_when_every_recipient_has_a_certificate() {
+        let smime = |missing: &[&str]| KeyStatus {
+            smime: true,
+            ..keys(true, missing)
+        };
+        assert_eq!(
+            (
+                encrypt_offered(&smime(&[])),
+                encrypt_offered(&smime(&["bob@example.org"])),
+                encrypt_offered(&keys(true, &["bob@example.org"]))
+            ),
+            (true, false, true)
+        );
     }
 
     fn signing_only() -> KeyStatus {

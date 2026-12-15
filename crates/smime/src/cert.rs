@@ -2,12 +2,12 @@ use std::fmt;
 use std::time::SystemTime;
 
 use const_oid::ObjectIdentifier;
+use const_oid::db::rfc3280::EMAIL_ADDRESS;
+use const_oid::db::rfc4519::CN;
 use const_oid::db::rfc5912::{
     ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION,
     SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
 };
-use const_oid::db::rfc4519::CN;
-use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use der::asn1::{BitString, Ia5StringRef, PrintableStringRef, Utf8StringRef};
 use der::referenced::OwnedToRef;
 use der::{Decode, Encode, Reader, SliceReader};
@@ -43,7 +43,10 @@ impl Certificate {
     /// Upper-case hex SHA-256 of the DER certificate.
     pub fn fingerprint(&self) -> String {
         let der = self.to_der().unwrap_or_default();
-        Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
+        Sha256::digest(der)
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect()
     }
 
     /// The lower-cased addresses it is for: its subject alternative names, else its subject's
@@ -109,12 +112,17 @@ impl Certificate {
     fn issued_by(&self, issuer: &Certificate) -> bool {
         let cert = &self.0;
         cert.tbs_certificate.issuer == issuer.0.tbs_certificate.subject
-            && issuer.signed(&cert.tbs_certificate, cert.signature_algorithm.oid, &cert.signature)
+            && issuer.signed(
+                &cert.tbs_certificate,
+                cert.signature_algorithm.oid,
+                &cert.signature,
+            )
     }
 
     /// Whether this certificate's key made `signature` over the DER of `tbs` with `algorithm`.
     fn signed(&self, tbs: &impl Encode, algorithm: ObjectIdentifier, signature: &BitString) -> bool {
-        let (Some(key), Ok(tbs), Some(signature)) = (self.rsa_key(), tbs.to_der(), signature.as_bytes()) else {
+        let (Some(key), Ok(tbs), Some(signature)) = (self.rsa_key(), tbs.to_der(), signature.as_bytes())
+        else {
             return false;
         };
         Hash::of_signature(algorithm).is_some_and(|hash| hash.verify(&key, &tbs, signature))
@@ -298,12 +306,9 @@ impl Identity {
     /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its RSA private key and
     /// the certificates beside it, the key's own first.
     pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Identity> {
-        let store = p12_keystore::KeyStore::from_pkcs12(
-            pkcs12,
-            password,
-            p12_keystore::Pkcs12ImportPolicy::Relaxed,
-        )
-        .map_err(|error| Error::Pkcs12(error.to_string()))?;
+        let store =
+            p12_keystore::KeyStore::from_pkcs12(pkcs12, password, p12_keystore::Pkcs12ImportPolicy::Relaxed)
+                .map_err(|error| Error::Pkcs12(error.to_string()))?;
         let (_, chain) = store.private_key_chain().ok_or(Error::NoPrivateKey)?;
         let certs = chain
             .certs()

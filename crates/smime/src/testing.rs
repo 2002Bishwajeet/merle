@@ -3,8 +3,8 @@
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use der::asn1::{BitString, Ia5String};
 use der::Encode;
+use der::asn1::{BitString, Ia5String};
 use p12_keystore::{KeyStore, KeyStoreEntry, PrivateKeyChain};
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -173,12 +173,17 @@ fn certificate(
     )
     .expect("a certificate builder");
     if let Some(email) = email {
-        let san = SubjectAltName(vec![GeneralName::Rfc822Name(Ia5String::new(email).expect("an address"))]);
+        let san = SubjectAltName(vec![GeneralName::Rfc822Name(
+            Ia5String::new(email).expect("an address"),
+        )]);
         builder.add_extension(&san).expect("an extension");
     }
-    Certificate(builder.build::<rsa::pkcs1v15::Signature>().expect("a certificate"))
+    Certificate(
+        builder
+            .build::<rsa::pkcs1v15::Signature>()
+            .expect("a certificate"),
+    )
 }
-
 
 /// `entity` signed by `identity` as an opaque `application/pkcs7-mime` message, the way some
 /// clients send signed mail.

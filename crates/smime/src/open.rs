@@ -148,7 +148,9 @@ fn verify(
         .and_then(|content| content.decode_as::<OctetString>().ok())
         .map(OctetString::into_bytes);
     let content = detached.map(<[u8]>::to_vec).or(carried.clone());
-    let check = content.as_deref().map_or(BROKEN, |content| check(&signed, content, roots, now));
+    let check = content
+        .as_deref()
+        .map_or(BROKEN, |content| check(&signed, content, roots, now));
     (carried, check)
 }
 
@@ -200,13 +202,13 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
             }
         }
     };
-    let status = if !hash.verify(&key, &signed_bytes, info.signature.as_bytes()) {
-        SignatureStatus::Invalid
-    } else {
+    let status = if hash.verify(&key, &signed_bytes, info.signature.as_bytes()) {
         match validate(cert, &certs, roots, &crls, now) {
             Ok(()) => SignatureStatus::Valid,
             Err(distrust) => SignatureStatus::Unverified(distrust),
         }
+    } else {
+        SignatureStatus::Invalid
     };
     SignatureCheck { status, signer }
 }

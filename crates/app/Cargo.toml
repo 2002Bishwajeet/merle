@@ -34,6 +34,7 @@ log = "0.4"
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-render = { path = "../render" }
+mail-smime = { path = "../smime" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
 # Row-by-row PNG decoding for attachment previews; the version `image` already builds.
@@ -58,6 +59,7 @@ engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 mail-render = { path = "../render", features = ["testing"] }
+mail-smime = { path = "../smime", features = ["testing"] }
 tempfile = "3"
 
 [lints]

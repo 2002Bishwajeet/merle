@@ -26,7 +26,12 @@ fn draft(to: &str) -> Draft {
 }
 
 fn open_now(raw: &[u8], identities: &[Identity], ca: &Ca) -> Result<Opened, Error> {
-    open(raw, identities, std::slice::from_ref(&ca.certificate), SystemTime::now())
+    open(
+        raw,
+        identities,
+        std::slice::from_ref(&ca.certificate),
+        SystemTime::now(),
+    )
 }
 
 fn status(opened: &Opened) -> Option<SignatureStatus> {

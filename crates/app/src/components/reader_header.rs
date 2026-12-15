@@ -26,6 +26,9 @@ pub enum Signature {
     OtherSigner(SharedString),
     /// The signature does not match the message.
     Bad,
+    /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
+    /// reason given: expired, revoked, self-signed or from an unknown authority.
+    Unverified(SharedString, SharedString),
 }
 
 /// What the reader shows about a message's protection (docs/DESIGN.md, "Trust is visible").
@@ -62,6 +65,7 @@ impl Trust {
                 format!("Unverified: signed by {address}, not the sender")
             }
             Signature::Bad => "Signature failed: it doesn't match the message".to_string(),
+            Signature::Unverified(signer, reason) => format!("Signed by {signer}, unverified: {reason}"),
         };
         let attachments = if self.unprotected_attachments {
             " · Attachments not protected"
@@ -81,9 +85,13 @@ impl Trust {
             _ if self.alarming() => IconName::ShieldAlert,
             (_, true) => IconName::Lock,
             (Signature::Verified(_), false) => IconName::ShieldCheck,
-            (Signature::AutocryptKey(_) | Signature::UnknownKey(_) | Signature::OtherSigner(_), false) => {
-                IconName::ShieldQuestionMark
-            }
+            (
+                Signature::AutocryptKey(_)
+                | Signature::UnknownKey(_)
+                | Signature::OtherSigner(_)
+                | Signature::Unverified(..),
+                false,
+            ) => IconName::ShieldQuestionMark,
             (Signature::None | Signature::Bad, false) => IconName::LockOpen,
         }
     }
@@ -242,6 +250,17 @@ mod tests {
     #[test]
     fn plain_mail_says_it_is_unprotected() {
         assert_eq!(summary(false, Signature::None), "Not encrypted · Not signed");
+    }
+
+    #[test]
+    fn an_untrusted_certificate_says_why_it_is_unverified() {
+        assert_eq!(
+            summary(
+                true,
+                Signature::Unverified("Carol".into(), "the certificate has expired".into())
+            ),
+            "Encrypted · Signed by Carol, unverified: the certificate has expired"
+        );
     }
 
     #[test]

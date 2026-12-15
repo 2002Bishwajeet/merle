@@ -10,7 +10,7 @@ use mail_pgp::{Error, Fingerprint, Opened, Protection, PublicKey, SecretKeyStore
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::labels;
+use crate::{labels, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
 pub struct Keys<'a>(pub &'a mut Store);
@@ -47,6 +47,9 @@ pub struct Readable {
 /// aren't protected. Mail that can't be decrypted is shown as it came, saying why. Decrypts and
 /// parses: call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, store: &mut Store) -> Readable {
+    if mail_mime::smime_payload(&raw).is_some() {
+        return smime::read(raw, from, store, &mail_smime::system_roots());
+    }
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
@@ -244,13 +247,21 @@ pub struct KeyStatus {
     pub encrypts: bool,
     /// The recipients without a key that can encrypt, by address.
     pub missing: Vec<String>,
+    /// The keys are S/MIME certificates: the sender has one and no OpenPGP key.
+    pub smime: bool,
 }
 
-/// The keys there are for a draft from `from` to `recipients`.
+/// The keys there are for a draft from `from` to `recipients`: S/MIME certificates when the
+/// sender has one and no OpenPGP key.
 pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyStatus {
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
+    if !own.iter().any(|key| key.has_email(from))
+        && let Some(status) = smime::key_status(store, from, recipients)
+    {
+        return status;
+    }
     let missing = recipients
         .iter()
         .filter(|address| !recipient_key(store, &own, &address.email).is_some_and(|key| key.can_encrypt()))
@@ -261,6 +272,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         own: sender.is_some(),
         encrypts: sender.is_some_and(PublicKey::can_encrypt),
         missing,
+        smime: false,
     }
 }
 
@@ -274,7 +286,8 @@ fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Public
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
-/// Autocrypt header offering the sender's key when they have one.
+/// Autocrypt header offering the sender's key when they have one. A sender with an S/MIME
+/// certificate and no OpenPGP key protects it with S/MIME.
 pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
     let protection = match (draft.encrypt, draft.sign) {
         (true, true) => Some(Protection::SignAndEncrypt),
@@ -288,6 +301,11 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
             .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
             .unwrap_or_default(),
     };
+    if !own.iter().any(|key| key.has_email(&built.from.email))
+        && let Some(message) = smime::outgoing(store, built, draft)
+    {
+        return message;
+    }
     let message = match protection {
         Some(protection) => {
             let keys: Vec<(String, PublicKey)> = built
@@ -510,7 +528,8 @@ mod tests {
             KeyStatus {
                 own: true,
                 encrypts: true,
-                missing: vec!["carol@example.org".into()]
+                missing: vec!["carol@example.org".into()],
+                smime: false,
             }
         );
     }
@@ -541,7 +560,8 @@ mod tests {
             KeyStatus {
                 own: true,
                 encrypts: false,
-                missing: vec!["ann@example.org".into()]
+                missing: vec!["ann@example.org".into()],
+                smime: false,
             }
         );
     }

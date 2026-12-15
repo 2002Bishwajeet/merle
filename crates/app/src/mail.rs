@@ -34,6 +34,7 @@ use tokio::time::Instant;
 
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
+use crate::smime;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long enough for a 25 MB message at 1 Mbit/s.
@@ -482,6 +483,40 @@ impl Mail {
                 })?;
             Ok(format!("Imported the key for {}.", key.emails().join(", ")))
         })
+    }
+
+    /// The user's own S/MIME certificates.
+    pub fn smime_identities(&self) -> Result<Vec<mail_smime::Identity>, String> {
+        smime::identities(&self.store)
+    }
+
+    /// Correspondents' S/MIME certificates, with the addresses they are kept for.
+    pub fn smime_certificates(&self) -> Result<Vec<(String, mail_smime::Certificate)>, String> {
+        smime::certificates(&self.store)
+    }
+
+    /// Imports the PKCS#12 file at `path`, keeping its private key in the store without its
+    /// `password`. Opening it runs its key derivation, so it happens off the UI thread on a
+    /// store connection of its own.
+    pub fn import_pkcs12(&self, path: PathBuf, password: String, cx: &App) -> Task<Result<String, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let pkcs12 = std::fs::read(&path).map_err(|error| format!("Couldn't read the file: {error}."))?;
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            smime::import_pkcs12(&mut store, &pkcs12, &password)
+        })
+    }
+
+    pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<(), String> {
+        self.store
+            .remove_smime_identity(fingerprint)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn remove_smime_certificate(&mut self, email: &str) -> Result<(), String> {
+        self.store
+            .remove_smime_certificate(email)
+            .map_err(|error| error.to_string())
     }
 
     /// Unread messages in every account's Inbox, as the tray counts them.

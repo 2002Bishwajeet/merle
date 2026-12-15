@@ -231,8 +231,10 @@ impl Store {
     }
 
     pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM smime_identities WHERE fingerprint = ?1", [fingerprint])?;
+        self.conn.execute(
+            "DELETE FROM smime_identities WHERE fingerprint = ?1",
+            [fingerprint],
+        )?;
         Ok(())
     }
 

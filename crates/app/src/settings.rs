@@ -3,6 +3,7 @@
 //! switches are the tray menu's, kept with the notification queue (#22).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::{Accent, AccountId, Address, Appearance, Density, Settings};
@@ -17,11 +18,12 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _, Render,
-    SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder as _, uniform_list,
+    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
+    actions, div, prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_smime::{Certificate, Identity};
 
 use crate::attachments::download_dir;
 use crate::desktop;
@@ -87,11 +89,23 @@ struct Export {
     exporting: Option<Task<()>>,
 }
 
+/// A PKCS#12 file being imported, with its password.
+struct Pkcs12Import {
+    path: PathBuf,
+    password: Entity<InputState>,
+    importing: Option<Task<()>>,
+}
+
 pub struct SettingsScreen {
     mail: Entity<Mail>,
     focus: FocusHandle,
     checks: HashMap<AccountId, Check>,
     keys: Vec<PublicKey>,
+    /// The user's own S/MIME certificates.
+    certificates: Vec<Identity>,
+    /// Correspondents' S/MIME certificates, by address.
+    contact_certificates: Vec<(String, Certificate)>,
+    pkcs12: Option<Pkcs12Import>,
     contact_keys: Rc<[ContactKey]>,
     /// Contacts' keys being read off the UI thread.
     loading_contacts: Option<Task<()>>,
@@ -118,6 +132,9 @@ impl SettingsScreen {
             focus,
             checks: HashMap::new(),
             keys: Vec::new(),
+            certificates: Vec::new(),
+            contact_certificates: Vec::new(),
+            pkcs12: None,
             contact_keys: Rc::from([]),
             loading_contacts: None,
             keys_note: None,
@@ -140,11 +157,23 @@ impl SettingsScreen {
                 .as_ref()
                 .is_some_and(|export| export.exporting.is_some())
             || self.loading_contacts.is_some()
+            || self
+                .pkcs12
+                .as_ref()
+                .is_some_and(|import| import.importing.is_some())
     }
 
     fn reload_keys(&mut self, cx: &mut Context<Self>) {
         match self.mail.update(cx, |mail, _| mail.public_keys()) {
             Ok(keys) => self.keys = keys,
+            Err(error) => self.keys_note = Some((error.into(), true)),
+        }
+        let mail = self.mail.read(cx);
+        match mail
+            .smime_identities()
+            .and_then(|own| Ok((own, mail.smime_certificates()?)))
+        {
+            Ok((own, contacts)) => (self.certificates, self.contact_certificates) = (own, contacts),
             Err(error) => self.keys_note = Some((error.into(), true)),
         }
         let loading = self.mail.read(cx).contact_keys(cx);
@@ -394,6 +423,144 @@ impl SettingsScreen {
         }));
         self.keys_note = None;
         cx.notify();
+    }
+
+    fn choose_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked
+                .await
+                .map(|picked| picked.map(|paths| paths?.into_iter().next()))
+            else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let password = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("Empty if it has none")
+                });
+                password.update(cx, |password, cx| password.focus(window, cx));
+                this.pkcs12 = Some(Pkcs12Import {
+                    path,
+                    password,
+                    importing: None,
+                });
+                this.keys_note = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(import) = self.pkcs12.as_mut().filter(|import| import.importing.is_none()) else {
+            return;
+        };
+        let password = import.password.read(cx).value().to_string();
+        let importing = self
+            .mail
+            .read(cx)
+            .import_pkcs12(import.path.clone(), password, cx);
+        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
+            let imported = importing.await;
+            this.update_in(cx, |this, window, cx| {
+                match imported {
+                    Ok(note) => {
+                        this.keys_note = Some((note.into(), false));
+                        this.pkcs12 = None;
+                        this.focus.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.keys_note = Some((error.into(), true));
+                        if let Some(import) = &mut this.pkcs12 {
+                            import.importing = None;
+                        }
+                    }
+                }
+                this.reload_keys(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    fn remove_certificate(&mut self, removed: Removed, cx: &mut Context<Self>) {
+        let done = self.mail.update(cx, |mail, _| match &removed {
+            Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
+            Removed::Contact(email) => mail.remove_smime_certificate(email),
+        });
+        self.keys_note = Some(match done {
+            Ok(()) => ("Removed the certificate.".into(), false),
+            Err(error) => (error.into(), true),
+        });
+        self.reload_keys(cx);
+        cx.notify();
+    }
+
+    /// The S/MIME groups of the Encryption page: the user's certificates and their import, and
+    /// correspondents' certificates.
+    fn smime_groups(&self, cx: &Context<Self>) -> (SettingGroup, SettingGroup) {
+        let this = cx.entity().downgrade();
+        let mut own = SettingGroup::new().title("S/MIME certificates").description(
+            "Your certificates' private keys stay in the encrypted mail store on this computer. \
+             With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
+        );
+        for identity in &self.certificates {
+            let cert = identity.certificate();
+            own = own.item(certificate_item(
+                cert.emails().join(", "),
+                cert,
+                Removed::Own(cert.fingerprint()),
+                this.clone(),
+            ));
+        }
+        own = own.item(match &self.pkcs12 {
+            Some(import) => pkcs12_form(import, this.clone()),
+            None => {
+                let this = this.clone();
+                SettingItem::render(move |_, _, _| {
+                    let this = this.clone();
+                    h_flex().child(
+                        Button::new("import-pkcs12")
+                            .outline()
+                            .small()
+                            .label("Import certificate (.p12)…")
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| this.choose_pkcs12(window, cx)).ok();
+                            }),
+                    )
+                })
+            }
+        });
+        let mut contacts = SettingGroup::new().title("Contacts' certificates").description(
+            "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
+        );
+        if self.contact_certificates.is_empty() {
+            contacts = contacts.item(SettingItem::render(|_, _, cx| {
+                div()
+                    .text_role(TextRole::Chrome)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No contacts' certificates yet.")
+            }));
+        }
+        for (email, cert) in &self.contact_certificates {
+            contacts = contacts.item(certificate_item(
+                email.clone(),
+                cert,
+                Removed::Contact(email.clone()),
+                this.clone(),
+            ));
+        }
+        (own, contacts)
     }
 
     fn accounts_page(&self, cx: &Context<Self>) -> SettingPage {
@@ -699,22 +866,28 @@ impl SettingsScreen {
             }));
         }
         let mail = self.mail.clone();
-        SettingPage::new("Encryption").group(keys).group(contacts).group(
-            SettingGroup::new().title("Sending").item(
-                SettingItem::new(
-                    "Encrypt automatically",
-                    SettingField::render(move |_, _, cx| {
-                        let mail = mail.clone();
-                        Switch::new("auto-encrypt")
-                            .checked(mail.read(cx).settings().auto_encrypt)
-                            .on_click(move |on, _, cx| {
-                                change(&mail, cx, |settings| settings.auto_encrypt = *on)
-                            })
-                    }),
-                )
-                .description("Encrypt and sign a message when every recipient's key is known."),
-            ),
-        )
+        let (certificates, contact_certificates) = self.smime_groups(cx);
+        SettingPage::new("Encryption")
+            .group(keys)
+            .group(contacts)
+            .group(certificates)
+            .group(contact_certificates)
+            .group(
+                SettingGroup::new().title("Sending").item(
+                    SettingItem::new(
+                        "Encrypt automatically",
+                        SettingField::render(move |_, _, cx| {
+                            let mail = mail.clone();
+                            Switch::new("auto-encrypt")
+                                .checked(mail.read(cx).settings().auto_encrypt)
+                                .on_click(move |on, _, cx| {
+                                    change(&mail, cx, |settings| settings.auto_encrypt = *on)
+                                })
+                        }),
+                    )
+                    .description("Encrypt and sign a message when every recipient's key is known."),
+                ),
+            )
     }
 
     fn agents_page(&self, cx: &App) -> SettingPage {
@@ -1132,6 +1305,109 @@ fn export_form(export: &Export, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .disabled(exporting)
                             .on_click(move |_, window, cx| {
                                 on_save.update(cx, |this, cx| this.finish_export(window, cx)).ok();
+                            }),
+                    ),
+            )
+    })
+}
+
+/// A certificate to remove.
+#[derive(Clone)]
+enum Removed {
+    /// One of the user's own, by fingerprint.
+    Own(String),
+    /// A correspondent's, by address.
+    Contact(String),
+}
+
+/// A certificate with who issued it and until when, and a way to remove it.
+fn certificate_item(
+    title: String,
+    cert: &Certificate,
+    removed: Removed,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingItem {
+    let expires = jiff::Timestamp::try_from(cert.not_after())
+        .map(|time| time.strftime("%-d %b %Y").to_string())
+        .unwrap_or_default();
+    let description = format!(
+        "{} · issued by {} · expires {expires}",
+        cert.name(),
+        cert.issuer()
+    );
+    let id = SharedString::from(format!("remove-certificate-{}", cert.fingerprint()));
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| {
+            let (this, removed) = (this.clone(), removed.clone());
+            Button::new(id.clone())
+                .outline()
+                .small()
+                .label("Remove")
+                .on_click(move |_, _, cx| {
+                    let removed = removed.clone();
+                    this.update(cx, |this, cx| this.remove_certificate(removed, cx))
+                        .ok();
+                })
+        }),
+    )
+    .description(description)
+}
+
+fn pkcs12_form(import: &Pkcs12Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    let password = import.password.clone();
+    let importing = import.importing.is_some();
+    let title: SharedString = format!(
+        "Password of {}",
+        import.path.file_name().map_or_else(
+            || import.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned()
+        )
+    )
+    .into();
+    SettingItem::render(move |_, _, cx| {
+        let space = cx.theme().spacing_tokens();
+        let (on_import, on_cancel) = (this.clone(), this.clone());
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(div().text_role(TextRole::Chrome).child(title.clone()))
+            .child(
+                div()
+                    .id("pkcs12-password")
+                    .test_support()
+                    .child(Input::new(&password).mask_toggle()),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("cancel-pkcs12")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .disabled(importing)
+                            .on_click(move |_, window, cx| {
+                                on_cancel
+                                    .update(cx, |this, cx| {
+                                        this.pkcs12 = None;
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("finish-pkcs12")
+                            .primary()
+                            .small()
+                            .label(if importing { "Importing…" } else { "Import" })
+                            .disabled(importing)
+                            .on_click(move |_, window, cx| {
+                                on_import
+                                    .update(cx, |this, cx| this.finish_pkcs12(window, cx))
+                                    .ok();
                             }),
                     ),
             )

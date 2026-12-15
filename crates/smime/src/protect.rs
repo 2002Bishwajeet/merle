@@ -35,7 +35,11 @@ pub fn protect(
 ) -> Result<Vec<u8>> {
     let entity = build_body(draft);
     if protection == Protection::Sign {
-        return Ok(build_smime_signed(draft, &entity, &sign(&entity, identity, false)?));
+        return Ok(build_smime_signed(
+            draft,
+            &entity,
+            &sign(&entity, identity, false)?,
+        ));
     }
     let own = identity.certificate();
     let mut recipients = vec![own];
@@ -65,9 +69,7 @@ pub(crate) fn sign(entity: &[u8], identity: &Identity, carried: bool) -> Result<
     let digest = Sha256::digest(entity);
     let content = EncapsulatedContentInfo {
         econtent_type: ID_DATA,
-        econtent: carried
-            .then(|| Any::new(Tag::OctetString, entity))
-            .transpose()?,
+        econtent: carried.then(|| Any::new(Tag::OctetString, entity)).transpose()?,
     };
     let sha256 = AlgorithmIdentifierOwned {
         oid: ID_SHA_256,
@@ -95,7 +97,11 @@ fn envelope(content: &[u8], recipients: &[&Certificate]) -> Result<Vec<u8>> {
             .rsa_key()
             .ok_or_else(|| Error::Unsupported(format!("the certificate of {} isn't RSA", cert.name())))?;
         let rid = RecipientIdentifier::IssuerAndSerialNumber(issuer_and_serial(cert));
-        builder.add_recipient_info(KeyTransRecipientInfoBuilder::new(rid, KeyEncryptionInfo::Rsa(key), rng)?)?;
+        builder.add_recipient_info(KeyTransRecipientInfoBuilder::new(
+            rid,
+            KeyEncryptionInfo::Rsa(key),
+            rng,
+        )?)?;
     }
     let enveloped = builder.build_with_rng(&mut OsRng)?;
     let info = ContentInfo {

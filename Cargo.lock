@@ -425,6 +425,7 @@ dependencies = [
  "mail-mime",
  "mail-pgp",
  "mail-render",
+ "mail-smime",
  "mail-smtp",
  "mail-store",
  "notify-rust",
