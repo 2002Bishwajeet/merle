@@ -1513,7 +1513,7 @@ impl Reader {
                     AttachmentActions::new()
                         .when(previewed, |actions| {
                             actions
-                                .p(px(2.))
+                                .p(theme::preview_actions_inset())
                                 .rounded(theme.radius)
                                 .border_1()
                                 .border_color(theme.border)

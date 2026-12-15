@@ -182,7 +182,7 @@ fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufReader, Cursor};
+    use std::io::Cursor;
 
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -309,13 +309,18 @@ mod tests {
 
     /// What decoding the image at `RUST_MAIL_THUMBNAIL_OF` to fit 160 px adds to peak resident
     /// memory, printed for [`decoded_apart`], which runs it in a process of its own. Without the
-    /// variable it does nothing.
+    /// variable it does nothing. A small PNG and JPEG are decoded first, so the pages of this
+    /// large test binary that the decoders run from are already resident and not counted.
     #[cfg(target_os = "linux")]
     #[test]
     fn decode_and_report_growth() {
         let Some(path) = std::env::var_os(FILE_VARIABLE) else {
             return;
         };
+        let image = std::fs::read(path).unwrap();
+        for small in [png_of(&noise(1600, 16)), jpeg_of(&noise(1600, 16))] {
+            assert!(thumbnail(Cursor::new(small), 160).is_some());
+        }
         let kib = |field: &str| -> u64 {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
             let line = status.lines().find(|line| line.starts_with(field)).unwrap();
@@ -323,8 +328,7 @@ mod tests {
         };
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = kib("VmRSS:");
-        let source = BufReader::new(std::fs::File::open(path).unwrap());
-        let side = thumbnail(source, 160).map_or(0, |image| image.width().max(image.height()));
+        let side = thumbnail(Cursor::new(image), 160).map_or(0, |image| image.width().max(image.height()));
         let growth = kib("VmHWM:").saturating_sub(before) * 1024;
         println!("thumbnail-side {side} growth {growth}");
     }

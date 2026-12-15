@@ -203,6 +203,11 @@ pub fn quote_height() -> Rems {
     rems(14.)
 }
 
+/// The padding around the Save and Open buttons laid over an image preview.
+pub fn preview_actions_inset() -> Pixels {
+    px(2.)
+}
+
 /// A role in the type scale. Sizes are in rems of the theme's 16 px base font, so they follow
 /// interface zoom with the rest of GPUI Kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
