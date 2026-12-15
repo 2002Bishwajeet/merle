@@ -623,6 +623,26 @@ impl SettingsScreen {
         )
     }
 
+    fn compose_page(&self) -> SettingPage {
+        let mail = self.mail.clone();
+        SettingPage::new("Compose").group(
+            SettingGroup::new().item(
+                SettingItem::new(
+                    "Plain text",
+                    SettingField::render(move |_, _, cx| {
+                        let mail = mail.clone();
+                        Switch::new("compose-plain")
+                            .checked(mail.read(cx).settings().compose_plain)
+                            .on_click(move |on, _, cx| {
+                                change(&mail, cx, |settings| settings.compose_plain = *on)
+                            })
+                    }),
+                )
+                .description("Write new messages without formatting. Each message can still switch."),
+            ),
+        )
+    }
+
     fn encryption_page(&self, cx: &Context<Self>) -> SettingPage {
         let this = cx.entity().downgrade();
         let owners: Vec<Address> = self
@@ -1156,6 +1176,7 @@ impl Render for SettingsScreen {
             self.accounts_page(cx),
             self.appearance_page(),
             self.notifications_page(),
+            self.compose_page(),
             self.encryption_page(cx),
             self.agents_page(cx),
             self.about_page(cx),

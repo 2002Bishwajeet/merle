@@ -1410,7 +1410,10 @@ impl Inbox {
                 return Some(draft);
             }
             let state = mail.accounts().iter().find(|state| state.account.id == account)?;
-            let draft = mail_mime::Draft::new(&state.account.identities.default_identity());
+            let draft = mail_mime::Draft {
+                rich: !mail.settings().compose_plain,
+                ..mail_mime::Draft::new(&state.account.identities.default_identity())
+            };
             Some(compose::local_draft(mail.new_draft_id(), account, None, draft))
         });
         if let Some(draft) = draft {
@@ -1438,6 +1441,7 @@ impl Inbox {
             return;
         };
         let identities = state.account.identities.clone();
+        let rich = !mail.settings().compose_plain;
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
             let original = bodies
@@ -1452,6 +1456,7 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
+            let draft = mail_mime::Draft { rich, ..draft };
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {

@@ -32,7 +32,12 @@ icon_assets!(
         TextQuote,
         FolderInput,
         FolderPlus,
-        MailCheck
+        MailCheck,
+        Bold,
+        Italic,
+        Link,
+        List,
+        ListOrdered
     ]
 );
 

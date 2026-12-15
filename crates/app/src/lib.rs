@@ -16,6 +16,7 @@ pub mod gallery;
 mod inbox;
 mod labels;
 pub mod mail;
+mod markup;
 mod openpgp;
 mod palette;
 pub mod profile;

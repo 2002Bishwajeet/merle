@@ -185,7 +185,10 @@ impl Draft {
         let mut html = String::from("<html><body>");
         html.push_str(&markdown_to_html(&self.text));
         if !self.signature.is_empty() {
-            html.push_str(&format!("<div>-- <br>\n{}</div>\n", text_to_html(&self.signature)));
+            html.push_str(&format!(
+                "<div>-- <br>\n{}</div>\n",
+                text_to_html(&self.signature)
+            ));
         }
         if !self.quoted_html.is_empty() {
             html.push_str(&self.quoted_html);
@@ -208,7 +211,9 @@ impl Draft {
 fn clean_html(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     let shallow = shallow(html);
-    ammonia::clean(shallow.as_deref().unwrap_or(html)).trim().to_owned()
+    ammonia::clean(shallow.as_deref().unwrap_or(html))
+        .trim()
+        .to_owned()
 }
 
 /// A new Content-ID for an image pasted or dropped into a draft.
@@ -811,14 +816,29 @@ mod tests {
             (
                 raw.contains("multipart/alternative"),
                 raw.contains("multipart/related"),
-                parsed.text.as_deref().map(|text| text.starts_with("Yes, noon.\r\n\r\n[image: map.png]\r\n-- \r\nAda")),
+                parsed
+                    .text
+                    .as_deref()
+                    .map(|text| text.starts_with("Yes, noon.\r\n\r\n[image: map.png]\r\n-- \r\nAda")),
                 html.starts_with("<html><body><p>Yes, <strong>noon</strong>.</p>"),
                 html.contains("<img src=\"cid:map@x\" alt=\"map.png\">"),
                 html.contains("<div>-- <br>\nAda</div>"),
                 html.contains("<blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"),
-                parsed.attachments.first().and_then(|image| image.content_id.clone()),
+                parsed
+                    .attachments
+                    .first()
+                    .and_then(|image| image.content_id.clone()),
             ),
-            (true, true, Some(true), true, true, true, true, Some("map@x".to_owned()))
+            (
+                true,
+                true,
+                Some(true),
+                true,
+                true,
+                true,
+                true,
+                Some("map@x".to_owned())
+            )
         );
     }
 
@@ -846,7 +866,9 @@ mod tests {
         assert_eq!(
             (
                 parsed.html,
-                parsed.text.is_some_and(|text| text.starts_with("Yes, **noon**.\r\n-- \r\nAda"))
+                parsed
+                    .text
+                    .is_some_and(|text| text.starts_with("Yes, **noon**.\r\n-- \r\nAda"))
             ),
             (None, true)
         );

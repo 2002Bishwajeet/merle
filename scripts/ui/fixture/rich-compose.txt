@@ -1,0 +1,52 @@
+# Against the local mail fixture, after alice.txt added alice's account to this profile: write
+# to bob with formatting (#56): a bold heading line, a bulleted list made with the shortcuts, a
+# link from Ctrl-K, and an image dropped into the text, then send it over the fixture's SMTP
+# server and open it in alice's Sent, where it shows as HTML. Light and dark at each step.
+wait-idle 60000
+key ctrl-k
+type alice
+key enter
+wait-idle 60000
+key c
+wait-idle
+type bob
+key enter
+click compose-subject
+type Agenda for Friday
+click compose-body
+type Agenda
+key ctrl-a
+key ctrl-b
+key end
+key enter
+type Coffee at nine
+key enter
+type Lunch at noon
+key shift-up
+key ctrl-shift-8
+key end
+key enter
+key enter
+type The menu
+key shift-home
+key ctrl-k
+type https://example.org/menu
+key end
+key enter
+screenshot rich-compose-01-written-light.png
+drop compose-body rich-compose-01-written-light.png
+wait-idle
+screenshot rich-compose-02-image-light.png
+appearance dark
+screenshot rich-compose-02-image-dark.png
+key ctrl-enter
+wait-idle 60000
+key ctrl-k
+type Sent – alice
+key enter
+wait-idle 60000
+key j
+wait-idle 60000
+screenshot rich-compose-03-sent-dark.png
+appearance light
+screenshot rich-compose-03-sent-light.png

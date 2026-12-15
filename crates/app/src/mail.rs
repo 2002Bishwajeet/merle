@@ -2059,6 +2059,9 @@ fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, Stri
         in_reply_to: draft.in_reply_to.clone(),
         references: draft.references.clone(),
         attachments,
+        rich: !draft.plain,
+        quoted_html: draft.quoted_html.clone(),
+        inline: draft.inline.clone(),
         ..Draft::new(&identity)
     })
 }
@@ -2066,7 +2069,7 @@ fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, Stri
 /// The MIME type of a file by its extension.
 // Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
 // THIRD_PARTY_NOTICES.md.
-fn content_type(name: &str) -> &'static str {
+pub(crate) fn content_type(name: &str) -> &'static str {
     let extension = Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -3051,6 +3054,9 @@ mod tests {
             subject: "Notes".into(),
             text: "Here they are.".into(),
             quoted: String::new(),
+            plain: true,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
             attachments,

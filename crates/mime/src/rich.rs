@@ -181,7 +181,13 @@ fn block_text(node: &Node) -> String {
         Node::Heading(heading) => inline_text(&heading.children),
         Node::Blockquote(quote) => blocks_text(&quote.children, "\n\n")
             .lines()
-            .map(|line| if line.is_empty() { ">".to_owned() } else { format!("> {line}") })
+            .map(|line| {
+                if line.is_empty() {
+                    ">".to_owned()
+                } else {
+                    format!("> {line}")
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         Node::List(list) => list_text(list),
@@ -274,10 +280,7 @@ mod tests {
 
     #[test]
     fn a_typed_line_break_is_a_line_break() {
-        assert_eq!(
-            markdown_to_html("Thanks,\nAda"),
-            "<p>Thanks,<br>\nAda</p>\n"
-        );
+        assert_eq!(markdown_to_html("Thanks,\nAda"), "<p>Thanks,<br>\nAda</p>\n");
     }
 
     #[test]
