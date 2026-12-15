@@ -113,8 +113,8 @@ const UNDO_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-z"
 };
-/// The undo-send windows the palette offers, in seconds: off, or 5 to 30 (SPEC §3.7).
-const UNDO_SEND_CHOICES: [u32; 5] = [0, 5, 10, 20, 30];
+/// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
+const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
 
@@ -1159,9 +1159,6 @@ impl Inbox {
 
     /// Offers to take back the draft just sent until its undo-send window ends.
     fn on_sent(&mut self, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
-        if sent.window.is_zero() {
-            return;
-        }
         self.offer_undo(Undoable::Send(sent.draft), "Sending\u{2026}", window, cx);
         self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(sent.window).await;
@@ -2202,10 +2199,7 @@ fn seen() -> Flags {
 }
 
 fn undo_send_label(seconds: u32) -> String {
-    match seconds {
-        0 => "Undo send: off".into(),
-        seconds => format!("Undo send: {seconds} seconds"),
-    }
+    format!("Undo send: {seconds} seconds")
 }
 
 pub(crate) fn role_name(role: MailboxRole) -> &'static str {
@@ -2291,6 +2285,18 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+
+    #[test]
+    fn undo_send_choices_stay_within_the_store_window_and_never_off() {
+        assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
+        assert!(
+            UNDO_SEND_CHOICES
+                .iter()
+                .all(|s| (mail_store::UNDO_SEND_MIN..=mail_store::UNDO_SEND_MAX).contains(s))
+        );
+        assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
+        assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
 
     struct Probe {
         typing: FocusHandle,
