@@ -669,7 +669,7 @@ mod tests {
         let attachments = read(&raw);
         let previews = previews(&raw, &attachments.to_preview());
         let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
-        assert_eq!(sizes, [THUMBNAIL]);
+        assert_eq!(sizes, [i32::try_from(THUMBNAIL).unwrap()]);
     }
 
     #[test]
