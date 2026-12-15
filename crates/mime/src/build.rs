@@ -109,6 +109,34 @@ impl Draft {
         }
     }
 
+    /// `saved`, a draft kept on the server, to be written on again: its headers and its whole
+    /// text, which already holds the signature and any quote, so none is added again. It is sent
+    /// as the identity it was written as, or the default. Its attachments are not carried over.
+    pub fn edit(saved: &ParsedMessage, identities: &Identities) -> Draft {
+        let envelope = &saved.envelope;
+        let identity = envelope
+            .from
+            .first()
+            .and_then(|from| {
+                identities
+                    .all()
+                    .iter()
+                    .find(|identity| identity.email.eq_ignore_ascii_case(&from.email))
+                    .cloned()
+            })
+            .unwrap_or_else(|| identities.default_identity());
+        Draft {
+            to: envelope.to.clone(),
+            cc: envelope.cc.clone(),
+            subject: envelope.subject.clone().unwrap_or_default(),
+            text: saved.plain_text(),
+            signature: String::new(),
+            in_reply_to: envelope.in_reply_to.clone(),
+            references: envelope.references.clone(),
+            ..Draft::new(&identity)
+        }
+    }
+
     /// An empty draft from `identity`.
     pub fn new(identity: &Identity) -> Draft {
         Draft {
@@ -353,6 +381,32 @@ mod tests {
             text: Some("Lunch?\n\n> earlier\n".into()),
             ..ParsedMessage::default()
         }
+    }
+
+    #[test]
+    fn a_saved_draft_is_edited_with_its_headers_and_its_whole_text() {
+        let identities = Identities::new(identity("me@example.com", "Me"));
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        let draft = Draft::edit(&saved, &identities);
+        assert_eq!(
+            (
+                draft.from,
+                draft.to,
+                draft.subject,
+                draft.text,
+                draft.signature,
+                draft.in_reply_to
+            ),
+            (
+                identities.default_identity().address(),
+                saved.envelope.to.clone(),
+                "Plans".to_owned(),
+                "Lunch?\n\n> earlier\n".to_owned(),
+                String::new(),
+                Some("m1@example.com".to_owned())
+            )
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The main window: accounts and their mailboxes, the message list with search, and the reader
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
-//! (SPEC §3.3–3.6).
+//! (SPEC §3.3–3.5).
 
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -28,7 +28,7 @@ use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
-use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -70,6 +70,8 @@ actions!(
         Reply,
         ReplyAll,
         Forward,
+        /// Opens the draft shown in Drafts for editing.
+        EditDraft,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -140,6 +142,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
@@ -1473,6 +1476,66 @@ impl Inbox {
         }));
     }
 
+    /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
+    /// else a draft made from the message, which then replaces it on the server.
+    fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return;
+        };
+        if self.mail.read(cx).in_drafts(key.account, message).is_none() {
+            window.push_notification("Only a message in Drafts can be edited.", cx);
+            return;
+        }
+        self.close_compose(cx);
+        let mail = self.mail.read(cx);
+        let Some(copy) = mail.in_drafts(key.account, message) else {
+            return;
+        };
+        let copy = match copy {
+            InDrafts::Kept(draft) => {
+                self.open_compose(*draft, window, cx);
+                return;
+            }
+            InDrafts::Elsewhere(copy) => copy,
+        };
+        let Some(state) = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == key.account)
+        else {
+            return;
+        };
+        let identities = state.account.identities.clone();
+        let bodies = mail.bodies();
+        let preparing = cx.background_spawn(async move {
+            let saved = bodies
+                .open(message)?
+                .ok_or("Open the message once it has downloaded to edit it.")?;
+            Ok::<_, String>(mail_mime::Draft::edit(&saved.message, &identities))
+        });
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let prepared = preparing.await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match prepared {
+                    Ok(draft) => {
+                        let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
+                        let draft = compose::local_draft(id, key.account, None, draft);
+                        let adopted = this
+                            .mail
+                            .update(cx, |mail, cx| mail.adopt_draft(&draft, copy, cx));
+                        match adopted {
+                            Ok(()) => this.open_compose(draft, window, cx),
+                            Err(problem) => window.push_notification(problem, cx),
+                        }
+                    }
+                    Err(problem) => window.push_notification(problem, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
     /// the pane, so the draft read from the store next is the latest.
     fn close_compose(&mut self, cx: &mut Context<Self>) {
@@ -1711,6 +1774,7 @@ impl Inbox {
             Entry::action("Reply", Reply),
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
+            Entry::action("Edit draft", EditDraft),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -2167,6 +2231,7 @@ impl Render for Inbox {
                 cx.listener(|this, _: &ReplyAll, window, cx| this.answer(Answer::ReplyAll, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
+            .on_action(cx.listener(Self::edit_draft))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 this.list.update(cx, |list, cx| {
                     list.delegate_mut().clear_checked();

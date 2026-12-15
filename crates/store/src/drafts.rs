@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Answer, AttachedFile, LocalDraft, MessageId};
+use engine::{AccountId, Answer, AttachedFile, LocalDraft, MessageId, Uid, UidValidity};
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::messages::{FIELD, RECORD, decode_addresses, encode_addresses, unix_seconds};
@@ -78,6 +78,24 @@ impl Store {
         Ok(self
             .conn
             .query_row(&sql, params![account.0, message, answer], draft)
+            .optional()?)
+    }
+
+    /// The draft being written that is saved on the server as message `uid` of the mailbox with
+    /// `uid_validity`.
+    pub fn draft_saved_as(
+        &self,
+        account: AccountId,
+        uid_validity: UidValidity,
+        uid: Uid,
+    ) -> Result<Option<LocalDraft>> {
+        let sql = format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0 AND id IN
+             (SELECT draft FROM draft_versions WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3)"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params![account.0, uid_validity.get(), uid.get()], draft)
             .optional()?)
     }
 
@@ -377,6 +395,27 @@ mod tests {
             ],
             [Some(1), None, Some(4)]
         );
+    }
+
+    #[test]
+    fn a_draft_is_found_by_the_message_that_holds_its_save_on_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store.put_draft(&draft(2, None)).unwrap();
+        let saved = |uid| engine::SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(uid).unwrap(),
+        };
+        store.draft_saved(AccountId(1), 0, 1, &[saved(5)]).unwrap();
+        store.draft_saved(AccountId(1), 0, 2, &[saved(6)]).unwrap();
+        let found = |uid| {
+            store
+                .draft_saved_as(AccountId(1), UidValidity::new(7).unwrap(), Uid::new(uid).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        };
+        assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
     }
 
     #[test]

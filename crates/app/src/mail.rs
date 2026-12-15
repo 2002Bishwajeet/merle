@@ -275,6 +275,15 @@ impl Bodies {
     }
 }
 
+/// A message in the Drafts mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InDrafts {
+    /// The save of a draft kept here, which is the one to edit.
+    Kept(Box<LocalDraft>),
+    /// Written elsewhere: the message is all there is, and `Messages` names it on the server.
+    Elsewhere(Messages),
+}
+
 /// The account a user is adding, checked by `AccountForm::validate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAccount {
@@ -628,6 +637,41 @@ impl Mail {
         answers: Option<(MessageId, engine::Answer)>,
     ) -> Option<LocalDraft> {
         self.store.draft_for(account, answers).ok().flatten()
+    }
+
+    /// What `message` is, when it is in `account`'s Drafts mailbox.
+    pub fn in_drafts(&self, account: AccountId, message: MessageId) -> Option<InDrafts> {
+        let (_, mailbox, uid) = self.store.copy_of(message).ok().flatten()?;
+        if mailbox.role != Some(MailboxRole::Drafts) {
+            return None;
+        }
+        let uid_validity = mailbox.sync?.uid_validity;
+        let kept = self
+            .store
+            .draft_saved_as(account, uid_validity, uid)
+            .ok()
+            .flatten();
+        Some(match kept {
+            Some(draft) => InDrafts::Kept(Box::new(draft)),
+            None => InDrafts::Elsewhere(Messages {
+                mailbox: mailbox.name,
+                uid_validity,
+                uids: vec![uid],
+            }),
+        })
+    }
+
+    /// Takes over `draft`, written from `copy` of the Drafts mailbox: keeps it here, so closing
+    /// it saves it to the server again, and deletes `copy` there.
+    pub fn adopt_draft(
+        &mut self,
+        draft: &LocalDraft,
+        copy: Messages,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.keep_draft(draft)?;
+        self.queue(draft.account, &Action::Delete { messages: copy }, cx)?;
+        Ok(())
     }
 
     /// Keeps `draft` in the store, in place of its earlier version.
@@ -1314,6 +1358,9 @@ impl Mail {
             }
             Sending::Failed(problem) => {
                 self.announced_waiting.remove(&draft);
+                if let Ok(Some(back)) = self.store.draft(draft) {
+                    self.save_draft_to_server(back, cx);
+                }
                 cx.emit(MailEvent::Problem(problem));
             }
         }
@@ -3420,6 +3467,26 @@ mod tests {
             (window, unsent, again, resumed)
         });
         assert_eq!(back, (Duration::from_secs(10), Some(41), None, Some(41)));
+    }
+
+    #[gpui_kit::test]
+    async fn a_refused_send_appends_the_draft_to_the_servers_drafts(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let (account, draft) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            mail.sent_or_not(account, draft.id, Sending::Failed("refused".into()), cx);
+            (account, draft.id)
+        });
+        cx.run_until_parked();
+        let queued = mail.update(cx, |mail, _| {
+            mail.store.next_action(account).unwrap().map(
+                |queued| matches!(queued.action, Action::AppendDraft { draft: saved, .. } if saved == draft),
+            )
+        });
+        assert_eq!(queued, Some(true));
     }
 
     #[gpui_kit::test]
