@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
@@ -51,6 +52,9 @@ pub struct Attachment {
     /// Whether the parsed message holds the content, unlike a part the engine left on the
     /// server.
     pub stored: bool,
+    /// Where the part's content, still transfer-encoded, sits in the raw message it was parsed
+    /// from.
+    pub body: Range<usize>,
 }
 
 /// How a message is protected with OpenPGP.
@@ -207,7 +211,12 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
             Encoding::None => TransferEncoding::Plain,
         },
         stored: decoded > 0 || announced.is_none(),
+        body: offset(part.offset_body())..offset(part.offset_end()),
     }
+}
+
+fn offset(at: impl TryInto<usize>) -> usize {
+    at.try_into().unwrap_or(usize::MAX)
 }
 
 /// The IMAP section path of `part`: its position in each enclosing multipart, and `[1]` for
@@ -490,8 +499,26 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(msg.attachments, expected);
+    }
+
+    #[test]
+    fn an_attachment_names_where_its_encoded_content_sits() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: image/png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let msg = parse(&raw);
+        let body = msg.attachments[0].body.clone();
+        assert_eq!(raw[body].trim_ascii(), b"AAECAwQF");
     }
 
     #[test]
@@ -654,6 +681,7 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(
             (msg.text.as_deref(), msg.attachments),

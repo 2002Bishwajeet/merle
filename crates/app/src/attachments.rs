@@ -2,14 +2,14 @@
 //! they are saved or opened from. Nothing is downloaded until asked: a part the engine left on the
 //! server is listed by name and size only.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use image::{Frame, RgbaImage};
-use mail_mime::{Attachment, ParsedMessage, SanitizedHtml};
+use mail_mime::{Attachment, ParsedMessage, SanitizedHtml, TransferDecoder, TransferEncoding};
 use mail_render::Bytes;
 
 use crate::compose::format_size;
@@ -89,22 +89,18 @@ impl Attachments {
     /// inline images it holds.
     pub fn read(raw: &[u8], message: &ParsedMessage, html: Option<&SanitizedHtml>) -> Attachments {
         let inline = html.map(|html| html.inline.as_slice()).unwrap_or_default();
-        let held: Vec<usize> = inline
-            .iter()
-            .copied()
-            .filter(|&index| message.attachments.get(index).is_some_and(|a| a.stored))
-            .collect();
-        let paths: Vec<&[u32]> = held
-            .iter()
-            .map(|&index| message.attachments[index].part.as_slice())
-            .collect();
         let mut images = vec![None; message.attachments.len()];
-        let mut at = held.iter();
-        mail_mime::with_part_contents(raw, &paths, |content| {
-            if let Some(&index) = at.next() {
-                images[index] = content.map(Bytes::copy_from_slice);
-            }
-        });
+        for &index in inline {
+            let Some(attachment) = message.attachments.get(index).filter(|a| a.stored) else {
+                continue;
+            };
+            let Some(encoded) = raw.get(attachment.body.clone()) else {
+                continue;
+            };
+            let mut decoded = Vec::new();
+            TransferDecoder::new(attachment.encoding).decode(encoded, &mut decoded);
+            images[index] = Some(Bytes::from(decoded));
+        }
         let (mut files, inline): (Vec<File>, Vec<File>) = message
             .attachments
             .iter()
@@ -152,30 +148,116 @@ impl Attachments {
 
     /// The parts of up to [`THUMBNAILS`] stored image attachments to preview, by index in
     /// `files`: inline ones too, for when the body isn't laid out and they are listed instead.
-    pub fn to_preview(&self) -> Vec<(usize, Vec<u32>)> {
+    pub fn to_preview(&self) -> Vec<(usize, Attachment)> {
         self.files
             .iter()
             .enumerate()
             .filter(|(_, file)| file.is_image() && file.attachment.stored)
             .take(THUMBNAILS)
-            .map(|(index, file)| (index, file.attachment.part.clone()))
+            .map(|(index, file)| (index, file.attachment.clone()))
             .collect()
     }
 }
 
 /// Previews of the parts of `raw` [`Attachments::to_preview`] picked, by the same index. Decodes
 /// images: call it off the UI thread.
-pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<RenderImage>)> {
-    let paths: Vec<&[u32]> = wanted.iter().map(|(_, path)| path.as_slice()).collect();
-    let mut indexes = wanted.iter().map(|(index, _)| *index);
-    let mut previews = Vec::new();
-    mail_mime::with_part_contents(raw, &paths, |content| {
-        let index = indexes.next();
-        if let (Some(index), Some(preview)) = (index, content.and_then(|bytes| preview(Cursor::new(bytes)))) {
-            previews.push((index, preview));
+pub fn previews(raw: &[u8], wanted: &[(usize, Attachment)]) -> Vec<(usize, Arc<RenderImage>)> {
+    wanted
+        .iter()
+        .filter_map(|(index, attachment)| {
+            let encoded = raw.get(attachment.body.clone())?;
+            Some((*index, preview(Decoded::new(attachment.encoding, encoded))?))
+        })
+        .collect()
+}
+
+/// How much of a part's transfer encoding [`Decoded`] decodes at a time.
+const ENCODED_CHUNK: usize = 64 << 10;
+
+/// A part's content decoded as it is read, a chunk at a time, so a 20 MB photo is never held
+/// whole beside the message it came from. Seeking back decodes from the start again.
+struct Decoded<'a> {
+    encoding: TransferEncoding,
+    encoded: &'a [u8],
+    next: usize,
+    decoder: TransferDecoder,
+    chunk: Vec<u8>,
+    at: usize,
+    chunk_start: u64,
+}
+
+impl<'a> Decoded<'a> {
+    fn new(encoding: TransferEncoding, encoded: &'a [u8]) -> Self {
+        Self {
+            encoding,
+            encoded,
+            next: 0,
+            decoder: TransferDecoder::new(encoding),
+            chunk: Vec::new(),
+            at: 0,
+            chunk_start: 0,
         }
-    });
-    previews
+    }
+
+    fn position(&self) -> u64 {
+        self.chunk_start + self.at as u64
+    }
+}
+
+impl Read for Decoded<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for Decoded<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        while self.at >= self.chunk.len() && self.next < self.encoded.len() {
+            self.chunk_start += self.chunk.len() as u64;
+            self.chunk.clear();
+            self.at = 0;
+            let end = (self.next + ENCODED_CHUNK).min(self.encoded.len());
+            self.decoder.decode(&self.encoded[self.next..end], &mut self.chunk);
+            self.next = end;
+        }
+        Ok(&self.chunk[self.at..])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.at = (self.at + amount).min(self.chunk.len());
+    }
+}
+
+impl Seek for Decoded<'_> {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let target = match from {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.position().checked_add_signed(by),
+            SeekFrom::End(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "the decoded length isn't known before reading it",
+                ));
+            }
+        }
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the start"))?;
+        if target < self.chunk_start {
+            *self = Self::new(self.encoding, self.encoded);
+        }
+        while self.position() < target {
+            let skip = self.fill_buf()?.len();
+            if skip == 0 {
+                break;
+            }
+            let wanted = usize::try_from(target - self.position()).unwrap_or(usize::MAX);
+            self.consume(skip.min(wanted));
+        }
+        Ok(self.position())
+    }
 }
 
 /// The inline images fetched for [`Attachments::to_fetch`], for [`Attachments::fetched`], and
@@ -517,6 +599,67 @@ mod tests {
         let fetched: Vec<_> = (0..40).map(|index| (index, png.clone())).collect();
         let previews = |previewed| fetched_images(fetched.clone(), previewed).1.len();
         assert_eq!((previews(0), previews(10), previews(20)), (16, 6, 0));
+    }
+
+    fn base64_of(bytes: &[u8]) -> Vec<u8> {
+        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::new();
+        for (n, group) in bytes.chunks(3).enumerate() {
+            let [a, b, c] = [0, 1, 2].map(|i| u32::from(group.get(i).copied().unwrap_or(0)));
+            let bits = a << 16 | b << 8 | c;
+            for i in 0..4 {
+                let sextet = if i <= group.len() {
+                    ALPHABET[usize::try_from(bits >> (18 - 6 * i) & 63).unwrap()]
+                } else {
+                    b'='
+                };
+                out.push(sextet);
+            }
+            if n % 19 == 18 {
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_part_is_decoded_a_chunk_at_a_time_and_can_be_read_again() {
+        let content: Vec<u8> = (0..3 * ENCODED_CHUNK).map(|n| u8::try_from(n * 7 % 251).unwrap()).collect();
+        let encoded = base64_of(&content);
+        let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
+        let mut read = Vec::new();
+        part.read_to_end(&mut read).unwrap();
+        assert!(read == content);
+        assert!(part.chunk.capacity() <= ENCODED_CHUNK);
+        part.seek(SeekFrom::Start(100_000)).unwrap();
+        let mut again = [0; 4];
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[100_000..100_004]);
+        part.seek(SeekFrom::Start(10)).unwrap();
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[10..14]);
+        assert_eq!(part.seek(SeekFrom::Current(-4)).unwrap(), 10);
+    }
+
+    #[test]
+    fn a_stored_jpeg_is_previewed_from_its_encoded_content() {
+        let image = image::RgbImage::from_fn(640, 480, |x, y| image::Rgb([u8::try_from(x % 256).unwrap(), u8::try_from(y % 256).unwrap(), 7]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .encode_image(&image)
+            .unwrap();
+        let raw = [
+            &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+            --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
+            --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
+            &base64_of(&jpeg),
+            b"\r\n--m--\r\n",
+        ]
+        .concat();
+        let attachments = read(&raw);
+        let previews = previews(&raw, &attachments.to_preview());
+        let sizes: Vec<_> = previews.iter().map(|(_, image)| image.size(0).width.0).collect();
+        assert_eq!(sizes, [160]);
     }
 
     #[test]

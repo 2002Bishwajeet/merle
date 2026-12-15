@@ -2447,6 +2447,23 @@ mod tests {
     }
 
     #[test]
+    fn a_download_that_fails_on_the_server_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.fail_next("fetch_part_chunk", Error::Network("reset".into()));
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (result.is_err(), std::fs::read(&download.to).unwrap()),
+            (true, b"mine".to_vec())
+        );
+    }
+
+    #[test]
     fn a_kept_copy_stopped_while_written_leaves_the_chosen_file_as_it_was() {
         let raw = with_large_attachment();
         let (directory, profile, mut store, server, message) = synced_with(&raw);
