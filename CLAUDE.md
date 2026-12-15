@@ -44,7 +44,7 @@ Clippy enforces what it can (workspace lints in `Cargo.toml`). For the rest:
 
 ## Done
 
-`scripts/harness/serial.sh scripts/gate.sh --changed` passes. For UI work, also read the screenshots you produce. Run heavy cargo commands only through `scripts/harness/serial.sh`. Details: `docs/HARNESS.md`.
+`scripts/harness/ci-gate.sh` passes (the gate, run on GitHub CI for your pushed branch). For UI work, also read the screenshots you produce. Run heavy cargo commands only through `scripts/harness/serial.sh`. Details: `docs/HARNESS.md`.
 
 ## Rules
 
