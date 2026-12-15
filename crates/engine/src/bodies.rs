@@ -1214,4 +1214,52 @@ mod tests {
         drop(held);
         assert!(woken.0.load(Ordering::SeqCst));
     }
+
+    async fn inbox_with(raw: &[u8]) -> (crate::testing::FakeServer, crate::testing::FakeSession, Uid) {
+        let server = crate::testing::FakeServer::new("ada", "secret");
+        let uid = server.deliver("INBOX", raw).unwrap();
+        let mut session = server.session();
+        session.login("ada", "secret").await.unwrap();
+        session.select("INBOX").await.unwrap();
+        (server, session, uid)
+    }
+
+    fn mixed_with_text(text: usize) -> Vec<u8> {
+        let body = "a".repeat(text);
+        format!(
+            "From: a@example.org\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\n{body}\r\n\
+             --b\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=z\r\n\r\nzip\r\n--b--\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn text_parts_over_the_cap_are_too_large() {
+        let (_server, mut session, uid) = inbox_with(&mixed_with_text(3 * MIB as usize)).await;
+        let err = text_parts(&mut session, uid, MIB).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge));
+        assert!(text_parts(&mut session, uid, 4 * MIB).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn whole_message_fetch_stops_past_the_cap_and_succeeds_at_it() {
+        let raw = mixed_with_text(100);
+        let (_server, mut session, uid) = inbox_with(&raw).await;
+        let len = raw.len() as u64;
+        let err = fetch_whole(&mut session, uid, len - 1).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge));
+        assert_eq!(fetch_whole(&mut session, uid, len).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn unreadable_structure_falls_back_to_a_capped_whole_fetch() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.break_message("INBOX", uid);
+        let err = text_parts(&mut session, uid, 10).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)));
+        let err = fetch_whole(&mut session, uid, 10).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge));
+    }
 }
