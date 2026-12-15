@@ -87,7 +87,7 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-k"
 };
-/// The input sends the same keys as a secondary Enter, so they search the server from there too.
+/// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
 const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
@@ -1981,8 +1981,11 @@ impl Inbox {
             .child(
                 div()
                     .key_context(LIST_KEY_CONTEXT)
-                    .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
-                        if this.selected_row(cx).is_some() {
+                    .capture_action(cx.listener(|this, action: &Confirm, window, cx| {
+                        if action.secondary {
+                            cx.stop_propagation();
+                            this.search_on_server(window, cx);
+                        } else if this.selected_row(cx).is_some() {
                             this.reader.focus_handle(cx).focus(window, cx);
                         }
                     }))
@@ -2554,9 +2557,9 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let before = listed(cx);
-        press(cx, "ctrl-enter");
+        press(cx, SERVER_SEARCH_KEY);
         let first_page = listed(cx);
-        press(cx, "ctrl-enter");
+        press(cx, SERVER_SEARCH_KEY);
         let zebra = Some("Zebra crossing".to_owned());
         assert_eq!(
             (before, first_page, listed(cx)),
