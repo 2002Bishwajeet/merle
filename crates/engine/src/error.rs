@@ -46,7 +46,8 @@ impl Error {
 
     /// Whether the action that met this error runs again: the session ended or the server
     /// turned it away for now. Anything else is given up, so no marker of it may stay on the
-    /// server.
+    /// server. A deferred action that has used up its retries is given up too; the engine
+    /// clears its marker then, as the session layer cannot know the count.
     pub fn is_retried(&self) -> bool {
         self.ends_session() || matches!(self, Self::Deferred(_))
     }
