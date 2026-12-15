@@ -32,7 +32,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
-use crate::openpgp::{self, KeyStatus, Keys, Readable};
+use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -412,10 +412,20 @@ impl Mail {
         openpgp::own_keys(&mut self.store)
     }
 
-    /// Contacts' public keys, imported or collected from Autocrypt headers, with the address each
-    /// is kept for.
-    pub fn contact_keys(&self) -> Result<Vec<(String, PublicKey)>, String> {
-        openpgp::contact_keys(&self.store)
+    /// Contacts' public keys, imported or collected from Autocrypt headers. There is one for every
+    /// sender that offered a key, each read and checked, so they load off the UI thread on a store
+    /// connection of their own.
+    pub fn contact_keys(&self, cx: &App) -> Task<Result<Vec<ContactKey>, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            openpgp::contact_keys(&store)
+        })
+    }
+
+    /// The key kept for a contact's `email`, armored.
+    pub fn armored_contact_key(&self, email: &str) -> Result<String, String> {
+        openpgp::armored_contact_key(&self.store, email)
     }
 
     /// What compose can do with the keys there are for mail from `from` to `recipients`.

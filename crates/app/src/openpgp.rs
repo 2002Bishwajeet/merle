@@ -176,13 +176,31 @@ fn contact_key(store: &Store, email: &str) -> Option<(PublicKey, bool)> {
     Some((key, kept.imported))
 }
 
-/// Every contact's key, with the address it is kept for.
-pub fn contact_keys(store: &Store) -> Result<Vec<(String, PublicKey)>, String> {
+/// A contact's key as Settings lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactKey {
+    /// The address it is kept for.
+    pub email: String,
+    pub fingerprint: Fingerprint,
+}
+
+/// Every contact's key. Reads and checks each one, and Autocrypt adds one for every sender that
+/// offers a key: call it off the UI thread.
+pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
     let keys = store.public_keys().map_err(|error| error.to_string())?;
     Ok(keys
         .into_iter()
-        .filter_map(|(email, bytes)| Some((email, PublicKey::from_bytes(&bytes).ok()?)))
+        .filter_map(|(email, bytes)| {
+            let fingerprint = PublicKey::from_bytes(&bytes).ok()?.fingerprint();
+            Some(ContactKey { email, fingerprint })
+        })
         .collect())
+}
+
+/// The key kept for a contact's `email`, armored.
+pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String> {
+    let (key, _) = contact_key(store, email).ok_or_else(|| format!("No key is kept for {email}."))?;
+    key.to_armored().map_err(|error| error.to_string())
 }
 
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
@@ -333,6 +351,13 @@ mod tests {
         let (dir, mut store) = store();
         let key = mail_pgp::generate_key(owner, &mut Keys(&mut store)).unwrap();
         (dir, store, key)
+    }
+
+    fn contact(email: &str, key: &PublicKey) -> ContactKey {
+        ContactKey {
+            email: email.into(),
+            fingerprint: key.fingerprint(),
+        }
     }
 
     fn draft(from: Address, to: Address, encrypt: bool, sign: bool) -> (Draft, LocalDraft) {
@@ -549,8 +574,23 @@ mod tests {
             (note.as_str(), contact_keys(&store).unwrap()),
             (
                 "Imported the key for bob@example.org.",
-                vec![("bob@example.org".to_owned(), bob_key)]
+                vec![contact("bob@example.org", &bob_key)]
             )
+        );
+    }
+
+    #[test]
+    fn a_contact_s_key_is_copied_armored_from_the_store() {
+        let (_dir, mut store) = store();
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
+        let armored = armored_contact_key(&store, "bob@example.org").unwrap();
+        assert_eq!(
+            (
+                PublicKey::from_armored(&armored).unwrap(),
+                armored_contact_key(&store, "carol@example.org")
+            ),
+            (bob_key, Err("No key is kept for carol@example.org.".into()))
         );
     }
 
@@ -569,8 +609,8 @@ mod tests {
             (
                 "Imported the key for bob@example.org. Kept the other keys of boss@example.org.",
                 vec![
-                    ("bob@example.org".to_owned(), bob_key),
-                    ("boss@example.org".to_owned(), boss_key)
+                    contact("bob@example.org", &bob_key),
+                    contact("boss@example.org", &boss_key)
                 ]
             )
         );
