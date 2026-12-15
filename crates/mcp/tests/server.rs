@@ -739,6 +739,22 @@ fn raw_filler() -> Vec<u8> {
     raw("Already stored", "Uids 1 to 3 are the stored messages.")
 }
 
+/// Records the server's UIDVALIDITY on the stored inbox, as a sync of it does.
+async fn synced_inbox(setup: &Setup) {
+    let mut session = setup.imap.session();
+    session.login("ada", "secret").await.unwrap();
+    let state = session.select("INBOX").await.unwrap();
+    let mut store = setup.store();
+    let (_, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
+    mailbox.sync = Some(engine::SyncState {
+        uid_validity: state.uid_validity,
+        uid_next: Uid::new(1).unwrap(),
+        message_count: 0,
+        highest_modseq: None,
+    });
+    store.save_mailbox(AccountId(1), &mailbox).unwrap();
+}
+
 fn not_downloaded(setup: &Setup, raw: &[u8]) -> MessageId {
     for _ in 0..3 {
         setup.imap.deliver("INBOX", &raw_filler()).unwrap();
@@ -751,6 +767,7 @@ fn not_downloaded(setup: &Setup, raw: &[u8]) -> MessageId {
 async fn read_message_downloads_a_body_that_is_not_stored() {
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(&setup).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_message", json!({"id": id.0})).await;
     let message = unfenced(&result);
@@ -767,6 +784,7 @@ async fn read_message_downloads_a_body_that_is_not_stored() {
 async fn read_thread_downloads_bodies_that_are_not_stored() {
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched for the thread."));
+    synced_inbox(&setup).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_thread", json!({"id": id.0})).await;
     assert_eq!(
@@ -778,25 +796,9 @@ async fn read_thread_downloads_bodies_that_are_not_stored() {
     );
 }
 
-#[tokio::test]
-async fn read_message_does_not_download_a_message_over_the_cap() {
-    let setup = setup();
-    let id = not_downloaded(&setup, &raw("On the server", &"x".repeat(6 * 1024 * 1024)));
-    let client = connect(setup.server()).await;
-    let result = call(&client, "read_message", json!({"id": id.0})).await;
-    let message = unfenced(&result);
-    assert_eq!(
-        (
-            message["body"].as_str().unwrap(),
-            message["body_downloaded"].as_bool(),
-            setup.store().body(id).unwrap()
-        ),
-        ("", Some(false), None)
-    );
-}
-
-fn failing_download(setup: &Setup, error: engine::Error) -> MessageId {
+async fn failing_download(setup: &Setup, error: engine::Error) -> MessageId {
     let id = not_downloaded(setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(setup).await;
     setup.imap.fail_next("fetch_body_chunk", error);
     id
 }
@@ -804,7 +806,7 @@ fn failing_download(setup: &Setup, error: engine::Error) -> MessageId {
 #[tokio::test]
 async fn read_message_says_a_failed_download_is_about_reading_not_drafts() {
     let setup = setup();
-    let id = failing_download(&setup, engine::Error::Network("reset".into()));
+    let id = failing_download(&setup, engine::Error::Network("reset".into())).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_message", json!({"id": id.0})).await;
     let message = text(&result);
@@ -818,39 +820,22 @@ async fn read_message_says_a_failed_download_is_about_reading_not_drafts() {
 }
 
 #[tokio::test]
-async fn read_message_of_a_message_gone_from_the_server_returns_its_headers() {
+async fn read_message_of_a_message_gone_from_the_server_says_so() {
     let setup = setup();
-    let id = failing_download(&setup, engine::Error::NotFound("UID".into()));
-    let client = connect(setup.server()).await;
-    let result = call(&client, "read_message", json!({"id": id.0})).await;
-    let message = unfenced(&result);
-    assert_eq!(
-        (
-            message["subject"].as_str(),
-            message["body"].as_str(),
-            message["body_skipped"].as_str().map(|s| s.contains("no longer"))
-        ),
-        (Some("On the server"), Some(""), Some(true))
-    );
-}
-
-#[tokio::test]
-async fn read_message_over_the_cap_says_why_the_body_is_empty() {
-    let setup = setup();
-    let id = not_downloaded(&setup, &raw("On the server", &"x".repeat(6 * 1024 * 1024)));
+    let id = failing_download(&setup, engine::Error::NotFound("UID".into())).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_message", json!({"id": id.0})).await;
     assert!(
-        unfenced(&result)["body_skipped"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("5 MiB"))
+        failed(&result) && text(&result).contains("no longer on the mail server"),
+        "{}",
+        text(&result)
     );
 }
 
 #[tokio::test]
 async fn read_thread_still_returns_stored_messages_when_the_download_fails() {
     let setup = setup();
-    let id = failing_download(&setup, engine::Error::Network("reset".into()));
+    let id = failing_download(&setup, engine::Error::Network("reset".into())).await;
     let client = connect(setup.server()).await;
     let result = call(&client, "read_thread", json!({"id": id.0})).await;
     let messages = unfenced(&result)["messages"].clone();
@@ -865,7 +850,7 @@ async fn read_message_skips_the_download_when_the_mailbox_was_rebuilt() {
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
     let mut store = setup.store();
-    let (inbox, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
+    let (_, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
     mailbox.sync = Some(engine::SyncState {
         uid_validity: engine::UidValidity::new(99).unwrap(),
         uid_next: Uid::new(10).unwrap(),
@@ -881,9 +866,99 @@ async fn read_message_skips_the_download_when_the_mailbox_was_rebuilt() {
         (
             message["body"].as_str(),
             message["body_skipped"].as_str().map(|s| s.contains("rebuilt")),
-            setup.store().body(id).unwrap(),
-            inbox.0 > 0
+            setup.store().body(id).unwrap()
         ),
-        (Some(""), Some(true), None, true)
+        (Some(""), Some(true), None)
+    );
+}
+
+fn follow_settings(setup: &Setup, change: impl FnOnce(&mut engine::Agents)) -> MailServer<Fake> {
+    let mut store = setup.store();
+    let mut settings = store.settings().unwrap();
+    change(&mut settings.agents);
+    store.save_settings(&settings).unwrap();
+    drop(store);
+    setup.server().following_agent_settings()
+}
+
+#[tokio::test]
+async fn nothing_is_served_while_agent_access_is_off() {
+    let setup = setup();
+    let client = connect(setup.server().following_agent_settings()).await;
+    let results = [
+        call(&client, "list_mailboxes", json!({})).await,
+        call(&client, "search", json!({})).await,
+        call(&client, "read_message", json!({"id": 1})).await,
+        call(
+            &client,
+            "create_draft",
+            json!({"to": ["a@example.com"], "subject": "s", "body": "b"}),
+        )
+        .await,
+    ];
+    assert!(
+        results.iter().all(|r| failed(r) && text(r).contains("Settings")),
+        "{:?}",
+        results.iter().map(text).collect::<Vec<_>>()
+    );
+    assert!(setup.drafts().await.is_empty());
+}
+
+#[tokio::test]
+async fn hidden_accounts_are_not_listed_found_read_or_drafted_into() {
+    let setup = setup();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+    }))
+    .await;
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let found = found_ids(&call(&client, "search", json!({})).await);
+    let read = call(&client, "read_message", json!({"id": 1})).await;
+    let drafted = call(
+        &client,
+        "create_draft",
+        json!({"to": ["a@example.com"], "subject": "s", "body": "b"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            listed["accounts"].as_array().unwrap().len(),
+            found.len(),
+            failed(&read),
+            failed(&drafted)
+        ),
+        (0, 0, true, true)
+    );
+}
+
+#[tokio::test]
+async fn junk_and_trash_stay_hidden_until_the_user_shows_them() {
+    let setup = setup();
+    let mut store = setup.store();
+    let junk = Mailbox {
+        name: "Junk".into(),
+        delimiter: Some('/'),
+        role: Some(MailboxRole::Junk),
+        sync: None,
+    };
+    let junk = store.save_mailbox(AccountId(1), &junk).unwrap();
+    let spam = store
+        .add_messages(junk, &[message(1, "Cheap pills", "j1@example.com", None)])
+        .unwrap()[0];
+    drop(store);
+    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let mailboxes: Vec<&str> = listed["accounts"][0]["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["mailbox"].as_str().unwrap())
+        .collect();
+    let found = found_ids(&call(&client, "search", json!({"query": "pills"})).await);
+    let read = call(&client, "read_message", json!({"id": spam.0})).await;
+    assert_eq!(
+        (mailboxes.contains(&"Junk"), found.is_empty(), failed(&read)),
+        (false, true, true)
     );
 }

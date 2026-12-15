@@ -14,11 +14,8 @@ use rustls::{ClientConfig, RootCertStore};
 
 use crate::autoconfig::{HttpNet, Offline};
 
-/// Overrides the directory the profile lives in.
-pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
-const DATABASE: &str = "mail.db";
-const PROFILE: &str = "default";
-const PASSWORD_SERVICE: &str = "rust-mail";
+pub use mail_store::HOME_VARIABLE;
+use mail_store::{DATABASE, KEYRING_SERVICE, PROFILE, password_login, profile_directory};
 const SUBMISSIONS_PORT: u16 = 465;
 
 pub struct Profile {
@@ -39,12 +36,7 @@ impl Profile {
     /// its key and the account passwords in the OS keyring, and TLS that trusts the web's root
     /// certificates.
     pub fn user() -> Result<Profile, String> {
-        let directory = match std::env::var_os(HOME_VARIABLE) {
-            Some(directory) => PathBuf::from(directory),
-            None => dirs::data_dir()
-                .ok_or("There is no data directory to keep mail in.")?
-                .join("rust-mail"),
-        };
+        let directory = profile_directory().ok_or("There is no data directory to keep mail in.")?;
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
         let database = directory.join(DATABASE);
         let keys = KeyringKey::new(PROFILE);
@@ -125,8 +117,7 @@ impl Passwords {
     }
 
     fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
-        let login = format!("{username}@{}", host.to_lowercase());
-        keyring_core::Entry::new_in_store(&self.0, PASSWORD_SERVICE, &login)
+        keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
     }
 }
 

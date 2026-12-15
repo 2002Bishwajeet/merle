@@ -31,7 +31,6 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-system"
 keyring = "4"
 keyring-core = "1"
 log = "0.4"
-mail-mcp = { path = "../mcp" }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-render = { path = "../render" }

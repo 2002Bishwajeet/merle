@@ -1,21 +1,16 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::{Account, AccountId, TlsMode};
 use mail_pgp::{Fingerprint, SecretKeyStore};
-use mail_store::{KeySource, KeyringKey, Store};
+use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
 use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::{Connect, MailServer, serve_stdio};
 
-const PROFILE: &str = "default";
-const DATA_DIR: &str = "rust-mail";
-const STORE_FILE: &str = "mail.db";
-
-/// `rust-mail mcp`: serves MCP over stdio against the app's store, with its key from the OS
+/// `rust-mail-mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
 pub fn run_default() -> ExitCode {
     #[cfg(feature = "testing")]
@@ -29,14 +24,16 @@ fn run(keys: &dyn KeySource) -> ExitCode {
     match serve(keys) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rust-mail mcp: {error}");
+            eprintln!("rust-mail-mcp: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn serve(keys: &dyn KeySource) -> Result<(), String> {
-    let path = store_path().ok_or("cannot tell where the mail store is: set HOME or XDG_DATA_HOME")?;
+    let path = profile_directory()
+        .ok_or("cannot tell where the mail store is: set RUST_MAIL_HOME")?
+        .join(DATABASE);
     if !path.exists() {
         return Err(format!(
             "there is no mail store at {}. Start rust-mail and add an account first.",
@@ -56,7 +53,7 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
     } else {
         store.secret_keys().map_err(|e| e.to_string())?
     };
-    let mut server = MailServer::new(store, KeyringConnect::new(tls_config()));
+    let mut server = MailServer::new(store, KeyringConnect::new(tls_config())).following_agent_settings();
     if !accounts.is_empty() {
         server = server.with_decryption(accounts, StoredKeys(secret_keys));
     }
@@ -66,15 +63,6 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .block_on(serve_stdio(server))
         .map_err(|e| e.to_string())
-}
-
-/// `$XDG_DATA_HOME/rust-mail/mail.db`, by default under `~/.local/share`.
-fn store_path() -> Option<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")))?;
-    Some(data_home.join(DATA_DIR).join(STORE_FILE))
 }
 
 /// The secret keys read from the store at start-up; reading them is all the server does.
@@ -126,7 +114,7 @@ impl Connect for KeyringConnect {
             ));
         }
         let password =
-            mail_store::account_password(account.id).map_err(|e| engine::Error::Auth(e.to_string()))?;
+            mail_store::account_password(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
         let mut session = imap::Session::connect(&account.host, account.port, self.tls.clone()).await?;
         let signed_in = engine::ImapSession::login(&mut session, &account.username, &password).await;
         if matches!(signed_in, Err(engine::Error::Auth(_))) {

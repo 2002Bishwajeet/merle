@@ -566,7 +566,7 @@ impl SettingsScreen {
                     ),
                 )
                 .description(
-                    "Agents connect with rust-mail mcp and see only what you allow here. Every call is logged.",
+                    "Agents connect with rust-mail-mcp and see only what you allow here. Every call is logged.",
                 ),
             )
             .item(

@@ -398,7 +398,6 @@ dependencies = [
  "keyring-core",
  "ksni",
  "log",
- "mail-mcp",
  "mail-mime",
  "mail-pgp",
  "mail-render",
@@ -5920,6 +5919,7 @@ dependencies = [
 name = "mail-store"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "engine",
  "fixture",
  "getrandom 0.4.4",

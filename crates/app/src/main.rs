@@ -11,10 +11,7 @@ impl Render for StartupError {
     }
 }
 
-fn main() -> std::process::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("mcp") {
-        return mail_mcp::run_default();
-    }
+fn main() {
     #[cfg(feature = "driver")]
     if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
         std::process::exit(app::driver::run());
@@ -64,5 +61,4 @@ fn main() -> std::process::ExitCode {
                 }
             }
         });
-    std::process::ExitCode::SUCCESS
 }

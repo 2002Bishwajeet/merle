@@ -1,4 +1,4 @@
-//! The `rust-mail-mcp` binary (what `rust-mail mcp` runs) against a temporary store.
+//! The `rust-mail-mcp` binary  against a temporary store.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -17,7 +17,7 @@ use tokio::process::{Child, Command};
 
 fn spawn(data_home: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_rust-mail-mcp"))
-        .env("XDG_DATA_HOME", data_home)
+        .env("RUST_MAIL_HOME", data_home)
         .env("RUST_MAIL_TEST_KEY", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -28,7 +28,7 @@ fn spawn(data_home: &Path) -> Child {
 }
 
 fn store_in(data_home: &Path) {
-    let dir = data_home.join("rust-mail");
+    let dir = data_home.to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     Store::open(&dir.join("mail.db"), &TestKey.key().unwrap()).unwrap();
 }
@@ -107,7 +107,7 @@ fn ada() -> Address {
 
 /// A store with one encrypted message and its secret key; decryption is on when `allowed`.
 fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
-    let dir = data_home.join("rust-mail");
+    let dir = data_home.to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let mut store = Store::open(&dir.join("mail.db"), &TestKey.key().unwrap()).unwrap();
     let identity = Identity {
@@ -160,12 +160,10 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
     for (fingerprint, key) in &keys.0 {
         store.save_secret_key(fingerprint, key).unwrap();
     }
-    if allowed {
-        let mut settings = store.settings().unwrap();
-        settings.agents.enabled = true;
-        settings.agents.allow_decryption(AccountId(1), true);
-        store.save_settings(&settings).unwrap();
-    }
+    let mut settings = store.settings().unwrap();
+    settings.agents.enabled = true;
+    settings.agents.allow_decryption(AccountId(1), allowed);
+    store.save_settings(&settings).unwrap();
 }
 
 async fn read_encrypted_message(data_home: &Path) -> String {
