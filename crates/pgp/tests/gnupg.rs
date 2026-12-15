@@ -381,7 +381,7 @@ fn gpg_decrypts_and_verifies_our_encrypted_message() {
     let raw = protect(
         &draft,
         Protection::SignAndEncrypt,
-        &[public("bob")],
+        &[("bob@example.org".into(), public("bob"))],
         &alice_store(),
     )
     .unwrap();

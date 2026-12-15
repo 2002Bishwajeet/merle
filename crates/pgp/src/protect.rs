@@ -16,12 +16,12 @@ pub enum Protection {
 
 /// Serialises `draft` as RFC 3156 PGP/MIME. Signing uses the secret key in `store` whose user
 /// ID carries the sender's address. Encryption is to the sender and to every To and Cc recipient,
-/// whose public keys must be in `keyring` unless the recipient is the sender. Combined signing
-/// and encryption signs inside the OpenPGP message (§6.2).
+/// with the key `keys` holds for that recipient's address unless the recipient is the sender.
+/// Combined signing and encryption signs inside the OpenPGP message (§6.2).
 pub fn protect(
     draft: &Draft,
     protection: Protection,
-    keyring: &[PublicKey],
+    keys: &[(String, PublicKey)],
     store: &dyn SecretKeyStore,
 ) -> Result<Vec<u8>> {
     let sender = draft.from.email.to_lowercase();
@@ -50,9 +50,9 @@ pub fn protect(
         if own_emails.contains(&address.email.to_lowercase()) {
             continue;
         }
-        let PublicKey(key) = keyring
+        let (_, PublicKey(key)) = keys
             .iter()
-            .find(|key| key.has_email(&address.email))
+            .find(|(email, _)| email.eq_ignore_ascii_case(&address.email))
             .ok_or_else(|| Error::NoPublicKey(address.email.clone()))?;
         if !recipients
             .iter()

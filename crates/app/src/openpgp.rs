@@ -220,9 +220,11 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, Str
 /// What compose can do with the keys there are for a draft.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyStatus {
-    /// The sender has a key of their own, to sign with and to encrypt a copy to.
+    /// The sender has a key of their own to sign with.
     pub own: bool,
-    /// The recipients without a key, by address.
+    /// The sender's key can also encrypt, for the copy they keep.
+    pub encrypts: bool,
+    /// The recipients without a key that can encrypt, by address.
     pub missing: Vec<String>,
 }
 
@@ -233,16 +235,24 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         .unwrap_or_default();
     let missing = recipients
         .iter()
-        .filter(|address| {
-            !own.iter().any(|key| key.has_email(&address.email))
-                && !contact_key(store, &address.email).is_some_and(|(key, _)| key.can_encrypt())
-        })
+        .filter(|address| !recipient_key(store, &own, &address.email).is_some_and(|key| key.can_encrypt()))
         .map(|address| address.email.clone())
         .collect();
+    let sender = own.iter().find(|key| key.has_email(from));
     KeyStatus {
-        own: own.iter().any(|key| key.has_email(from)),
+        own: sender.is_some(),
+        encrypts: sender.is_some_and(PublicKey::can_encrypt),
         missing,
     }
+}
+
+/// The key mail to `email` is encrypted to: the user's own when it is one of their addresses,
+/// otherwise the one kept for it.
+fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<PublicKey> {
+    own.iter()
+        .find(|key| key.has_email(email))
+        .cloned()
+        .or_else(|| contact_key(store, email).map(|(key, _)| key))
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
@@ -254,20 +264,23 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
         (false, true) => Some(Protection::Sign),
         (false, false) => None,
     };
-    let own = own_keys(store)?;
+    let own = match protection {
+        Some(_) => own_keys(store)?,
+        None => own_keys(store)
+            .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+            .unwrap_or_default(),
+    };
     let message = match protection {
         Some(protection) => {
-            let mut keyring = own.clone();
-            keyring.extend(
-                built
-                    .to
-                    .iter()
-                    .chain(&built.cc)
-                    .filter_map(|address| contact_key(store, &address.email))
-                    .map(|(key, _)| key),
-            );
-            mail_pgp::protect(built, protection, &keyring, &Keys(store))
-                .map_err(|error| unprotected(&error))?
+            let keys: Vec<(String, PublicKey)> = built
+                .to
+                .iter()
+                .chain(&built.cc)
+                .filter_map(|address| {
+                    Some((address.email.clone(), recipient_key(store, &own, &address.email)?))
+                })
+                .collect();
+            mail_pgp::protect(built, protection, &keys, &Keys(store)).map_err(|error| unprotected(&error))?
         }
         None => build_message(built),
     };
@@ -282,7 +295,7 @@ fn unprotected(error: &Error) -> String {
     match error {
         Error::NoPublicKey(email) => format!("there's no key to encrypt to {email}"),
         Error::NoSecretKey(email) => format!("there's no key of yours for {email}"),
-        Error::NoEncryptionSubkey(_) => "a recipient's key can't encrypt".into(),
+        Error::NoEncryptionSubkey(_) => "one of the keys can't encrypt".into(),
         other => other.to_string(),
     }
 }
@@ -471,6 +484,7 @@ mod tests {
             key_status(&mut store, "ann@example.org", &[bob(), carol, ann()]),
             KeyStatus {
                 own: true,
+                encrypts: true,
                 missing: vec!["carol@example.org".into()]
             }
         );
@@ -487,6 +501,33 @@ mod tests {
             key_status(&mut store, "ann@example.org", &[bob()]).missing,
             vec!["bob@example.org".to_owned()]
         );
+    }
+
+    /// GnuPG's unprotected secret key for `Ann <ann@example.org>` that can sign but has no
+    /// encryption subkey.
+    const ANN_SIGNING_ONLY: &str = include_str!("../tests/fixtures/ann-signing-only.sec.asc");
+
+    #[test]
+    fn a_sender_whose_key_cannot_encrypt_can_only_sign() {
+        let (_dir, mut store) = store();
+        mail_pgp::import_secret_key(ANN_SIGNING_ONLY, "", &mut Keys(&mut store)).unwrap();
+        assert_eq!(
+            key_status(&mut store, "ann@example.org", &[ann()]),
+            KeyStatus {
+                own: true,
+                encrypts: false,
+                missing: vec!["ann@example.org".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn plain_mail_goes_out_when_a_secret_key_cannot_be_read() {
+        let (_dir, mut store) = store();
+        store.save_secret_key("BROKEN", b"not a key").unwrap();
+        let (built, local) = draft(ann(), bob(), false, false);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("Autocrypt:"));
     }
 
     #[test]
@@ -533,6 +574,21 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn mail_is_encrypted_to_the_key_kept_for_each_address() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let boss = address("Boss", "boss@example.org");
+        let (_boss_dir, mut boss_store, boss_key) = with_key(&boss);
+        import_public_key(&mut store, &boss_key.to_armored().unwrap()).unwrap();
+        import_public_key(&mut store, BOB_AND_BOSS).unwrap();
+        let (mut built, mut local) = draft(ann(), bob(), true, true);
+        built.cc = vec![boss.clone()];
+        local.cc = vec![boss];
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        let read = read(raw, Some(&ann()), None, &mut boss_store);
+        assert_eq!(read.message.text, Some("Meet at noon.".into()));
     }
 
     #[test]

@@ -147,7 +147,7 @@ fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
 /// auto-encrypt setting is on, every recipient and the sender have a key, and none is in Bcc.
 fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool) -> bool {
     auto_encrypt
-        && keys.own
+        && keys.encrypts
         && !draft.recipients().is_empty()
         && draft.bcc.is_empty()
         && keys.missing.is_empty()
@@ -160,6 +160,15 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         return Some((
             format!(
                 "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
+                draft.from.email
+            ),
+            true,
+        ));
+    }
+    if draft.encrypt && !keys.encrypts {
+        return Some((
+            format!(
+                "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
                 draft.from.email
             ),
             true,
@@ -178,7 +187,7 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         ));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
-    (!draft.encrypt && keys.own && !keys.missing.is_empty() && some_have_keys).then(|| {
+    (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
         (
             format!("Won't be encrypted: there's no key for {missing}."),
             false,
@@ -986,7 +995,15 @@ mod tests {
     fn keys(own: bool, missing: &[&str]) -> KeyStatus {
         KeyStatus {
             own,
+            encrypts: own,
             missing: missing.iter().map(|email| (*email).to_owned()).collect(),
+        }
+    }
+
+    fn signing_only() -> KeyStatus {
+        KeyStatus {
+            encrypts: false,
+            ..keys(true, &[])
         }
     }
 
@@ -1028,8 +1045,9 @@ mod tests {
                 ),
                 protected_by_default(&keys(true, &[]), &grace_and_alan(), false),
                 protected_by_default(&keys(true, &[]), &grace_bcc_alan(), true),
+                protected_by_default(&signing_only(), &grace_and_alan(), true),
             ],
-            [false; 5]
+            [false; 6]
         );
     }
 
@@ -1090,6 +1108,22 @@ mod tests {
             key_note(&encrypted, &keys(false, &[])),
             Some((
                 "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_from_a_sender_whose_key_cannot_encrypt_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..draft()
+        };
+        assert_eq!(
+            key_note(&encrypted, &signing_only()),
+            Some((
+                "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off Encrypt."
                     .into(),
                 true
             ))

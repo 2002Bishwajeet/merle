@@ -21,6 +21,13 @@ struct Person {
     store: MemoryStore,
 }
 
+impl Person {
+    /// The key as a sender keeps it for this person's address.
+    fn kept(&self) -> (String, PublicKey) {
+        (self.address.email.clone(), self.key.clone())
+    }
+}
+
 fn person(name: &str) -> Person {
     let address = address(name, &format!("{}@example.org", name.to_lowercase()));
     let mut store = MemoryStore::default();
@@ -35,7 +42,7 @@ fn to(from: &Person, to: &Person) -> Draft {
 /// Ann's message to Bob, protected with `protection`.
 fn ann_to_bob(protection: Protection) -> (Person, Person, Vec<u8>) {
     let (ann, bob) = (person("Ann"), person("Bob"));
-    let raw = protect(&to(&ann, &bob), protection, slice::from_ref(&bob.key), &ann.store).unwrap();
+    let raw = protect(&to(&ann, &bob), protection, &[bob.kept()], &ann.store).unwrap();
     (ann, bob, raw)
 }
 
@@ -116,8 +123,8 @@ fn encrypted_message_reaches_every_recipient() {
     let (ann, bob, cy) = (person("Ann"), person("Bob"), person("Cy"));
     let mut message = to(&ann, &bob);
     message.cc = vec![cy.address.clone()];
-    let keyring = [bob.key.clone(), cy.key.clone()];
-    let raw = protect(&message, Protection::Encrypt, &keyring, &ann.store).unwrap();
+    let keys = [bob.kept(), cy.kept()];
+    let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
     assert!(open(&raw, &[], &cy.store).is_ok());
 }
 
@@ -126,13 +133,7 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
     let (ann, bob) = (person("Ann"), person("Bob"));
     let mut message = to(&ann, &bob);
     message.cc = vec![address("Ann", "Ann@Example.org")];
-    let raw = protect(
-        &message,
-        Protection::Encrypt,
-        slice::from_ref(&bob.key),
-        &ann.store,
-    )
-    .unwrap();
+    let raw = protect(&message, Protection::Encrypt, &[bob.kept()], &ann.store).unwrap();
     assert!(open(&raw, &[], &ann.store).is_ok());
 }
 
@@ -165,13 +166,7 @@ fn attachments_survive_encryption() {
         content_type: "text/plain".into(),
         data: b"step one".to_vec(),
     }];
-    let raw = protect(
-        &message,
-        Protection::SignAndEncrypt,
-        slice::from_ref(&bob.key),
-        &ann.store,
-    )
-    .unwrap();
+    let raw = protect(&message, Protection::SignAndEncrypt, &[bob.kept()], &ann.store).unwrap();
     let opened = open(&raw, &[], &bob.store).unwrap();
     assert_eq!(
         opened.message.attachments.first().and_then(|a| a.name.as_deref()),

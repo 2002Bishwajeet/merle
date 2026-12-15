@@ -3,8 +3,6 @@
 
 mod common;
 
-use std::slice;
-
 use common::{MemoryStore, address, draft};
 use engine::Address;
 use mail_mime::{NewAttachment, part_content};
@@ -116,7 +114,7 @@ fn the_parts_of_a_decrypted_message_are_numbered_in_its_entity() {
     let bob = address("Bob", "bob@example.org");
     let mut bob_store = MemoryStore::default();
     let bob_key = generate_key(&bob, &mut bob_store).unwrap();
-    let mut message = draft(ann, bob);
+    let mut message = draft(ann, bob.clone());
     message.attachments = vec![NewAttachment {
         name: "plan.txt".into(),
         content_type: "text/plain".into(),
@@ -125,7 +123,7 @@ fn the_parts_of_a_decrypted_message_are_numbered_in_its_entity() {
     let raw = protect(
         &message,
         Protection::SignAndEncrypt,
-        slice::from_ref(&bob_key),
+        &[(bob.email.clone(), bob_key)],
         &ann_store,
     )
     .unwrap();
