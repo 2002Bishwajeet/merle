@@ -25,6 +25,18 @@ pub struct Opened {
     pub unprotected_attachments: Vec<Attachment>,
 }
 
+impl Opened {
+    fn unsigned(message: ParsedMessage, entity: Option<Vec<u8>>) -> Opened {
+        Opened {
+            message,
+            encrypted: false,
+            signature: None,
+            entity,
+            unprotected_attachments: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureCheck {
     pub status: SignatureStatus,
@@ -117,13 +129,7 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
             Ok(inner)
         }
         Some(PgpPayload::Signed { content, signature }) => Ok(verify_signed(content, &signature, keyring)),
-        _ => Ok(Opened {
-            message: parse(raw),
-            encrypted: false,
-            signature: None,
-            entity: None,
-            unprotected_attachments: Vec::new(),
-        }),
+        _ => Ok(Opened::unsigned(parse(raw), None)),
     }
 }
 
@@ -131,13 +137,7 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
 fn verify_mime(payload: Option<PgpPayload>, entity: Vec<u8>, keyring: &[PublicKey]) -> Opened {
     match payload {
         Some(PgpPayload::Signed { content, signature }) => verify_signed(content, &signature, keyring),
-        _ => Opened {
-            message: parse(&entity),
-            encrypted: false,
-            signature: None,
-            entity: Some(entity),
-            unprotected_attachments: Vec::new(),
-        },
+        _ => Opened::unsigned(parse(&entity), Some(entity)),
     }
 }
 
