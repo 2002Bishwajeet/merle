@@ -438,9 +438,7 @@ mod tests {
         let ((_ann_dir, mut ann_store), (_bob_dir, mut bob_store)) = (store(), store());
         with_certificate(&mut ann_store, &ca, &ann());
         let bob_identity = with_certificate(&mut bob_store, &ca, &bob());
-        ann_store
-            .save_smime_certificate("bob@example.org", &bob_identity.certificate().to_der().unwrap())
-            .unwrap();
+        smime::keep(&mut ann_store, "bob@example.org", bob_identity.certificate()).unwrap();
         let (built, local) = draft(ann(), bob(), true, true);
         let raw = outgoing(&mut ann_store, &built, &local).unwrap();
         let smime = matches!(

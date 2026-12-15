@@ -1323,6 +1323,31 @@ async fn settings_shows_an_smime_certificate_and_removes_it(cx: &mut TestAppCont
     assert_eq!(kept, Vec::new());
 }
 
+#[gpui_kit::test]
+async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
+    let carol = mail_smime::testing::Ca::new("Test CA").issue("carol@example.org");
+    let fingerprint = carol.certificate().fingerprint();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        store
+            .save_smime_certificate("carol@example.org", &carol.certificate().to_der().unwrap(), 0)
+            .unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-3");
+    let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
+    let height = cx
+        .update_window(*window, |_, window, _| {
+            window.try_find(remove).map(|button| button.bounds().size.height)
+        })
+        .unwrap();
+    assert!(
+        height.is_some_and(|height| height > px(0.)),
+        "no visible certificate row: {height:?}"
+    );
+}
+
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
     rows(cx, inbox, mailbox)[row].message.0
 }

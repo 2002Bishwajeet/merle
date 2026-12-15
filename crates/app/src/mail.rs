@@ -498,14 +498,15 @@ impl Mail {
         })
     }
 
-    /// The user's own S/MIME certificates.
-    pub fn smime_identities(&self) -> Result<Vec<mail_smime::Identity>, String> {
-        smime::identities(&self.store)
-    }
-
-    /// Correspondents' S/MIME certificates, with the addresses they are kept for.
-    pub fn smime_certificates(&self) -> Result<Vec<(String, mail_smime::Certificate)>, String> {
-        smime::certificates(&self.store)
+    /// The user's S/MIME certificates and their correspondents'. One is kept for every sender
+    /// whose signed mail checks out, so they load off the UI thread on a store connection of
+    /// their own.
+    pub fn smime_certificates(&self, cx: &App) -> Task<Result<smime::Certificates, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            smime::listed(&store)
+        })
     }
 
     /// Imports the PKCS#12 file at `path`, keeping its private key in the store without its

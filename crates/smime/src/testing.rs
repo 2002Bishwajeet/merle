@@ -86,6 +86,14 @@ impl Ca {
         self.identity(cert)
     }
 
+    /// A certificate for `email`, valid from two years ago for three years: older than one
+    /// [`Ca::issue`] makes.
+    pub fn issue_older(&self, email: &str) -> Identity {
+        let now = SystemTime::now();
+        let cert = self.leaf(email, validity(now - 2 * YEAR, now + YEAR), None);
+        self.identity(cert)
+    }
+
     /// A certificate for `email` that expired yesterday.
     pub fn issue_expired(&self, email: &str) -> Identity {
         let yesterday = SystemTime::now() - Duration::from_secs(24 * 60 * 60);

@@ -229,9 +229,13 @@ fn an_smime_identity_is_kept_once_per_fingerprint_until_removed() {
 fn an_smime_certificate_is_kept_per_address_in_any_case_until_removed() {
     let mut fixture = open();
     let store = &mut fixture.store;
-    store.save_smime_certificate("Bob@Example.org", b"old").unwrap();
-    store.save_smime_certificate("bob@example.org", b"new").unwrap();
-    store.save_smime_certificate("cy@example.org", b"cy").unwrap();
+    store
+        .save_smime_certificate("Bob@Example.org", b"old", 1)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"new", 2)
+        .unwrap();
+    store.save_smime_certificate("cy@example.org", b"cy", 1).unwrap();
     store.remove_smime_certificate("CY@example.org").unwrap();
     assert_eq!(
         (
@@ -242,5 +246,24 @@ fn an_smime_certificate_is_kept_per_address_in_any_case_until_removed() {
             Some(b"new".to_vec()),
             vec![("bob@example.org".to_owned(), b"new".to_vec())]
         )
+    );
+}
+
+#[test]
+fn an_older_smime_certificate_never_replaces_a_newer_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .save_smime_certificate("bob@example.org", b"new", 2)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"old", 1)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"same age", 2)
+        .unwrap();
+    assert_eq!(
+        store.smime_certificate("bob@example.org").unwrap(),
+        Some(b"new".to_vec())
     );
 }

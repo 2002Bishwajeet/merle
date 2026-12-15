@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::Path;
 use std::time::SystemTime;
 
 use cms::cert::IssuerAndSerialNumber;
@@ -89,6 +90,10 @@ impl Certificate {
     pub fn issuer(&self) -> String {
         let issuer = &self.0.tbs_certificate.issuer;
         attribute(issuer, CN).unwrap_or_else(|| issuer.to_string())
+    }
+
+    pub fn not_before(&self) -> SystemTime {
+        self.0.tbs_certificate.validity.not_before.to_system_time()
     }
 
     pub fn not_after(&self) -> SystemTime {
@@ -325,13 +330,59 @@ pub fn validate(
     Err(Distrust::Untrusted)
 }
 
-/// The root certificates the operating system trusts. Read on each call, so none stay in memory.
+/// Where Linux distributions keep the roots trusted for email, beside those for TLS (p11-kit's
+/// `update-ca-trust`): Arch's, then Fedora's.
+const EMAIL_BUNDLES: [&str; 2] = [
+    "/etc/ca-certificates/extracted/email-ca-bundle.pem",
+    "/etc/pki/ca-trust/extracted/pem/email-ca-bundle.pem",
+];
+
+/// The root certificates the operating system trusts for email. Read on each call, so none stay
+/// in memory.
 pub fn system_roots() -> Vec<Certificate> {
-    let loaded = rustls_native_certs::load_native_certs();
+    email_bundle(&EMAIL_BUNDLES.map(Path::new)).unwrap_or_else(platform_roots)
+}
+
+/// The roots in the first of `bundles`, PEM files of roots trusted for email, that exists.
+fn email_bundle(bundles: &[&Path]) -> Option<Vec<Certificate>> {
+    let bundle = bundles.iter().find(|bundle| bundle.is_file())?;
+    Some(parsed(&rustls_native_certs::load_certs_from_paths(
+        Some(bundle),
+        None,
+    )))
+}
+
+fn parsed(loaded: &rustls_native_certs::CertificateResult) -> Vec<Certificate> {
     loaded
         .certs
         .iter()
         .filter_map(|der| Certificate::from_der(der).ok())
+        .collect()
+}
+
+/// The roots the system trusts for TLS, where it keeps no separate list for email.
+#[cfg(not(windows))]
+fn platform_roots() -> Vec<Certificate> {
+    parsed(&rustls_native_certs::load_native_certs())
+}
+
+/// The current user's trusted roots that may protect email: Windows marks each root with the
+/// uses it is trusted for.
+#[cfg(windows)]
+fn platform_roots() -> Vec<Certificate> {
+    use schannel::cert_context::ValidUses;
+    let Ok(store) = schannel::cert_store::CertStore::open_current_user("ROOT") else {
+        return Vec::new();
+    };
+    let email = ID_KP_EMAIL_PROTECTION.to_string();
+    store
+        .certs()
+        .filter(|cert| match cert.valid_uses() {
+            Ok(ValidUses::All) => true,
+            Ok(ValidUses::Oids(oids)) => oids.contains(&email),
+            Err(_) => false,
+        })
+        .filter_map(|cert| Certificate::from_der(cert.to_der()).ok())
         .collect()
 }
 
@@ -406,5 +457,37 @@ impl Identity {
 
     pub(crate) fn rsa_key(&self) -> Result<RsaPrivateKey> {
         RsaPrivateKey::from_pkcs8_der(&self.key).map_err(|error| Error::Malformed(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+
+    use super::*;
+
+    fn pem(cert: &Certificate) -> String {
+        let body = base64::engine::general_purpose::STANDARD.encode(cert.to_der().unwrap());
+        let lines: Vec<&str> = body
+            .as_bytes()
+            .chunks(64)
+            .map(|line| std::str::from_utf8(line).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            lines.join("\n")
+        )
+    }
+
+    #[test]
+    fn roots_trusted_only_for_email_are_read_from_the_first_email_bundle_there_is() {
+        let root = crate::testing::Ca::new("Email Root").certificate;
+        let dir = tempfile::TempDir::new().unwrap();
+        let (missing, bundle) = (dir.path().join("missing.pem"), dir.path().join("email.pem"));
+        std::fs::write(&bundle, pem(&root)).unwrap();
+        assert_eq!(
+            (email_bundle(&[&missing, &bundle]), email_bundle(&[&missing])),
+            (Some(vec![root]), None)
+        );
     }
 }

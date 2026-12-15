@@ -23,7 +23,7 @@ use gpui_kit::{
     actions, div, prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
-use mail_smime::{Certificate, Identity};
+use mail_smime::Certificate;
 
 use crate::attachments::download_dir;
 use crate::desktop;
@@ -102,12 +102,12 @@ pub struct SettingsScreen {
     checks: HashMap<AccountId, Check>,
     keys: Vec<PublicKey>,
     /// The user's own S/MIME certificates.
-    certificates: Vec<Identity>,
+    certificates: Vec<Certificate>,
     /// Correspondents' S/MIME certificates, by address.
-    contact_certificates: Vec<(String, Certificate)>,
+    contact_certificates: Rc<[(String, Certificate)]>,
     pkcs12: Option<Pkcs12Import>,
     contact_keys: Rc<[ContactKey]>,
-    /// Contacts' keys being read off the UI thread.
+    /// Contacts' keys and S/MIME certificates being read off the UI thread.
     loading_contacts: Option<Task<()>>,
     /// What the last key action did, and whether it failed.
     keys_note: Option<(SharedString, bool)>,
@@ -133,7 +133,7 @@ impl SettingsScreen {
             checks: HashMap::new(),
             keys: Vec::new(),
             certificates: Vec::new(),
-            contact_certificates: Vec::new(),
+            contact_certificates: Rc::from([]),
             pkcs12: None,
             contact_keys: Rc::from([]),
             loading_contacts: None,
@@ -145,7 +145,8 @@ impl SettingsScreen {
         screen
     }
 
-    /// Whether a connection test, a key import or export, or reading contacts' keys is under way.
+    /// Whether a connection test, a key or certificate import or export, or reading contacts' keys
+    /// and certificates is under way.
     pub fn checking(&self) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
@@ -169,19 +170,19 @@ impl SettingsScreen {
             Err(error) => self.keys_note = Some((error.into(), true)),
         }
         let mail = self.mail.read(cx);
-        match mail
-            .smime_identities()
-            .and_then(|own| Ok((own, mail.smime_certificates()?)))
-        {
-            Ok((own, contacts)) => (self.certificates, self.contact_certificates) = (own, contacts),
-            Err(error) => self.keys_note = Some((error.into(), true)),
-        }
-        let loading = self.mail.read(cx).contact_keys(cx);
+        let (keys, certificates) = (mail.contact_keys(cx), mail.smime_certificates(cx));
         self.loading_contacts = Some(cx.spawn(async move |this, cx| {
-            let loaded = loading.await;
+            let (keys, certificates) = (keys.await, certificates.await);
             this.update(cx, |this, cx| {
-                match loaded {
+                match keys {
                     Ok(contact_keys) => this.contact_keys = contact_keys.into(),
+                    Err(error) => this.keys_note = Some((error.into(), true)),
+                }
+                match certificates {
+                    Ok(certificates) => {
+                        this.certificates = certificates.own;
+                        this.contact_certificates = certificates.contacts.into();
+                    }
                     Err(error) => this.keys_note = Some((error.into(), true)),
                 }
                 this.loading_contacts = None;
@@ -514,8 +515,7 @@ impl SettingsScreen {
             "Your certificates' private keys stay in the encrypted mail store on this computer. \
              With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
         );
-        for identity in &self.certificates {
-            let cert = identity.certificate();
+        for cert in &self.certificates {
             own = own.item(certificate_item(
                 cert.emails().join(", "),
                 cert,
@@ -541,25 +541,16 @@ impl SettingsScreen {
                 })
             }
         });
-        let mut contacts = SettingGroup::new().title("Contacts' certificates").description(
-            "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
-        );
-        if self.contact_certificates.is_empty() {
-            contacts = contacts.item(SettingItem::render(|_, _, cx| {
-                div()
-                    .text_role(TextRole::Chrome)
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No contacts' certificates yet.")
-            }));
-        }
-        for (email, cert) in &self.contact_certificates {
-            contacts = contacts.item(certificate_item(
-                email.clone(),
-                cert,
-                Removed::Contact(email.clone()),
-                this.clone(),
+        let contacts = SettingGroup::new()
+            .title("Contacts' certificates")
+            .description(
+                "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
+            )
+            .item(contact_certificate_list(
+                self.contact_certificates.clone(),
+                self.loading_contacts.is_some(),
+                this,
             ));
-        }
         (own, contacts)
     }
 
@@ -1317,36 +1308,102 @@ enum Removed {
     Contact(String),
 }
 
-/// A certificate with who issued it and until when, and a way to remove it.
+/// Who `cert` is for, who issued it and until when.
+fn certificate_description(cert: &Certificate) -> String {
+    let expires = jiff::Timestamp::try_from(cert.not_after())
+        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
+    format!(
+        "{} · issued by {} · expires {expires}",
+        cert.name(),
+        cert.issuer()
+    )
+}
+
+fn remove_certificate_button(
+    cert: &Certificate,
+    removed: Removed,
+    this: WeakEntity<SettingsScreen>,
+) -> Button {
+    Button::new(SharedString::from(format!(
+        "remove-certificate-{}",
+        cert.fingerprint()
+    )))
+    .outline()
+    .small()
+    .label("Remove")
+    .on_click(move |_, _, cx| {
+        this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
+            .ok();
+    })
+}
+
+/// One of the user's certificates, and a way to remove it.
 fn certificate_item(
     title: String,
     cert: &Certificate,
     removed: Removed,
     this: WeakEntity<SettingsScreen>,
 ) -> SettingItem {
-    let expires = jiff::Timestamp::try_from(cert.not_after())
-        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
-    let description = format!(
-        "{} · issued by {} · expires {expires}",
-        cert.name(),
-        cert.issuer()
-    );
-    let id = SharedString::from(format!("remove-certificate-{}", cert.fingerprint()));
+    let (description, cert) = (certificate_description(cert), cert.clone());
     SettingItem::new(
         title,
-        SettingField::render(move |_, _, _| {
-            let (this, removed) = (this.clone(), removed.clone());
-            Button::new(id.clone())
-                .outline()
-                .small()
-                .label("Remove")
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
-                        .ok();
-                })
-        }),
+        SettingField::render(move |_, _, _| remove_certificate_button(&cert, removed.clone(), this.clone())),
     )
     .description(description)
+}
+
+/// Contacts' certificates, listed virtually: one is kept for every sender whose signed mail
+/// checks out.
+fn contact_certificate_list(
+    certificates: Rc<[(String, Certificate)]>,
+    loading: bool,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingItem {
+    SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        if certificates.is_empty() {
+            return div()
+                .text_role(TextRole::Chrome)
+                .text_color(theme.muted_foreground)
+                .when(!loading, |empty| empty.child("No contacts' certificates yet."))
+                .into_any_element();
+        }
+        let (certificates, this) = (certificates.clone(), this.clone());
+        uniform_list("contact-certificates", certificates.len(), move |range, _, cx| {
+            let theme = cx.theme();
+            let space = theme.spacing_tokens();
+            certificates[range]
+                .iter()
+                .map(|(email, cert)| {
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .gap(space.sm)
+                        .py(space.xs)
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().text_role(TextRole::Chrome).child(email.clone()))
+                                .child(
+                                    div()
+                                        .text_role(TextRole::Meta)
+                                        .text_color(theme.muted_foreground)
+                                        .child(certificate_description(cert)),
+                                ),
+                        )
+                        .child(remove_certificate_button(
+                            cert,
+                            Removed::Contact(email.clone()),
+                            this.clone(),
+                        ))
+                })
+                .collect()
+        })
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .max_h(theme::contact_keys_height())
+        .into_any_element()
+    })
 }
 
 fn pkcs12_form(import: &Pkcs12Import, this: WeakEntity<SettingsScreen>) -> SettingItem {

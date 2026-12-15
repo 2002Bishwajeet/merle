@@ -30,9 +30,14 @@ sha2 = { version = "0.10", features = ["oid"] }
 thiserror = "2"
 x509-cert = { version = "0.2", features = ["builder"] }
 
+[target.'cfg(windows)'.dependencies]
+# The roots Windows trusts for email: rustls-native-certs keeps only those trusted for TLS.
+schannel = "0.1"
+
 [dev-dependencies]
 engine = { path = "../engine" }
 mail-smime = { path = ".", features = ["testing"] }
+tempfile = "3"
 
 [lints]
 workspace = true

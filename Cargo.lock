@@ -6104,8 +6104,10 @@ dependencies = [
  "rand 0.8.8",
  "rsa",
  "rustls-native-certs",
+ "schannel",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "x509-cert 0.2.5",
 ]

@@ -238,11 +238,20 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `certificate` (DER) as the S/MIME certificate of `address`, replacing its last one.
-    pub fn save_smime_certificate(&mut self, address: &str, certificate: &[u8]) -> Result<()> {
+    /// Keeps `certificate` (DER), valid from `not_before` (Unix seconds), as the S/MIME
+    /// certificate of `address`, unless the one kept is as new: reading older mail never brings
+    /// back a certificate its sender has replaced.
+    pub fn save_smime_certificate(
+        &mut self,
+        address: &str,
+        certificate: &[u8],
+        not_before: i64,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO smime_certificates (address, certificate) VALUES (?1, ?2)",
-            params![address.to_lowercase(), certificate],
+            "INSERT INTO smime_certificates (address, certificate, not_before) VALUES (?1, ?2, ?3)
+             ON CONFLICT (address) DO UPDATE SET certificate = ?2, not_before = ?3
+             WHERE not_before < ?3",
+            params![address.to_lowercase(), certificate, not_before],
         )?;
         Ok(())
     }

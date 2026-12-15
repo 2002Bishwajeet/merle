@@ -7,8 +7,10 @@ CREATE TABLE smime_identities (
     chain BLOB NOT NULL
 ) WITHOUT ROWID;
 
--- Correspondents' certificates, one per address (lower-cased), collected from their signed mail.
+-- Correspondents' certificates, one per address (lower-cased), collected from their signed mail,
+-- with the Unix time the certificate is valid from: only a newer certificate replaces one.
 CREATE TABLE smime_certificates (
     address TEXT PRIMARY KEY,
-    certificate BLOB NOT NULL
+    certificate BLOB NOT NULL,
+    not_before INTEGER NOT NULL
 ) WITHOUT ROWID;

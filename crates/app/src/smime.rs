@@ -3,7 +3,7 @@
 //! protecting outgoing mail, and the certificates Settings shows. Private keys never leave the
 //! encrypted store (ADR-0003).
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use engine::{Address, LocalDraft};
 use mail_mime::Draft;
@@ -84,14 +84,21 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     }) else {
         return;
     };
-    let kept = cert.to_der().map_err(|error| error.to_string()).and_then(|der| {
-        store
-            .save_smime_certificate(&from.email, &der)
-            .map_err(|error| error.to_string())
-    });
-    if let Err(error) = kept {
+    if let Err(error) = keep(store, &from.email, cert) {
         log::warn!("the certificate of {} wasn't kept: {error}", from.email);
     }
+}
+
+/// Keeps `cert` for a correspondent's `email`, unless the one kept for them is as new.
+pub fn keep(store: &mut Store, email: &str, cert: &Certificate) -> Result<(), String> {
+    let der = cert.to_der().map_err(|error| error.to_string())?;
+    let not_before = cert
+        .not_before()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+    store
+        .save_smime_certificate(email, &der, not_before)
+        .map_err(|error| error.to_string())
 }
 
 /// The trust line of `opened` from `from`.
@@ -216,8 +223,27 @@ pub fn import_pkcs12(store: &mut Store, pkcs12: &[u8], password: &str) -> Result
     ))
 }
 
+/// The certificates Settings lists.
+pub struct Certificates {
+    pub own: Vec<Certificate>,
+    /// Correspondents', with the addresses they are kept for.
+    pub contacts: Vec<(String, Certificate)>,
+}
+
+/// The user's certificates and their correspondents'. Reads each one, and one is kept for every
+/// sender whose signed mail checks out: call it off the UI thread.
+pub fn listed(store: &Store) -> Result<Certificates, String> {
+    Ok(Certificates {
+        own: identities(store)?
+            .iter()
+            .map(|identity| identity.certificate().clone())
+            .collect(),
+        contacts: certificates(store)?,
+    })
+}
+
 /// Every correspondent's certificate, with the address it is kept for.
-pub fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
+fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
     let kept = store.smime_certificates().map_err(|error| error.to_string())?;
     Ok(kept
         .into_iter()
@@ -318,6 +344,26 @@ mod tests {
     }
 
     #[test]
+    fn reading_older_signed_mail_keeps_the_sender_s_newer_certificate() {
+        let ca = Ca::new("Test CA");
+        let (old, new) = (ca.issue_older(ANN), ca.issue(ANN));
+        let (_old_dir, old_store) = with_identity(&old);
+        let (_new_dir, new_store) = with_identity(&new);
+        let older_mail = send(&old_store, ANN, BOB, false, true).unwrap();
+        let newer_mail = send(&new_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        for raw in [newer_mail, older_mail] {
+            read(
+                raw,
+                Some(&address(ANN)),
+                &mut bob_store,
+                std::slice::from_ref(&ca.certificate),
+            );
+        }
+        assert_eq!(certificate(&bob_store, ANN).as_ref(), Some(new.certificate()));
+    }
+
+    #[test]
     fn a_self_signed_certificate_is_unverified_and_not_kept() {
         let (_ann_dir, ann_store) = with_identity(&self_signed(ANN));
         let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
@@ -375,9 +421,7 @@ mod tests {
         let ca = Ca::new("Test CA");
         let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
         let (_ann_dir, mut ann_store) = with_identity(&ann);
-        ann_store
-            .save_smime_certificate(BOB, &bob.certificate().to_der().unwrap())
-            .unwrap();
+        keep(&mut ann_store, BOB, bob.certificate()).unwrap();
         let raw = send(&ann_store, ANN, BOB, true, true).unwrap();
         let (_bob_dir, mut bob_store) = with_identity(&bob);
         let read = read(
@@ -413,9 +457,7 @@ mod tests {
     fn encrypt_is_missing_recipients_without_a_certificate() {
         let ca = Ca::new("Test CA");
         let (_dir, mut store) = with_identity(&ca.issue(ANN));
-        store
-            .save_smime_certificate(BOB, &ca.issue(BOB).certificate().to_der().unwrap())
-            .unwrap();
+        keep(&mut store, BOB, ca.issue(BOB).certificate()).unwrap();
         let carol = address("carol@example.org");
         assert_eq!(
             key_status(&store, ANN, &[address(BOB), carol, address(ANN)]),
