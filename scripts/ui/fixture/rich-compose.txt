@@ -45,8 +45,12 @@ key ctrl-k
 type Sent – alice
 key enter
 wait-idle 60000
+# The newest message, at the top: down one row and back up opens it.
 key j
+key k
 wait-idle 60000
+# The undo-send and sent notifications fade out.
+wait 6000
 screenshot rich-compose-03-sent-dark.png
 appearance light
 screenshot rich-compose-03-sent-light.png

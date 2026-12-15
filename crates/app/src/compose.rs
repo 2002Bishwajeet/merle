@@ -371,6 +371,8 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// Files being dragged over the pane, and its bounds.
     dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    /// They are over the message's text, where images go inline.
+    over_text: bool,
     /// The keys there are for the sender and the recipients.
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
@@ -474,6 +476,7 @@ impl Compose {
             unkept: false,
             unsaved_on_server: None,
             dragged_in: None,
+            over_text: false,
             keys: KeyStatus::default(),
             protection_chosen,
             focus_handle: cx.focus_handle(),
@@ -813,10 +816,18 @@ impl Compose {
         true
     }
 
+    /// Files dropped on the pane: into the text when they are over it, else attached.
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.over_text) {
+            self.drop_into_text(paths, window, cx);
+        } else {
+            self.attach(paths, window, cx);
+        }
+    }
+
     /// Shows the images among `paths` in the text of a rich draft, read off the UI thread, and
     /// attaches the other files.
     fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.dragged_in = None;
         let (images, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
@@ -1214,7 +1225,7 @@ impl Render for Compose {
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.dragged_in = None;
-                this.attach(paths.paths().to_vec(), window, cx);
+                this.dropped(paths.paths().to_vec(), window, cx);
             }))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dragged_in = event
@@ -1232,7 +1243,7 @@ impl Render for Compose {
                         && bounds.contains(&event.position)
                     {
                         cx.stop_active_drag(window);
-                        this.attach(paths, window, cx);
+                        this.dropped(paths, window, cx);
                     }
                 }),
             )
@@ -1253,8 +1264,8 @@ impl Render for Compose {
                             .key_context(BODY_CONTEXT)
                             .flex_1()
                             .min_h_0()
-                            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                                this.drop_into_text(paths.paths().to_vec(), window, cx);
+                            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
+                                this.over_text = event.bounds.contains(&event.event.position);
                             }))
                             .child(
                                 Textarea::new(&self.body)
