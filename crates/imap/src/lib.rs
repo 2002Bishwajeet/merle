@@ -915,6 +915,7 @@ fn fetch_error(err: ImapClientError) -> Error {
 /// offline (RFC 5530 §3), or Gmail throttling the account.
 const TEMPORARY: [&str; 4] = ["OVERQUOTA", "INUSE", "UNAVAILABLE", "THROTTLED"];
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn error(err: ImapClientError) -> Error {
     if let Some(busy) = busy(&err) {
         return busy;
@@ -933,6 +934,7 @@ fn error(err: ImapClientError) -> Error {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn network(err: io::Error) -> Error {
     Error::Network(err.to_string())
 }
@@ -1037,7 +1039,7 @@ mod tests {
         let result = session.fetch_summaries(range(1, 2)).await;
         match result {
             Err(Error::Protocol(text)) => {
-                assert!(text.contains("UID 1") && text.contains("ENVELOPE"), "{text}")
+                assert!(text.contains("UID 1") && text.contains("ENVELOPE"), "{text}");
             }
             other => panic!("{other:?}"),
         }

@@ -57,6 +57,7 @@ fn run(script: &str) {
 
 /// Starts the fixture server if it isn't running. Returns `false`, after printing why, when
 /// podman isn't installed: the caller should return early so the test is skipped.
+#[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
 pub fn start() -> bool {
     if Command::new("podman").arg("--version").output().is_err() {
         eprintln!("SKIP: podman not found; fixture tests need it (see scripts/fixture/README.md)");

@@ -43,7 +43,7 @@ impl Store {
             "c.mailbox_id = ?1 AND m.thread_id = ?2",
             params![mailbox.0, thread.0],
         )?;
-        tell_server(&tx, &copies, StoreMode::Add, snoozed_keyword())?;
+        tell_server(&tx, &copies, StoreMode::Add, &snoozed_keyword())?;
         tx.commit()?;
         Ok(())
     }
@@ -61,7 +61,7 @@ impl Store {
              AND message_id IN (SELECT id FROM messages WHERE thread_id = ?2)",
             params![mailbox.0, thread.0],
         )?;
-        tell_server(&tx, &copies, StoreMode::Remove, snoozed_keyword())?;
+        tell_server(&tx, &copies, StoreMode::Remove, &snoozed_keyword())?;
         tx.commit()?;
         Ok(())
     }
@@ -81,8 +81,8 @@ impl Store {
             ..Flags::default()
         };
         // Apart, so a server that refuses keywords doesn't refuse the unread mark with them.
-        let accounts = tell_server(&tx, &copies, StoreMode::Remove, unread)?;
-        tell_server(&tx, &copies, StoreMode::Remove, snoozed_keyword())?;
+        let accounts = tell_server(&tx, &copies, StoreMode::Remove, &unread)?;
+        tell_server(&tx, &copies, StoreMode::Remove, &snoozed_keyword())?;
         tx.commit()?;
         Ok(accounts)
     }
@@ -161,7 +161,7 @@ fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> R
 /// mailbox. Copies still being moved, with no UID yet, are left out, and so are copies in
 /// mailboxes that don't keep keywords when `flags` has some. Returns the accounts with changes
 /// queued.
-fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: Flags) -> Result<Vec<AccountId>> {
+fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: &Flags) -> Result<Vec<AccountId>> {
     let mut batches: BTreeMap<(u64, String), (UidValidity, Vec<Uid>)> = BTreeMap::new();
     for copy in copies
         .iter()

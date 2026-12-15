@@ -22,9 +22,7 @@ pub(crate) fn short(date: SystemTime, now: SystemTime, zone: &TimeZone) -> Strin
 
 /// "Dec 8, 2025, 18:00".
 pub(crate) fn full(date: SystemTime, zone: &TimeZone) -> String {
-    local(date, zone)
-        .map(|date| date.strftime("%b %-d, %Y, %H:%M").to_string())
-        .unwrap_or_default()
+    local(date, zone).map_or_default(|date| date.strftime("%b %-d, %Y, %H:%M").to_string())
 }
 
 /// A time to come, as a snooze or a scheduled send shows it: "Today, 18:00", "Tomorrow, 08:00",
