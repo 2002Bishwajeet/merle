@@ -14,6 +14,7 @@ const ANSWERS: [(Answer, &str); 3] = [
 
 /// The undo-send window unless the user chose another.
 const UNDO_SEND_SECONDS: u32 = 10;
+const UNDO_SEND_RANGE: std::ops::RangeInclusive<u32> = 5..=30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
@@ -168,7 +169,8 @@ impl Store {
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How long a sent message waits to be unsent, 0 for not at all: by default 10 seconds.
+    /// How long a sent message waits to be unsent, 5 to 30 seconds: by default 10. A stored value
+    /// outside that is read as the nearest one inside it.
     pub fn undo_send_seconds(&self) -> Result<u32> {
         let seconds: Option<String> = self
             .conn
@@ -176,7 +178,8 @@ impl Store {
                 row.get(0)
             })
             .optional()?;
-        Ok(seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS))
+        let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS);
+        Ok(seconds.clamp(*UNDO_SEND_RANGE.start(), *UNDO_SEND_RANGE.end()))
     }
 
     pub fn set_undo_send_seconds(&mut self, seconds: u32) -> Result<()> {
@@ -509,7 +512,21 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let default = store.undo_send_seconds().unwrap();
-        store.set_undo_send_seconds(0).unwrap();
-        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 0));
+        store.set_undo_send_seconds(15).unwrap();
+        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 15));
+    }
+
+    #[test]
+    fn undo_send_outside_5_to_30_is_read_as_the_nearest_valid_value() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let read = |store: &mut Store, seconds| {
+            store.set_undo_send_seconds(seconds).unwrap();
+            store.undo_send_seconds().unwrap()
+        };
+        assert_eq!(
+            [0, 4, 5, 30, 31, 600].map(|seconds| read(&mut store, seconds)),
+            [5, 5, 5, 30, 30, 30]
+        );
     }
 }
