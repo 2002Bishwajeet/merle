@@ -1,7 +1,8 @@
 //! The account setup screen: the address and app password, the IMAP server with its port and
 //! security, the username, and the SMTP server with its port and security. The servers are
-//! looked up from the address while the user hasn't typed one (`engine::autoconfig`). The login is checked against the server before the account
-//! is saved, with its password in the keyring (SPEC §3.1). The same form edits an account.
+//! looked up from the address while the user hasn't typed one (`engine::autoconfig`). The login
+//! is checked against the server before the account is saved, with its password in the keyring
+//! (SPEC §3.1). The same form edits an account.
 
 use engine::autoconfig::{Found, Source};
 use engine::{Account, AccountId, SmtpEndpoint, TlsMode};
