@@ -86,7 +86,7 @@ pub(crate) fn pick(
                     match presets.get(index.row) {
                         Some(&(_, at)) => window.defer(cx, move |window, cx| on_pick(at, window, cx)),
                         None => window.defer(cx, move |window, cx| {
-                            pick_day(placeholder, ok, on_pick, window, cx)
+                            pick_day(placeholder, ok, on_pick, window, cx);
                         }),
                     }
                 }),
@@ -126,7 +126,7 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
         time.set_time(MORNING, window, cx);
         time
     });
-    let (day, at) = (calendar.clone(), time.clone());
+    let (day, at) = (calendar, time);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let space = cx.theme().spacing_tokens();
         let (calendar, time, on_pick, zone) = (day.clone(), at.clone(), on_pick.clone(), zone.clone());

@@ -52,7 +52,7 @@ impl Trust {
             "Not encrypted"
         };
         let signature = match &self.signature {
-            Signature::None => "Not signed".to_string(),
+            Signature::None => "Not signed".to_owned(),
             Signature::Verified(signer) => format!("Signed by {signer} \u{2713}"),
             Signature::AutocryptKey(signer) => {
                 format!("Signed by {signer}, key not verified (Autocrypt)")
@@ -61,7 +61,7 @@ impl Trust {
             Signature::OtherSigner(address) => {
                 format!("Unverified: signed by {address}, not the sender")
             }
-            Signature::Bad => "Signature failed: it doesn't match the message".to_string(),
+            Signature::Bad => "Signature failed: it doesn't match the message".to_owned(),
         };
         let attachments = if self.unprotected_attachments {
             " · Attachments not protected"

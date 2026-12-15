@@ -205,12 +205,11 @@ fn widened(query: &Query, positive: bool) -> Query {
         Query::Or(parts) => or(parts.iter().map(|part| widened(part, positive)).collect()),
         Query::Not(inner) => not(widened(inner, !positive)),
         Query::Term(term) => match (term, positive) {
-            (Term::Unread | Term::Read | Term::Starred, _) => Query::Term(term.clone()),
             (Term::HasAttachment, true) => EVERYTHING,
             (Term::Before(day), true) => Query::Term(Term::Before(day.next())),
             (Term::After(day), true) => Query::Term(Term::After(day.previous())),
             // IMAP matches substrings, more than the words matched locally.
-            (_, true) => Query::Term(term.clone()),
+            (Term::Unread | Term::Read | Term::Starred, _) | (_, true) => Query::Term(term.clone()),
             (_, false) => NOTHING,
         },
     }
@@ -633,8 +632,8 @@ mod tests {
         );
     }
 
-    fn at(seconds: u64) -> Option<SystemTime> {
-        Some(UNIX_EPOCH + Duration::from_secs(seconds))
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(seconds)
     }
 
     #[test]
@@ -682,7 +681,9 @@ mod tests {
     #[test]
     fn date_bounds_are_half_open_days() {
         let noon_15th = Searchable {
-            date: at(day(2026, 3, 15).unix_seconds() as u64 + 12 * 3600),
+            date: Some(at(
+                u64::try_from(day(2026, 3, 15).unix_seconds()).unwrap() + 12 * 3600
+            )),
             ..Searchable::default()
         };
         let hits: Vec<bool> = [

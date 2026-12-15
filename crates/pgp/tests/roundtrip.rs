@@ -46,11 +46,11 @@ fn ann_to_bob(protection: Protection) -> (Person, Person, Vec<u8>) {
     (ann, bob, raw)
 }
 
-fn signed_by(person: &Person) -> Option<SignatureCheck> {
-    Some(SignatureCheck {
+fn signed_by(person: &Person) -> SignatureCheck {
+    SignatureCheck {
         status: SignatureStatus::Valid,
         signer: Some(person.key.fingerprint()),
-    })
+    }
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn signed_message_verifies() {
     let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
     assert_eq!(
         (opened.encrypted, opened.signature, opened.message.text.as_deref()),
-        (false, signed_by(&ann), Some("Meet at noon.\r\n"))
+        (false, Some(signed_by(&ann)), Some("Meet at noon.\r\n"))
     );
 }
 
@@ -141,7 +141,10 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
 fn signed_and_encrypted_message_verifies_after_decryption() {
     let (ann, bob, raw) = ann_to_bob(Protection::SignAndEncrypt);
     let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!((opened.encrypted, opened.signature), (true, signed_by(&ann)));
+    assert_eq!(
+        (opened.encrypted, opened.signature),
+        (true, Some(signed_by(&ann)))
+    );
 }
 
 #[test]

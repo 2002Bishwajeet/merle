@@ -63,7 +63,7 @@ pub(crate) fn open(
                         Some(Run::Action(action)) => {
                             let (action, list) = (action.boxed_clone(), list.clone());
                             window.defer(cx, move |window, cx| {
-                                list.dispatch_action(action.as_ref(), window, cx)
+                                list.dispatch_action(action.as_ref(), window, cx);
                             });
                         }
                         Some(Run::Go(place)) => {
