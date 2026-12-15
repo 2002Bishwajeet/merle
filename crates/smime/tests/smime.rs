@@ -163,7 +163,7 @@ fn a_certificate_its_issuer_revoked_is_unverified() {
     let ca = Ca::new("Test CA");
     let ann = ca.issue(ANN).certificate().clone();
     let crl = ca.revoke(&ann);
-    let roots = [ca.certificate.clone()];
+    let roots = [ca.certificate];
     assert_eq!(
         (
             validate(&ann, &[], &roots, &[], SystemTime::now()),
@@ -197,10 +197,7 @@ fn a_pkcs12_file_keeps_the_chain_beside_the_key() {
     )
     .unwrap();
     let imported = Identity::from_pkcs12(&pkcs12(&with_ca, "pw"), "pw").unwrap();
-    assert_eq!(
-        imported.chain(),
-        [ann.certificate().clone(), ca.certificate.clone()]
-    );
+    assert_eq!(imported.chain(), [ann.certificate().clone(), ca.certificate]);
 }
 
 #[test]

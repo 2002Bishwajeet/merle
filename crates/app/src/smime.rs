@@ -96,7 +96,7 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
 
 /// The trust line of `opened` from `from`.
 fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
-    let sender = from.map(|from| from.email.as_str()).unwrap_or_default();
+    let sender = from.map_or_default(|from| from.email.as_str());
     let signature = match &opened.signature {
         None => Signature::None,
         Some(check) => match (check.status, &check.signer) {

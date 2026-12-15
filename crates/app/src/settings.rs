@@ -493,8 +493,8 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn remove_certificate(&mut self, removed: Removed, cx: &mut Context<Self>) {
-        let done = self.mail.update(cx, |mail, _| match &removed {
+    fn remove_certificate(&mut self, removed: &Removed, cx: &mut Context<Self>) {
+        let done = self.mail.update(cx, |mail, _| match removed {
             Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
             Removed::Contact(email) => mail.remove_smime_certificate(email),
         });
@@ -1325,8 +1325,7 @@ fn certificate_item(
     this: WeakEntity<SettingsScreen>,
 ) -> SettingItem {
     let expires = jiff::Timestamp::try_from(cert.not_after())
-        .map(|time| time.strftime("%-d %b %Y").to_string())
-        .unwrap_or_default();
+        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
     let description = format!(
         "{} · issued by {} · expires {expires}",
         cert.name(),
@@ -1342,8 +1341,7 @@ fn certificate_item(
                 .small()
                 .label("Remove")
                 .on_click(move |_, _, cx| {
-                    let removed = removed.clone();
-                    this.update(cx, |this, cx| this.remove_certificate(removed, cx))
+                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx))
                         .ok();
                 })
         }),
