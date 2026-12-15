@@ -64,7 +64,7 @@ impl PublicKey {
         emails(&self.0.details)
     }
 
-    pub(crate) fn has_email(&self, email: &str) -> bool {
+    pub fn has_email(&self, email: &str) -> bool {
         self.emails().contains(&email.to_lowercase())
     }
 }

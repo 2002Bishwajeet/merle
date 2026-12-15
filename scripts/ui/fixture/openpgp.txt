@@ -1,7 +1,8 @@
 # OpenPGP (#52) against the local mail fixture, after alice.txt added alice's account to this
 # profile. The seeded encrypted message (filler ciphertext) says it can't be decrypted; Carol's
-# signed message is verified with the key its Autocrypt header offers, which Settings then lists
-# among contacts' keys after alice generates a key of her own. Writing to herself and bob, the
+# signed message checks out with the key its Autocrypt header offers but reads as not verified,
+# since anyone can offer a key that way; Settings then lists that key among contacts' keys after
+# alice generates a key of her own. Writing to herself and bob, the
 # compose pane warns that bob has no key; without bob, Encrypt and Sign turn on by themselves,
 # and the message she sends herself arrives encrypted and signed by her. Light and dark at each
 # step.

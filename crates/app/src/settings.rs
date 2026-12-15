@@ -252,20 +252,25 @@ impl SettingsScreen {
         }
         let name = format!("{}-secret-key.asc", export.email);
         let chosen = cx.prompt_for_new_path(&download_dir(), Some(&name));
-        let exporting = self
-            .mail
-            .read(cx)
-            .export_secret_key(export.fingerprint.clone(), passphrase, cx);
+        let fingerprint = export.fingerprint.clone();
         export.exporting = Some(cx.spawn_in(window, async move |this, cx| {
             let saved = match chosen.await {
-                Ok(Ok(Some(to))) => match exporting.await {
-                    Ok(armored) => Some(
-                        std::fs::write(&to, armored)
+                Ok(Ok(Some(to))) => {
+                    let exporting = this.update(cx, |this, cx| {
+                        this.mail
+                            .read(cx)
+                            .export_secret_key(fingerprint, passphrase, to.clone(), cx)
+                    });
+                    let Ok(exporting) = exporting else {
+                        return;
+                    };
+                    Some(
+                        exporting
+                            .await
                             .map(|()| format!("Saved the secret key to {}.", to.display()))
                             .map_err(|error| format!("The key wasn't saved: {error}")),
-                    ),
-                    Err(error) => Some(Err(error)),
-                },
+                    )
+                }
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {

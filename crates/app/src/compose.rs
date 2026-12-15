@@ -269,8 +269,11 @@ impl Focusable for Compose {
 
 impl Compose {
     /// Opens `draft`. A reply starts in its text with the headers summed up; anything else
-    /// starts in To.
+    /// starts in To. A draft kept before, or one that starts encrypted, keeps its Encrypt and
+    /// Sign; the keys decide them for a new one.
     pub fn new(mail: Entity<Mail>, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kept = mail.read(cx).store().draft(draft.id).ok().flatten().is_some();
+        let protection_chosen = kept || draft.encrypt;
         let recipients =
             |id: &str, addresses: &[engine::Address], window: &mut Window, cx: &mut Context<Self>| {
                 let mail = mail.clone();
@@ -350,7 +353,7 @@ impl Compose {
             unsaved_on_server: None,
             dragged_in: None,
             keys: KeyStatus::default(),
-            protection_chosen: false,
+            protection_chosen,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
@@ -1100,9 +1103,10 @@ mod tests {
         );
     }
 
-    /// A compose window on a new draft of the demo account, with grace@ typed in To.
-    async fn typed_in(
+    /// A compose window on the draft `prepare` makes for the demo account.
+    async fn opened(
         cx: &mut TestAppContext,
+        prepare: impl FnOnce(&mut Mail, AccountId, &mut Context<Mail>) -> LocalDraft,
     ) -> (
         tempfile::TempDir,
         Entity<Mail>,
@@ -1118,30 +1122,94 @@ mod tests {
         let mail = cx
             .update(|cx| Mail::open(crate::Profile::scratch(directory.path()), cx))
             .unwrap();
-        let account = mail.update(cx, |mail, cx| {
+        let (account, draft) = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
             mail.reload(cx);
-            account
+            (account, prepare(mail, account, cx))
         });
-        let new = LocalDraft {
-            account,
-            to: Vec::new(),
-            ..draft()
-        };
         let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Compose::new(shared, new, window, cx))
+                cx.new(|cx| Compose::new(shared, draft, window, cx))
             })
         });
         let (window, compose) = opening.await.expect("open the compose window");
-        cx.update_window(window, |_, window, cx| {
+        (directory, mail, account, window, compose)
+    }
+
+    /// A compose window on a new draft of the demo account, with grace@ typed in To.
+    async fn typed_in(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        let opened = opened(cx, |_, account, _| LocalDraft {
+            account,
+            to: Vec::new(),
+            ..draft()
+        })
+        .await;
+        cx.update_window(opened.3, |_, window, cx| {
             window.render_frame(cx);
             window.input("grace@example.org", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        (directory, mail, account, window, compose)
+        opened
+    }
+
+    /// Gives ada a key of her own and sets auto-encrypt.
+    fn ada_with_a_key(mail: &mut Mail, auto_encrypt: bool, cx: &mut Context<Mail>) {
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
+        mail.generate_key(&ada).unwrap();
+        mail.change_settings(|settings| settings.auto_encrypt = auto_encrypt, cx)
+            .unwrap();
+    }
+
+    /// Whether the compose pane encrypts and signs its draft.
+    fn protection(compose: &Entity<Compose>, cx: &mut TestAppContext) -> (bool, bool) {
+        cx.update(|cx| {
+            let draft = &compose.read(cx).draft;
+            (draft.encrypt, draft.sign)
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn a_kept_draft_reopens_with_the_encrypt_and_sign_chosen_for_it(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, false, cx);
+            let kept = LocalDraft {
+                account,
+                encrypt: true,
+                ..draft()
+            };
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_draft_that_starts_encrypted_stays_encrypted(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            LocalDraft {
+                account,
+                encrypt: true,
+                sign: true,
+                ..draft()
+            }
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, true));
     }
 
     /// The draft whose save to the server is queued, if any.

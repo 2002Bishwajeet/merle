@@ -15,8 +15,11 @@ use crate::theme::{StyledText as _, TextRole};
 pub enum Signature {
     #[default]
     None,
-    /// Signed by the sender, named here, with the key kept for their address.
+    /// Signed by the sender, named here, with the user's own key or one they imported.
     Verified(SharedString),
+    /// Signed by the sender, named here, with a key an Autocrypt header offered, which anyone
+    /// could have sent.
+    AutocryptKey(SharedString),
     /// Signed, but no key is kept for the sender's address, named here, to check it with.
     UnknownKey(SharedString),
     /// Signed with the key of this other address, not the sender's.
@@ -49,6 +52,9 @@ impl Trust {
         let signature = match &self.signature {
             Signature::None => "Not signed".to_string(),
             Signature::Verified(signer) => format!("Signed by {signer} \u{2713}"),
+            Signature::AutocryptKey(signer) => {
+                format!("Signed by {signer}, key not verified (Autocrypt)")
+            }
             Signature::UnknownKey(address) => format!("Signed, unverified: no key for {address}"),
             Signature::OtherSigner(address) => {
                 format!("Unverified: signed by {address}, not the sender")
@@ -68,7 +74,9 @@ impl Trust {
             _ if self.alarming() => IconName::ShieldAlert,
             (_, true) => IconName::Lock,
             (Signature::Verified(_), false) => IconName::ShieldCheck,
-            (Signature::UnknownKey(_) | Signature::OtherSigner(_), false) => IconName::ShieldQuestionMark,
+            (Signature::AutocryptKey(_) | Signature::UnknownKey(_) | Signature::OtherSigner(_), false) => {
+                IconName::ShieldQuestionMark
+            }
             (Signature::None | Signature::Bad, false) => IconName::LockOpen,
         }
     }
@@ -234,6 +242,14 @@ mod tests {
         assert_eq!(
             summary(false, Signature::UnknownKey("bob@example.org".into())),
             "Not encrypted · Signed, unverified: no key for bob@example.org"
+        );
+    }
+
+    #[test]
+    fn a_key_from_an_autocrypt_header_is_named_as_unverified() {
+        assert_eq!(
+            summary(false, Signature::AutocryptKey("Alice".into())),
+            "Not encrypted · Signed by Alice, key not verified (Autocrypt)"
         );
     }
 

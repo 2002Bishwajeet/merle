@@ -13,6 +13,14 @@ const AUTO_ENCRYPT: &str = "auto_encrypt";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 
+/// A contact's OpenPGP public key as the store keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptKey {
+    pub key: Vec<u8>,
+    /// The user imported it, rather than an Autocrypt header offering it.
+    pub imported: bool,
+}
+
 impl Store {
     /// The saved settings; the default for any never saved, or saved by a newer version.
     pub fn settings(&self) -> Result<Settings> {
@@ -178,13 +186,18 @@ impl Store {
     }
 
     /// The OpenPGP public key of `address`, if one is kept.
-    pub fn public_key(&self, address: &str) -> Result<Option<Vec<u8>>> {
+    pub fn public_key(&self, address: &str) -> Result<Option<KeptKey>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT key FROM public_keys WHERE address = ?1",
+                "SELECT key, autocrypt_at IS NULL FROM public_keys WHERE address = ?1",
                 [address.to_lowercase()],
-                |row| row.get(0),
+                |row| {
+                    Ok(KeptKey {
+                        key: row.get(0)?,
+                        imported: row.get(1)?,
+                    })
+                },
             )
             .optional()?)
     }

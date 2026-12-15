@@ -5,7 +5,7 @@ use engine::{
     Accent, AccountId, Action, Agents, Appearance, Density, Mailbox, MailboxAccess, Messages, Settings,
     SyncState, Uid, UidValidity,
 };
-use mail_store::Store;
+use mail_store::{KeptKey, Store};
 
 fn changed() -> Settings {
     Settings {
@@ -143,7 +143,10 @@ fn a_public_key_is_found_by_its_address_in_any_case() {
         .unwrap();
     assert_eq!(
         fixture.store.public_key("bob@EXAMPLE.org").unwrap(),
-        Some(b"bob".to_vec())
+        Some(KeptKey {
+            key: b"bob".to_vec(),
+            imported: true
+        })
     );
 }
 
@@ -179,7 +182,10 @@ fn an_autocrypt_key_from_newer_mail_replaces_one_from_older_mail() {
         .unwrap();
     assert_eq!(
         store.public_key("bob@example.org").unwrap(),
-        Some(b"new".to_vec())
+        Some(KeptKey {
+            key: b"new".to_vec(),
+            imported: false
+        })
     );
 }
 
@@ -193,7 +199,10 @@ fn an_autocrypt_key_never_replaces_an_imported_one() {
         .unwrap();
     assert_eq!(
         store.public_key("bob@example.org").unwrap(),
-        Some(b"imported".to_vec())
+        Some(KeptKey {
+            key: b"imported".to_vec(),
+            imported: true
+        })
     );
 }
 

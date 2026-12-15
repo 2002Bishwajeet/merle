@@ -1417,24 +1417,28 @@ impl Inbox {
         let preparing = cx.background_spawn(async move {
             let original = bodies
                 .open(message)?
-                .ok_or("Open the message once it has downloaded to answer it.")?
-                .message;
-            Ok::<_, String>(match answer {
+                .ok_or("Open the message once it has downloaded to answer it.")?;
+            let encrypted = original.trust.encrypted;
+            let original = original.message;
+            let draft = match answer {
                 Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
                 Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),
                 Answer::Forward => {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
-            })
+            };
+            Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
             this.update_in(cx, |this, window, cx| {
                 this.opening = None;
                 match prepared {
-                    Ok(draft) => {
+                    Ok((draft, encrypted)) => {
                         let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
-                        let draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        let mut draft = compose::local_draft(id, key.account, Some((message, answer)), draft);
+                        draft.encrypt = encrypted;
+                        draft.sign = encrypted;
                         this.open_compose(draft, window, cx);
                     }
                     Err(problem) => window.push_notification(problem, cx),
