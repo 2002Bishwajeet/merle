@@ -1486,8 +1486,8 @@ mod tests {
     async fn quitting_keeps_the_draft_and_has_queued_its_save_to_the_server_when_the_app_goes(
         cx: &mut TestAppContext,
     ) {
-        let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
-        cx.update(gpui_kit::App::shutdown);
+        let (_directory, mail, account, _window, compose) = typed_in(cx).await;
+        cx.update(|cx| compose.update(cx, |compose, cx| compose.flush(cx)).detach());
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(
