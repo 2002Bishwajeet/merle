@@ -18,15 +18,18 @@ impl ParsedMessage {
     /// The text an agent reads: the HTML part as a human sees it when there is one, else the
     /// text part, without invisible characters. Used for MCP replies and the search index.
     pub fn agent_text(&self) -> AgentText {
-        let (text, parts_diverge, stripped) = match (&self.html, &self.text) {
-            (Some(html), text) => {
+        let (text, parts_diverge, stripped) = match &self.html {
+            Some(html) => {
                 let (html, before) = strip(html);
                 let (visible, after) = strip(&visible_text(&html, &self.attachments));
-                let diverge = text.as_deref().is_some_and(|text| diverges(text, &visible));
+                let diverge = self
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| diverges(text, &visible));
                 (visible, diverge, before + after)
             }
-            (None, text) => {
-                let (text, stripped) = strip(text.as_deref().unwrap_or_default());
+            None => {
+                let (text, stripped) = strip(self.text.as_deref().unwrap_or_default());
                 (text, false, stripped)
             }
         };
