@@ -19,6 +19,7 @@ use mail_mime::{ParsedMessage, SmimePayload, parse, smime_payload};
 use rsa::{Oaep, Pkcs1v15Encrypt};
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
 
+use crate::ber;
 use crate::cert::{Hash, validate};
 use crate::{Certificate, Distrust, Error, Identity, Result};
 
@@ -97,14 +98,15 @@ fn open_payload(
     };
     match payload {
         SmimePayload::Signed { content, signature } => {
-            let check = match ContentInfo::from_der(&signature) {
+            let info = ber::to_der(&signature).and_then(|der| Ok(ContentInfo::from_der(&der)?));
+            let check = match info {
                 Ok(info) => verify(&info, Some(&content), roots, now).1,
                 Err(_) => BROKEN,
             };
             Ok(signed(content, check))
         }
         SmimePayload::Opaque(der) => {
-            let info = ContentInfo::from_der(&der)?;
+            let info = ContentInfo::from_der(&ber::to_der(&der)?)?;
             match info.content_type {
                 ID_SIGNED_DATA => {
                     let (entity, check) = verify(&info, None, roots, now);

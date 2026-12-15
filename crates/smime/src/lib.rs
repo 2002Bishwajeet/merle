@@ -2,6 +2,7 @@
 //! received mail, signing and encrypting outgoing mail, PKCS#12 import, and checking signers'
 //! certificates against the system's trusted roots.
 
+mod ber;
 mod cert;
 mod open;
 mod protect;

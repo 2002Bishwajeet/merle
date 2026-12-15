@@ -89,7 +89,7 @@ pub(crate) fn sign(entity: &[u8], identity: &Identity, carried: bool) -> Result<
 }
 
 /// `content` as DER enveloped data that each of `recipients` can open.
-fn envelope(content: &[u8], recipients: &[&Certificate]) -> Result<Vec<u8>> {
+pub(crate) fn envelope(content: &[u8], recipients: &[&Certificate]) -> Result<Vec<u8>> {
     let mut rngs = vec![OsRng; recipients.len()];
     let mut builder = EnvelopedDataBuilder::new(None, content, ContentEncryptionAlgorithm::Aes256Cbc, None)?;
     for (cert, rng) in recipients.iter().zip(&mut rngs) {
