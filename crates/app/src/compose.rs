@@ -401,7 +401,6 @@ pub struct Compose {
     focus_handle: FocusHandle,
     _autosave: Task<()>,
     _subscriptions: Vec<Subscription>,
-    _flush_on_exit: [Subscription; 2],
 }
 
 impl EventEmitter<Closed> for Compose {}
@@ -482,6 +481,8 @@ impl Compose {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         ));
+        subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
+        subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
@@ -510,10 +511,6 @@ impl Compose {
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
-            _flush_on_exit: [
-                cx.on_release(|this, cx| this.flush(cx).detach()),
-                cx.on_app_quit(|this, cx| this.flush(cx)),
-            ],
         };
         compose.check_keys(cx);
         if answering {
