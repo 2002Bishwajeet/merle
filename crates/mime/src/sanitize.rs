@@ -628,7 +628,8 @@ mod tests {
 
     #[test]
     fn well_formed_nesting_keeps_its_structure() {
-        let list = clean("<ul><li>Item<table><tr><td><li>sub</li></td><td>B</td></tr></table>after</li></ul>").html;
+        let list =
+            clean("<ul><li>Item<table><tr><td><li>sub</li></td><td>B</td></tr></table>after</li></ul>").html;
         assert!(list.ends_with("</table>after</li></ul>"), "{list}");
         let quote = clean("<ul><li>a<blockquote><li>q</li></blockquote>after</li></ul>").html;
         assert!(quote.ends_with("</blockquote>after</li></ul>"), "{quote}");
