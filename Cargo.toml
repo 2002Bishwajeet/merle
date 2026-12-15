@@ -35,6 +35,13 @@ if_not_else = "warn"
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
+# S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
 # Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
 # many codegen units, so rebuilds take seconds instead of minutes. CI keeps the plain release profile.
 [profile.ui]

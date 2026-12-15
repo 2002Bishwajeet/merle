@@ -271,18 +271,63 @@ pub enum PgpPayload {
 pub fn pgp_payload(raw: &[u8]) -> Option<PgpPayload> {
     let message = MessageParser::new().parse(raw)?;
     let (kind, part) = pgp_mime(message.root_part())?;
-    let mut children = part.children();
-    let (first, second) = (children.next()?, children.next()?);
-    let payload = second.decoded().into_owned();
+    let (content, payload) = two_parts(raw, &part)?;
     Some(match kind {
         Pgp::MimeEncrypted => PgpPayload::Encrypted(payload),
         _ => PgpPayload::Signed {
-            content: raw
-                .get(first.offset_header() as usize..first.offset_end() as usize)?
-                .to_vec(),
+            content,
             signature: payload,
         },
     })
+}
+
+/// The first part of a two-part multipart, headers included, exactly as sent, and the decoded
+/// content of the second.
+fn two_parts(raw: &[u8], part: &MessagePart<'_>) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut children = part.children();
+    let (first, second) = (children.next()?, children.next()?);
+    let content = raw.get(first.offset_header() as usize..first.offset_end() as usize)?;
+    Some((content.to_vec(), second.decoded().into_owned()))
+}
+
+/// What S/MIME needs from a message (RFC 8551).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmimePayload {
+    /// The DER CMS object of an `application/pkcs7-mime` part: enveloped data, or signed data
+    /// carrying the entity it signs (§3.3, §3.5.2).
+    Opaque(Vec<u8>),
+    /// The first part of a `multipart/signed` part, headers included, exactly as sent, and the
+    /// detached CMS signature over it (§3.5.3).
+    Signed { content: Vec<u8>, signature: Vec<u8> },
+}
+
+/// The payload of the first S/MIME part of a raw message; `None` when there is none.
+pub fn smime_payload(raw: &[u8]) -> Option<SmimePayload> {
+    let message = MessageParser::new().parse(raw)?;
+    let part = smime_part(message.root_part())?;
+    if !part.is_content_type("multipart", "signed") {
+        return Some(SmimePayload::Opaque(part.decoded().into_owned()));
+    }
+    let (content, signature) = two_parts(raw, &part)?;
+    Some(SmimePayload::Signed { content, signature })
+}
+
+fn smime_part(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
+    let signed = part.is_content_type("multipart", "signed")
+        && part
+            .content_type()
+            .and_then(|ct| ct.attribute("protocol"))
+            .is_some_and(|protocol| {
+                let protocol = protocol.trim();
+                protocol.eq_ignore_ascii_case("application/pkcs7-signature")
+                    || protocol.eq_ignore_ascii_case("application/x-pkcs7-signature")
+            });
+    let opaque = part.is_content_type("application", "pkcs7-mime")
+        || part.is_content_type("application", "x-pkcs7-mime");
+    if signed || opaque {
+        return Some(part);
+    }
+    part.children().find_map(smime_part)
 }
 
 fn pgp_mime(part: MessagePart<'_>) -> Option<(Pgp, MessagePart<'_>)> {
@@ -761,6 +806,56 @@ mod tests {
     #[test]
     fn plain_message_has_no_pgp_payload() {
         assert_eq!(pgp_payload(&crlf(&["Subject: hi", "", "hello"])), None);
+    }
+
+    #[test]
+    fn smime_signed_payload_is_the_first_part_and_the_decoded_signature() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "hi",
+            "--b",
+            "Content-Type: application/pkcs7-signature",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+            "--b--",
+        ]));
+        assert_eq!(
+            payload,
+            Some(SmimePayload::Signed {
+                content: b"Content-Type: text/plain\r\n\r\nhi".to_vec(),
+                signature: vec![1, 2, 3],
+            })
+        );
+    }
+
+    #[test]
+    fn smime_opaque_payload_is_the_decoded_cms_object() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: application/x-pkcs7-mime; smime-type=enveloped-data; name=smime.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+        ]));
+        assert_eq!(payload, Some(SmimePayload::Opaque(vec![1, 2, 3])));
+    }
+
+    #[test]
+    fn pgp_signed_has_no_smime_payload() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "hi",
+            "--b--",
+        ]));
+        assert_eq!(payload, None);
     }
 
     #[test]

@@ -1,0 +1,358 @@
+use std::fmt;
+use std::time::SystemTime;
+
+use const_oid::ObjectIdentifier;
+use const_oid::db::rfc5912::{
+    ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION,
+    SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
+};
+use const_oid::db::rfc4519::CN;
+use const_oid::db::rfc3280::EMAIL_ADDRESS;
+use der::asn1::{BitString, Ia5StringRef, PrintableStringRef, Utf8StringRef};
+use der::referenced::OwnedToRef;
+use der::{Decode, Encode, Reader, SliceReader};
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use x509_cert::crl::CertificateList;
+use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{SubjectAltName, SubjectKeyIdentifier};
+use x509_cert::name::Name;
+
+use crate::{Error, Result};
+
+/// An X.509 certificate.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Certificate(pub(crate) x509_cert::Certificate);
+
+impl fmt::Debug for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Certificate({})", self.0.tbs_certificate.subject)
+    }
+}
+
+impl Certificate {
+    pub fn from_der(der: &[u8]) -> Result<Certificate> {
+        Ok(Certificate(x509_cert::Certificate::from_der(der)?))
+    }
+
+    pub fn to_der(&self) -> Result<Vec<u8>> {
+        Ok(self.0.to_der()?)
+    }
+
+    /// Upper-case hex SHA-256 of the DER certificate.
+    pub fn fingerprint(&self) -> String {
+        let der = self.to_der().unwrap_or_default();
+        Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    /// The lower-cased addresses it is for: its subject alternative names, else its subject's
+    /// email attribute.
+    pub fn emails(&self) -> Vec<String> {
+        let tbs = &self.0.tbs_certificate;
+        let mut emails: Vec<String> = match tbs.get::<SubjectAltName>() {
+            Ok(Some((_, names))) => names
+                .0
+                .iter()
+                .filter_map(|name| match name {
+                    GeneralName::Rfc822Name(email) => Some(email.to_string().to_lowercase()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if emails.is_empty() {
+            emails.extend(attribute(&tbs.subject, EMAIL_ADDRESS).map(|email| email.to_lowercase()));
+        }
+        emails
+    }
+
+    pub fn has_email(&self, email: &str) -> bool {
+        self.emails().contains(&email.to_lowercase())
+    }
+
+    /// The subject's common name, else its first address.
+    pub fn name(&self) -> String {
+        attribute(&self.0.tbs_certificate.subject, CN)
+            .or_else(|| self.emails().into_iter().next())
+            .unwrap_or_default()
+    }
+
+    /// The issuer's common name, else its whole name.
+    pub fn issuer(&self) -> String {
+        let issuer = &self.0.tbs_certificate.issuer;
+        attribute(issuer, CN).unwrap_or_else(|| issuer.to_string())
+    }
+
+    pub fn not_after(&self) -> SystemTime {
+        self.0.tbs_certificate.validity.not_after.to_system_time()
+    }
+
+    fn valid_at(&self, now: SystemTime) -> bool {
+        let validity = &self.0.tbs_certificate.validity;
+        validity.not_before.to_system_time() <= now && now <= validity.not_after.to_system_time()
+    }
+
+    pub(crate) fn rsa_key(&self) -> Option<RsaPublicKey> {
+        let spki = &self.0.tbs_certificate.subject_public_key_info;
+        (spki.algorithm.oid == RSA_ENCRYPTION)
+            .then(|| RsaPublicKey::try_from(spki.owned_to_ref()).ok())
+            .flatten()
+    }
+
+    pub(crate) fn subject_key_identifier(&self) -> Option<Vec<u8>> {
+        let (_, ski) = self.0.tbs_certificate.get::<SubjectKeyIdentifier>().ok()??;
+        Some(ski.0.as_bytes().to_vec())
+    }
+
+    /// Whether `issuer` made this certificate: it names it, and its key signed it.
+    fn issued_by(&self, issuer: &Certificate) -> bool {
+        let cert = &self.0;
+        cert.tbs_certificate.issuer == issuer.0.tbs_certificate.subject
+            && issuer.signed(&cert.tbs_certificate, cert.signature_algorithm.oid, &cert.signature)
+    }
+
+    /// Whether this certificate's key made `signature` over the DER of `tbs` with `algorithm`.
+    fn signed(&self, tbs: &impl Encode, algorithm: ObjectIdentifier, signature: &BitString) -> bool {
+        let (Some(key), Ok(tbs), Some(signature)) = (self.rsa_key(), tbs.to_der(), signature.as_bytes()) else {
+            return false;
+        };
+        Hash::of_signature(algorithm).is_some_and(|hash| hash.verify(&key, &tbs, signature))
+    }
+
+    /// Whether one of `crls` that `issuer` signed lists this certificate.
+    fn revoked_by(&self, issuer: &Certificate, crls: &[CertificateList]) -> bool {
+        let serial = &self.0.tbs_certificate.serial_number;
+        crls.iter().any(|crl| {
+            let tbs = &crl.tbs_cert_list;
+            tbs.issuer == issuer.0.tbs_certificate.subject
+                && tbs
+                    .revoked_certificates
+                    .iter()
+                    .flatten()
+                    .any(|revoked| revoked.serial_number == *serial)
+                && issuer.signed(tbs, crl.signature_algorithm.oid, &crl.signature)
+        })
+    }
+}
+
+fn attribute(name: &Name, oid: ObjectIdentifier) -> Option<String> {
+    name.0
+        .iter()
+        .flat_map(|rdn| rdn.0.iter())
+        .find(|attribute| attribute.oid == oid)
+        .and_then(|attribute| {
+            let value = &attribute.value;
+            value
+                .decode_as::<Utf8StringRef<'_>>()
+                .map(|s| s.to_string())
+                .or_else(|_| value.decode_as::<PrintableStringRef<'_>>().map(|s| s.to_string()))
+                .or_else(|_| value.decode_as::<Ia5StringRef<'_>>().map(|s| s.to_string()))
+                .ok()
+        })
+}
+
+/// The DER certificates laid end to end in `der`, as [`Identity::chain_der`] writes them.
+pub(crate) fn certificates(der: &[u8]) -> Result<Vec<Certificate>> {
+    let mut reader = SliceReader::new(der)?;
+    let mut certs = Vec::new();
+    while !reader.is_finished() {
+        certs.push(Certificate(reader.decode()?));
+    }
+    Ok(certs)
+}
+
+/// A digest algorithm a signature is made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hash {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl Hash {
+    pub(crate) fn of_digest(oid: ObjectIdentifier) -> Option<Hash> {
+        match oid {
+            ID_SHA_1 => Some(Hash::Sha1),
+            ID_SHA_256 => Some(Hash::Sha256),
+            ID_SHA_384 => Some(Hash::Sha384),
+            ID_SHA_512 => Some(Hash::Sha512),
+            _ => None,
+        }
+    }
+
+    fn of_signature(oid: ObjectIdentifier) -> Option<Hash> {
+        match oid {
+            SHA_1_WITH_RSA_ENCRYPTION => Some(Hash::Sha1),
+            SHA_256_WITH_RSA_ENCRYPTION => Some(Hash::Sha256),
+            SHA_384_WITH_RSA_ENCRYPTION => Some(Hash::Sha384),
+            SHA_512_WITH_RSA_ENCRYPTION => Some(Hash::Sha512),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn digest(self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Hash::Sha1 => sha1::Sha1::digest(data).to_vec(),
+            Hash::Sha256 => Sha256::digest(data).to_vec(),
+            Hash::Sha384 => Sha384::digest(data).to_vec(),
+            Hash::Sha512 => Sha512::digest(data).to_vec(),
+        }
+    }
+
+    /// Whether `signature` is `key`'s RSASSA-PKCS1-v1_5 signature over `data`.
+    pub(crate) fn verify(self, key: &RsaPublicKey, data: &[u8], signature: &[u8]) -> bool {
+        let scheme = match self {
+            Hash::Sha1 => Pkcs1v15Sign::new::<sha1::Sha1>(),
+            Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
+            Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
+            Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
+        };
+        key.verify(scheme, &self.digest(data), signature).is_ok()
+    }
+}
+
+/// Why a certificate that made a good signature isn't trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Distrust {
+    /// It, or a certificate above it, is outside its validity period.
+    Expired,
+    SelfSigned,
+    /// It doesn't chain to a root the system trusts.
+    Untrusted,
+    /// Its issuer revoked it.
+    Revoked,
+}
+
+/// The most certificates a chain may have between a signer and a root.
+const MAX_CHAIN: usize = 8;
+
+/// Checks that `cert` chains, through `intermediates`, to one of `roots`, each certificate
+/// within its validity period at `now`. Self-signed certificates are never trusted as signers.
+/// Revocation is known only from `crls`, the lists the message carries; nothing is fetched.
+pub fn validate(
+    cert: &Certificate,
+    intermediates: &[Certificate],
+    roots: &[Certificate],
+    crls: &[CertificateList],
+    now: SystemTime,
+) -> std::result::Result<(), Distrust> {
+    if cert.issued_by(cert) {
+        return Err(Distrust::SelfSigned);
+    }
+    let mut current = cert;
+    for _ in 0..MAX_CHAIN {
+        if !current.valid_at(now) {
+            return Err(Distrust::Expired);
+        }
+        let root = roots.iter().find(|root| current.issued_by(root));
+        let issuer = root
+            .or_else(|| {
+                intermediates
+                    .iter()
+                    .find(|issuer| *issuer != current && current.issued_by(issuer))
+            })
+            .ok_or(Distrust::Untrusted)?;
+        if current.revoked_by(issuer, crls) {
+            return Err(Distrust::Revoked);
+        }
+        if root.is_some() {
+            return if issuer.valid_at(now) {
+                Ok(())
+            } else {
+                Err(Distrust::Expired)
+            };
+        }
+        current = issuer;
+    }
+    Err(Distrust::Untrusted)
+}
+
+/// The root certificates the operating system trusts. Read on each call, so none stay in memory.
+pub fn system_roots() -> Vec<Certificate> {
+    let loaded = rustls_native_certs::load_native_certs();
+    loaded
+        .certs
+        .iter()
+        .filter_map(|der| Certificate::from_der(der).ok())
+        .collect()
+}
+
+/// The user's own certificate with its private key, kept in the encrypted store (ADR-0003).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The PKCS#8 DER private key.
+    key: Vec<u8>,
+    /// The certificate of `key` first, then the rest of its chain.
+    chain: Vec<Certificate>,
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Identity({:?})", self.certificate())
+    }
+}
+
+impl Identity {
+    /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its RSA private key and
+    /// the certificates beside it, the key's own first.
+    pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Identity> {
+        let store = p12_keystore::KeyStore::from_pkcs12(
+            pkcs12,
+            password,
+            p12_keystore::Pkcs12ImportPolicy::Relaxed,
+        )
+        .map_err(|error| Error::Pkcs12(error.to_string()))?;
+        let (_, chain) = store.private_key_chain().ok_or(Error::NoPrivateKey)?;
+        let certs = chain
+            .certs()
+            .iter()
+            .map(|cert| Certificate::from_der(cert.as_der()))
+            .collect::<Result<Vec<_>>>()?;
+        Identity::new(chain.key().as_der().to_vec(), certs)
+    }
+
+    /// The identity [`Identity::key_der`] and [`Identity::chain_der`] wrote.
+    pub fn from_parts(key: Vec<u8>, chain: &[u8]) -> Result<Identity> {
+        Identity::new(key, certificates(chain)?)
+    }
+
+    /// `key` with `certs`, ordered with the key's own certificate first.
+    pub(crate) fn new(key: Vec<u8>, mut certs: Vec<Certificate>) -> Result<Identity> {
+        let public = RsaPrivateKey::from_pkcs8_der(&key)
+            .map_err(|_| Error::Unsupported("a private key that isn't RSA".into()))?
+            .to_public_key();
+        let own = certs
+            .iter()
+            .position(|cert| cert.rsa_key().as_ref() == Some(&public))
+            .ok_or(Error::NoCertificateForKey)?;
+        certs.swap(0, own);
+        Ok(Identity { key, chain: certs })
+    }
+
+    pub fn certificate(&self) -> &Certificate {
+        &self.chain[0]
+    }
+
+    pub fn chain(&self) -> &[Certificate] {
+        &self.chain
+    }
+
+    pub fn key_der(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// The chain's DER certificates laid end to end.
+    pub fn chain_der(&self) -> Result<Vec<u8>> {
+        let mut der = Vec::new();
+        for cert in &self.chain {
+            cert.0.encode_to_vec(&mut der)?;
+        }
+        Ok(der)
+    }
+
+    pub(crate) fn rsa_key(&self) -> Result<RsaPrivateKey> {
+        RsaPrivateKey::from_pkcs8_der(&self.key).map_err(|error| Error::Malformed(error.to_string()))
+    }
+}

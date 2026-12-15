@@ -13,10 +13,11 @@ ALLOWED = {
     "imap": {"engine"},
     "mail-smtp": {"engine", "mail-mime"},
     "mail-pgp": {"engine", "mail-mime"},
+    "mail-smime": {"mail-mime"},
     "mail-store": {"engine", "mail-mime"},
     "mail-render": {"mail-mime"},
     "mail-mcp": {"engine", "mail-mime", "mail-pgp", "mail-store", "imap", "mail-smtp"},
-    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-smtp", "mail-store", "fixture"},
+    "app": {"engine", "imap", "mail-mime", "mail-pgp", "mail-render", "mail-smime", "mail-smtp", "mail-store", "fixture"},
 }
 WHY = {
     "app": "The app and the MCP server depend on the engine, never on each other (ADR-0006, #102).",

@@ -1,0 +1,199 @@
+use std::time::SystemTime;
+
+use engine::{Address, Identity as Sender};
+use mail_mime::Draft;
+use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
+use mail_smime::{Distrust, Error, Identity, Opened, Protection, SignatureStatus, open, protect, validate};
+
+const ANN: &str = "ann@example.org";
+const BOB: &str = "bob@example.org";
+
+fn draft(to: &str) -> Draft {
+    Draft {
+        to: vec![Address {
+            name: None,
+            email: to.into(),
+        }],
+        subject: "Plans".into(),
+        text: "Meet at noon.".into(),
+        ..Draft::new(&Sender {
+            name: Some("Ann".into()),
+            email: ANN.into(),
+            reply_to: None,
+            signature: String::new(),
+        })
+    }
+}
+
+fn open_now(raw: &[u8], identities: &[Identity], ca: &Ca) -> Result<Opened, Error> {
+    open(raw, identities, std::slice::from_ref(&ca.certificate), SystemTime::now())
+}
+
+fn status(opened: &Opened) -> Option<SignatureStatus> {
+    opened.signature.as_ref().map(|check| check.status)
+}
+
+#[test]
+fn signed_mail_from_a_certificate_a_trusted_root_issued_is_valid() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.issue(ANN);
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ann).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        (
+            status(&opened),
+            opened.signature.and_then(|check| check.signer),
+            opened.encrypted,
+            opened.message.text.as_deref(),
+            opened.message.envelope.subject.as_deref()
+        ),
+        (
+            Some(SignatureStatus::Valid),
+            Some(ann.certificate().clone()),
+            false,
+            Some("Meet at noon."),
+            Some("Plans")
+        )
+    );
+}
+
+#[test]
+fn a_signed_message_changed_on_the_way_fails() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
+    let changed = String::from_utf8(raw).unwrap().replace("noon", "dawn");
+    let opened = open_now(changed.as_bytes(), &[], &ca).unwrap();
+    assert_eq!(status(&opened), Some(SignatureStatus::Invalid));
+}
+
+#[test]
+fn opaque_signed_data_is_verified() {
+    let ca = Ca::new("Test CA");
+    let raw = opaque_signed(b"Content-Type: text/plain\r\n\r\nMeet at noon.", &ca.issue(ANN));
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        (status(&opened), opened.message.text.as_deref()),
+        (Some(SignatureStatus::Valid), Some("Meet at noon."))
+    );
+}
+
+#[test]
+fn signed_and_encrypted_mail_opens_with_the_recipient_s_certificate() {
+    let ca = Ca::new("Test CA");
+    let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
+    let certs = [(BOB.to_owned(), bob.certificate().clone())];
+    let raw = protect(&draft(BOB), Protection::SignAndEncrypt, &certs, &ann).unwrap();
+    let opened = open_now(&raw, &[bob], &ca).unwrap();
+    assert_eq!(
+        (opened.encrypted, status(&opened), opened.message.text.as_deref()),
+        (true, Some(SignatureStatus::Valid), Some("Meet at noon."))
+    );
+}
+
+#[test]
+fn the_sender_can_read_the_copy_they_encrypted() {
+    let ca = Ca::new("Test CA");
+    let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
+    let certs = [(BOB.to_owned(), bob.certificate().clone())];
+    let raw = protect(&draft(BOB), Protection::Encrypt, &certs, &ann).unwrap();
+    let opened = open_now(&raw, &[ann], &ca).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.signature, opened.message.text.as_deref()),
+        (true, None, Some("Meet at noon."))
+    );
+}
+
+#[test]
+fn mail_none_of_your_certificates_opens_says_so() {
+    let ca = Ca::new("Test CA");
+    let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
+    let certs = [(BOB.to_owned(), bob.certificate().clone())];
+    let raw = protect(&draft(BOB), Protection::Encrypt, &certs, &ann).unwrap();
+    let carol = ca.issue("carol@example.org");
+    assert_eq!(open_now(&raw, &[carol], &ca), Err(Error::NoDecryptionKey));
+}
+
+#[test]
+fn encrypting_to_a_recipient_without_a_certificate_is_refused() {
+    let ca = Ca::new("Test CA");
+    let result = protect(&draft(BOB), Protection::Encrypt, &[], &ca.issue(ANN));
+    assert_eq!(result, Err(Error::NoCertificate(BOB.into())));
+}
+
+#[test]
+fn a_self_signed_signer_is_unverified() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &self_signed(ANN)).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        status(&opened),
+        Some(SignatureStatus::Unverified(Distrust::SelfSigned))
+    );
+}
+
+#[test]
+fn an_expired_signer_is_unverified() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue_expired(ANN)).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        status(&opened),
+        Some(SignatureStatus::Unverified(Distrust::Expired))
+    );
+}
+
+#[test]
+fn a_signer_no_trusted_root_issued_is_unverified() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
+    let opened = open(&raw, &[], &[], SystemTime::now()).unwrap();
+    assert_eq!(
+        status(&opened),
+        Some(SignatureStatus::Unverified(Distrust::Untrusted))
+    );
+}
+
+#[test]
+fn a_certificate_its_issuer_revoked_is_unverified() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.issue(ANN).certificate().clone();
+    let crl = ca.revoke(&ann);
+    let roots = [ca.certificate.clone()];
+    assert_eq!(
+        (
+            validate(&ann, &[], &roots, &[], SystemTime::now()),
+            validate(&ann, &[], &roots, &[crl], SystemTime::now())
+        ),
+        (Ok(()), Err(Distrust::Revoked))
+    );
+}
+
+#[test]
+fn a_pkcs12_file_gives_its_key_and_certificate() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.issue(ANN);
+    let file = pkcs12(&ann, "secret");
+    assert_eq!(
+        (
+            Identity::from_pkcs12(&file, "secret").map(|identity| identity.certificate().emails()),
+            Identity::from_pkcs12(&file, "wrong").is_err()
+        ),
+        (Ok(vec![ANN.to_owned()]), true)
+    );
+}
+
+#[test]
+fn an_identity_reads_back_from_what_the_store_keeps() {
+    let ann = Ca::new("Test CA").issue(ANN);
+    let kept = Identity::from_parts(ann.key_der().to_vec(), &ann.chain_der().unwrap()).unwrap();
+    assert_eq!(kept, ann);
+}
+
+#[test]
+fn a_message_without_smime_is_neither_signed_nor_encrypted() {
+    let opened = open(b"Subject: hi\r\n\r\nhello", &[], &[], SystemTime::now()).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.signature, opened.message.text.as_deref()),
+        (false, None, Some("hello"))
+    );
+}

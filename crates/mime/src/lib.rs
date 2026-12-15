@@ -11,12 +11,13 @@ mod unsubscribe;
 
 pub use agent::AgentText;
 pub use build::{
-    Draft, NewAttachment, build_body, build_encrypted, build_message, build_signed, display_address,
-    references,
+    Draft, NewAttachment, build_body, build_encrypted, build_message, build_signed, build_smime_enveloped,
+    build_smime_signed, display_address, references, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use parse::{
-    Attachment, ParsedMessage, Pgp, PgpPayload, parse, part_content, pgp_payload, with_part_contents,
+    Attachment, ParsedMessage, Pgp, PgpPayload, SmimePayload, parse, part_content, pgp_payload,
+    smime_payload, with_part_contents,
 };
 pub use quote::{html_quote_start, text_quote_start};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html};
