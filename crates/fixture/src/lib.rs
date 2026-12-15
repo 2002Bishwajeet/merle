@@ -7,7 +7,7 @@
 
 mod client;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -43,8 +43,15 @@ pub const BOB: Account = Account {
     password: "bob-fixture-pw",
 };
 
-fn scripts() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixture")
+/// The `scripts/fixture` directory of the checkout the test runs in, found from the working
+/// directory (nextest and `cargo test` start in the package root). A compile-time path would
+/// point at a deleted worktree when a shared `CARGO_TARGET_DIR` reuses another checkout's binary.
+pub fn scripts() -> PathBuf {
+    let cwd = std::env::current_dir().expect("the working directory exists");
+    cwd.ancestors()
+        .map(|dir| dir.join("scripts/fixture"))
+        .find(|dir| dir.join("up.sh").is_file())
+        .unwrap_or_else(|| panic!("no scripts/fixture above {}", cwd.display()))
 }
 
 fn run(script: &str) {
@@ -169,6 +176,12 @@ mod tests {
     use rustls::crypto::CryptoProvider;
 
     use super::{ring_provider, seeded, tls_config};
+
+    #[test]
+    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
+        let up = super::scripts().join("up.sh");
+        assert!(up.is_file(), "{}", up.display());
+    }
 
     #[test]
     fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
