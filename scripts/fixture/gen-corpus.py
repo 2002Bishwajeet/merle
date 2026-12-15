@@ -224,6 +224,62 @@ def conversation():
     save("INBOX", "html", msg)
 
 
+# Made once with the pgp crate from a throwaway key for carol@example.org (#52): the value of an
+# Autocrypt header offering her key, and a PGP/MIME signed message (RFC 3156 §5) from its
+# Content-Type on. The signature covers only the signed part, so the headers around it are free
+# to change.
+CAROL_AUTOCRYPT = """addr=carol@example.org; keydata=
+ xjMEayDwmRYJKwYBBAHaRw8BAQdAS30serW/Yf5BXhyRzBjg5ppgUG8ogw97QfgzZvWZjOrN
+ H0Nhcm9sIEpvbmVzIDxjYXJvbEBleGFtcGxlLm9yZz7ChgQTFggALgUCayDwmRYhBGaG+aFa
+ wx2vrX8VZK+vkK+Zn9qbAhsDAh4BAQsBFQEWAScCGQEACgkQr6+Qr5mf2psY0AEAhr34Udx0
+ SWYyd+tSzbW51+aFX5Md/9E355z991tC7HUBAKEL/bSxlVk9s0y9OJH80iG1qhoe5X8rHYIy
+ 3RstCLUBzjgEayDwmRIKKwYBBAGXVQEFAQEHQPKZ5HrgXOpcsmTbZNPUVMbsLS8ZSIDvtu6J
+ 9XaA5+djAwEIB8J4BBgWCAAgBQJrIPCZAhsMFiEEZob5oVrDHa+tfxVkr6+Qr5mf2psACgkQ
+ r6+Qr5mf2pvxugD/RuzaGz+MeEATe3Nrj8QtkV6tMkT00B8WJXakz0OkHKMA/RbXBKubK9Qy
+ eqQ8kRBh2ycaDhJ/UBExuFZlMXVCOU4B"""
+
+CAROL_SIGNED = """Content-Type: multipart/signed; micalg="pgp-sha256";
+ protocol="application/pgp-signature";
+ boundary="18f15dcc1fb66884_bb0487572201d18c_295226eb928cdf91"
+
+--18f15dcc1fb66884_bb0487572201d18c_295226eb928cdf91
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Alice,
+
+The 08:12 from Porto gets in at 11:05. I signed this one so you can see it'=
+s from me.
+
+Carol
+
+--18f15dcc1fb66884_bb0487572201d18c_295226eb928cdf91
+Content-Type: application/pgp-signature
+Content-Disposition: attachment; filename="signature.asc"
+Content-Transfer-Encoding: base64
+
+LS0tLS1CRUdJTiBQR1AgU0lHTkFUVVJFLS0tLS0KCnduVUVBQllJQUIwV0lRUm1odm1oV3NNZHI2
+MS9GV1N2cjVDdm1aL2Ftd1VDYXlEd21RQUtDUkN2cjVDdm1aL2EKbXdESUFQNHk2NEprZXg5a2Z2
+MXlnS09keHlvZFhQZ2VvNVJXT1Zid1NzbVJIU05JYWdEN0JhaWlVNzM1UzM5KworZUd1NUk2SERz
+aHFZZzJkSEVMQTNuQ2FQZmRZalE4PQo9dHhDSgotLS0tLUVORCBQR1AgU0lHTkFUVVJFLS0tLS0K
+
+--18f15dcc1fb66884_bb0487572201d18c_295226eb928cdf91--
+"""
+
+
+def autocrypt_signed():
+    """Carol's signed message whose Autocrypt header offers her key, so reading it keeps the key;
+    her signature checks out with that key but reads as not verified, since anyone can offer a key
+    that way (#52). Dated after the conversation and before the other
+    scripts, clear of the rows the UI flows act on."""
+    msg = message(84, CAROL, ALICE, "Signed: train times for Lisbon", at=-6)
+    head = msg.as_bytes().split(b"\r\n\r\n")[0].decode().replace("\r\n", "\n")
+    raw = f"{head}\nAutocrypt: {CAROL_AUTOCRYPT}\nMIME-Version: 1.0\n{CAROL_SIGNED}"
+    written["INBOX"] = written.get("INBOX", 0) + 1
+    path = OUT / "INBOX" / f"{written['INBOX']:02}-signed.eml"
+    path.write_bytes(raw.replace("\n", "\r\n").encode())
+
+
 if __name__ == "__main__":
     shutil.rmtree(OUT, ignore_errors=True)
     inbox()
@@ -232,4 +288,5 @@ if __name__ == "__main__":
     sent()
     scripts()
     conversation()
+    autocrypt_signed()
     print(", ".join(f"{box}: {count}" for box, count in sorted(written.items())))

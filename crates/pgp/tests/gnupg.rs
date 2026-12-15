@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::{MemoryStore, address, draft};
-use mail_mime::{PgpPayload, build_body, pgp_payload};
+use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
 use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
     open, protect,
@@ -193,9 +193,35 @@ fn attachment_beside_the_inline_block_is_not_shown_as_signed() {
     ) + "--mix\r\nContent-Type: application/pdf\r\n\
          Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n";
     let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
+    let unprotected: Vec<_> = opened
+        .unprotected_attachments
+        .iter()
+        .map(|attachment| (attachment.name.as_deref(), attachment.part.clone()))
+        .collect();
     assert_eq!(
-        (opened.signature, opened.message.attachments),
-        (by_bob(SignatureStatus::Valid), vec![])
+        (opened.signature, opened.message.attachments, unprotected),
+        (
+            by_bob(SignatureStatus::Valid),
+            vec![],
+            vec![(Some("invoice.pdf"), vec![2])]
+        )
+    );
+}
+
+#[test]
+fn signed_mail_keeps_its_list_unsubscribe() {
+    let unsubscribe = "List-Unsubscribe: <https://lists.example.org/leave>\r\n";
+    let opened = |name: &str| {
+        let raw = format!("{unsubscribe}{}", fixture(name));
+        open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap()
+    };
+    let leave = Some(Unsubscribe::Browser("https://lists.example.org/leave".into()));
+    assert_eq!(
+        [
+            opened("mime-signed.eml").message.unsubscribe,
+            opened("inline-signed.eml").message.unsubscribe
+        ],
+        [leave.clone(), leave]
     );
 }
 
@@ -355,7 +381,7 @@ fn gpg_decrypts_and_verifies_our_encrypted_message() {
     let raw = protect(
         &draft,
         Protection::SignAndEncrypt,
-        &[public("bob")],
+        &[("bob@example.org".into(), public("bob"))],
         &alice_store(),
     )
     .unwrap();

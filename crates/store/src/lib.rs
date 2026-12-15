@@ -31,6 +31,7 @@ pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
+pub use settings::KeptKey;
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -75,6 +76,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_settings.sql"),
     include_str!("../migrations/0012_remote_content.sql"),
     include_str!("../migrations/0013_cached_parts.sql"),
+    include_str!("../migrations/0014_account_name.sql"),
+    include_str!("../migrations/0015_openpgp.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

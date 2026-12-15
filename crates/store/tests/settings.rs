@@ -5,7 +5,7 @@ use engine::{
     Accent, AccountId, Action, Agents, Appearance, Density, Mailbox, MailboxAccess, Messages, Settings,
     SyncState, Uid, UidValidity,
 };
-use mail_store::Store;
+use mail_store::{KeptKey, Store};
 
 fn changed() -> Settings {
     Settings {
@@ -128,4 +128,85 @@ fn secret_keys_are_kept_once_per_fingerprint() {
         fixture.store.secret_keys().unwrap(),
         vec![b"second".to_vec(), b"other".to_vec()]
     );
+}
+
+fn at(secs: u64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}
+
+#[test]
+fn a_public_key_is_found_by_its_address_in_any_case() {
+    let mut fixture = open();
+    fixture
+        .store
+        .import_public_key("Bob@Example.org", b"bob")
+        .unwrap();
+    assert_eq!(
+        fixture.store.public_key("bob@EXAMPLE.org").unwrap(),
+        Some(KeptKey {
+            key: b"bob".to_vec(),
+            imported: true
+        })
+    );
+}
+
+#[test]
+fn an_imported_public_key_replaces_the_one_before() {
+    let mut fixture = open();
+    fixture
+        .store
+        .import_public_key("bob@example.org", b"old")
+        .unwrap();
+    fixture
+        .store
+        .import_public_key("bob@example.org", b"new")
+        .unwrap();
+    assert_eq!(
+        fixture.store.public_keys().unwrap(),
+        vec![("bob@example.org".to_owned(), b"new".to_vec())]
+    );
+}
+
+#[test]
+fn an_autocrypt_key_from_newer_mail_replaces_one_from_older_mail() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .collect_autocrypt_key("bob@example.org", b"old", at(100))
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"new", at(200))
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"older", at(150))
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(KeptKey {
+            key: b"new".to_vec(),
+            imported: false
+        })
+    );
+}
+
+#[test]
+fn an_autocrypt_key_never_replaces_an_imported_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.import_public_key("bob@example.org", b"imported").unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"offered", at(200))
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(KeptKey {
+            key: b"imported".to_vec(),
+            imported: true
+        })
+    );
+}
+
+#[test]
+fn an_address_without_a_public_key_has_none() {
+    assert_eq!(open().store.public_key("nobody@example.org").unwrap(), None);
 }

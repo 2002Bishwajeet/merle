@@ -41,7 +41,7 @@ use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
-use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
+use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -124,6 +124,8 @@ pub struct Parsed {
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Without previews.
     pub attachments: Attachments,
+    /// `None` when the body couldn't be read.
+    pub trust: Option<Trust>,
 }
 
 impl From<Body> for Parsed {
@@ -132,6 +134,7 @@ impl From<Body> for Parsed {
             body,
             unsubscribe: None,
             attachments: Attachments::default(),
+            trust: None,
         }
     }
 }
@@ -141,7 +144,11 @@ impl Body {
     /// leave the list it came from; and its attachments. Parses the message: call it off the UI
     /// thread.
     pub fn parse(raw: &[u8]) -> Parsed {
-        let message = mail_mime::parse(raw);
+        Body::read(raw, mail_mime::parse(raw))
+    }
+
+    /// As [`Body::parse`], for `message` already parsed from `raw`.
+    pub fn read(raw: &[u8], message: mail_mime::ParsedMessage) -> Parsed {
         let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
         let html = message.html.as_deref().map(|html| (sanitized(html), html));
         let attachments = Attachments::read(raw, &message, html.as_ref().map(|(sanitized, _)| &**sanitized));
@@ -160,6 +167,7 @@ impl Body {
             body,
             unsubscribe: message.unsubscribe,
             attachments,
+            trust: None,
         }
     }
 
@@ -227,6 +235,8 @@ pub struct OpenMessage {
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
     /// reader stacks the others, collapsed, above and below it, so each can be opened.
     pub thread: Vec<ThreadEntry>,
+    /// Its encryption and signature, once the body is read.
+    pub trust: Option<Trust>,
 }
 
 impl OpenMessage {
@@ -489,6 +499,7 @@ impl Reader {
             Some(message) => {
                 message.body = parsed.body;
                 message.unsubscribe = parsed.unsubscribe;
+                message.trust = parsed.trust;
                 drop_previews(
                     std::mem::replace(&mut message.attachments, parsed.attachments),
                     cx,
@@ -1382,14 +1393,14 @@ impl Reader {
             .pt(space.xl)
             .pb(space.md)
             .child(
-                div()
-                    .flex_1()
-                    .min_w(theme::reader_wrap_width())
-                    .child(ReaderHeader::new(
+                div().flex_1().min_w(theme::reader_wrap_width()).child(
+                    ReaderHeader::new(
                         message.subject.clone(),
                         message.sender.clone(),
                         message.date.clone(),
-                    )),
+                    )
+                    .when_some(message.trust.clone(), ReaderHeader::trust),
+                ),
             )
             .when(message.body.quotes(), |row| {
                 row.child(
@@ -2192,6 +2203,7 @@ mod tests {
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
+            trust: None,
         }
     }
 
