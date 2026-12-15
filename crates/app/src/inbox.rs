@@ -1799,33 +1799,31 @@ impl Inbox {
             .iter()
             .map(|state| {
                 let email = state.email();
-                let rows =
-                    self.mailboxes
-                        .iter()
-                        .filter(|mailbox| mailbox.account == state.account.id)
-                        .map(|mailbox| {
-                            let id = mailbox.id;
-                            let label = mailbox.label();
-                            let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                                let rows = match dragged.marked {
-                                    true => this
-                                        .list
-                                        .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                                    false => vec![dragged.row.clone()],
-                                };
-                                this.move_dragged(rows, id, window, cx);
-                            });
-                            SidebarMenuItem::from(
-                                MailboxRow::new(label.clone(), mailbox.icon())
-                                    .id(SharedString::from(format!("{email}/{label}")))
-                                    .unread(mailbox.unread)
-                                    .active(!searching && self.current == Some(Place::Mailbox(id)))
-                                    .on_drop(drop),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(Place::Mailbox(id), window, cx)
-                            }))
+                let rows = self
+                    .mailboxes
+                    .iter()
+                    .filter(|mailbox| mailbox.account == state.account.id)
+                    .map(|mailbox| {
+                        let (id, place) = (mailbox.id, Place::Mailbox(mailbox.id));
+                        let label = mailbox.label();
+                        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+                            let rows = match dragged.marked {
+                                true => this
+                                    .list
+                                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                                false => vec![dragged.row.clone()],
+                            };
+                            this.move_dragged(rows, id, window, cx);
                         });
+                        SidebarMenuItem::from(
+                            MailboxRow::new(label.clone(), mailbox.icon())
+                                .id(SharedString::from(format!("{email}/{label}")))
+                                .unread(mailbox.unread)
+                                .active(!searching && self.current == Some(place))
+                                .on_drop(drop),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
+                    });
                 SidebarGroup::new(state.label()).child(SidebarMenu::new().children(rows))
             })
             .collect();

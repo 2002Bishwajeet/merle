@@ -1,8 +1,9 @@
 # Multiple accounts (#53) against the local mail fixture, after alice.txt and compose.txt left the
 # demo account and alice's in this profile and alice's "Lunch on Friday" in bob's Inbox: add bob's
 # account, which syncs on its own, open All inboxes and reply to bob's newest message, which comes
-# from bob; look at All sent; rename bob's account and see the sidebar call it that; then remove
-# it, leaving the profile as it was for the RSS measurement. Light and dark at each step.
+# from bob; look at All sent; rename bob's account and see Settings, the sidebar and the palette
+# call it that; then remove it, leaving the profile as it was for the RSS measurement. Light and
+# dark at each step.
 wait-idle 60000
 click add-account
 click setup-email
@@ -27,7 +28,7 @@ wait-idle 60000
 screenshot unified-02-reply-from-bob-dark.png
 appearance light
 screenshot unified-02-reply-from-bob-light.png
-key ctrl-shift-d
+click compose-close
 wait-idle 60000
 click all/Sent
 wait-idle 60000
@@ -53,17 +54,28 @@ wait-idle 60000
 screenshot unified-06-sidebar-dark.png
 appearance light
 screenshot unified-06-sidebar-light.png
+key ctrl-k
+type Personal
+# The dialog fades in.
+wait 500
+screenshot unified-07-palette-light.png
+appearance dark
+screenshot unified-07-palette-dark.png
+key escape
+wait 500
+click all/Inbox
+wait-idle 60000
 click open-settings
 wait-idle
 click remove-account-3
 wait 500
-screenshot unified-07-remove-light.png
+screenshot unified-08-remove-light.png
 appearance dark
-screenshot unified-07-remove-dark.png
+screenshot unified-08-remove-dark.png
 key enter
 wait 500
 key escape
 wait-idle 60000
-screenshot unified-08-removed-dark.png
+screenshot unified-09-removed-dark.png
 appearance light
-screenshot unified-08-removed-light.png
+screenshot unified-09-removed-light.png
