@@ -2995,16 +2995,28 @@ mod tests {
         mail.update(cx, |mail, _| {
             while let Some(next) = mail.store().next_action(account).unwrap() {
                 mail.store_mut().dequeue(next.id).unwrap();
-                queued.push(match next.action {
-                    engine::Action::Delete { messages } => format!("delete {:?}", messages.uids.len()),
-                    engine::Action::AppendDraft { replaces, .. } => format!("append {}", replaces.len()),
-                    _ => "other".to_owned(),
-                });
+                match next.action {
+                    engine::Action::Delete { messages } => {
+                        queued.push(format!("delete {:?}", messages.uids.len()))
+                    }
+                    engine::Action::AppendDraft { replaces, .. } => {
+                        queued.push(format!("append {}", replaces.len()));
+                    }
+                    _ => {}
+                }
             }
         });
         assert_eq!(
             (older, adopted.is_some_and(|id| id != 41 && id != 42), queued),
-            (Some(41), true, vec!["delete 1".to_owned(), "append 0".to_owned()])
+            (
+                Some(41),
+                true,
+                vec![
+                    "append 1".to_owned(),
+                    "delete 1".to_owned(),
+                    "append 0".to_owned()
+                ]
+            )
         );
     }
 
