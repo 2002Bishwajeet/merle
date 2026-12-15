@@ -226,7 +226,7 @@ impl Desktop {
 
 fn handle(request: &Request, cx: &mut App) {
     match *request {
-        Request::Open(ref key) => crate::open_inbox(*key, cx),
+        Request::Open(key) => crate::open_inbox(key, cx),
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
             cx.global_mut::<Desktop>().notifier.quiet = quiet;
