@@ -57,7 +57,6 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 - `rust-mail-mcp` (its own binary; the app never links the MCP server) serves MCP over stdio; optional localhost HTTP.
 - Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`; `send` only when the user enables it, and then only after approval in the app.
 - Email content returned to the agent is wrapped in untrusted-content tags.
-- `create_draft` and `send` are limited to a user-managed recipient allowlist (ADR-0008).
 - Decrypted content is exposed only for accounts/folders where the user allowed it.
 - Every agent action is logged and visible in the app.
 

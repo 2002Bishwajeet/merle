@@ -43,12 +43,12 @@ In order of how much we expect them to matter.
 1. **The host agent's other tools and memory.** The agent may hold a shell, a browser, other mail accounts or long-lived memory. Injected text read through our tools can steer those, and nothing in this client limits them. We can limit what our own tools return and do. We document the risk and suggest running mail access in a session without such tools.
 2. **Exfiltration through a body sent to a known sender.** Approval and the allowlist stop sends to strangers. A draft to an allowlisted address can still carry data the agent read, and the user may approve it. The approval view shows the full body and recipients.
 3. **Platforms that relay attacker-written text.** Ticketing systems, forms and notification services deliver authenticated mail whose text an outsider wrote. DKIM passes, and the content is hostile. These rank lowest and are treated as untrusted data like everything else.
-4. **Compromised trusted server.** A compromised or misconfigured trusted mail server can forge Authentication-Results and break the identity boundary under the default setting.
-5. **Hacked trusted senders.** A compromised known account sends mail with valid authentication. The tier is accurate about who sent it and says nothing about whether they were in control.
-6. **Visible-text injection.** Instructions a human can read in the message pass every hidden-text filter. Stripping does not help, and the boundaries above alone limit what follows.
-7. **Image and PDF payloads.** Text inside images and PDFs can reach an agent that does OCR or has a vision model. Remote content stays blocked. We do not claim to detect these payloads.
-8. **DKIM replay.** A valid signed message can be re-sent to a new recipient, because the signature does not cover the envelope. Oversigned headers and the checks in #173 narrow this, and a replayed message may still pass.
-9. **Approval fatigue.** A user who sees many approval prompts will start approving without reading. We keep prompts rare and the content visible, and a determined attacker can still exploit habit.
+4. **Hacked trusted senders.** A compromised known account sends mail with valid authentication. The tier is accurate about who sent it and says nothing about whether they were in control.
+5. **Visible-text injection.** Instructions a human can read in the message pass every hidden-text filter. Stripping does not help, and the boundaries above alone limit what follows.
+6. **Image and PDF payloads.** Text inside images and PDFs can reach an agent that does OCR or has a vision model. Remote content stays blocked. We do not claim to detect these payloads.
+7. **DKIM replay.** A valid signed message can be re-sent to a new recipient, because the signature does not cover the envelope. Oversigned headers and the checks in #173 narrow this, and a replayed message may still pass.
+8. **Approval fatigue.** A user who sees many approval prompts will start approving without reading. We keep prompts rare and the content visible, and a determined attacker can still exploit habit.
+9. **Compromised trusted server.** A compromised or misconfigured trusted mail server can forge Authentication-Results and break the identity boundary under the default setting.
 
 ### Owner decisions
 - **Q3, no third-party models.** No mail content is sent to a hosted model by the client. A model sees mail through an agent the user runs, outside this client.
