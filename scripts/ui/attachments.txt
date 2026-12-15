@@ -11,9 +11,17 @@ appearance light
 screenshot attachments-01-light.png
 appearance dark
 screenshot attachments-01-dark.png
+# Simplified, the body no longer shows the banner, so it is listed with the others, previewed.
+key shift-v
+wait-idle
+screenshot attachments-02-simplified-dark.png
+appearance light
+screenshot attachments-02-simplified-light.png
+key shift-v
+wait-idle
 hover save-attachment-0
 # The tooltip fades in.
 wait 1000
-screenshot attachments-02-save-tooltip-dark.png
-appearance light
-screenshot attachments-02-save-tooltip-light.png
+screenshot attachments-03-save-tooltip-light.png
+appearance dark
+screenshot attachments-03-save-tooltip-dark.png
