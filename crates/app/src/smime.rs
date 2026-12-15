@@ -24,11 +24,15 @@ pub fn identities(store: &Store) -> Result<Vec<Identity>, String> {
         .collect()
 }
 
-fn identity_for(store: &Store, email: &str) -> Option<Identity> {
+/// The user's own certificates, or none when they can't be read, which is logged.
+fn own(store: &Store) -> Vec<Identity> {
     identities(store)
         .inspect_err(|error| log::warn!("the S/MIME certificates can't be read: {error}"))
         .unwrap_or_default()
-        .into_iter()
+}
+
+fn identity_for<'a>(own: &'a [Identity], email: &str) -> Option<&'a Identity> {
+    own.iter()
         .find(|identity| identity.certificate().has_email(email))
 }
 
@@ -37,9 +41,7 @@ fn identity_for(store: &Store, email: &str) -> Option<Identity> {
 /// names the sender keeps that certificate for the sender, to encrypt to them later. Mail that
 /// can't be decrypted is shown as it came, saying why. Call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Certificate]) -> Readable {
-    let own = identities(store)
-        .inspect_err(|error| log::warn!("the S/MIME certificates can't be read: {error}"))
-        .unwrap_or_default();
+    let own = own(store);
     match mail_smime::open(&raw, &own, roots, SystemTime::now()) {
         Ok(opened) => {
             if let Some(from) = from {
@@ -143,8 +145,8 @@ fn certificate(store: &Store, email: &str) -> Option<Certificate> {
 /// What compose can do for a draft from `from` to `recipients` with S/MIME: `None` when the
 /// sender has no certificate of their own.
 pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<KeyStatus> {
-    identity_for(store, from)?;
-    let own = identities(store).unwrap_or_default();
+    let own = own(store);
+    identity_for(&own, from)?;
     let missing = recipients
         .iter()
         .filter(|address| recipient_certificate(store, &own, &address.email).is_none())
@@ -175,8 +177,8 @@ pub fn outgoing(store: &Store, built: &Draft, draft: &LocalDraft) -> Option<Resu
         (false, true) => Protection::Sign,
         (false, false) => return None,
     };
-    let identity = identity_for(store, &built.from.email)?;
-    let own = identities(store).unwrap_or_default();
+    let own = own(store);
+    let identity = identity_for(&own, &built.from.email)?;
     let certificates: Vec<(String, Certificate)> = built
         .to
         .iter()
@@ -189,7 +191,7 @@ pub fn outgoing(store: &Store, built: &Draft, draft: &LocalDraft) -> Option<Resu
         })
         .collect();
     Some(
-        mail_smime::protect(built, protection, &certificates, &identity).map_err(|error| match error {
+        mail_smime::protect(built, protection, &certificates, identity).map_err(|error| match error {
             Error::NoCertificate(email) => format!("there's no certificate to encrypt to {email}"),
             other => other.to_string(),
         }),

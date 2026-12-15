@@ -186,16 +186,17 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
             true,
         ));
     }
+    let key = if keys.smime { "certificate" } else { "key" };
     if draft.encrypt && !keys.missing.is_empty() {
         return Some((
-            format!("No key for {missing}. Import it in Settings or turn off Encrypt."),
+            format!("No {key} for {missing}. Import it in Settings or turn off Encrypt."),
             true,
         ));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
         (
-            format!("Won't be encrypted: there's no key for {missing}."),
+            format!("Won't be encrypted: there's no {key} for {missing}."),
             false,
         )
     })

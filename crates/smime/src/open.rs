@@ -230,8 +230,7 @@ fn names_recipient(rid: &RecipientIdentifier, cert: &Certificate) -> bool {
 }
 
 fn issued_as(id: &IssuerAndSerialNumber, cert: &Certificate) -> bool {
-    let tbs = &cert.0.tbs_certificate;
-    id.issuer == tbs.issuer && id.serial_number == tbs.serial_number
+    *id == cert.issuer_and_serial()
 }
 
 fn keyed_as(ski: &SubjectKeyIdentifier, cert: &Certificate) -> bool {

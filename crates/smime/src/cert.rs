@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::SystemTime;
 
+use cms::cert::IssuerAndSerialNumber;
 use const_oid::ObjectIdentifier;
 use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use const_oid::db::rfc4519::CN;
@@ -101,6 +102,14 @@ impl Certificate {
         (spki.algorithm.oid == RSA_ENCRYPTION)
             .then(|| RsaPublicKey::try_from(spki.owned_to_ref()).ok())
             .flatten()
+    }
+
+    pub(crate) fn issuer_and_serial(&self) -> IssuerAndSerialNumber {
+        let tbs = &self.0.tbs_certificate;
+        IssuerAndSerialNumber {
+            issuer: tbs.issuer.clone(),
+            serial_number: tbs.serial_number.clone(),
+        }
     }
 
     pub(crate) fn subject_key_identifier(&self) -> Option<Vec<u8>> {

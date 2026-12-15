@@ -2,7 +2,7 @@ use cms::builder::{
     ContentEncryptionAlgorithm, EnvelopedDataBuilder, KeyEncryptionInfo, KeyTransRecipientInfoBuilder,
     SignedDataBuilder, SignerInfoBuilder, create_signing_time_attribute,
 };
-use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+use cms::cert::CertificateChoices;
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::RecipientIdentifier;
 use cms::signed_data::{EncapsulatedContentInfo, SignerIdentifier};
@@ -75,7 +75,7 @@ pub(crate) fn sign(entity: &[u8], identity: &Identity, carried: bool) -> Result<
         oid: ID_SHA_256,
         parameters: None,
     };
-    let sid = SignerIdentifier::IssuerAndSerialNumber(issuer_and_serial(identity.certificate()));
+    let sid = SignerIdentifier::IssuerAndSerialNumber(identity.certificate().issuer_and_serial());
     let detached = (!carried).then_some(digest.as_slice());
     let mut signer_info = SignerInfoBuilder::new(&signer, sid, sha256.clone(), &content, detached)?;
     signer_info.add_signed_attribute(create_signing_time_attribute()?)?;
@@ -96,7 +96,7 @@ pub(crate) fn envelope(content: &[u8], recipients: &[&Certificate]) -> Result<Ve
         let key = cert
             .rsa_key()
             .ok_or_else(|| Error::Unsupported(format!("the certificate of {} isn't RSA", cert.name())))?;
-        let rid = RecipientIdentifier::IssuerAndSerialNumber(issuer_and_serial(cert));
+        let rid = RecipientIdentifier::IssuerAndSerialNumber(cert.issuer_and_serial());
         builder.add_recipient_info(KeyTransRecipientInfoBuilder::new(
             rid,
             KeyEncryptionInfo::Rsa(key),
@@ -109,12 +109,4 @@ pub(crate) fn envelope(content: &[u8], recipients: &[&Certificate]) -> Result<Ve
         content: Any::encode_from(&enveloped)?,
     };
     Ok(info.to_der()?)
-}
-
-fn issuer_and_serial(cert: &Certificate) -> IssuerAndSerialNumber {
-    let tbs = &cert.0.tbs_certificate;
-    IssuerAndSerialNumber {
-        issuer: tbs.issuer.clone(),
-        serial_number: tbs.serial_number.clone(),
-    }
 }
