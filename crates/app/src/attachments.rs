@@ -703,7 +703,11 @@ mod tests {
         PEAK.store(baseline, Ordering::Relaxed);
         let attachments = Attachments::read(&raw, &message, Some(&html));
         let peak = PEAK.load(Ordering::Relaxed) - baseline;
-        assert!(attachments.images[0].as_ref().is_some_and(|jpeg| jpeg.len() == 20 << 20));
+        assert!(
+            attachments.images[0]
+                .as_ref()
+                .is_some_and(|jpeg| jpeg.len() == 20 << 20)
+        );
         assert!(peak < 30 << 20, "reading allocated {peak} bytes at its peak");
     }
 
