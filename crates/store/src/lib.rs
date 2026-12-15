@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_log::AgentCall;
+pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{

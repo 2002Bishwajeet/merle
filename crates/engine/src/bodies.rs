@@ -496,12 +496,12 @@ fn plan(structure: &MessageStructure) -> Vec<Section> {
     plan
 }
 
-/// Signed or encrypted with OpenPGP (RFC 3156), so it needs every byte.
+/// Signed or encrypted with OpenPGP (RFC 3156), at any depth, so it needs every byte.
 fn is_pgp(body: &BodyPart) -> bool {
     matches!(
         body.content_type.as_str(),
         "multipart/signed" | "multipart/encrypted"
-    )
+    ) || body.parts.iter().any(is_pgp)
 }
 
 /// Whether the background leaves the message for [`fetch_body`]: whole and too large for one
@@ -975,6 +975,24 @@ mod tests {
             plan(&structure(2, 6 * MIB, encrypted)),
         ];
         assert_eq!(plans, [[Section::Full], [Section::Full]]);
+    }
+
+    #[test]
+    fn nested_pgp_messages_are_fetched_whole() {
+        let encrypted = multipart(
+            "encrypted",
+            vec![
+                leaf("application/pgp-encrypted", 1),
+                leaf("application/octet-stream", 5 * MIB),
+            ],
+        );
+        let signed = multipart("signed", vec![report(), leaf("application/pgp-signature", 1)]);
+        for nested in [encrypted, signed] {
+            let wrapped = multipart("mixed", vec![nested, leaf("text/plain", 100)]);
+            let structure = structure(1, 6 * MIB, wrapped);
+            assert_eq!(plan(&structure), [Section::Full]);
+            assert!(!left_for_open(&structure));
+        }
     }
 
     #[test]

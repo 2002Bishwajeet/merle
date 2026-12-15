@@ -11,7 +11,7 @@ bad=$(grep -nE '#\[ignore|todo!\(|unimplemented!\(|dbg!\(|#!?\[(allow|expect)\((
 deleted_tests=$(git diff "$base"...HEAD --diff-filter=D --name-only | grep -E '(^|/)tests?/|_test\.rs$')
 removed_test_fns=$(git diff "$base"...HEAD -U0 -- '*.rs' | grep -cE '^-\s*#\[(tokio::|gpui::|gpui_kit::)?test')
 added_test_fns=$(git diff "$base"...HEAD -U0 -- '*.rs' | grep -cE '^\+\s*#\[(tokio::|gpui::|gpui_kit::)?test')
-branch=${GITHUB_HEAD_REF:-$(git branch --show-current)}
+branch=${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}
 decisions=""
 [[ $branch == agent/* ]] && decisions=$(git diff "$base"...HEAD --diff-filter=MDR --name-only -- docs/adr docs/SPEC.md)
 fail=0

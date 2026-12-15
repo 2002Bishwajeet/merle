@@ -689,10 +689,14 @@ impl Mail {
     pub fn send(&mut self, mut draft: LocalDraft, cx: &mut Context<Self>) -> Result<Duration, String> {
         draft.sending = false;
         self.keep_draft(&draft)?;
-        let hold = Duration::from_secs(self.store.undo_send_seconds().unwrap_or(0).into());
-        let until = (!hold.is_zero()).then(|| SystemTime::now() + hold);
+        let hold = Duration::from_secs(
+            self.store
+                .undo_send_seconds()
+                .unwrap_or(mail_store::UNDO_SEND_SECONDS)
+                .into(),
+        );
         self.store
-            .hand_over(draft.id, until)
+            .hand_over(draft.id, Some(SystemTime::now() + hold))
             .map_err(|error| error.to_string())?;
         match self.worker(draft.account) {
             Some(worker) => {
@@ -717,7 +721,7 @@ impl Mail {
             .map_err(|error| error.to_string())
     }
 
-    /// Holds mail sent from now on for `seconds` before it goes, 0 for none.
+    /// Holds mail sent from now on for `seconds` before it goes, 5 to 30.
     pub fn set_undo_send(&mut self, seconds: u32) -> Result<(), String> {
         self.store
             .set_undo_send_seconds(seconds)
@@ -3413,9 +3417,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn mail_sent_with_undo_send_off_is_due_at_once_and_quitting_ends_every_window(
-        cx: &mut TestAppContext,
-    ) {
+    async fn quitting_ends_every_undo_send_window(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let due = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
@@ -3424,13 +3426,13 @@ mod tests {
                 .unwrap();
             let mut draft = local_draft(account, "demo1@example.org", Vec::new());
             draft.id = 42;
-            mail.store.set_undo_send_seconds(0).unwrap();
+            mail.store.set_undo_send_seconds(5).unwrap();
             let window = mail.send(draft, cx).unwrap();
             let held = mail.store.next_send_at(account).unwrap().is_some();
             drop(mail.send_held_now());
             (window, held, mail.store.next_send_at(account).unwrap())
         });
-        assert_eq!(due, (Duration::ZERO, true, None));
+        assert_eq!(due, (Duration::from_secs(5), true, None));
     }
 
     #[gpui_kit::test]

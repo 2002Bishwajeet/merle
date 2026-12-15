@@ -4651,6 +4651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31e981cc9b710410461bf2e474b54da9ccb2fa3212936295bc5c02cb09f3d3f2"
 dependencies = [
  "html5ever 0.40.1",
+ "nom 8.0.0",
  "tendril 0.5.1",
  "thiserror 2.0.21",
  "unicode-width",

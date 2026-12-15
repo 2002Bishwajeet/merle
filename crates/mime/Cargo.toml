@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 ammonia = "4"
 engine = { path = "../engine" }
-html2text = "0.17"
+html2text = { version = "0.17", features = ["css"] }
 html5ever = "0.40"
 # Without default features: the generated Message-ID must not carry the local hostname.
 mail-builder = { version = "2", default-features = false }
