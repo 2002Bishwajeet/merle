@@ -2594,7 +2594,7 @@ mod tests {
             cx.run_until_parked();
         };
         press(cx, "/");
-        cx.update_window(window, |_, window, cx| window.input("a", cx))
+        cx.update_window(window, |_, window, cx| window.input("Invoice", cx))
             .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
