@@ -325,9 +325,8 @@ impl SettingsScreen {
             let imported = importing.await;
             this.update_in(cx, |this, window, cx| {
                 match imported {
-                    Ok(key) => {
-                        let owner = key.emails().first().cloned().unwrap_or_default();
-                        this.keys_note = Some((format!("Imported the key for {owner}.").into(), false));
+                    Ok(note) => {
+                        this.keys_note = Some((note.into(), false));
                         this.import = None;
                         this.focus.focus(window, cx);
                     }

@@ -143,10 +143,14 @@ fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
     Ok(checks)
 }
 
-/// Whether a draft to `recipients` addresses goes out encrypted and signed unless the user says
-/// otherwise: when the auto-encrypt setting is on and every recipient and the sender have a key.
-fn protected_by_default(keys: &KeyStatus, recipients: usize, auto_encrypt: bool) -> bool {
-    auto_encrypt && keys.own && recipients > 0 && keys.missing.is_empty()
+/// Whether `draft` goes out encrypted and signed unless the user says otherwise: when the
+/// auto-encrypt setting is on, every recipient and the sender have a key, and none is in Bcc.
+fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool) -> bool {
+    auto_encrypt
+        && keys.own
+        && !draft.recipients().is_empty()
+        && draft.bcc.is_empty()
+        && keys.missing.is_empty()
 }
 
 /// The line about encryption under the headers, and whether it stops the draft being sent.
@@ -394,7 +398,7 @@ impl Compose {
             .update(cx, |mail, _| mail.key_status(&draft.from.email, &recipients));
         let auto_encrypt = self.mail.read(cx).settings().auto_encrypt;
         if !self.protection_chosen {
-            let protect = protected_by_default(&self.keys, recipients.len(), auto_encrypt);
+            let protect = protected_by_default(&self.keys, &draft, auto_encrypt);
             self.draft.encrypt = protect;
             self.draft.sign = protect;
         }
@@ -987,21 +991,36 @@ mod tests {
         }
     }
 
+    fn grace_bcc_alan() -> LocalDraft {
+        LocalDraft {
+            bcc: grace_and_alan().cc,
+            ..draft()
+        }
+    }
+
     #[test]
     fn a_draft_is_protected_by_default_when_every_recipient_has_a_key() {
-        assert!(protected_by_default(&keys(true, &[]), 2, true));
+        assert!(protected_by_default(&keys(true, &[]), &grace_and_alan(), true));
     }
 
     #[test]
     fn a_draft_is_not_protected_by_default_without_every_key_or_the_setting() {
         assert_eq!(
             [
-                protected_by_default(&keys(true, &["alan@example.org"]), 2, true),
-                protected_by_default(&keys(false, &[]), 2, true),
-                protected_by_default(&keys(true, &[]), 0, true),
-                protected_by_default(&keys(true, &[]), 2, false),
+                protected_by_default(&keys(true, &["alan@example.org"]), &grace_and_alan(), true),
+                protected_by_default(&keys(false, &[]), &grace_and_alan(), true),
+                protected_by_default(
+                    &keys(true, &[]),
+                    &LocalDraft {
+                        to: Vec::new(),
+                        ..draft()
+                    },
+                    true
+                ),
+                protected_by_default(&keys(true, &[]), &grace_and_alan(), false),
+                protected_by_default(&keys(true, &[]), &grace_bcc_alan(), true),
             ],
-            [false; 4]
+            [false; 5]
         );
     }
 

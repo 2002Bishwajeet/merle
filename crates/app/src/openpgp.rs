@@ -179,21 +179,36 @@ pub fn contact_keys(store: &Store) -> Result<Vec<(String, PublicKey)>, String> {
         .collect())
 }
 
-/// Keeps an armored public key for each address in its user IDs; for the first, it returns the
-/// key.
-pub fn import_public_key(store: &mut Store, armored: &str) -> Result<PublicKey, String> {
+/// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
+/// any address in a user ID, so a key naming several is kept only for those without another key;
+/// a key naming one address replaces that address's key.
+pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, String> {
     let key = PublicKey::from_armored(armored).map_err(|_| "That isn't an armored public key.".to_owned())?;
     let emails = key.emails();
     if emails.is_empty() {
         return Err("The key names no email address.".into());
     }
+    let (imported, kept): (Vec<String>, Vec<String>) = emails.iter().cloned().partition(|email| {
+        emails.len() == 1
+            || contact_key(store, email).is_none_or(|(other, _)| other.fingerprint() == key.fingerprint())
+    });
+    if imported.is_empty() {
+        return Err(format!(
+            "Nothing imported: {} already have other keys.",
+            kept.join(", ")
+        ));
+    }
     let bytes = key.to_bytes().map_err(|error| error.to_string())?;
-    for email in &emails {
+    for email in &imported {
         store
             .import_public_key(email, &bytes)
             .map_err(|error| error.to_string())?;
     }
-    Ok(key)
+    let note = format!("Imported the key for {}.", imported.join(", "));
+    if kept.is_empty() {
+        return Ok(note);
+    }
+    Ok(format!("{note} Kept the other keys of {}.", kept.join(", ")))
 }
 
 /// What compose can do with the keys there are for a draft.
@@ -233,27 +248,27 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
         (false, true) => Some(Protection::Sign),
         (false, false) => None,
     };
+    let own = own_keys(store)?;
     let message = match protection {
         Some(protection) => {
-            let keyring: Vec<PublicKey> = built
-                .to
-                .iter()
-                .chain(&built.cc)
-                .filter_map(|address| contact_key(store, &address.email))
-                .map(|(key, _)| key)
-                .collect();
+            let mut keyring = own.clone();
+            keyring.extend(
+                built
+                    .to
+                    .iter()
+                    .chain(&built.cc)
+                    .filter_map(|address| contact_key(store, &address.email))
+                    .map(|(key, _)| key),
+            );
             mail_pgp::protect(built, protection, &keyring, &Keys(store))
                 .map_err(|error| unprotected(&error))?
         }
         None => build_message(built),
     };
-    let own = own_keys(store)?
-        .into_iter()
-        .find(|key| key.has_email(&built.from.email));
-    let Some(key) = own else {
+    let Some(key) = own.iter().find(|key| key.has_email(&built.from.email)) else {
         return Ok(message);
     };
-    let header = mail_pgp::autocrypt_header(&built.from.email, &key).map_err(|error| error.to_string())?;
+    let header = mail_pgp::autocrypt_header(&built.from.email, key).map_err(|error| error.to_string())?;
     Ok([format!("Autocrypt: {header}\r\n").into_bytes(), message].concat())
 }
 
@@ -456,14 +471,68 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_public_key_is_kept_for_each_of_its_addresses() {
+    fn an_imported_public_key_is_kept_for_its_address() {
         let (_dir, mut store) = store();
         let (_bob_dir, _, bob_key) = with_key(&bob());
-        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
+        let note = import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
         assert_eq!(
-            contact_keys(&store).unwrap(),
-            vec![("bob@example.org".to_owned(), bob_key)]
+            (note.as_str(), contact_keys(&store).unwrap()),
+            (
+                "Imported the key for bob@example.org.",
+                vec![("bob@example.org".to_owned(), bob_key)]
+            )
         );
+    }
+
+    /// GnuPG's key with the user IDs `Bob <bob@example.org>` and `Boss <boss@example.org>`.
+    const BOB_AND_BOSS: &str = include_str!("../tests/fixtures/bob-and-boss.pub.asc");
+
+    #[test]
+    fn importing_a_key_with_another_address_keeps_that_address_s_own_key() {
+        let (_dir, mut store) = store();
+        let (_boss_dir, _, boss_key) = with_key(&address("Boss", "boss@example.org"));
+        import_public_key(&mut store, &boss_key.to_armored().unwrap()).unwrap();
+        let note = import_public_key(&mut store, BOB_AND_BOSS).unwrap();
+        let bob_key = PublicKey::from_armored(BOB_AND_BOSS).unwrap();
+        assert_eq!(
+            (note.as_str(), contact_keys(&store).unwrap()),
+            (
+                "Imported the key for bob@example.org. Kept the other keys of boss@example.org.",
+                vec![
+                    ("bob@example.org".to_owned(), bob_key),
+                    ("boss@example.org".to_owned(), boss_key)
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_key_with_several_addresses_is_kept_for_each_without_another_key() {
+        let (_dir, mut store) = store();
+        let note = import_public_key(&mut store, BOB_AND_BOSS).unwrap();
+        assert_eq!(
+            (
+                note.contains("bob@example.org"),
+                note.contains("boss@example.org"),
+                store.public_keys().unwrap().len()
+            ),
+            (true, true, 2)
+        );
+    }
+
+    #[test]
+    fn encrypting_to_another_identity_of_your_own_uses_its_key() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let ann_work = address("Ann", "ann@work.example");
+        mail_pgp::generate_key(&ann_work, &mut Keys(&mut store)).unwrap();
+        assert_eq!(
+            key_status(&mut store, "ann@example.org", std::slice::from_ref(&ann_work)).missing,
+            Vec::<String>::new()
+        );
+        let (built, local) = draft(ann(), ann_work, true, true);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        let read = read(raw, Some(&ann()), None, &mut store);
+        assert_eq!(read.message.text, Some("Meet at noon.".into()));
     }
 
     #[test]

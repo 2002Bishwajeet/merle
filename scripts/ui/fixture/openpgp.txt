@@ -51,9 +51,10 @@ wait-idle
 type alice@rust-mail.test,
 type bob@rust-mail.test,
 wait-idle
+screenshot openpgp-05-no-key-for-bob-light.png
+appearance dark
 screenshot openpgp-05-no-key-for-bob-dark.png
 appearance light
-screenshot openpgp-05-no-key-for-bob-light.png
 key backspace
 key ctrl-a
 key backspace

@@ -268,8 +268,9 @@ aHFZZzJkSEVMQTNuQ2FQZmRZalE4PQo9dHhDSgotLS0tLUVORCBQR1AgU0lHTkFUVVJFLS0tLS0K
 
 
 def autocrypt_signed():
-    """Carol's signed message whose Autocrypt header offers her key, so reading it keeps the key
-    and shows her signature verified (#52). Dated after the conversation and before the other
+    """Carol's signed message whose Autocrypt header offers her key, so reading it keeps the key;
+    her signature checks out with that key but reads as not verified, since anyone can offer a key
+    that way (#52). Dated after the conversation and before the other
     scripts, clear of the rows the UI flows act on."""
     msg = message(84, CAROL, ALICE, "Signed: train times for Lisbon", at=-6)
     head = msg.as_bytes().split(b"\r\n\r\n")[0].decode().replace("\r\n", "\n")
