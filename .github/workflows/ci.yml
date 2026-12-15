@@ -36,8 +36,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny
-      # PRs check only the crates they affect (scripts/affected.sh); main gets the full gate after each merge.
-      - run: scripts/gate.sh ${{ github.event_name == 'pull_request' && '--changed' || '' }}
+      # PRs and harness runs (workflow_dispatch from scripts/harness/ci-gate.sh) check only the crates they
+      # affect (scripts/affected.sh); main gets the full gate after each merge.
+      - run: scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
 
   ui:
     name: ui
@@ -50,7 +51,7 @@ jobs:
       - name: Does this change touch the app?
         id: scope
         run: |
-          if [ "${{ github.event_name }}" != pull_request ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = push ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
           else echo "app not affected; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
