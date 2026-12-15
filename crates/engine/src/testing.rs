@@ -69,6 +69,7 @@ struct State {
     uidplus: bool,
     move_cap: bool,
     binary: bool,
+    keywords: bool,
 }
 
 struct FakeMailbox {
@@ -113,6 +114,7 @@ impl FakeServer {
                 uidplus: true,
                 move_cap: true,
                 binary: false,
+                keywords: true,
             })),
         };
         server.add_mailbox("INBOX", Some(MailboxRole::Inbox));
@@ -157,6 +159,11 @@ impl FakeServer {
     /// Adds BINARY (RFC 3516): `can_decode` is true and parts come decoded when asked so.
     pub fn with_binary(&self) {
         self.lock().binary = true;
+    }
+
+    /// Keeps no keywords a client makes up: PERMANENTFLAGS without `\*`.
+    pub fn without_keywords(&self) {
+        self.lock().keywords = false;
     }
 
     /// Drops IDLE: `can_idle` is false and `idle` fails as a server answering BAD would.
@@ -779,6 +786,10 @@ impl ImapSession for FakeSession {
 
     fn can_idle(&self) -> bool {
         self.server.lock().idle
+    }
+
+    fn keywords_allowed(&self) -> bool {
+        self.server.lock().keywords
     }
 
     fn can_decode(&self) -> bool {

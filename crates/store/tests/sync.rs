@@ -768,6 +768,35 @@ fn queued_actions(store: &Store) -> Option<Action> {
 }
 
 #[tokio::test]
+async fn a_snooze_stays_local_where_the_server_keeps_no_keywords() {
+    let mut store = open().store;
+    let server = server();
+    server.without_keywords();
+    deliver(&server, "INBOX", [1]);
+    sync(&server, &mut store).await;
+    let inbox = mailbox(&store, "INBOX");
+    let now = std::time::SystemTime::now();
+    store.snooze(inbox, at(&store, "INBOX", 1).thread, now).unwrap();
+    let snoozed = queued_actions(&store);
+    store.wake_snoozed(now).unwrap();
+    let unread = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    assert_eq!(
+        (snoozed, queued_actions(&store)),
+        (
+            None,
+            Some(Action::Flag {
+                messages: inbox_messages(&[1]),
+                mode: StoreMode::Remove,
+                flags: unread,
+            })
+        )
+    );
+}
+
+#[tokio::test]
 async fn deferred_action_stays_queued_and_holds_back_the_later_ones_until_its_retry() {
     let server = server();
     deliver(&server, "INBOX", 1..=2);
