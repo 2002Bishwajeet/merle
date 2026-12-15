@@ -47,7 +47,10 @@ pub const BOB: Account = Account {
 /// directory (nextest and `cargo test` start in the package root). A compile-time path would
 /// point at a deleted worktree when a shared `CARGO_TARGET_DIR` reuses another checkout's binary.
 pub fn scripts() -> PathBuf {
-    let cwd = std::env::current_dir().expect("the working directory exists");
+    scripts_above(&std::env::current_dir().expect("the working directory exists"))
+}
+
+fn scripts_above(cwd: &std::path::Path) -> PathBuf {
     cwd.ancestors()
         .map(|dir| dir.join("scripts/fixture"))
         .find(|dir| dir.join("up.sh").is_file())
@@ -181,6 +184,19 @@ mod tests {
     fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
         let up = super::scripts().join("up.sh");
         assert!(up.is_file(), "{}", up.display());
+    }
+
+    #[test]
+    fn scripts_resolve_to_the_checkout_of_the_working_directory_not_the_build_path() {
+        let root = std::env::temp_dir().join(format!("fixture-scripts-{}", std::process::id()));
+        let scripts = root.join("scripts/fixture");
+        let package = root.join("crates/x");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(scripts.join("up.sh"), "").unwrap();
+        let found = super::scripts_above(&package);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, scripts);
     }
 
     #[test]

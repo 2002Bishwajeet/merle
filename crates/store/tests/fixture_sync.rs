@@ -121,8 +121,7 @@ fn message(n: usize) -> Vec<u8> {
 }
 
 fn corpus(path: &str) -> Vec<u8> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixture/corpus/");
-    std::fs::read(format!("{dir}{path}")).unwrap()
+    std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
 }
 
 fn mailbox(store: &Store, name: &str) -> MailboxId {
