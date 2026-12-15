@@ -200,9 +200,6 @@ pub async fn sync_account(
     Ok(())
 }
 
-/// Syncs every listed mailbox as [`sync_account`] does, comparing as much as `compare` says,
-/// and those named in `refused` in full. Short of a full compare, a mailbox with CONDSTORE is
-/// opened only when its STATUS changed, as that reports flag changes too.
 async fn sync_listed(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -231,7 +228,11 @@ async fn sync_listed(
         let result = if compare == Compare::All || refused.contains(&name) {
             update(imap, store, account, id, mailbox, Compare::All, on_event).await
         } else if sync.is_some_and(|s| s.highest_modseq.is_some()) {
-            update_if_status_changed(imap, store, account, id, mailbox, on_event).await
+            if name == INBOX {
+                Ok(())
+            } else {
+                update_if_status_changed(imap, store, account, id, mailbox, on_event).await
+            }
         } else {
             update(imap, store, account, id, mailbox, compare, on_event).await
         };
@@ -598,14 +599,27 @@ where
 {
     let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
     let (mut history, mut backfilling, mut woke) = (Vec::new(), false, None);
+    let mut owed: Vec<String> = Vec::new();
     loop {
         let (refused, retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
+        for name in refused {
+            if !owed.contains(&name) {
+                owed.push(name);
+            }
+        }
+        let mut failed = Vec::new();
+        let mut tracked = |event: SyncEvent| {
+            if let SyncEvent::Failed { mailbox, .. } = &event {
+                failed.push(mailbox.clone());
+            }
+            on_event(event);
+        };
         let opened = match &woke {
             Some(Wake::Mailbox(name)) => Some(name.as_str()),
             _ => None,
         };
         if let Some(name) = opened.filter(|&name| name != INBOX) {
-            update_stored(imap, store, account, name, Compare::Recent, on_event).await?;
+            update_stored(imap, store, account, name, Compare::Recent, &mut tracked).await?;
             history.sort_by_key(|h: &History| h.mailbox != name);
         }
         let sweep = woke == Some(Wake::Everything)
@@ -617,22 +631,24 @@ where
             } else {
                 Compare::Recent
             };
-            sync_listed(imap, store, account, compare, &refused, on_event).await?;
+            sync_listed(imap, store, account, compare, &owed, &mut tracked).await?;
             Compare::IfChanged
         } else {
-            sync_changed(imap, store, account, &refused, !backfilling, on_event).await?;
+            sync_changed(imap, store, account, &owed, !backfilling, &mut tracked).await?;
             let asked = inbox_changed || opened == Some(INBOX);
-            match (refused.iter().any(|name| name == INBOX), asked) {
+            match (owed.iter().any(|name| name == INBOX), asked) {
                 (true, _) => Compare::All,
                 (false, true) => Compare::Recent,
                 (false, false) => Compare::IfChanged,
             }
         };
         if history.is_empty() {
-            history = plan_history(imap, store, account, on_event).await?;
+            history = plan_history(imap, store, account, &mut tracked).await?;
         }
-        backfilling = backfill(imap, store, &mut history, on_event).await?;
-        update_stored(imap, store, account, INBOX, inbox, on_event).await?;
+        backfilling = backfill(imap, store, &mut history, &mut tracked).await?;
+        update_stored(imap, store, account, INBOX, inbox, &mut tracked).await?;
+        drop(tracked);
+        owed.retain(|name| failed.contains(name));
         if backfilling {
             pacing.succeeded();
             inbox_changed = false;
@@ -650,9 +666,6 @@ where
     }
 }
 
-/// Waits on the Inbox with IDLE, or for a poll on a server without IDLE, until it changes, the
-/// future from `wake` completes, or `timeout` passes. Returns whether IDLE reported a change, and
-/// what a wake asked for.
 async fn wait<Z, W>(
     imap: &mut impl ImapSession,
     sleep: &mut impl FnMut(Duration) -> Z,
@@ -676,8 +689,6 @@ where
     Ok((event == IdleEvent::Changed, woke))
 }
 
-/// Syncs the stored mailbox `name`, if there is one, and reports its failure as
-/// [`sync_account`] does.
 async fn update_stored(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -717,8 +728,6 @@ async fn wait_out<Z, W>(
     }
 }
 
-/// Syncs the stored mailboxes other than the Inbox: in full those named in `refused`, and with
-/// `by_status` the others whose STATUS changed since their last sync.
 async fn sync_changed(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -756,8 +765,6 @@ async fn update_if_status_changed(
     update(imap, store, account, id, mailbox, Compare::IfChanged, on_event).await
 }
 
-/// Replays the queue, reporting refused actions, and returns the mailboxes of those actions and
-/// when the action holding back the queue is due again.
 async fn replay_reporting(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
