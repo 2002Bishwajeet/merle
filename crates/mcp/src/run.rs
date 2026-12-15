@@ -108,6 +108,7 @@ mod tests {
     fn account(tls: TlsMode) -> Account {
         Account {
             id: AccountId(1),
+            name: None,
             host: "imap.example.com".into(),
             port: 143,
             tls,
