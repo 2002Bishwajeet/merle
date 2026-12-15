@@ -1442,8 +1442,6 @@ impl Reader {
             })
     }
 
-    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
-    /// line each that opens it.
     /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
     /// each with Save and, unless it is a program, Open; while one downloads, how far it got and
     /// Stop.
@@ -1546,6 +1544,8 @@ impl Reader {
         )
     }
 
+    /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
+    /// line each that opens it.
     fn render_collapsed(
         &self,
         message: &OpenMessage,

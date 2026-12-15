@@ -639,6 +639,7 @@ impl Inbox {
         let task = cx.spawn(async move |this, cx| {
             let (parsed, raw) = parsing.await;
             let wanted = parsed.attachments.to_preview();
+            let previewed = wanted.len();
             let inline = parsed.attachments.to_fetch();
             let shown = this.update(cx, |this, cx| {
                 this.reader
@@ -666,7 +667,7 @@ impl Inbox {
             if let Some(fetching) = fetching {
                 let fetched = fetching.await;
                 let (images, previews) = cx
-                    .background_spawn(async move { attachments::fetched_images(fetched) })
+                    .background_spawn(async move { attachments::fetched_images(fetched, previewed) })
                     .await;
                 this.update(cx, |this, cx| {
                     this.reader.update(cx, |reader, cx| {

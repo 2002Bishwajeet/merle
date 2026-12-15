@@ -26,6 +26,7 @@ pub use key::{Key, KeySource, KeyringKey};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
+pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).

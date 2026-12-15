@@ -1,6 +1,6 @@
 //! Attachments downloaded from the server, kept decoded and encrypted with the rest of the
-//! database (#24) until they are the least recently used past [`LIMIT`], go unused for [`AGE`] or
-//! their message is gone.
+//! database (#24) until they are the least recently used past [`KEPT_PARTS_LIMIT`], go unused for
+//! [`AGE`] or their message is gone.
 
 use std::io::Read;
 use std::time::{Duration, SystemTime};
@@ -12,7 +12,8 @@ use crate::messages::unix_seconds;
 use crate::{Error, Result, Store};
 
 const CHUNK: u64 = 1 << 20;
-const LIMIT: u64 = 256 << 20;
+/// The most bytes of attachments kept: a larger one isn't worth keeping.
+pub const KEPT_PARTS_LIMIT: u64 = 256 << 20;
 const AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 impl Store {
@@ -51,7 +52,7 @@ impl Store {
             "UPDATE cached_parts SET size = ?2 WHERE id = ?1",
             params![id, size],
         )?;
-        evict(&tx, now, LIMIT)?;
+        evict(&tx, now, KEPT_PARTS_LIMIT)?;
         tx.commit()?;
         Ok(())
     }
@@ -257,7 +258,7 @@ mod tests {
         let (_dir, mut store, ids) = store_with_messages(2);
         used_at(&mut store, &[(99, ids[0]), (100, ids[1])]);
         assert_eq!(
-            evict_at(&mut store, AGE.as_secs() + 100, LIMIT),
+            evict_at(&mut store, AGE.as_secs() + 100, KEPT_PARTS_LIMIT),
             vec![(ids[1].0, "2".into())]
         );
     }

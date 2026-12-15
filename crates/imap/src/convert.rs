@@ -202,7 +202,6 @@ fn non_zero(uid: Uid) -> NonZeroU32 {
     NonZeroU32::new(uid.get()).unwrap_or(NonZeroU32::MIN)
 }
 
-/// The `BODY.PEEK[...]` section that fetches `section`; `None` for the whole message.
 /// The section numbers of the part at `path`, as BINARY names a part.
 pub(crate) fn part_numbers(path: &[u32]) -> Result<Vec<NonZeroU32>> {
     let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
@@ -211,6 +210,7 @@ pub(crate) fn part_numbers(path: &[u32]) -> Result<Vec<NonZeroU32>> {
         .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
 }
 
+/// The `BODY.PEEK[...]` section that fetches `section`; `None` for the whole message.
 pub(crate) fn imap_section(section: &Section) -> Result<Option<ImapSection<'static>>> {
     let part = |path: &[u32]| {
         let numbers = part_numbers(path)?;

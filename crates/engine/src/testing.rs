@@ -175,9 +175,9 @@ impl FakeServer {
         std::mem::take(&mut self.lock().idle_timeouts)
     }
 
-    /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`,
-    /// `"fetch_sections"` or `"append"`) of any session has answered, as another connection would between two
-    /// fetches.
+    /// Runs `hook` once, as soon as the next `command` (`"fetch_structures"`, `"fetch_sections"`,
+    /// `"fetch_part_chunk"` or `"append"`) of any session has answered, as another connection
+    /// would between two fetches.
     pub fn after_next(&self, command: &'static str, hook: impl FnOnce() + Send + 'static) {
         self.lock().after.push((command, Box::new(hook)));
     }
@@ -582,6 +582,7 @@ impl ImapSession for FakeSession {
         .unwrap_or_default();
         let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
         let end = start.saturating_add(max_len as usize).min(body.len());
+        self.server.run_hook("fetch_part_chunk");
         Ok(body[start..end].to_vec())
     }
 

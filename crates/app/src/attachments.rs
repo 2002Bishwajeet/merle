@@ -179,10 +179,13 @@ pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<Ren
 }
 
 /// The inline images fetched for [`Attachments::to_fetch`], for [`Attachments::fetched`], and
-/// their previews, by the same index. Decodes images: call it off the UI thread.
-pub fn fetched_images(fetched: Vec<(usize, Vec<u8>)>) -> FetchedImages {
+/// the previews of as many as [`THUMBNAILS`] leaves after the `previewed` that
+/// [`Attachments::to_preview`] picked, by the same index. Decodes images: call it off the UI
+/// thread.
+pub fn fetched_images(fetched: Vec<(usize, Vec<u8>)>, previewed: usize) -> FetchedImages {
     let previews = fetched
         .iter()
+        .take(THUMBNAILS.saturating_sub(previewed))
         .filter_map(|(index, image)| Some((*index, preview(Cursor::new(image))?)))
         .collect();
     let images = fetched
@@ -506,6 +509,14 @@ mod tests {
             })
             .collect();
         assert_eq!(previews, [(0, (1, 1)), (2, (1, 1))]);
+    }
+
+    #[test]
+    fn fetched_inline_images_are_previewed_only_up_to_the_limit_with_those_already_previewed() {
+        let png = mail_mime::part_content(&newsletter(), &[2]).unwrap();
+        let fetched: Vec<_> = (0..40).map(|index| (index, png.clone())).collect();
+        let previews = |previewed| fetched_images(fetched.clone(), previewed).1.len();
+        assert_eq!((previews(0), previews(10), previews(20)), (16, 6, 0));
     }
 
     #[test]
