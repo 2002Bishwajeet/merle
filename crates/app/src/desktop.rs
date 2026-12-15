@@ -52,21 +52,28 @@ pub struct AlreadyRunning;
 
 /// Takes the lock that lets one rust-mail at a time run the tray and the notifications. Keep the
 /// returned file for the life of the process. Without a state directory there is nothing to
-/// share, so it hands out no lock and lets the app start.
+/// share, and with an unusable one nothing to lock, so it hands out no lock and lets the app start.
 pub fn claim_instance() -> Result<Option<std::fs::File>, AlreadyRunning> {
     match state_file() {
-        Some(path) => lock(&path.with_extension("lock")).map(Some),
+        Some(path) => lock(&path.with_extension("lock")),
         None => Ok(None),
     }
 }
 
-fn lock(path: &Path) -> Result<std::fs::File, AlreadyRunning> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|_| AlreadyRunning)?;
+fn lock(path: &Path) -> Result<Option<std::fs::File>, AlreadyRunning> {
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        return Ok(None);
     }
-    let file = std::fs::File::create(path).map_err(|_| AlreadyRunning)?;
-    file.try_lock().map_err(|_| AlreadyRunning)?;
-    Ok(file)
+    let Ok(file) = std::fs::File::create(path) else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(AlreadyRunning),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
 }
 
 /// Starts the notifications and the tray. Call once, from `main`, after [`crate::init`]; the
@@ -472,6 +479,15 @@ mod tests {
         assert!(lock(&path).is_err());
         drop(first);
         assert!(lock(&path).is_ok());
+    }
+
+    #[test]
+    fn an_unusable_state_directory_still_lets_the_app_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "").unwrap();
+        let held = lock(&blocker.join("state/notifications.lock"));
+        assert!(matches!(held, Ok(None)));
     }
 
     fn desktop() -> Desktop {
