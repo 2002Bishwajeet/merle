@@ -3412,9 +3412,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn quitting_ends_every_undo_send_window(
-        cx: &mut TestAppContext,
-    ) {
+    async fn quitting_ends_every_undo_send_window(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let due = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
