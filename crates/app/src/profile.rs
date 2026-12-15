@@ -9,8 +9,7 @@ use engine::{Account, TlsMode};
 use keyring_core::CredentialStore;
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Key, KeySource as _, KeyringKey, Store};
-use rustls::crypto::CryptoProvider;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 
 use crate::autoconfig::{HttpNet, Offline};
 
@@ -50,7 +49,7 @@ impl Profile {
             database,
             key,
             passwords: Passwords(passwords),
-            tls: web_tls(),
+            tls: imap::web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(HttpNet::new()),
@@ -66,7 +65,7 @@ impl Profile {
             database: directory.join(DATABASE),
             key: Key::from_bytes([0x5a; 32]),
             passwords: Passwords(passwords),
-            tls: web_tls(),
+            tls: imap::web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(Offline),
@@ -119,27 +118,6 @@ impl Passwords {
     fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
         keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
     }
-}
-
-#[expect(
-    deprecated,
-    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange; \
-              aws-lc-rs, the alternative, carries the OpenSSL licence"
-)]
-fn ring() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
-fn web_tls() -> Arc<ClientConfig> {
-    let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let config = ClientConfig::builder_with_provider(Arc::new(ring()))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config)
 }
 
 #[cfg(test)]

@@ -244,12 +244,23 @@ pub async fn fetch_body(
     store: &mut impl LocalStore,
     message: MessageId,
 ) -> Result<Vec<u8>> {
+    fetch_body_up_to(imap, store, message, u64::MAX).await
+}
+
+/// [`fetch_body`], but a message it would have to fetch whole (signed or encrypted with OpenPGP,
+/// or of unreadable structure) over `whole_up_to` bytes is not fetched: [`Error::TooLarge`].
+pub async fn fetch_body_up_to(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    message: MessageId,
+    whole_up_to: u64,
+) -> Result<Vec<u8>> {
     if let Some(body) = store.body(message)? {
         return Ok(body);
     }
     loop {
         let copy = select_copy(imap, store, message).await?;
-        let fetched = stored_readable(imap, store, message, copy.1).await;
+        let fetched = stored_readable(imap, store, message, copy.1, whole_up_to).await;
         if let Some(body) = unless_gone(store, message, copy, fetched)? {
             return Ok(body);
         }
@@ -261,8 +272,9 @@ async fn stored_readable(
     store: &mut impl LocalStore,
     message: MessageId,
     uid: Uid,
+    whole_up_to: u64,
 ) -> Result<Vec<u8>> {
-    match text_parts(imap, uid).await {
+    match text_parts(imap, uid, whole_up_to).await {
         Ok(Some(readable)) => {
             store.save_text_parts(message, &readable)?;
             return Ok(readable);
@@ -270,7 +282,7 @@ async fn stored_readable(
         Ok(None) | Err(Error::Protocol(_)) => {}
         Err(error) => return Err(error),
     }
-    let raw = fetch_whole(imap, uid).await?;
+    let raw = fetch_whole(imap, uid, whole_up_to).await?;
     store.save_body(message, &raw)?;
     Ok(raw)
 }
@@ -289,7 +301,7 @@ pub async fn fetch_source(
     loop {
         let copy = select_copy(imap, store, message).await?;
         let fetched = async {
-            let raw = fetch_whole(imap, copy.1).await?;
+            let raw = fetch_whole(imap, copy.1, u64::MAX).await?;
             store.save_body(message, &raw)?;
             Ok(raw)
         }
@@ -390,24 +402,30 @@ fn unless_gone<T>(
 }
 
 /// The readable message when its plan leaves attachments out; `None` when it is fetched whole.
-async fn text_parts(imap: &mut impl ImapSession, uid: Uid) -> Result<Option<Vec<u8>>> {
+async fn text_parts(imap: &mut impl ImapSession, uid: Uid, whole_up_to: u64) -> Result<Option<Vec<u8>>> {
     let Some(structure) = imap.fetch_structures(&[uid]).await?.pop() else {
         return Ok(None);
     };
     let plan = plan(&structure);
     if plan == [Section::Full] {
+        if structure.size > whole_up_to {
+            return Err(Error::TooLarge);
+        }
         return Ok(None);
     }
     let fetched = imap.fetch_sections(&[uid], &plan).await?.pop();
     Ok(fetched.map(|(_, sections)| readable(&structure.body, &plan, &sections)))
 }
 
-async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid) -> Result<Vec<u8>> {
+async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
     loop {
         let chunk = imap.fetch_body_chunk(uid, raw.len() as u64, BODY_CHUNK).await?;
         let last = chunk.len() < BODY_CHUNK as usize;
         raw.extend_from_slice(&chunk);
+        if raw.len() as u64 > up_to {
+            return Err(Error::TooLarge);
+        }
         if last {
             return Ok(raw);
         }

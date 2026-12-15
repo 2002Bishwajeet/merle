@@ -4,6 +4,7 @@
 mod fence;
 mod run;
 mod server;
+mod shared;
 
 use rmcp::ServiceExt;
 

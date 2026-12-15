@@ -11,14 +11,14 @@ hidden by default); the server reads them on every call.
 
 Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`. Everything that
 came from an email is fenced in `<untrusted-email-content id="...">` tags. A message whose body
-is not downloaded yet is fetched on demand (as the app does: a message over 2 MiB comes with its text parts only; one gone from the server, or whose mailbox was rebuilt, comes back
+is not downloaded yet is fetched on demand (as the app does: a message over 2 MiB comes with its text parts only, and a signed or encrypted one over 8 MiB is not downloaded; one gone from the server, or whose mailbox was rebuilt, comes back
 with an empty body and a `body_skipped` reason). A refused sign-in is remembered until the server
 exits, so a stale password is tried once. `create_draft` signs in with the
 account's password from the keyring and saves to the Drafts mailbox; nothing is ever sent.
 
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
-on agent access and that account's decryption switch in the app's Settings, then restart the
-server. It also needs the account's OpenPGP secret keys in the store.
+on agent access and that account's decryption switch in the app's Settings; the server
+follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
 
 ## Claude Code
 

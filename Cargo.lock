@@ -409,7 +409,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
- "webpki-roots",
  "zbus 6.6.0",
 ]
 
@@ -5030,8 +5029,10 @@ dependencies = [
  "fixture",
  "io-imap",
  "mail-parser",
+ "rustls",
  "tokio",
  "tokio-rustls",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5843,7 +5844,6 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "unicode-properties",
- "webpki-roots",
 ]
 
 [[package]]

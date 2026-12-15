@@ -3,10 +3,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::{Account, AccountId, TlsMode};
-use mail_pgp::{Fingerprint, SecretKeyStore};
 use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
-use rustls::crypto::CryptoProvider;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 
 use crate::{Connect, MailServer, serve_stdio};
 
@@ -41,22 +39,11 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         ));
     }
     let store = Store::open_with(&path, keys).map_err(|e| e.to_string())?;
-    let agents = store.settings().map_err(|e| e.to_string())?.agents;
-    let accounts: Vec<AccountId> = agents
-        .decrypt_accounts
-        .iter()
-        .copied()
-        .filter(|account| agents.decrypts(*account))
-        .collect();
-    let secret_keys = if accounts.is_empty() {
-        Vec::new()
-    } else {
-        store.secret_keys().map_err(|e| e.to_string())?
-    };
-    let mut server = MailServer::new(store, KeyringConnect::new(tls_config())).following_agent_settings();
-    if !accounts.is_empty() {
-        server = server.with_decryption(accounts, StoredKeys(secret_keys));
-    }
+    let server = MailServer::new(
+        store,
+        KeyringConnect::new(imap::web_tls(), mail_store::account_password),
+    )
+    .following_agent_settings();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,31 +52,20 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The secret keys read from the store at start-up; reading them is all the server does.
-struct StoredKeys(Vec<Vec<u8>>);
-
-impl SecretKeyStore for StoredKeys {
-    fn save_secret_key(&mut self, _: &Fingerprint, _: Vec<u8>) -> mail_pgp::Result<()> {
-        Err(mail_pgp::Error::Store("the MCP server cannot save keys".into()))
-    }
-
-    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
-        Ok(self.0.clone())
-    }
-}
-
 /// Signs in with the account's password from the OS keyring. A refused sign-in is remembered
 /// until the process exits, because retrying a refused password risks locking the account.
 #[derive(Clone)]
 struct KeyringConnect {
     tls: Arc<ClientConfig>,
+    password: fn(&Account) -> mail_store::Result<String>,
     refused: Arc<Mutex<HashSet<AccountId>>>,
 }
 
 impl KeyringConnect {
-    fn new(tls: Arc<ClientConfig>) -> Self {
+    fn new(tls: Arc<ClientConfig>, password: fn(&Account) -> mail_store::Result<String>) -> Self {
         Self {
             tls,
+            password,
             refused: Arc::default(),
         }
     }
@@ -113,8 +89,7 @@ impl Connect for KeyringConnect {
                 "the sign-in was refused earlier; fix the password in the app and restart".into(),
             ));
         }
-        let password =
-            mail_store::account_password(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
+        let password = (self.password)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
         let mut session = imap::Session::connect(&account.host, account.port, self.tls.clone()).await?;
         let signed_in = engine::ImapSession::login(&mut session, &account.username, &password).await;
         if matches!(signed_in, Err(engine::Error::Auth(_))) {
@@ -123,27 +98,6 @@ impl Connect for KeyringConnect {
         signed_in?;
         Ok(session)
     }
-}
-
-#[expect(
-    deprecated,
-    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange; \
-              aws-lc-rs carries the OpenSSL licence"
-)]
-fn ring_provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
-fn tls_config() -> Arc<ClientConfig> {
-    let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let config = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config)
 }
 
 #[cfg(test)]
@@ -170,7 +124,7 @@ mod tests {
 
     #[tokio::test]
     async fn keyring_connect_refuses_accounts_without_implicit_tls() {
-        let connect = KeyringConnect::new(tls_config());
+        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_password);
         for tls in [TlsMode::StartTls, TlsMode::Plain] {
             let error = connect.connect(&account(tls)).await.err();
             assert!(
@@ -182,9 +136,50 @@ mod tests {
 
     #[tokio::test]
     async fn keyring_connect_fails_fast_for_an_account_whose_sign_in_was_refused() {
-        let connect = KeyringConnect::new(tls_config());
+        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_password);
         connect.refused().insert(AccountId(1));
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
+    }
+
+    fn alice() -> Account {
+        Account {
+            host: fixture::HOST.into(),
+            port: fixture::IMAPS_PORT,
+            username: fixture::ALICE.email.into(),
+            ..account(TlsMode::Implicit)
+        }
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_without_a_saved_password_is_an_auth_error() {
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| {
+            Err(mail_store::Error::Key("no password saved".into()))
+        });
+        let error = connect.connect(&account(TlsMode::Implicit)).await.err();
+        assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_a_refusal() {
+        if !fixture::start() {
+            return;
+        }
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(fixture::ALICE.password.into()));
+        let mut session = connect
+            .connect(&alice())
+            .await
+            .expect("the saved password signs in");
+        assert!(
+            !engine::ImapSession::list_mailboxes(&mut session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok("wrong".into()));
+        let first = connect.connect(&alice()).await.err();
+        assert!(matches!(first, Some(engine::Error::Auth(_))), "{first:?}");
+        assert!(connect.refused().contains(&alice().id));
     }
 }

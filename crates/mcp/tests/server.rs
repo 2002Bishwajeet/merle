@@ -962,3 +962,96 @@ async fn junk_and_trash_stay_hidden_until_the_user_shows_them() {
         (false, true, true)
     );
 }
+
+fn save_keys(setup: &Setup) {
+    let mut store = setup.store();
+    for (n, key) in setup.keys.0.iter().enumerate() {
+        store.save_secret_key(&format!("KEY{n}"), key).unwrap();
+    }
+}
+
+fn allow_decryption(setup: &Setup, allowed: bool) {
+    let mut store = setup.store();
+    let mut settings = store.settings().unwrap();
+    settings.agents.allow_decryption(AccountId(1), allowed);
+    store.save_settings(&settings).unwrap();
+}
+
+#[tokio::test]
+async fn decryption_follows_the_settings_while_the_server_runs() {
+    let setup = setup();
+    save_keys(&setup);
+    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    let read = || async { text(&call(&client, "read_message", json!({"id": 3})).await).to_owned() };
+    let before = read().await;
+    allow_decryption(&setup, true);
+    let allowed = read().await;
+    allow_decryption(&setup, false);
+    let revoked = read().await;
+    assert_eq!(
+        (
+            before.contains(SECRET),
+            allowed.contains(SECRET),
+            revoked.contains(SECRET),
+            revoked.contains("encrypted")
+        ),
+        (false, true, false, true)
+    );
+}
+
+fn big_encrypted(bytes: usize) -> Vec<u8> {
+    let mut raw = b"From: a@example.com\r\nSubject: Big\r\nContent-Type: multipart/encrypted; \
+        protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n--b\r\n\
+        Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--b\r\n\
+        Content-Type: application/octet-stream\r\n\r\n"
+        .to_vec();
+    raw.resize(raw.len() + bytes, b'A');
+    raw.extend_from_slice(b"\r\n--b--\r\n");
+    raw
+}
+
+#[tokio::test]
+async fn an_oversized_encrypted_message_is_not_downloaded() {
+    let setup = setup();
+    let id = not_downloaded(&setup, &big_encrypted(9 * 1024 * 1024));
+    synced_inbox(&setup).await;
+    let client = connect(setup.server()).await;
+    let result = call(&client, "read_message", json!({"id": id.0})).await;
+    let message = unfenced(&result);
+    assert_eq!(
+        (
+            message["body_skipped"].as_str().map(|s| s.contains("too large")),
+            setup.store().body(id).unwrap()
+        ),
+        (Some(true), None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_answers_while_a_download_is_stalled() {
+    let setup = setup();
+    let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(&setup).await;
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    setup.imap.after_next("fetch_structures", move || {
+        entered_tx.send(()).unwrap();
+        released.recv().ok();
+    });
+    let client = Arc::new(connect(setup.server()).await);
+    let reading = tokio::spawn({
+        let client = client.clone();
+        async move { call(&client, "read_message", json!({"id": id.0})).await }
+    });
+    tokio::task::spawn_blocking(move || entered.recv().unwrap())
+        .await
+        .unwrap();
+    let searched = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call(&client, "search", json!({"query": "quarterly"})),
+    )
+    .await;
+    release.send(()).unwrap();
+    let read = reading.await.unwrap();
+    assert!(searched.is_ok_and(|r| !failed(&r)) && !failed(&read));
+}

@@ -29,7 +29,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 unicode-normalization = "0.1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
-webpki-roots = "1"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
@@ -39,7 +38,7 @@ mail-store = { path = "../store", features = ["testing"] }
 rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io"] }
 tempfile = "3"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
-tokio = { version = "1", features = ["macros", "rt", "io-util", "process", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-util", "process", "test-util"] }
 
 [lints]
 workspace = true

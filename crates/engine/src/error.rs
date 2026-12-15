@@ -34,6 +34,9 @@ pub enum Error {
     /// The server renumbered the mailbox; every cached UID in it is void (RFC 9051 §2.3.1.1).
     #[error("UIDVALIDITY of {mailbox} changed")]
     UidValidityChanged { mailbox: String },
+    /// The message is larger than the caller was willing to fetch whole.
+    #[error("the message is too large to fetch")]
+    TooLarge,
     /// The local store failed to read or write.
     #[error("store: {0}")]
     Store(String),
