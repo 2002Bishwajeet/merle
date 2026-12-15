@@ -228,9 +228,10 @@ async fn sync_listed(
         let result = if compare == Compare::All || refused.contains(&name) {
             update(imap, store, account, id, mailbox, Compare::All, on_event).await
         } else if sync.is_some_and(|s| s.highest_modseq.is_some()) {
-            match name == INBOX {
-                true => Ok(()),
-                false => update_if_status_changed(imap, store, account, id, mailbox, on_event).await,
+            if name == INBOX {
+                Ok(())
+            } else {
+                update_if_status_changed(imap, store, account, id, mailbox, on_event).await
             }
         } else {
             update(imap, store, account, id, mailbox, compare, on_event).await
