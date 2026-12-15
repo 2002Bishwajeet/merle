@@ -7,9 +7,8 @@ case $(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo missin
   true) ;;
   false) podman start "$NAME" >/dev/null ;;
   *)
-    # SUBMISSION_PORT is Stalwart's port 25 listener, the one that offers STARTTLS, standing in for 587.
     podman create --name "$NAME" -e STALWART_RECOVERY_ADMIN="$ADMIN" \
-      -p "127.0.0.1:$IMAPS_PORT:993" -p "127.0.0.1:$SMTPS_PORT:465" -p "127.0.0.1:$SUBMISSION_PORT:25" -p "127.0.0.1:$HTTP_PORT:8080" \
+      -p "127.0.0.1:$IMAPS_PORT:993" -p "127.0.0.1:$SMTPS_PORT:465" -p "127.0.0.1:$SUBMISSION_PORT:587" -p "127.0.0.1:$HTTP_PORT:8080" \
       "$IMAGE" >/dev/null
     podman cp "$DIR/stalwart.json" "$NAME:/etc/stalwart/config.json"
     podman start "$NAME" >/dev/null
@@ -27,14 +26,24 @@ if ! jmap '[["x:Domain/query",{},"q"]]' | grep -q '"ids":\["'; then
     ["x:SystemSettings/set",{"update":{"singleton":{"defaultHostname":"mail.'"$DOMAIN"'","defaultDomainId":"#d"}}},"s"]
   ]' >/dev/null
 fi
+restart=0
+# Stalwart has no submission port with STARTTLS by default (its port 25 offers no AUTH).
+if ! jmap '[["x:NetworkListener/get",{},"g"]]' | grep -q '"name":"submission"'; then
+  jmap '[["x:NetworkListener/set",{"create":{"s":{"name":"submission","bind":{"[::]:587":true},
+    "protocol":"smtp","useTls":true,"implicitTls":false}}},"c"]]' >/dev/null
+  restart=1
+fi
 # Stalwart's default inbound throttles (25 mails per sender domain and recipient per hour) make the
 # send tests fail once a day's runs have used them up. Destroyed throttles apply after a restart.
 if jmap '[["x:MtaInboundThrottle/query",{},"q"]]' | grep -q '"ids":\["'; then
   jmap '[["x:MtaInboundThrottle/query",{},"q"],
     ["x:MtaInboundThrottle/set",{"#destroy":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"d"]]' >/dev/null
+  restart=1
+fi
+if [ $restart = 1 ]; then
   podman restart "$NAME" >/dev/null
   for _ in $(seq 240); do ready && break; sleep 0.5; done
   ready || { echo "fixture: not ready after restart" >&2; exit 1; }
 fi
 
-echo "fixture: up (IMAPS 127.0.0.1:$IMAPS_PORT, SMTPS 127.0.0.1:$SMTPS_PORT)"
+echo "fixture: up (IMAPS 127.0.0.1:$IMAPS_PORT, SMTPS 127.0.0.1:$SMTPS_PORT, submission 127.0.0.1:$SUBMISSION_PORT)"
