@@ -22,8 +22,8 @@ use engine::{
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
 use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
-use mail_pgp::{Fingerprint, PublicKey, SecretKeyStore};
-use mail_smtp::{Smtp, SmtpServer, outgoing, server_saves_sent};
+use mail_pgp::{Fingerprint, PublicKey};
+use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{Key, Store};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
@@ -32,6 +32,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
+use crate::openpgp::{self, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -238,6 +239,27 @@ impl Bodies {
         self.with_store(|store| store.body(message).map_err(|error| error.to_string()))
     }
 
+    /// The message as the reader shows it, decrypted and checked with the keys in the store
+    /// ([`openpgp::read`]), if its body is stored. Call it off the UI thread.
+    pub fn open(&self, message: MessageId) -> Result<Option<Readable>, String> {
+        self.with_store(|store| {
+            let Some(raw) = store.body(message).map_err(|error| error.to_string())? else {
+                return Ok(None);
+            };
+            let envelope = store
+                .message(message)
+                .map_err(|error| error.to_string())?
+                .map(|stored| stored.envelope)
+                .unwrap_or_default();
+            Ok(Some(openpgp::read(
+                raw,
+                envelope.from.first(),
+                envelope.date,
+                store,
+            )))
+        })
+    }
+
     fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
@@ -390,14 +412,41 @@ impl Mail {
         mail_pgp::public_keys(&Keys(&mut self.store)).map_err(|error| error.to_string())
     }
 
+    /// Contacts' public keys, imported or collected from Autocrypt headers, with the address each
+    /// is kept for.
+    pub fn contact_keys(&self) -> Result<Vec<(String, PublicKey)>, String> {
+        openpgp::contact_keys(&self.store)
+    }
+
+    /// What compose can do with the keys there are for mail from `from` to `recipients`.
+    pub fn key_status(&mut self, from: &str, recipients: &[Address]) -> KeyStatus {
+        openpgp::key_status(&mut self.store, from, recipients)
+    }
+
+    /// The secret key with `fingerprint`, armored and protected with `passphrase`. Protecting it
+    /// runs the key's S2K, so it happens off the UI thread on a store connection of its own.
+    pub fn export_secret_key(
+        &self,
+        fingerprint: Fingerprint,
+        passphrase: String,
+        cx: &App,
+    ) -> Task<Result<String, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            mail_pgp::export_secret_key(&fingerprint, &passphrase, &Keys(&mut store))
+                .map_err(|error| error.to_string())
+        })
+    }
+
     /// Generates a key for `owner`, keeping its secret key in the store.
     pub fn generate_key(&mut self, owner: &Address) -> Result<PublicKey, String> {
         mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(|error| error.to_string())
     }
 
-    /// Imports an armored secret key, keeping it in the store without its passphrase. Removing
-    /// the passphrase runs the key's S2K, which can take seconds, so it happens off the UI thread
-    /// on a store connection of its own.
+    /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
+    /// store without its passphrase. Removing the passphrase runs the key's S2K, which can take
+    /// seconds, so it happens off the UI thread on a store connection of its own.
     pub fn import_key(
         &self,
         armored: String,
@@ -407,6 +456,9 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            if !armored.contains("PRIVATE KEY BLOCK") {
+                return openpgp::import_public_key(&mut store, &armored);
+            }
             mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
                 "Couldn't import the key. Paste an armored secret key and check its passphrase.".to_owned()
             })
@@ -564,8 +616,13 @@ impl Mail {
     }
 
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
-    /// built off the UI thread, unless it was sent or discarded meanwhile.
+    /// built off the UI thread, unless it was sent or discarded meanwhile. A draft to be encrypted
+    /// stays on this computer.
     pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
+        // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
+        if draft.encrypt {
+            return;
+        }
         let Some(account) = self.account(draft.account).cloned() else {
             return;
         };
@@ -759,8 +816,9 @@ impl Mail {
         cx.background_spawn(async move {
             if download.attachment.stored {
                 let raw = bodies
-                    .read(download.message)?
-                    .ok_or("the downloaded copy is missing")?;
+                    .open(download.message)?
+                    .ok_or("the downloaded copy is missing")?
+                    .raw;
                 let content = mail_mime::part_content(&raw, &download.attachment.part)
                     .ok_or("the downloaded copy doesn't hold it")?;
                 let mut file = staged(&download.to).map_err(|error| error.to_string())?;
@@ -1228,23 +1286,6 @@ impl Mail {
         cx: &mut Context<Self>,
     ) {
         self.receive(vec![Report::Body(account, message, result)], cx);
-    }
-}
-
-/// The store as rPGP's key store: secret keys stay inside the encrypted database (SPEC §3.6).
-struct Keys<'a>(&'a mut Store);
-
-impl SecretKeyStore for Keys<'_> {
-    fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
-        self.0
-            .save_secret_key(&fingerprint.0, &key)
-            .map_err(|error| mail_pgp::Error::Store(error.to_string()))
-    }
-
-    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
-        self.0
-            .secret_keys()
-            .map_err(|error| mail_pgp::Error::Store(error.to_string()))
     }
 }
 
@@ -1772,7 +1813,7 @@ impl Sender {
         drafts
             .into_iter()
             .map(|draft| {
-                let outcome = match self.message(submission, &draft) {
+                let outcome = match self.message(store, submission, &draft) {
                     Ok(message) => {
                         self.counted(store, &draft, message);
                         Sending::Waiting
@@ -1801,7 +1842,7 @@ impl Sender {
         let server = &submission.server;
         let mut outcomes = Vec::new();
         for draft in drafts {
-            let message = match self.message(submission, &draft) {
+            let message = match self.message(store, submission, &draft) {
                 Ok(message) => message,
                 Err(problem) => {
                     outcomes.push((draft.id, not_sent(store, draft, &problem)));
@@ -1860,13 +1901,25 @@ impl Sender {
     }
 
     /// The message `draft` goes out as: the one built for it before, or built now.
-    fn message(&self, submission: &Submission, draft: &LocalDraft) -> Result<Outgoing, String> {
-        match self.waiting.get(&draft.id) {
-            Some(waiting) => Ok(waiting.message.clone()),
-            None => {
-                mime_draft(&submission.account.identities, draft).map(|built| outgoing(&built, &draft.bcc))
-            }
+    fn message(
+        &self,
+        store: &mut Store,
+        submission: &Submission,
+        draft: &LocalDraft,
+    ) -> Result<Outgoing, String> {
+        if let Some(waiting) = self.waiting.get(&draft.id) {
+            return Ok(waiting.message.clone());
         }
+        let built = mime_draft(&submission.account.identities, draft)?;
+        Ok(Outgoing {
+            from: built.from.email.clone(),
+            recipients: draft
+                .recipients()
+                .into_iter()
+                .map(|address| address.email)
+                .collect(),
+            message: openpgp::outgoing(store, &built, draft)?,
+        })
     }
 
     /// The entry of `draft`, sent or waiting as `message`, counting its recipients the first time.
@@ -2923,6 +2976,8 @@ mod tests {
             references: Vec::new(),
             attachments,
             sending: false,
+            encrypt: false,
+            sign: false,
         }
     }
 

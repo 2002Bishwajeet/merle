@@ -1,6 +1,6 @@
 //! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, and the checks before sending. The draft is kept in the store every few
+//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store every few
 //! seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::path::PathBuf;
@@ -11,12 +11,15 @@ use engine::{
     mentions_attachment,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     Action, App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseUpEvent,
@@ -25,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::mail::Mail;
+use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -39,7 +43,11 @@ actions!(
         /// Deletes the draft, after asking.
         Discard,
         /// Opens To, Cc, Bcc and Subject for editing.
-        EditRecipients
+        EditRecipients,
+        /// Turns OpenPGP encryption on or off.
+        ToggleEncrypt,
+        /// Turns the OpenPGP signature on or off.
+        ToggleSign
     ]
 );
 
@@ -64,6 +72,16 @@ const EDIT_RECIPIENTS_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-t"
 };
+const ENCRYPT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
+};
+const SIGN_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-s"
+} else {
+    "ctrl-shift-s"
+};
 /// How often the draft is kept in the store while it changes.
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// After this many autosaves without a change, typing has paused: the draft goes to the server.
@@ -78,6 +96,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(ATTACH_KEY, AttachFiles, Some(KEY_CONTEXT)),
         KeyBinding::new(DISCARD_KEY, Discard, Some(KEY_CONTEXT)),
         KeyBinding::new(EDIT_RECIPIENTS_KEY, EditRecipients, Some(KEY_CONTEXT)),
+        KeyBinding::new(ENCRYPT_KEY, ToggleEncrypt, Some(KEY_CONTEXT)),
+        KeyBinding::new(SIGN_KEY, ToggleSign, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -123,6 +143,36 @@ fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
     Ok(checks)
 }
 
+/// Whether a draft to `recipients` addresses goes out encrypted and signed unless the user says
+/// otherwise: when the auto-encrypt setting is on and every recipient and the sender have a key.
+fn protected_by_default(keys: &KeyStatus, recipients: usize, auto_encrypt: bool) -> bool {
+    auto_encrypt && keys.own && recipients > 0 && keys.missing.is_empty()
+}
+
+/// The line about encryption under the headers, and whether it stops the draft being sent.
+fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
+    let missing = keys.missing.join(", ");
+    if draft.encrypt && !draft.bcc.is_empty() {
+        return Some((
+            "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
+            true,
+        ));
+    }
+    if draft.encrypt && !keys.missing.is_empty() {
+        return Some((
+            format!("No key for {missing}. Import it in Settings or turn off Encrypt."),
+            true,
+        ));
+    }
+    let some_have_keys = keys.missing.len() < draft.recipients().len();
+    (!draft.encrypt && keys.own && !keys.missing.is_empty() && some_have_keys).then(|| {
+        (
+            format!("Won't be encrypted: there's no key for {missing}."),
+            false,
+        )
+    })
+}
+
 /// A draft from what the mime crate prepared: a new message, or a reply or forward with its
 /// headers and quote.
 pub fn local_draft(
@@ -146,6 +196,8 @@ pub fn local_draft(
         references: draft.references,
         attachments: Vec::new(),
         sending: false,
+        encrypt: false,
+        sign: false,
     }
 }
 
@@ -197,6 +249,10 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// Files being dragged over the pane, and its bounds.
     dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    /// The keys there are for the sender and the recipients.
+    keys: KeyStatus,
+    /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
+    protection_chosen: bool,
     focus_handle: FocusHandle,
     _autosave: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -241,7 +297,10 @@ impl Compose {
                     field,
                     window,
                     |this, _, event: &RecipientEvent, _, cx| match event {
-                        RecipientEvent::Changed => this.changed(cx),
+                        RecipientEvent::Changed => {
+                            this.check_keys(cx);
+                            this.changed(cx);
+                        }
                         RecipientEvent::Focused => this.expand(cx),
                     },
                 ),
@@ -278,7 +337,7 @@ impl Compose {
         });
         let answering =
             matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll))) && !draft.to.is_empty();
-        let compose = Self {
+        let mut compose = Self {
             mail,
             draft,
             to,
@@ -290,10 +349,13 @@ impl Compose {
             unkept: false,
             unsaved_on_server: None,
             dragged_in: None,
+            keys: KeyStatus::default(),
+            protection_chosen: false,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
         };
+        compose.check_keys(cx);
         if answering {
             compose.body.update(cx, |body, cx| body.focus(window, cx));
         } else {
@@ -317,6 +379,42 @@ impl Compose {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.unkept = true;
         cx.notify();
+    }
+
+    /// Looks up the keys for the draft's addresses and, unless the user chose, encrypts and signs
+    /// it when they allow.
+    fn check_keys(&mut self, cx: &mut Context<Self>) {
+        let draft = self.draft(cx);
+        let recipients = draft.recipients();
+        self.keys = self
+            .mail
+            .update(cx, |mail, _| mail.key_status(&draft.from.email, &recipients));
+        let auto_encrypt = self.mail.read(cx).settings().auto_encrypt;
+        if !self.protection_chosen {
+            let protect = protected_by_default(&self.keys, recipients.len(), auto_encrypt);
+            self.draft.encrypt = protect;
+            self.draft.sign = protect;
+        }
+        if !self.keys.own {
+            self.draft.encrypt = false;
+            self.draft.sign = false;
+        }
+    }
+
+    fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
+        if self.keys.own {
+            self.protection_chosen = true;
+            self.draft.encrypt = !self.draft.encrypt;
+            self.changed(cx);
+        }
+    }
+
+    fn toggle_sign(&mut self, cx: &mut Context<Self>) {
+        if self.keys.own {
+            self.protection_chosen = true;
+            self.draft.sign = !self.draft.sign;
+            self.changed(cx);
+        }
     }
 
     fn expand(&mut self, cx: &mut Context<Self>) {
@@ -381,6 +479,10 @@ impl Compose {
                 return;
             }
         };
+        if let Some((problem, true)) = key_note(&draft, &self.keys) {
+            window.push_notification(problem, cx);
+            return;
+        }
         if let Some(check) = checks.into_iter().find(|check| !confirmed.contains(check)) {
             let mut confirmed = confirmed.to_vec();
             confirmed.push(check);
@@ -518,11 +620,48 @@ impl Compose {
                 .accessibility_label(label)
                 .tooltip_with_action(label, action, Some(KEY_CONTEXT))
         };
+        let toggle =
+            |id: &'static str, icon: IconName, label: &'static str, on: bool, action: &dyn Action| {
+                let tooltip = if self.keys.own {
+                    label
+                } else {
+                    "Generate a key in Settings to encrypt and sign"
+                };
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .selected(on)
+                    .toggled(on)
+                    .disabled(!self.keys.own)
+                    .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+            };
         h_flex()
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
             .child(div().flex_1().text_role(TextRole::Title).child(self.title()))
+            .child(
+                toggle(
+                    "compose-encrypt",
+                    IconName::Lock,
+                    "Encrypt",
+                    self.draft.encrypt,
+                    &ToggleEncrypt,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
+            )
+            .child(
+                toggle(
+                    "compose-sign",
+                    IconName::ShieldCheck,
+                    "Sign",
+                    self.draft.sign,
+                    &ToggleSign,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
+            )
             .child(
                 button(
                     "compose-attach",
@@ -627,6 +766,29 @@ impl Compose {
             .into_any_element()
     }
 
+    fn render_key_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (note, blocks) = key_note(&self.draft(cx), &self.keys)?;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Some(
+            h_flex()
+                .id("compose-key-note")
+                .test_support()
+                .mx(space.xl)
+                .gap(space.xs)
+                .items_start()
+                .text_role(TextRole::Chrome)
+                .text_color(if blocks { theme.danger } else { theme.warning })
+                .child(
+                    h_flex()
+                        .h(TextRole::Chrome.line_height())
+                        .flex_none()
+                        .child(Icon::new(IconName::TriangleAlert).small()),
+                )
+                .child(div().flex_1().min_w_0().child(note)),
+        )
+    }
+
     fn render_quote(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let quoted = self.draft.quoted.trim_start();
         if quoted.is_empty() {
@@ -717,6 +879,8 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.dragged_in = None;
@@ -744,6 +908,7 @@ impl Render for Compose {
             )
             .child(self.render_toolbar(cx))
             .child(self.render_headers(cx))
+            .children(self.render_key_note(cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -797,7 +962,91 @@ mod tests {
             references: Vec::new(),
             attachments: Vec::new(),
             sending: false,
+            encrypt: false,
+            sign: false,
         }
+    }
+
+    fn keys(own: bool, missing: &[&str]) -> KeyStatus {
+        KeyStatus {
+            own,
+            missing: missing.iter().map(|email| (*email).to_owned()).collect(),
+        }
+    }
+
+    fn grace_and_alan() -> LocalDraft {
+        LocalDraft {
+            cc: vec![Address {
+                name: None,
+                email: "alan@example.org".into(),
+            }],
+            ..draft()
+        }
+    }
+
+    #[test]
+    fn a_draft_is_protected_by_default_when_every_recipient_has_a_key() {
+        assert!(protected_by_default(&keys(true, &[]), 2, true));
+    }
+
+    #[test]
+    fn a_draft_is_not_protected_by_default_without_every_key_or_the_setting() {
+        assert_eq!(
+            [
+                protected_by_default(&keys(true, &["alan@example.org"]), 2, true),
+                protected_by_default(&keys(false, &[]), 2, true),
+                protected_by_default(&keys(true, &[]), 0, true),
+                protected_by_default(&keys(true, &[]), 2, false),
+            ],
+            [false; 4]
+        );
+    }
+
+    #[test]
+    fn a_draft_that_some_recipients_cannot_decrypt_warns_it_goes_out_unencrypted() {
+        assert_eq!(
+            key_note(&grace_and_alan(), &keys(true, &["alan@example.org"])),
+            Some((
+                "Won't be encrypted: there's no key for alan@example.org.".into(),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_for_a_recipient_without_a_key_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        assert_eq!(
+            key_note(&encrypted, &keys(true, &["alan@example.org"])),
+            Some((
+                "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_with_bcc_recipients_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            bcc: grace_and_alan().cc,
+            ..draft()
+        };
+        assert!(matches!(key_note(&encrypted, &keys(true, &[])), Some((_, true))));
+    }
+
+    #[test]
+    fn plain_mail_to_people_without_keys_or_from_a_sender_without_one_has_no_note() {
+        assert_eq!(
+            [
+                key_note(&draft(), &keys(true, &["grace@example.org"])),
+                key_note(&grace_and_alan(), &keys(false, &["alan@example.org"])),
+            ],
+            [None, None]
+        );
     }
 
     #[test]

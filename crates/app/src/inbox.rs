@@ -32,8 +32,8 @@ use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    OpenMessage, PageDown, PageUp, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent, ThreadEntry,
-    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    OpenMessage, PageDown, PageUp, Parsed, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
+    ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
@@ -581,6 +581,7 @@ impl Inbox {
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
+            trust: None,
         };
         let id = (key, shown.message);
         let reader = self.reader.read(cx);
@@ -627,8 +628,14 @@ impl Inbox {
     fn parse_in_background(&mut self, key: MailKey, message: MessageId, cx: &mut Context<Self>) {
         let bodies = self.mail.read(cx).bodies();
         let parsing = cx.background_spawn(async move {
-            match bodies.read(message) {
-                Ok(Some(raw)) => (Body::parse(&raw), raw),
+            match bodies.open(message) {
+                Ok(Some(readable)) => {
+                    let parsed = Parsed {
+                        trust: Some(readable.trust),
+                        ..Body::read(&readable.raw, readable.message)
+                    };
+                    (parsed, readable.raw)
+                }
                 Ok(None) => (
                     Body::Failed("the downloaded copy is missing".into()).into(),
                     Vec::new(),
@@ -1408,10 +1415,10 @@ impl Inbox {
         let identities = state.account.identities.clone();
         let bodies = mail.bodies();
         let preparing = cx.background_spawn(async move {
-            let raw = bodies
-                .read(message)?
-                .ok_or("Open the message once it has downloaded to answer it.")?;
-            let original = mail_mime::parse(&raw);
+            let original = bodies
+                .open(message)?
+                .ok_or("Open the message once it has downloaded to answer it.")?
+                .message;
             Ok::<_, String>(match answer {
                 Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
                 Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),

@@ -1,0 +1,445 @@
+//! OpenPGP between the store and the screens (SPEC §3.6): reading protected mail with the keys
+//! kept in the store, protecting outgoing mail, the keys compose and Settings show, and Autocrypt
+//! both ways. Secret keys never leave the encrypted store (ADR-0003).
+
+use std::time::SystemTime;
+
+use engine::{Address, LocalDraft};
+use mail_mime::{Draft, ParsedMessage, build_message};
+use mail_pgp::{Error, Fingerprint, Opened, Protection, PublicKey, SecretKeyStore, SignatureStatus};
+use mail_store::Store;
+
+use crate::components::{Signature, Trust};
+use crate::labels;
+
+/// The store as rPGP's key store: secret keys stay inside the encrypted database.
+pub struct Keys<'a>(pub &'a mut Store);
+
+impl SecretKeyStore for Keys<'_> {
+    fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
+        self.0
+            .save_secret_key(&fingerprint.0, &key)
+            .map_err(|error| Error::Store(error.to_string()))
+    }
+
+    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
+        self.0
+            .secret_keys()
+            .map_err(|error| Error::Store(error.to_string()))
+    }
+}
+
+/// A downloaded message as the reader shows it: decrypted and checked when it is protected.
+#[derive(Debug)]
+pub struct Readable {
+    /// What the parts of `message` are numbered in: the decrypted or signed entity, or the raw
+    /// message.
+    pub raw: Vec<u8>,
+    pub message: ParsedMessage,
+    pub trust: Trust,
+}
+
+/// Reads the raw message `raw` from `from`, sent at `date`: first keeps the key its Autocrypt
+/// header offers, so the message's own signature can be checked with it, then decrypts it and
+/// checks its signature with the keys in `store`. Mail that can't be decrypted is shown as it
+/// came, saying why. Decrypts and parses: call it off the UI thread.
+pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, store: &mut Store) -> Readable {
+    let own = own_keys(store);
+    if let Some(from) = from {
+        collect_autocrypt(&raw, from, date, &own, store);
+    }
+    let mut keyring = own;
+    keyring.extend(from.and_then(|from| contact_key(store, &from.email)));
+    match mail_pgp::open(&raw, &keyring, &Keys(store)) {
+        Ok(opened) => {
+            let trust = trust(&opened, from, &keyring);
+            Readable {
+                raw: opened.entity.unwrap_or(raw),
+                message: opened.message,
+                trust,
+            }
+        }
+        Err(error) => Readable {
+            message: mail_mime::parse(&raw),
+            raw,
+            trust: Trust {
+                encrypted: true,
+                undecryptable: Some(undecryptable(&error).into()),
+                ..Trust::default()
+            },
+        },
+    }
+}
+
+fn undecryptable(error: &Error) -> &'static str {
+    match error {
+        Error::NoDecryptionKey => "none of your keys opens it",
+        Error::TooLarge => "it is too large",
+        _ => "it is damaged",
+    }
+}
+
+fn collect_autocrypt(
+    raw: &[u8],
+    from: &Address,
+    date: Option<SystemTime>,
+    own: &[PublicKey],
+    store: &mut Store,
+) {
+    let ours = own.iter().any(|key| has_email(key, &from.email));
+    let Some(key) = mail_pgp::autocrypt_key(raw, &from.email).filter(|_| !ours) else {
+        return;
+    };
+    let sent = date.map_or_else(SystemTime::now, |date| date.min(SystemTime::now()));
+    let kept = key
+        .to_bytes()
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            store
+                .collect_autocrypt_key(&from.email, &bytes, sent)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = kept {
+        log::warn!("the Autocrypt key of {} wasn't kept: {error}", from.email);
+    }
+}
+
+fn trust(opened: &Opened, from: Option<&Address>, keyring: &[PublicKey]) -> Trust {
+    let sender = from.map(|from| from.email.clone()).unwrap_or_default();
+    let signature = match &opened.signature {
+        None => Signature::None,
+        Some(check) => match check.status {
+            SignatureStatus::Invalid => Signature::Bad,
+            SignatureStatus::UnknownKey => Signature::UnknownKey(sender.into()),
+            SignatureStatus::Valid => {
+                let signer = keyring.iter().find(|key| Some(key.fingerprint()) == check.signer);
+                match signer {
+                    Some(key) if has_email(key, &sender) => Signature::Verified(labels::sender(from).into()),
+                    Some(key) => {
+                        Signature::OtherSigner(key.emails().first().cloned().unwrap_or_default().into())
+                    }
+                    None => Signature::UnknownKey(sender.into()),
+                }
+            }
+        },
+    };
+    Trust {
+        encrypted: opened.encrypted,
+        signature,
+        ..Trust::default()
+    }
+}
+
+fn has_email(key: &PublicKey, email: &str) -> bool {
+    key.emails().contains(&email.to_lowercase())
+}
+
+/// The public keys of the user's own secret keys.
+pub fn own_keys(store: &mut Store) -> Vec<PublicKey> {
+    mail_pgp::public_keys(&Keys(store))
+        .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+        .unwrap_or_default()
+}
+
+/// The key kept for a contact's `email`.
+pub fn contact_key(store: &Store, email: &str) -> Option<PublicKey> {
+    let bytes = store.public_key(email).ok().flatten()?;
+    PublicKey::from_bytes(&bytes)
+        .inspect_err(|error| log::warn!("the key of {email} can't be read: {error}"))
+        .ok()
+}
+
+/// Every contact's key, with the address it is kept for.
+pub fn contact_keys(store: &Store) -> Result<Vec<(String, PublicKey)>, String> {
+    let keys = store.public_keys().map_err(|error| error.to_string())?;
+    Ok(keys
+        .into_iter()
+        .filter_map(|(email, bytes)| Some((email, PublicKey::from_bytes(&bytes).ok()?)))
+        .collect())
+}
+
+/// Keeps an armored public key for each address in its user IDs; for the first, it returns the
+/// key.
+pub fn import_public_key(store: &mut Store, armored: &str) -> Result<PublicKey, String> {
+    let key = PublicKey::from_armored(armored).map_err(|_| "That isn't an armored public key.".to_owned())?;
+    let emails = key.emails();
+    if emails.is_empty() {
+        return Err("The key names no email address.".into());
+    }
+    let bytes = key.to_bytes().map_err(|error| error.to_string())?;
+    for email in &emails {
+        store
+            .import_public_key(email, &bytes)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(key)
+}
+
+/// What compose can do with the keys there are for a draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyStatus {
+    /// The sender has a key of their own, to sign with and to encrypt a copy to.
+    pub own: bool,
+    /// The recipients without a key, by address.
+    pub missing: Vec<String>,
+}
+
+/// The keys there are for a draft from `from` to `recipients`.
+pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyStatus {
+    let own = own_keys(store);
+    let missing = recipients
+        .iter()
+        .filter(|address| {
+            !own.iter().any(|key| has_email(key, &address.email))
+                && store.public_key(&address.email).ok().flatten().is_none()
+        })
+        .map(|address| address.email.clone())
+        .collect();
+    KeyStatus {
+        own: own.iter().any(|key| has_email(key, from)),
+        missing,
+    }
+}
+
+/// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
+/// Autocrypt header offering the sender's key when they have one.
+pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
+    let protection = match (draft.encrypt, draft.sign) {
+        (true, true) => Some(Protection::SignAndEncrypt),
+        (true, false) => Some(Protection::Encrypt),
+        (false, true) => Some(Protection::Sign),
+        (false, false) => None,
+    };
+    let message = match protection {
+        Some(protection) => {
+            let keyring: Vec<PublicKey> = built
+                .to
+                .iter()
+                .chain(&built.cc)
+                .filter_map(|address| contact_key(store, &address.email))
+                .collect();
+            mail_pgp::protect(built, protection, &keyring, &Keys(store))
+                .map_err(|error| unprotected(&error))?
+        }
+        None => build_message(built),
+    };
+    let own = own_keys(store)
+        .into_iter()
+        .find(|key| has_email(key, &built.from.email));
+    let Some(key) = own else {
+        return Ok(message);
+    };
+    let header = mail_pgp::autocrypt_header(&built.from.email, &key).map_err(|error| error.to_string())?;
+    Ok([format!("Autocrypt: {header}\r\n").into_bytes(), message].concat())
+}
+
+fn unprotected(error: &Error) -> String {
+    match error {
+        Error::NoPublicKey(email) => format!("there's no key to encrypt to {email}"),
+        Error::NoSecretKey(email) => format!("there's no key of yours for {email}"),
+        Error::NoEncryptionSubkey(_) => "a recipient's key can't encrypt".into(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mail_store::Key;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn store() -> (TempDir, Store) {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
+        (dir, store)
+    }
+
+    fn address(name: &str, email: &str) -> Address {
+        Address {
+            name: Some(name.into()),
+            email: email.into(),
+        }
+    }
+
+    fn ann() -> Address {
+        address("Ann", "ann@example.org")
+    }
+
+    fn bob() -> Address {
+        address("Bob", "bob@example.org")
+    }
+
+    /// A store holding `owner`'s secret key, and the public key.
+    fn with_key(owner: &Address) -> (TempDir, Store, PublicKey) {
+        let (dir, mut store) = store();
+        let key = mail_pgp::generate_key(owner, &mut Keys(&mut store)).unwrap();
+        (dir, store, key)
+    }
+
+    fn draft(from: Address, to: Address, encrypt: bool, sign: bool) -> (Draft, LocalDraft) {
+        let built = Draft {
+            to: vec![to.clone()],
+            subject: "Plans".into(),
+            text: "Meet at noon.".into(),
+            ..Draft::new(&engine::Identity {
+                name: from.name.clone(),
+                email: from.email.clone(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let local = LocalDraft {
+            id: 1,
+            account: engine::AccountId(1),
+            answers: None,
+            from,
+            to: vec![to],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: built.subject.clone(),
+            text: built.text.clone(),
+            quoted: String::new(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            sending: false,
+            encrypt,
+            sign,
+        };
+        (built, local)
+    }
+
+    /// Ann's message to Bob, protected as asked, and the stores of both, Bob's with Ann's key
+    /// unless the Autocrypt header brings it.
+    fn ann_to_bob(encrypt: bool, sign: bool) -> (Vec<u8>, Store, [TempDir; 2]) {
+        let (ann_dir, mut ann_store, _) = with_key(&ann());
+        let (bob_dir, bob_store, bob_key) = with_key(&bob());
+        ann_store
+            .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
+            .unwrap();
+        let (built, local) = draft(ann(), bob(), encrypt, sign);
+        let raw = outgoing(&mut ann_store, &built, &local).unwrap();
+        (raw, bob_store, [ann_dir, bob_dir])
+    }
+
+    #[test]
+    fn mail_encrypted_and_signed_for_a_contact_reads_as_verified() {
+        let (raw, mut bob_store, _dirs) = ann_to_bob(true, true);
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        assert_eq!(
+            (read.trust.encrypted, read.trust.signature, read.message.text),
+            (
+                true,
+                Signature::Verified("Ann".into()),
+                Some("Meet at noon.".into())
+            )
+        );
+    }
+
+    #[test]
+    fn reading_mail_keeps_the_key_its_autocrypt_header_offers() {
+        let (raw, mut bob_store, _dirs) = ann_to_bob(false, false);
+        read(raw, Some(&ann()), None, &mut bob_store);
+        assert!(contact_key(&bob_store, "ann@example.org").is_some());
+    }
+
+    #[test]
+    fn the_autocrypt_header_of_mail_from_yourself_is_not_kept_as_a_contact_key() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (built, local) = draft(ann(), ann(), false, false);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        read(raw, Some(&ann()), None, &mut store);
+        assert_eq!(store.public_keys().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn mail_from_a_sender_without_a_key_of_their_own_has_no_autocrypt_header() {
+        let (_dir, mut store) = store();
+        let (built, local) = draft(ann(), bob(), false, false);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("Autocrypt:"));
+    }
+
+    #[test]
+    fn a_signature_without_a_key_for_the_sender_is_unverified() {
+        let (raw, mut bob_store, _dirs) = ann_to_bob(false, true);
+        let eve = address("Eve", "eve@example.org");
+        let read = read(raw, Some(&eve), None, &mut bob_store);
+        assert_eq!(
+            read.trust.signature,
+            Signature::UnknownKey("eve@example.org".into())
+        );
+    }
+
+    #[test]
+    fn a_signature_by_a_key_not_for_the_sender_names_its_signer() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (built, local) = draft(ann(), ann(), false, true);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        let eve = address("Eve", "eve@example.org");
+        let read = read(raw, Some(&eve), None, &mut store);
+        assert_eq!(
+            read.trust.signature,
+            Signature::OtherSigner("ann@example.org".into())
+        );
+    }
+
+    #[test]
+    fn mail_none_of_your_keys_opens_says_so() {
+        let (raw, _, _dirs) = ann_to_bob(true, false);
+        let (_dir, mut carol_store, _) = with_key(&address("Carol", "carol@example.org"));
+        let read = read(raw, Some(&ann()), None, &mut carol_store);
+        assert_eq!(
+            read.trust.undecryptable.as_deref(),
+            Some("none of your keys opens it")
+        );
+    }
+
+    #[test]
+    fn encrypting_to_a_recipient_without_a_key_is_refused() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (built, local) = draft(ann(), bob(), true, false);
+        assert_eq!(
+            outgoing(&mut store, &built, &local),
+            Err("there's no key to encrypt to bob@example.org".into())
+        );
+    }
+
+    #[test]
+    fn a_recipient_with_a_contact_key_is_not_missing() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        store
+            .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
+            .unwrap();
+        let carol = address("Carol", "carol@example.org");
+        assert_eq!(
+            key_status(&mut store, "ann@example.org", &[bob(), carol, ann()]),
+            KeyStatus {
+                own: true,
+                missing: vec!["carol@example.org".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn an_imported_public_key_is_kept_for_each_of_its_addresses() {
+        let (_dir, mut store) = store();
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
+        assert_eq!(
+            contact_keys(&store).unwrap(),
+            vec![("bob@example.org".to_owned(), bob_key)]
+        );
+    }
+
+    #[test]
+    fn importing_something_else_as_a_public_key_says_so() {
+        let (_dir, mut store) = store();
+        assert_eq!(
+            import_public_key(&mut store, "hello").map(|_| ()),
+            Err("That isn't an armored public key.".into())
+        );
+    }
+}
