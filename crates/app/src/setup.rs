@@ -281,7 +281,7 @@ impl AccountSetup {
     fn guessed_host_in_form(&self, cx: &App) -> bool {
         self.filled
             .as_ref()
-            .is_some_and(|(host, ..)| *host == self.servers(cx).0)
+            .is_some_and(|filled| filled.host == self.servers(cx).host)
     }
 
     /// A server found over plain HTTP or by DNS, still in the form and not yet checked.

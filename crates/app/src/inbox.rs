@@ -1482,13 +1482,13 @@ impl Inbox {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
         };
-        if self.mail.read(cx).in_drafts(key.account, message).is_none() {
+        if self.mail.read(cx).in_drafts(key).is_none() {
             window.push_notification("Only a message in Drafts can be edited.", cx);
             return;
         }
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        let Some(copy) = mail.in_drafts(key.account, message) else {
+        let Some(copy) = mail.in_drafts(key) else {
             return;
         };
         let copy = match copy {

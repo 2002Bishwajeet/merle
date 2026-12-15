@@ -1439,7 +1439,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
-        cx.update(|cx| cx.quit());
+        cx.update(|cx| cx.shutdown());
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(

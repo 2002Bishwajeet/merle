@@ -639,9 +639,19 @@ impl Mail {
         self.store.draft_for(account, answers).ok().flatten()
     }
 
-    /// What `message` is, when it is in `account`'s Drafts mailbox.
-    pub fn in_drafts(&self, account: AccountId, message: MessageId) -> Option<InDrafts> {
-        let (_, mailbox, uid) = self.store.copy_of(message).ok().flatten()?;
+    /// What the copy at `key` is, when it is in its account's Drafts mailbox.
+    pub fn in_drafts(&self, key: engine::MailKey) -> Option<InDrafts> {
+        let engine::MailKey {
+            account,
+            mailbox,
+            uid,
+        } = key;
+        let mailbox = self
+            .store
+            .mailboxes(account)
+            .ok()?
+            .into_iter()
+            .find_map(|(id, found)| (id == mailbox).then_some(found))?;
         if mailbox.role != Some(MailboxRole::Drafts) {
             return None;
         }
@@ -3530,8 +3540,7 @@ mod tests {
                 envelope: engine::Envelope::default(),
                 modseq: None,
             };
-            let ids = mail
-                .store
+            mail.store
                 .add_messages(drafts, &[summary(1), summary(2)])
                 .unwrap();
             let draft = local_draft(account, "demo1@example.org", Vec::new());
@@ -3541,8 +3550,13 @@ mod tests {
                 uid: engine::Uid::new(1).unwrap(),
             };
             mail.store.draft_saved(account, 0, draft.id, &[saved]).unwrap();
-            let kept = mail.in_drafts(account, ids[0]);
-            let elsewhere = mail.in_drafts(account, ids[1]);
+            let key = |uid| engine::MailKey {
+                account,
+                mailbox: drafts,
+                uid: engine::Uid::new(uid).unwrap(),
+            };
+            let kept = mail.in_drafts(key(1));
+            let elsewhere = mail.in_drafts(key(2));
             (draft, kept, elsewhere)
         });
         let (draft, kept, elsewhere) = found;
@@ -3554,6 +3568,57 @@ mod tests {
                     mailbox: "Drafts".into(),
                     uid_validity: UidValidity::new(1).unwrap(),
                     uids: vec![engine::Uid::new(2).unwrap()],
+                }))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_copy_opened_decides_whether_a_message_in_two_mailboxes_is_in_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let (found, drafts_uid) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let mailboxes = mail.store.mailboxes(account).unwrap();
+            let id_of = |role| {
+                mailboxes
+                    .iter()
+                    .find(|(_, mailbox)| mailbox.role == Some(role))
+                    .map(|(id, _)| *id)
+                    .unwrap()
+            };
+            let (archive, drafts) = (id_of(MailboxRole::Archive), id_of(MailboxRole::Drafts));
+            let summary = |uid| engine::MessageSummary {
+                uid: engine::Uid::new(uid).unwrap(),
+                flags: engine::Flags::default(),
+                envelope: engine::Envelope {
+                    message_id: Some("both@example.org".into()),
+                    ..engine::Envelope::default()
+                },
+                modseq: None,
+            };
+            mail.store.add_messages(archive, &[summary(7)]).unwrap();
+            mail.store.add_messages(drafts, &[summary(9)]).unwrap();
+            let key = |mailbox, uid| engine::MailKey {
+                account,
+                mailbox,
+                uid: engine::Uid::new(uid).unwrap(),
+            };
+            (
+                (mail.in_drafts(key(archive, 7)), mail.in_drafts(key(drafts, 9))),
+                engine::Uid::new(9).unwrap(),
+            )
+        });
+        assert_eq!(
+            found,
+            (
+                None,
+                Some(InDrafts::Elsewhere(Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![drafts_uid],
                 }))
             )
         );
