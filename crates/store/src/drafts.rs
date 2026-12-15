@@ -14,7 +14,8 @@ const ANSWERS: [(Answer, &str); 3] = [
 
 /// The undo-send window unless the user chose another.
 const UNDO_SEND_SECONDS: u32 = 10;
-const UNDO_SEND_RANGE: std::ops::RangeInclusive<u32> = 5..=30;
+const UNDO_SEND_MIN: u32 = 5;
+const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
@@ -179,7 +180,7 @@ impl Store {
             })
             .optional()?;
         let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS);
-        Ok(seconds.clamp(*UNDO_SEND_RANGE.start(), *UNDO_SEND_RANGE.end()))
+        Ok(seconds.clamp(UNDO_SEND_MIN, UNDO_SEND_MAX))
     }
 
     pub fn set_undo_send_seconds(&mut self, seconds: u32) -> Result<()> {
