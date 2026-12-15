@@ -776,7 +776,7 @@ async fn search_on_server_without_a_connection_says_it_needs_one(cx: &mut TestAp
     press(cx, *window, "/");
     type_text(cx, *window, "dentist");
     let before = server_search_status(cx, inbox);
-    press(cx, *window, "ctrl-enter");
+    press(cx, *window, SERVER_SEARCH_KEY);
     assert_eq!(
         (before, server_search_status(cx, inbox), row_count(cx, inbox)),
         (None, Some("Server search needs a connection."), 1)
@@ -990,6 +990,12 @@ async fn a_problem_on_the_server_is_shown_as_a_notification(cx: &mut TestAppCont
         .unwrap();
     assert_eq!(shown, 1);
 }
+
+const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
 
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-k"

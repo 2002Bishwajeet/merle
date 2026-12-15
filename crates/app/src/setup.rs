@@ -214,11 +214,18 @@ impl AccountSetup {
             || self.filled.as_ref() == Some(&servers)
     }
 
+    /// Whether the form still holds the host the lookup filled, whatever else was edited.
+    fn guessed_host_in_form(&self, cx: &App) -> bool {
+        self.filled
+            .as_ref()
+            .is_some_and(|(host, ..)| *host == self.servers(cx).0)
+    }
+
     /// A server found over plain HTTP or by DNS, still in the form and not yet checked.
     fn unchecked_servers(&self, cx: &App) -> Option<&Found> {
         let (_, found) = self.looked_up.as_ref()?;
         let found = found.as_ref().filter(|found| !found.trusted())?;
-        (self.filled.is_some() && self.untouched(cx) && !self.servers_checked).then_some(found)
+        (self.guessed_host_in_form(cx) && !self.servers_checked).then_some(found)
     }
 
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -291,7 +298,7 @@ impl AccountSetup {
                 false,
             ));
         };
-        if self.filled.is_none() || !self.untouched(cx) {
+        if !self.guessed_host_in_form(cx) {
             return None;
         }
         let line = match &found.source {
@@ -632,6 +639,26 @@ mod tests {
                 (false, guessed, true),
                 true
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn editing_only_the_username_keeps_a_guessed_server_unchecked(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup
+                    .username
+                    .update(cx, |input, cx| input.set_value("grace.h", window, cx));
+            });
+        })
+        .unwrap();
+        let (connected, host, checkbox) = submit(cx, window, &setup);
+        assert_eq!(
+            (connected, host, checkbox),
+            (false, "imap.example.com".to_owned(), true)
         );
     }
 
