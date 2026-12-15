@@ -2286,6 +2286,18 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn undo_send_choices_stay_within_the_store_window_and_never_off() {
+        assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
+        assert!(
+            UNDO_SEND_CHOICES
+                .iter()
+                .all(|s| (mail_store::UNDO_SEND_MIN..=mail_store::UNDO_SEND_MAX).contains(s))
+        );
+        assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
+        assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
+
     struct Probe {
         typing: FocusHandle,
         reading: FocusHandle,

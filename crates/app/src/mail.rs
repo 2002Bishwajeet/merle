@@ -689,7 +689,12 @@ impl Mail {
     pub fn send(&mut self, mut draft: LocalDraft, cx: &mut Context<Self>) -> Result<Duration, String> {
         draft.sending = false;
         self.keep_draft(&draft)?;
-        let hold = Duration::from_secs(self.store.undo_send_seconds().unwrap_or(10).into());
+        let hold = Duration::from_secs(
+            self.store
+                .undo_send_seconds()
+                .unwrap_or(mail_store::UNDO_SEND_SECONDS)
+                .into(),
+        );
         self.store
             .hand_over(draft.id, Some(SystemTime::now() + hold))
             .map_err(|error| error.to_string())?;

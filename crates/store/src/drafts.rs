@@ -13,9 +13,9 @@ const ANSWERS: [(Answer, &str); 3] = [
 ];
 
 /// The undo-send window unless the user chose another.
-const UNDO_SEND_SECONDS: u32 = 10;
-const UNDO_SEND_MIN: u32 = 5;
-const UNDO_SEND_MAX: u32 = 30;
+pub const UNDO_SEND_SECONDS: u32 = 10;
+pub const UNDO_SEND_MIN: u32 = 5;
+pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
