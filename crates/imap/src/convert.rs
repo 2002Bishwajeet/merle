@@ -9,7 +9,7 @@ use engine::{
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
-use io_imap::types::core::{AString, Atom, IString, NString, QuotedChar, Vec1};
+use io_imap::types::core::{AString, Atom, IString, NString, NString8, QuotedChar, Vec1};
 use io_imap::types::datetime::NaiveDate;
 use io_imap::types::envelope::{Address as ImapAddress, Envelope as ImapEnvelope};
 use io_imap::types::fetch::{MessageDataItem, Part, Section as ImapSection};
@@ -202,14 +202,21 @@ fn non_zero(uid: Uid) -> NonZeroU32 {
     NonZeroU32::new(uid.get()).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The section numbers of the part at `path`, as BINARY names a part.
+pub(crate) fn part_numbers(path: &[u32]) -> Result<Vec<NonZeroU32>> {
+    let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
+    numbers
+        .filter(|numbers| !numbers.is_empty())
+        .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+}
+
 /// The `BODY.PEEK[...]` section that fetches `section`; `None` for the whole message.
 pub(crate) fn imap_section(section: &Section) -> Result<Option<ImapSection<'static>>> {
     let part = |path: &[u32]| {
-        let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
-        numbers
-            .and_then(|numbers| Vec1::try_from(numbers).ok())
+        let numbers = part_numbers(path)?;
+        Vec1::try_from(numbers)
             .map(Part)
-            .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+            .map_err(|_| Error::Protocol(format!("no MIME part at {path:?}")))
     };
     Ok(match section {
         Section::Full => None,
@@ -287,6 +294,12 @@ impl<'a> Fetched<'a> {
                     let data = bytes(data).unwrap_or_default();
                     fetched.body = Some(data);
                     fetched.sections.push((section.as_ref(), data));
+                }
+                MessageDataItem::Binary { value, .. } => {
+                    fetched.body = Some(match value {
+                        NString8::NString(value) => bytes(value).unwrap_or_default(),
+                        NString8::Literal8(literal) => literal.data.as_ref(),
+                    });
                 }
                 MessageDataItem::Rfc822Size(size) => fetched.size = Some(*size),
                 MessageDataItem::BodyStructure(structure) => fetched.structure = Some(structure),

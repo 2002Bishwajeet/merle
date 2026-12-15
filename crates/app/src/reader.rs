@@ -6,8 +6,9 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,25 +16,33 @@ use std::time::Duration;
 use engine::{AccountId, MailKey, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
+use gpui_kit::component::attachment::{
+    Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup,
+    AttachmentMedia, AttachmentStatus, AttachmentTitle,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex, v_flex};
-use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    Task, TestSupportExt as _, Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _,
-    px,
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
-use image::{Frame, RgbaImage};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
+    RenderImage, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, img, list,
+    point, prelude::FluentBuilder as _, px,
+};
+use image::RgbaImage;
 use mail_mime::SanitizedHtml;
-use mail_render::{Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
+use mail_render::{Bytes, Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
+use crate::attachments::{self, Attachments, File};
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
+use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(
@@ -74,6 +83,9 @@ const OVERSCAN_TILES: u32 = 1;
 /// How long the tiles beyond the viewport are kept after the last scroll.
 const IDLE: Duration = Duration::from_secs(5);
 
+/// How often the progress of downloading attachments is drawn.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
 /// How an HTML body is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyView {
@@ -110,6 +122,8 @@ pub enum Body {
 pub struct Parsed {
     pub body: Body,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
+    /// Without previews.
+    pub attachments: Attachments,
 }
 
 impl From<Body> for Parsed {
@@ -117,23 +131,25 @@ impl From<Body> for Parsed {
         Parsed {
             body,
             unsubscribe: None,
+            attachments: Attachments::default(),
         }
     }
 }
 
 impl Body {
-    /// The readable part of a raw message: its HTML, sanitised, or else its plain text; and how
-    /// to leave the list it came from.
+    /// The readable part of a raw message: its HTML, sanitised, or else its plain text; how to
+    /// leave the list it came from; and its attachments. Parses the message: call it off the UI
+    /// thread.
     pub fn parse(raw: &[u8]) -> Parsed {
         let message = mail_mime::parse(raw);
-        let body = match (message.html.as_deref(), message.text) {
-            (Some(html), _) => {
-                let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
-                Body::Html {
-                    html: sanitized(html),
-                    unquoted: mail_mime::html_quote_start(html).map(|start| sanitized(&html[..start])),
-                }
-            }
+        let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
+        let html = message.html.as_deref().map(|html| (sanitized(html), html));
+        let attachments = Attachments::read(raw, &message, html.as_ref().map(|(sanitized, _)| &**sanitized));
+        let body = match (html, message.text) {
+            (Some((sanitized_html, html)), _) => Body::Html {
+                html: sanitized_html,
+                unquoted: mail_mime::html_quote_start(html).map(|start| sanitized(&html[..start])),
+            },
             (None, Some(text)) if !text.trim().is_empty() => Body::Text {
                 quote_start: mail_mime::text_quote_start(&text),
                 text: text.into(),
@@ -143,6 +159,7 @@ impl Body {
         Parsed {
             body,
             unsubscribe: message.unsubscribe,
+            attachments,
         }
     }
 
@@ -205,6 +222,8 @@ pub struct OpenMessage {
     /// Whether the sender's remote content loads without asking.
     pub loads_remote_content: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
+    /// Read with the body, so empty until it is.
+    pub attachments: Attachments,
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
     /// reader stacks the others, collapsed, above and below it, so each can be opened.
     pub thread: Vec<ThreadEntry>,
@@ -242,6 +261,10 @@ pub enum ReaderEvent {
         how: mail_mime::Unsubscribe,
     },
 }
+
+/// Writes an attachment of the shown message to a file. The window hands the reader one that asks
+/// the mail.
+pub type Downloader = Rc<dyn Fn(Download, &mut App) -> Task<Result<(), String>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Viewport {
@@ -346,6 +369,14 @@ pub struct Reader {
     scroll: ScrollHandle,
     link_focus: Vec<FocusHandle>,
     revealed_link: Option<usize>,
+    downloader: Option<Downloader>,
+    /// The attachments of the shown message being saved or opened, by index.
+    downloading: HashMap<usize, Arc<Transfer>>,
+    /// Whether the reader is drawn again now and then for the progress of downloads.
+    showing_progress: bool,
+    /// Where opened attachments are written, removed on quit.
+    staging: Option<tempfile::TempDir>,
+    _quitting: Subscription,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -380,7 +411,19 @@ impl Reader {
             scroll: ScrollHandle::new(),
             link_focus: Vec::new(),
             revealed_link: None,
+            downloader: None,
+            downloading: HashMap::new(),
+            showing_progress: false,
+            staging: None,
+            _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
+                reader.staging.take();
+                async {}
+            }),
         }
+    }
+
+    pub fn set_downloader(&mut self, downloader: Downloader) {
+        self.downloader = Some(downloader);
     }
 
     /// Shows `message`, with its quoted history folded and its remote content blocked unless its
@@ -398,7 +441,13 @@ impl Reader {
             if current.body.waiting() {
                 current.body = message.body;
                 current.unsubscribe = message.unsubscribe;
+                drop_previews(
+                    std::mem::replace(&mut current.attachments, message.attachments),
+                    cx,
+                );
                 self.update_body(cx);
+            } else {
+                drop_previews(message.attachments, cx);
             }
             return;
         }
@@ -415,6 +464,8 @@ impl Reader {
         } else {
             Remote::Blocked
         };
+        self.drop_previews(cx);
+        self.downloading.clear();
         self.message = Some(message);
         self.quoted = false;
         self.restart_session();
@@ -434,15 +485,64 @@ impl Reader {
     /// and its body still on its way.
     pub fn set_body(&mut self, key: MailKey, message: MessageId, parsed: Parsed, cx: &mut Context<Self>) {
         let shown = self.message.as_mut().filter(|shown| shown.id() == (key, message));
-        if let Some(message) = shown.filter(|message| message.body.waiting()) {
-            message.body = parsed.body;
-            message.unsubscribe = parsed.unsubscribe;
-            self.update_body(cx);
+        match shown.filter(|message| message.body.waiting()) {
+            Some(message) => {
+                message.body = parsed.body;
+                message.unsubscribe = parsed.unsubscribe;
+                drop_previews(
+                    std::mem::replace(&mut message.attachments, parsed.attachments),
+                    cx,
+                );
+                self.update_body(cx);
+            }
+            None => drop_previews(parsed.attachments, cx),
         }
+    }
+
+    /// Gives the attachments of `message` under `key` the previews [`attachments::previews`]
+    /// decoded, if it is still shown.
+    pub fn set_previews(
+        &mut self,
+        key: MailKey,
+        message: MessageId,
+        previews: Vec<(usize, Arc<RenderImage>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut files = self
+            .message
+            .as_mut()
+            .filter(|shown| shown.id() == (key, message))
+            .map(|shown| &mut shown.attachments.files);
+        for (index, preview) in previews {
+            match files.as_mut().and_then(|files| files.get_mut(index)) {
+                Some(file) if file.preview.is_none() => file.preview = Some(preview),
+                _ => cx.drop_image(preview, None),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Gives the body of `message` under `key` the inline images fetched for it, by index in its
+    /// attachments, and lays it out again with them, if it is still shown.
+    pub fn set_inline_images(
+        &mut self,
+        key: MailKey,
+        message: MessageId,
+        images: Vec<(usize, Bytes)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = self.message.as_mut().filter(|shown| shown.id() == (key, message)) else {
+            return;
+        };
+        shown.attachments.fetched(images);
+        self._render = None;
+        self.render_in_flight = None;
+        self.update_body_with(true, cx);
     }
 
     /// Shows no message, just `placeholder`.
     pub fn clear(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.drop_previews(cx);
         self.message = None;
         self.plain_text = None;
         self.placeholder = placeholder.into();
@@ -719,9 +819,14 @@ impl Reader {
         }
         self.render_in_flight = Some(target);
         let session = self.session.clone();
+        let images = self
+            .message
+            .as_ref()
+            .map(|message| message.attachments.images.clone())
+            .unwrap_or_default();
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale } = target.viewport;
-            mail_render::open(&html, width, scale, target.remote, &session)
+            mail_render::open(&html, &images, width, scale, target.remote, &session)
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
@@ -1112,6 +1217,160 @@ impl Reader {
         self.gesture(Gesture::Find(query, next), cx);
     }
 
+    fn drop_previews(&mut self, cx: &mut App) {
+        if let Some(message) = &mut self.message {
+            drop_previews(std::mem::take(&mut message.attachments), cx);
+        }
+    }
+
+    fn file(&self, index: usize) -> Option<&File> {
+        self.message.as_ref()?.attachments.files.get(index)
+    }
+
+    /// Asks where to save the attachment at `index`, then writes it there.
+    fn save(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file(index) else {
+            return;
+        };
+        let chosen = cx.prompt_for_new_path(&attachments::download_dir(), Some(&file.name()));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(to))) = chosen.await {
+                this.update_in(cx, |this, window, cx| this.download(index, to, false, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the attachment at `index` to a private directory and opens it in the system's
+    /// default app.
+    fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.file(index).filter(|file| file.opens()).map(File::name) else {
+            return;
+        };
+        if self.downloading.contains_key(&index) {
+            return;
+        }
+        match self.stage(&name) {
+            Ok(to) => self.download(index, to, true, window, cx),
+            Err(error) => window.push_notification(format!("{name} can't be opened: {error}"), cx),
+        }
+    }
+
+    /// Stops downloading the attachment at `index`.
+    fn cancel(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(transfer) = self.downloading.remove(&index) {
+            transfer.cancel();
+            cx.notify();
+        }
+    }
+
+    fn stage(&mut self, name: &str) -> std::io::Result<PathBuf> {
+        let staging = match self.staging.take() {
+            Some(staging) => staging,
+            None => attachments::staging()?,
+        };
+        attachments::staged(self.staging.insert(staging).path(), name)
+    }
+
+    fn download(
+        &mut self,
+        index: usize,
+        to: PathBuf,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(message), Some(downloader)) = (&self.message, self.downloader.clone()) else {
+            return;
+        };
+        let Some(file) = message.attachments.files.get(index) else {
+            return;
+        };
+        if self.downloading.contains_key(&index) {
+            return;
+        }
+        let shown = message.message;
+        let name = file.name();
+        let wants_preview = file.is_image() && file.preview.is_none();
+        let transfer = Arc::new(Transfer::default());
+        let download = Download {
+            account: message.key.account,
+            message: shown,
+            attachment: file.attachment.clone(),
+            to: to.clone(),
+            transfer: transfer.clone(),
+        };
+        self.downloading.insert(index, transfer.clone());
+        self.show_progress(cx);
+        let writing = downloader(download, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let written = writing.await;
+            let preview = match &written {
+                Ok(()) if wants_preview => {
+                    let path = to.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let file = std::fs::File::open(path).ok()?;
+                            attachments::preview(std::io::BufReader::new(file))
+                        })
+                        .await
+                }
+                _ => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this
+                    .downloading
+                    .get(&index)
+                    .is_some_and(|current| Arc::ptr_eq(current, &transfer))
+                {
+                    this.downloading.remove(&index);
+                }
+                let file = this
+                    .message
+                    .as_mut()
+                    .filter(|message| message.message == shown)
+                    .and_then(|message| message.attachments.files.get_mut(index));
+                match (file, preview) {
+                    (Some(file), preview) => file.preview = file.preview.take().or(preview),
+                    (None, Some(preview)) => cx.drop_image(preview, None),
+                    (None, None) => {}
+                }
+                match written {
+                    _ if transfer.cancelled() => {}
+                    Ok(()) if open => cx.open_with_system(&to),
+                    Ok(()) => window.push_notification(format!("Saved {name}."), cx),
+                    Err(error) => window.push_notification(format!("{name} didn't download: {error}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Draws the reader again now and then while attachments download, so their progress shows.
+    fn show_progress(&mut self, cx: &mut Context<Self>) {
+        if self.showing_progress {
+            return;
+        }
+        self.showing_progress = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_INTERVAL).await;
+                let downloading = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.showing_progress = !this.downloading.is_empty();
+                    this.showing_progress
+                });
+                if !downloading.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn render_header(&self, message: &OpenMessage, cx: &Context<Self>) -> impl IntoElement {
         let simplified = self.view == BodyView::Simplified;
         let space = cx.theme().spacing_tokens();
@@ -1181,6 +1440,108 @@ impl Reader {
                         .on_click(cx.listener(|this, _, _, cx| this.unsubscribe(cx))),
                 )
             })
+    }
+
+    /// The image previews in a row that scrolls sideways and the other attachments wrapped below,
+    /// each with Save and, unless it is a program, Open; while one downloads, how far it got and
+    /// Stop.
+    fn render_attachments(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let laid_out = self.view == BodyView::Original && self.failure.is_none();
+        let files: Vec<_> = message
+            .attachments
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| !(file.inline.is_some() && laid_out))
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let card = |(index, file): (usize, &File)| {
+            let name = file.name();
+            let previewed = file.preview.is_some();
+            let transfer = self.downloading.get(&index);
+            let button = |id: &'static str, icon: IconName, tooltip: String| {
+                Button::new(SharedString::from(format!("{id}-{index}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .tooltip(tooltip)
+            };
+            let actions = match transfer {
+                Some(_) => vec![
+                    button(
+                        "cancel-attachment",
+                        IconName::Close,
+                        format!("Stop downloading {name}"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel(index, cx))),
+                ],
+                None => {
+                    let save = button("save-attachment", IconName::Download, format!("Save {name}"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.save(index, window, cx)));
+                    let open = file.opens().then(|| {
+                        button("open-attachment", IconName::ExternalLink, format!("Open {name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
+                    });
+                    std::iter::once(save).chain(open).collect()
+                }
+            };
+            let media = match &file.preview {
+                Some(preview) => AttachmentMedia::new().src(preview.clone()),
+                None => AttachmentMedia::new().child(Icon::new(file.icon())),
+            };
+            let size = file.attachment.size as u64;
+            Attachment::new()
+                .id(SharedString::from(format!("attachment-{index}")))
+                .when(previewed, |card| card.axis(Axis::Vertical))
+                .when_some(transfer, |card, transfer| {
+                    match progress(transfer.written(), size) {
+                        Some(percent) => card.status(AttachmentStatus::Uploading).progress(percent),
+                        None => card.status(AttachmentStatus::Processing),
+                    }
+                })
+                .media(media)
+                .content(
+                    AttachmentContent::new()
+                        .title(AttachmentTitle::new(name))
+                        .description(AttachmentDescription::new(file.description())),
+                )
+                .actions(
+                    AttachmentActions::new()
+                        .when(previewed, |actions| {
+                            actions
+                                .p(theme::preview_actions_inset())
+                                .rounded(theme.radius)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.background)
+                        })
+                        .children(actions),
+                )
+        };
+        let (previews, others): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|(_, file)| file.preview.is_some());
+        let id = message.message.0;
+        let row = |name: &'static str, files: Vec<(usize, &File)>| {
+            (!files.is_empty()).then(|| {
+                AttachmentGroup::new((name, id))
+                    .with_edge_fade(theme.background)
+                    .children(files.into_iter().map(&card))
+            })
+        };
+        Some(
+            v_flex()
+                .id(("attachments", id))
+                .test_support()
+                .px(space.xl)
+                .pb(space.md)
+                .gap(space.xs)
+                .children(row("attachment-previews", previews))
+                .children(row("attachment-files", others).map(|files| files.flex_wrap())),
+        )
     }
 
     /// The thread's other messages before the shown one (`older`) or after it, collapsed to a
@@ -1566,6 +1927,7 @@ impl Render for Reader {
             .min_h_0()
             .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
+            .children(self.render_attachments(&message, cx))
             .children(self.render_remote_bar(&message, cx))
             .children(self.render_find_bar(cx))
             .child(
@@ -1771,14 +2133,20 @@ fn failed_text(failed: FailedRemote) -> String {
     }
 }
 
-/// GPUI's images are BGRA.
 fn render_image(tile: mail_render::Tile) -> Option<Arc<RenderImage>> {
-    let mut pixels = tile.rgba;
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+    RgbaImage::from_raw(tile.width, tile.height, tile.rgba).map(attachments::render_image)
+}
+
+/// How far a download of `size` bytes got once `written` were written, in percent, below 100
+/// until it is done; `None` when its size is unknown.
+fn progress(written: u64, size: u64) -> Option<f32> {
+    (size > 0).then(|| (written as f32 * 100. / size as f32).min(99.))
+}
+
+fn drop_previews(attachments: Attachments, cx: &mut App) {
+    for preview in attachments.files.into_iter().filter_map(|file| file.preview) {
+        cx.drop_image(preview, None);
     }
-    let image = RgbaImage::from_raw(tile.width, tile.height, pixels)?;
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
 }
 
 #[cfg(test)]
@@ -1822,6 +2190,7 @@ mod tests {
             sender_email: Some("news@example.com".into()),
             loads_remote_content: false,
             unsubscribe: None,
+            attachments: Attachments::default(),
             thread: Vec::new(),
         }
     }
@@ -1838,6 +2207,7 @@ mod tests {
         let html = SanitizedHtml {
             html: html.to_owned(),
             remote_resources,
+            ..SanitizedHtml::default()
         };
         message(
             uid,
@@ -2190,6 +2560,267 @@ mod tests {
             subject: subject.to_owned().into(),
             ..message(uid, body)
         }
+    }
+
+    /// `demo::PHOTOS` as message 3, its previews decoded.
+    fn photos_message() -> OpenMessage {
+        let raw = crate::demo::PHOTOS;
+        let Parsed {
+            body,
+            mut attachments,
+            ..
+        } = Body::parse(raw);
+        for (index, preview) in attachments::previews(raw, &attachments.to_preview()) {
+            attachments.files[index].preview = Some(preview);
+        }
+        OpenMessage {
+            attachments,
+            ..message(3, body)
+        }
+    }
+
+    /// The reader on `demo::PHOTOS`, with a downloader that writes `CSV` to the file asked for,
+    /// and the downloads it was asked for.
+    async fn photos(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Reader>, Rc<RefCell<Vec<Download>>>) {
+        const CSV: &[u8] = b"day,place\n";
+        cx.update(gpui_kit::init);
+        let (window, reader) = open_reader(cx, photos_message()).await;
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let downloads = asked.clone();
+        reader.update(cx, |reader, _| {
+            reader.set_downloader(Rc::new(move |download: Download, _: &mut App| {
+                let written = std::fs::write(&download.to, CSV).map_err(|error| error.to_string());
+                downloads.borrow_mut().push(download);
+                Task::ready(written)
+            }));
+        });
+        (window, reader, asked)
+    }
+
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(window, |_, window, cx| window.click(id, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn found(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn every_attachment_can_be_saved_and_all_but_a_program_opened(cx: &mut TestAppContext) {
+        let (window, _, _) = photos(cx).await;
+        let found = [
+            "save-attachment-0",
+            "open-attachment-0",
+            "save-attachment-1",
+            "save-attachment-4",
+            "open-attachment-4",
+        ]
+        .map(|id| found(cx, window, id));
+        assert_eq!(found, [true, true, true, true, false]);
+    }
+
+    #[gpui_kit::test]
+    async fn the_inline_banner_is_listed_last_and_the_photos_have_previews(cx: &mut TestAppContext) {
+        let OpenMessage {
+            body, attachments, ..
+        } = photos_message();
+        let listed: Vec<_> = attachments
+            .files
+            .iter()
+            .map(|file| (file.name(), file.inline.is_some(), file.preview.is_some()))
+            .collect();
+        let expected = [
+            ("lisbon-sunset.jpg", false, true),
+            ("harbour.png", false, true),
+            ("weekend-plan.csv", false, false),
+            ("agenda.pdf", false, false),
+            ("sync-photos.sh", false, false),
+        ]
+        .map(|(name, inline, preview)| (name.to_owned(), inline, preview));
+        assert_eq!(listed[..5], expected);
+        assert!(listed[5].1 && listed.len() == 6, "{listed:?}");
+        assert!(matches!(body, Body::Html { .. }));
+        assert!(attachments.images[0].is_some());
+        cx.update(|cx| drop_previews(attachments, cx));
+    }
+
+    #[gpui_kit::test]
+    async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
+        let (window, reader, _) = photos(cx).await;
+        let laid_out = found(cx, window, "save-attachment-5");
+        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        cx.run_until_parked();
+        let previewed = cx.update(|cx| {
+            reader
+                .read(cx)
+                .file(5)
+                .is_some_and(|file| file.inline.is_some() && file.preview.is_some())
+        });
+        assert_eq!(
+            (laid_out, found(cx, window, "save-attachment-5"), previewed),
+            (false, true, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn inline_images_fetched_later_reach_the_body_still_shown(cx: &mut TestAppContext) {
+        let raw = crate::demo::PHOTOS;
+        let mut parsed = mail_mime::parse(raw);
+        let html = mail_mime::sanitize_html(parsed.html.as_deref().unwrap_or_default(), &parsed.attachments);
+        let banner = html.inline[0];
+        parsed.attachments[banner].stored = false;
+        let attachments = Attachments::read(raw, &parsed, Some(&html));
+        let body = Body::Html {
+            html: Arc::new(html),
+            unquoted: None,
+        };
+        let reader = cx.new(Reader::new);
+        let images = reader.update(cx, |reader, cx| {
+            reader.show(
+                OpenMessage {
+                    attachments,
+                    ..message(3, body)
+                },
+                cx,
+            );
+            let image = || vec![(5, Bytes::from_static(b"banner"))];
+            let missing = reader.message.as_ref().unwrap().attachments.images[banner].is_none();
+            reader.set_inline_images(key(4), MessageId(4), image(), cx);
+            let elsewhere = reader.message.as_ref().unwrap().attachments.images[banner].is_some();
+            reader.set_inline_images(key(3), MessageId(3), image(), cx);
+            let shown = reader.message.as_ref().unwrap().attachments.images[banner].clone();
+            (missing, elsewhere, shown)
+        });
+        assert_eq!(images, (true, false, Some(Bytes::from_static(b"banner"))));
+    }
+
+    #[gpui_kit::test]
+    async fn previews_of_a_message_no_longer_shown_are_dropped(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let raw = crate::demo::PHOTOS;
+        let Parsed {
+            body, attachments, ..
+        } = Body::parse(raw);
+        let previews = attachments::previews(raw, &attachments.to_preview());
+        let (_, reader) = open_reader(
+            cx,
+            OpenMessage {
+                attachments,
+                ..message(3, body)
+            },
+        )
+        .await;
+        reader.update(cx, |reader, cx| {
+            reader.set_previews(key(4), MessageId(4), previews.clone(), cx);
+            assert!(reader.file(0).is_some_and(|file| file.preview.is_none()));
+            reader.set_previews(key(3), MessageId(3), previews, cx);
+            assert!(reader.file(0).is_some_and(|file| file.preview.is_some()));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn save_writes_the_attachment_where_the_user_chose(cx: &mut TestAppContext) {
+        let (window, _, asked) = photos(cx).await;
+        let directory = tempfile::tempdir().unwrap();
+        let chosen = directory.path().join("plan.csv");
+        click(cx, window, "save-attachment-2");
+        let to = chosen.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        cx.run_until_parked();
+        let asked = asked.borrow();
+        assert_eq!(
+            (asked.len(), asked[0].attachment.name.as_deref(), &asked[0].to),
+            (1, Some("weekend-plan.csv"), &chosen)
+        );
+        assert_eq!(std::fs::read(chosen).unwrap(), b"day,place\n");
+    }
+
+    #[gpui_kit::test]
+    async fn open_hands_a_private_copy_to_the_system(cx: &mut TestAppContext) {
+        let (window, _, asked) = photos(cx).await;
+        click(cx, window, "open-attachment-3");
+        let opened = cx.opened_path().unwrap();
+        assert_eq!(
+            (opened.file_name(), Some(&opened)),
+            (
+                Some(std::ffi::OsStr::new("agenda.pdf")),
+                asked.borrow().first().map(|download| &download.to)
+            )
+        );
+        let staged = opened.exists();
+        cx.quit();
+        assert_eq!((staged, opened.parent().unwrap().exists()), (true, false));
+    }
+
+    /// The reader on `demo::PHOTOS` with a downloader that never finishes, and the transfers it
+    /// was handed.
+    async fn stalled(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Reader>, Rc<RefCell<Vec<Arc<Transfer>>>>) {
+        cx.update(gpui_kit::init);
+        let (window, reader) = open_reader(cx, photos_message()).await;
+        let transfers = Rc::new(RefCell::new(Vec::new()));
+        let handed = transfers.clone();
+        reader.update(cx, |reader, _| {
+            reader.set_downloader(Rc::new(move |download: Download, cx: &mut App| {
+                handed.borrow_mut().push(download.transfer);
+                cx.background_executor().spawn(std::future::pending())
+            }));
+        });
+        (window, reader, transfers)
+    }
+
+    #[gpui_kit::test]
+    async fn opening_again_mid_download_stages_nothing_more(cx: &mut TestAppContext) {
+        let (window, reader, _) = stalled(cx).await;
+        click(cx, window, "open-attachment-3");
+        cx.update_window(window, |_, window, cx| {
+            reader.update(cx, |reader, cx| reader.open(3, window, cx))
+        })
+        .unwrap();
+        let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
+        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    async fn a_download_on_its_way_can_be_stopped(cx: &mut TestAppContext) {
+        let (window, reader, transfers) = stalled(cx).await;
+        click(cx, window, "open-attachment-3");
+        let stoppable = found(cx, window, "cancel-attachment-3");
+        click(cx, window, "cancel-attachment-3");
+        let downloading = cx.update(|cx| reader.read(cx).downloading.contains_key(&3));
+        assert_eq!(
+            (
+                stoppable,
+                transfers.borrow()[0].cancelled(),
+                downloading,
+                found(cx, window, "open-attachment-3")
+            ),
+            (true, true, false, true)
+        );
+    }
+
+    #[test]
+    fn progress_stays_below_done_until_the_download_ends() {
+        assert_eq!(
+            [
+                progress(0, 200),
+                progress(50, 200),
+                progress(400, 200),
+                progress(10, 0)
+            ],
+            [Some(0.), Some(25.), Some(99.), None]
+        );
     }
 
     #[gpui_kit::test]
@@ -2615,9 +3246,16 @@ mod tests {
         };
         let html = SanitizedHtml {
             html: "<p>Hello</p>".to_owned(),
-            remote_resources: Vec::new(),
+            ..SanitizedHtml::default()
         };
-        let opened = mail_render::open(&html, VIEWPORT.width, 1., Remote::Allowed, &Session::default());
+        let opened = mail_render::open(
+            &html,
+            &[],
+            VIEWPORT.width,
+            1.,
+            Remote::Allowed,
+            &Session::default(),
+        );
         reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
     }
@@ -2768,9 +3406,9 @@ mod tests {
         cx.run_until_parked();
         let html = SanitizedHtml {
             html: "<p>Hello</p>".to_owned(),
-            remote_resources: Vec::new(),
+            ..SanitizedHtml::default()
         };
-        let first_renders = mail_render::open(&html, 100., 1., Remote::Blocked, &first_session);
+        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &first_session);
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),

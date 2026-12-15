@@ -11,9 +11,10 @@ use std::time::{Duration, SystemTime};
 use common::{Fixture, key, open, search};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, SyncEvent, Uid, fetch_bodies,
-    fetch_body, fetch_source, sync_account,
+    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, PartBytes, SyncEvent, Uid, fetch_bodies,
+    fetch_body, fetch_part, fetch_source, sync_account,
 };
+use mail_mime::{TransferDecoder, TransferEncoding};
 use mail_store::Store;
 use tempfile::TempDir;
 
@@ -199,6 +200,131 @@ async fn opened_large_message_still_lists_its_attachment() {
         lists_attachments_of(&body, &report(1)),
         "{:?}",
         attachments(&body)
+    );
+}
+
+/// The decoded content of the attachment at `part`, streamed from the server.
+async fn streamed(server: &FakeServer, store: &mut Store, message: MessageId, part: &[u32]) -> Vec<u8> {
+    let stored = store.body(message).unwrap().unwrap();
+    let listed = mail_mime::parse(&stored).attachments;
+    let attachment = listed.iter().find(|a| a.part == part).unwrap();
+    let mut decoder = None;
+    let mut out = Vec::new();
+    fetch_part(
+        &mut session(server).await,
+        store,
+        message,
+        part,
+        |chunk, bytes| {
+            let encoding = match bytes {
+                PartBytes::Encoded => attachment.encoding,
+                PartBytes::Decoded => TransferEncoding::Plain,
+            };
+            decoder
+                .get_or_insert_with(|| TransferDecoder::new(encoding))
+                .decode(chunk, &mut out);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn attachment_left_on_the_server_streams_whole() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    let expected = mail_mime::part_content(&report(1), &[2]).unwrap();
+    assert!(
+        streamed.len() > 2 * 1024 * 1024 && streamed == expected,
+        "{}",
+        streamed.len()
+    );
+}
+
+#[tokio::test]
+async fn attachment_streams_decoded_from_a_server_offering_binary() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
+async fn attachment_the_server_will_not_decode_streams_encoded() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    server.fail_next(
+        "fetch_part_chunk",
+        Error::Deferred("[UNKNOWN-CTE] can't decode it".into()),
+    );
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
+async fn streaming_an_attachment_stores_nothing() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let before = store.body(message).unwrap();
+    streamed(&server, &mut store, message, &[2]).await;
+    assert_eq!(store.body(message).unwrap(), before);
+}
+
+#[tokio::test]
+async fn part_of_a_message_the_server_lost_is_gone() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    let message = id(&store, 1);
+    server.fail_next("fetch_part_chunk", Error::NotFound("UID 1".into()));
+    let result = fetch_part(&mut session(&server).await, &mut store, message, &[2], |_, _| {
+        Ok(())
+    })
+    .await;
+    assert_eq!(result, Err(Error::Gone));
+}
+
+/// Over 2 MiB: HTML showing a logo it carries, and a 3 MiB PDF.
+fn newsletter(n: u32) -> Vec<u8> {
+    format!(
+        "From: Bob <bob@example.org>\r\nTo: ada@example.org\r\nSubject: Newsletter {n}\r\n\
+         Message-ID: <newsletter-{n}@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+         --m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+         --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<img src=\"cid:logo@example.org\">\r\n\
+         --r\r\nContent-Type: image/png\r\nContent-ID: <logo@example.org>\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--r--\r\n\
+         --m\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--m--\r\n",
+        three_mib_of_base64()
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn large_message_keeps_the_images_its_html_shows() {
+    let (server, mut store) = synced(&[newsletter(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let body = store.body(id(&store, 1)).unwrap().unwrap();
+    let kept: Vec<_> = mail_mime::parse(&body)
+        .attachments
+        .iter()
+        .map(|a| (a.part.clone(), a.stored))
+        .collect();
+    assert_eq!(
+        (kept, mail_mime::part_content(&body, &[1, 2])),
+        (
+            vec![(vec![1, 2], true), (vec![2], false)],
+            Some(b"\x89PNG\r\n\x1a\n".to_vec())
+        )
     );
 }
 

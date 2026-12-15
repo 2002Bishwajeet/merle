@@ -9,7 +9,7 @@ publish.workspace = true
 # Scripted headless runs that end in screenshots: GPUI_KIT_DRIVER=stdin (src/driver.rs). Driver
 # builds keep their profile in $RUST_MAIL_HOME or a temporary directory, know the local
 # fixture's passwords and trust its self-signed certificate.
-driver = ["gpui-kit/test-support", "dep:fixture", "dep:tempfile", "mail-smtp/testing"]
+driver = ["gpui-kit/test-support", "dep:fixture", "mail-smtp/testing"]
 
 [dependencies]
 # Tray and notification threads hand their events to the UI thread.
@@ -21,9 +21,12 @@ fixture = { path = "../fixture", optional = true }
 gpui-kit = "=0.13.0"
 # Mail exchanger lookups for account autoconfig.
 hickory-resolver = "0.26"
-# GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it.
-image = { version = "0.25", default-features = false }
+# GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
+# these formats.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 imap = { path = "../imap" }
+# Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
+jpeg-decoder = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 keyring = "4"
 keyring-core = "1"
@@ -33,9 +36,13 @@ mail-pgp = { path = "../pgp" }
 mail-render = { path = "../render" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
+# Row-by-row PNG decoding for attachment previews; the version `image` already builds.
+png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tempfile = { version = "3", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# Private directories for attachments handed to the system's default app, and the file a save
+# downloads to before it replaces the chosen one.
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 webpki-roots = "1"
 

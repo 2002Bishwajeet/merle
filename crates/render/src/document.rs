@@ -14,7 +14,8 @@ use mail_mime::SanitizedHtml;
 use parley::{Affinity, Cursor};
 
 use crate::{
-    Error, Page, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out, paint_tile, panic_message,
+    Bytes, Content, Error, Page, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out, paint_tile,
+    panic_message,
 };
 
 /// Rows above and below a selection's end points that its highlight may reach: a line or two.
@@ -42,10 +43,12 @@ enum Command {
 }
 
 /// Lays out and keeps `html` `width` logical pixels wide at `scale` physical pixels per logical
-/// one, or `None` once `session` is cancelled. With [`Remote::Allowed`] it first waits on the
+/// one, or `None` once `session` is cancelled. `images` are what its `attachment:N` URLs load,
+/// by N, `None` for one the message doesn't hold. With [`Remote::Allowed`] it first waits on the
 /// network. Blocking: call it off the UI thread.
 pub fn open(
     html: &SanitizedHtml,
+    images: &[Option<Bytes>],
     width: f32,
     scale: f32,
     remote: Remote,
@@ -53,17 +56,22 @@ pub fn open(
 ) -> Result<Option<(Page, Document)>, Error> {
     let (opened, laid_out) = mpsc::channel();
     let (commands, received) = mpsc::channel();
-    let (html, session) = (html.clone(), session.clone());
+    let content = Content {
+        html: html.clone(),
+        images: images.to_vec(),
+        remote,
+    };
+    let session = session.clone();
     std::thread::Builder::new()
         .name("mail-render".into())
         .stack_size(RENDER_STACK_BYTES)
         .spawn(move || {
             let fetches = AbortController::default();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                lay_out(&html, width, scale, remote, &session, &fetches.signal)
+                lay_out(&content, width, scale, &session, &fetches.signal)
             }));
             fetches.abort();
-            drop(html);
+            drop(content);
             let mut live = match result {
                 Ok(Some((page, doc))) => {
                     if opened.send(Ok(Some(page.clone()))).is_err() {

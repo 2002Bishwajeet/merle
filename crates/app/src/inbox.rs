@@ -24,6 +24,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{Order, Store, StoredMessage, ThreadRow};
 
+use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
@@ -279,7 +280,16 @@ impl Inbox {
             inbox.update(cx, |inbox, cx| inbox.clear_search(window, cx)).ok();
         };
         let list = cx.new(|cx| ListState::new(ThreadList::new(mail.clone(), clear_search), window, cx));
-        let reader = cx.new(Reader::new);
+        let downloads = mail.downgrade();
+        let reader = cx.new(|cx| {
+            let mut reader = Reader::new(cx);
+            reader.set_downloader(Rc::new(move |download, cx| {
+                downloads
+                    .update(cx, |mail, cx| mail.download(download, cx))
+                    .unwrap_or_else(|error| Task::ready(Err(error.to_string())))
+            }));
+            reader
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
         let subscriptions = vec![
             cx.subscribe_in(&mail, window, Self::on_mail_event),
@@ -569,6 +579,7 @@ impl Inbox {
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
             unsubscribe: None,
+            attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
         };
         let id = (key, shown.message);
@@ -617,19 +628,56 @@ impl Inbox {
         let bodies = self.mail.read(cx).bodies();
         let parsing = cx.background_spawn(async move {
             match bodies.read(message) {
-                Ok(Some(raw)) => Body::parse(&raw),
-                Ok(None) => Body::Failed("the downloaded copy is missing".into()).into(),
-                Err(error) => Body::Failed(error.into()).into(),
+                Ok(Some(raw)) => (Body::parse(&raw), raw),
+                Ok(None) => (
+                    Body::Failed("the downloaded copy is missing".into()).into(),
+                    Vec::new(),
+                ),
+                Err(error) => (Body::Failed(error.into()).into(), Vec::new()),
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let parsed = parsing.await;
-            this.update(cx, |this, cx| {
-                this.parsing = None;
+            let (parsed, raw) = parsing.await;
+            let wanted = parsed.attachments.to_preview();
+            let previewed = wanted.len();
+            let inline = parsed.attachments.to_fetch();
+            let shown = this.update(cx, |this, cx| {
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
-            })
-            .ok();
+            });
+            if shown.is_ok() && !wanted.is_empty() {
+                let previews = cx
+                    .background_spawn(async move { attachments::previews(&raw, &wanted) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.reader
+                        .update(cx, |reader, cx| reader.set_previews(key, message, previews, cx));
+                })
+                .ok();
+            }
+            let fetching = (shown.is_ok() && !inline.is_empty())
+                .then(|| {
+                    this.update(cx, |this, cx| {
+                        this.mail
+                            .update(cx, |mail, cx| mail.fetch_inline(key.account, message, inline, cx))
+                    })
+                    .ok()
+                })
+                .flatten();
+            if let Some(fetching) = fetching {
+                let fetched = fetching.await;
+                let (images, previews) = cx
+                    .background_spawn(async move { attachments::fetched_images(fetched, previewed) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.reader.update(cx, |reader, cx| {
+                        reader.set_inline_images(key, message, images, cx);
+                        reader.set_previews(key, message, previews, cx);
+                    });
+                })
+                .ok();
+            }
+            this.update(cx, |this, _| this.parsing = None).ok();
         });
         self.parsing = Some(((key, message), task));
     }

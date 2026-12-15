@@ -20,7 +20,7 @@ pub mod testing;
 mod types;
 
 pub use actions::{Action, Messages, Queued, Replay, Reverse, Undo, cancel_draft, replay};
-pub use bodies::{ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_source};
+pub use bodies::{ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_part, fetch_source};
 pub use compose::{
     Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment, parse_address,
     parse_addresses, split_typed,
@@ -28,7 +28,7 @@ pub use compose::{
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
-pub use imap::{IdleEvent, ImapSession};
+pub use imap::{IdleEvent, ImapSession, PartBytes};
 pub use notifications::{
     Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
     is_automated,

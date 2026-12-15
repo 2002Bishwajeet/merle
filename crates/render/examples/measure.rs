@@ -25,7 +25,7 @@ fn main() {
     let started = Instant::now();
     let tiny = SanitizedHtml {
         html: "<p>warm-up</p>".to_owned(),
-        remote_resources: Vec::new(),
+        ..SanitizedHtml::default()
     };
     render(&tiny, width, scale);
     let warm_up = started.elapsed();
@@ -63,7 +63,7 @@ fn main() {
 
 /// `html` laid out and every tile of it painted, as the reader painted it before #55.
 fn render(html: &SanitizedHtml, width: f32, scale: f32) -> (Page, Vec<Tile>) {
-    let (page, document) = open(html, width, scale, Remote::Blocked, &Session::default())
+    let (page, document) = open(html, &[], width, scale, Remote::Blocked, &Session::default())
         .expect("renders")
         .expect("not cancelled");
     let tiles = (0..page.tiles())

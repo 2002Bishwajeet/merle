@@ -1,0 +1,45 @@
+---
+source: crates/mime/tests/corpus.rs
+expression: render(&parse(&raw))
+input_file: crates/mime/tests/corpus/33-photos-attachments.eml
+---
+from: Grace Hopper <grace@example.org>
+to: Ada Lovelace <ada@example.org>
+cc: 
+reply-to: 
+subject: Photos from Lisbon
+date: 1765890000
+message-id: lisbon-photos@example.org
+in-reply-to: -
+references: 
+pgp: None
+attachments:
+  - - | image/png | 649 bytes | cid banner@lisbon
+  - lisbon-sunset.jpg | image/jpeg | 40919 bytes | cid -
+  - harbour.png | image/png | 3767 bytes | cid -
+  - weekend-plan.csv | text/csv | 85 bytes | cid -
+  - agenda.pdf | application/pdf | 125 bytes | cid -
+  - sync-photos.sh | application/x-sh | 32 bytes | cid -
+--- sanitized html ---
+
+<img src="attachment:0" alt="Lisbon trip" width="600" height="120">
+<h1>Photos from Lisbon</h1>
+<p>Hi Ada, here are the two photos I promised, the plan for the weekend and the agenda.
+The banner above is part of this message; nothing is loaded from the web.</p>
+<p><img src="remote:0" width="1" height="1" alt=""></p>
+<p>See you on Friday,<br>Grace</p>
+
+--- remote resources ---
+  remote:0 = https://tracker.example.com/open.gif
+--- html as text ---
+[Lisbon trip]
+
+# Photos from Lisbon
+
+Hi Ada, here are the two photos I promised, the plan for the weekend and the
+agenda. The banner above is part of this message; nothing is loaded from the
+web.
+
+
+See you on Friday,
+Grace

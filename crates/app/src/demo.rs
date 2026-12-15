@@ -5,8 +5,8 @@
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageSummary,
-    SyncState, TlsMode, Uid, UidValidity,
+    Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageId,
+    MessageSummary, SyncState, TlsMode, Uid, UidValidity,
 };
 use mail_store::Store;
 
@@ -62,6 +62,10 @@ pub(crate) const NEWSLETTERS: [&[u8]; 5] = [
     include_bytes!("../../mime/tests/corpus/31-newsletter-release-notes.eml"),
     include_bytes!("../../mime/tests/corpus/32-newsletter-promo-columns.eml"),
 ];
+
+/// A message with a `cid:` banner in its HTML and photos, a PDF, a CSV and a script attached, for
+/// [`deliver`].
+pub const PHOTOS: &[u8] = include_bytes!("../../mime/tests/corpus/33-photos-attachments.eml");
 
 const MAILBOXES: [(&str, Option<MailboxRole>); 6] = [
     ("INBOX", Some(MailboxRole::Inbox)),
@@ -138,6 +142,34 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
         store.save_body(id, raw)?;
     }
     Ok(id)
+}
+
+/// Puts the raw message `raw` in the Inbox of the last demo account, stored whole, as its newest
+/// message. `None` when there is no demo account.
+pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
+    let Some(account) = store.accounts()?.into_iter().map(|account| account.id).max() else {
+        return Ok(None);
+    };
+    let Some(inbox) = store
+        .mailboxes(account)?
+        .into_iter()
+        .find_map(|(id, mailbox)| (mailbox.role == Some(MailboxRole::Inbox)).then_some(id))
+    else {
+        return Ok(None);
+    };
+    let last = store.uids(inbox)?.last().map_or(0, |uid| uid.get());
+    let message = MessageSummary {
+        uid: uid(last as usize + 1),
+        flags: Flags::default(),
+        envelope: Envelope {
+            date: Some(SystemTime::now()),
+            ..mail_mime::parse(raw).envelope
+        },
+        modseq: None,
+    };
+    let id = store.add_messages(inbox, &[message])?[0];
+    store.save_body(id, raw)?;
+    Ok(Some(id))
 }
 
 fn mailbox(name: &str, role: Option<MailboxRole>, messages: usize) -> Mailbox {
@@ -253,5 +285,27 @@ mod tests {
         let (_directory, mut store, first) = seeded(0);
         let second = seed(&mut store, 0).unwrap();
         assert_eq!((first, second), (AccountId(1), AccountId(2)));
+    }
+
+    #[test]
+    fn a_delivered_message_is_the_newest_thread_with_its_body_stored() {
+        let (_directory, mut store, account) = seeded(3);
+        let raw = b"Subject: Photos from Lisbon\r\n\r\nSee attached.\r\n";
+        let id = deliver(&mut store, raw).unwrap().unwrap();
+        let inbox = inbox(&store, account);
+        let threads = store.threads(inbox).unwrap();
+        let rows = store.thread_rows(inbox, &threads[..1]).unwrap();
+        assert_eq!(
+            (rows[0].subject.as_deref(), store.body(id).unwrap().as_deref()),
+            (Some("Photos from Lisbon"), Some(&raw[..]))
+        );
+    }
+
+    #[test]
+    fn nothing_is_delivered_without_a_demo_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = mail_store::Key::from_bytes([1; 32]);
+        let mut store = Store::open(&directory.path().join("mail.db"), &key).unwrap();
+        assert_eq!(deliver(&mut store, b"Subject: Hi\r\n\r\n").unwrap(), None);
     }
 }

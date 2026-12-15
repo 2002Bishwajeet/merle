@@ -1,6 +1,7 @@
 //! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
 
 mod assets;
+mod attachments;
 mod autoconfig;
 mod bulk;
 pub mod components;
@@ -23,6 +24,7 @@ pub mod settings;
 pub mod setup;
 pub mod theme;
 mod thread_list;
+mod thumbnail;
 mod unsubscribe;
 
 use engine::MailKey;

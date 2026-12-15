@@ -8,6 +8,7 @@ mod listing;
 mod local;
 mod messages;
 mod outbox;
+mod parts;
 mod search;
 mod settings;
 mod thread;
@@ -25,6 +26,7 @@ pub use key::{Key, KeySource, KeyringKey};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
+pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
@@ -69,6 +71,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_undo.sql"),
     include_str!("../migrations/0011_settings.sql"),
     include_str!("../migrations/0012_remote_content.sql"),
+    include_str!("../migrations/0013_cached_parts.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

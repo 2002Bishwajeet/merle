@@ -22,6 +22,7 @@ use blitz_dom::{DocumentConfig, FontContext, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
 use blitz_traits::net::AbortSignal;
+pub use blitz_traits::net::Bytes;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use mail_mime::SanitizedHtml;
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
@@ -192,27 +193,35 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Lays `html` out `width` logical pixels wide at `scale`, after its remote content arrives
-/// when that is allowed, or `None` once `session` is cancelled.
+/// What a render lays out and may load: `images` are what its `attachment:N` URLs load, by N,
+/// `None` for one the message doesn't hold.
+struct Content {
+    html: SanitizedHtml,
+    images: Vec<Option<Bytes>>,
+    remote: Remote,
+}
+
+/// Lays `content` out `width` logical pixels wide at `scale`, after its images and its remote
+/// content, when that is allowed, arrive, or `None` once `session` is cancelled.
 fn lay_out(
-    html: &SanitizedHtml,
+    content: &Content,
     width: f32,
     scale: f32,
-    remote: Remote,
     session: &Session,
     fetches: &AbortSignal,
 ) -> Option<(Page, HtmlDocument)> {
     let width_px = (width * scale).ceil().max(1.) as u32;
-    let net = (remote == Remote::Allowed).then(|| {
+    let loads = content.remote == Remote::Allowed || content.images.iter().any(Option::is_some);
+    let net = loads.then(|| {
         Arc::new(net::RemoteNet::new(
-            &html.remote_resources,
+            content,
             Arc::clone(&session.fetched),
             fetches.clone(),
         ))
     });
     let mut doc = {
         let _styles = net.as_deref().map(net::RemoteNet::styles);
-        document(&html.html, width_px, scale, net.clone())
+        document(&content.html.html, width_px, scale, net.clone())
     };
     if let Some(net) = &net {
         let started = Instant::now();
@@ -368,7 +377,7 @@ mod tests {
         remote: Remote,
         session: &Session,
     ) -> (Page, Vec<Tile>) {
-        let (page, document) = open(html, width, scale, remote, session)
+        let (page, document) = open(html, &[], width, scale, remote, session)
             .expect("renders")
             .expect("not cancelled");
         let tiles = (0..page.tiles())
@@ -380,7 +389,7 @@ mod tests {
     fn sanitized(html: &str) -> SanitizedHtml {
         SanitizedHtml {
             html: html.to_owned(),
-            remote_resources: Vec::new(),
+            ..SanitizedHtml::default()
         }
     }
 
@@ -395,9 +404,16 @@ mod tests {
     }
 
     fn document(html: &str, width: f32) -> (Page, Document) {
-        open(&sanitized(html), width, 1., Remote::Blocked, &Session::default())
-            .expect("renders")
-            .expect("not cancelled")
+        open(
+            &sanitized(html),
+            &[],
+            width,
+            1.,
+            Remote::Blocked,
+            &Session::default(),
+        )
+        .expect("renders")
+        .expect("not cancelled")
     }
 
     /// RGB of the physical pixel at (x, y), counted from the top of the page.
@@ -530,7 +546,7 @@ mod tests {
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
         let cut = |scale: f32| {
             let html = sanitized(r#"<div style="height:900000px"></div>"#);
-            let (page, _) = open(&html, 300., scale, Remote::Blocked, &Session::default())
+            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
                 .unwrap()
                 .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
@@ -586,7 +602,7 @@ mod tests {
             let html = sanitized(
                 r#"<body style="margin:0"><div style="height:500px"></div><a href="https://example.com/">x</a></body>"#,
             );
-            let (page, _) = open(&html, 200., scale, Remote::Blocked, &Session::default())
+            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, &Session::default())
                 .unwrap()
                 .unwrap();
             page.links[0].rects[0].y
@@ -624,7 +640,14 @@ mod tests {
     fn a_cancelled_session_lays_out_nothing() {
         let session = Session::default();
         session.cancel();
-        let opened = open(&sanitized("<p>Hello</p>"), 100., 1., Remote::Blocked, &session);
+        let opened = open(
+            &sanitized("<p>Hello</p>"),
+            &[],
+            100.,
+            1.,
+            Remote::Blocked,
+            &session,
+        );
         assert!(matches!(opened, Ok(None)));
     }
 

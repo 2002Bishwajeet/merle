@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use engine::{
     Address, Delivery, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, Outbox, Query, Result, Section, StoreMode, SyncState, TlsMode,
-    Uid, UidRange, UidValidity, save_draft,
+    MessageStructure, MessageSummary, ModSeq, Outbox, PartBytes, Query, Result, Section, StoreMode,
+    SyncState, TlsMode, Uid, UidRange, UidValidity, save_draft,
 };
 use fixture::{ALICE, Account, BOB, HOST, SMTPS_PORT, Untagged};
 use mail_mime::{Draft, NewAttachment, ParsedMessage, build_message, parse};
@@ -178,6 +178,10 @@ impl ImapSession for Imap {
             .unwrap_or_default())
     }
 
+    async fn fetch_part_chunk(&mut self, _: Uid, _: &[u32], _: u64, _: u32, _: PartBytes) -> Result<Vec<u8>> {
+        not_needed()
+    }
+
     async fn fetch_structures(&mut self, _uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         not_needed()
     }
@@ -236,6 +240,10 @@ impl ImapSession for Imap {
     }
 
     fn can_idle(&self) -> bool {
+        false
+    }
+
+    fn can_decode(&self) -> bool {
         false
     }
 
