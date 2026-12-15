@@ -464,7 +464,7 @@ impl<C: Connect> MailServer<C> {
             Ok::<Skipped, engine::Error>(skipped)
         })
         .await
-        .map_err(|_| FETCH_TIMED_OUT.to_string())?
+        .map_err(|_| FETCH_TIMED_OUT.to_owned())?
         .map_err(|error| match error {
             engine::Error::Store(_) => STORE_FAILED.into(),
             other => fetch_failed(other),

@@ -2603,8 +2603,8 @@ mod tests {
             view.update(cx, |inbox, cx| {
                 inbox.list.update(cx, |list, cx| {
                     list.set_selected_index(Some(IndexPath::new(0)), window, cx);
-                    list.focus(window, cx)
-                })
+                    list.focus(window, cx);
+                });
             });
         })
         .unwrap();
