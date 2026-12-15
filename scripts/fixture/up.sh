@@ -31,7 +31,7 @@ fi
 # defaults come back after a restart, so they are disabled instead, which is idempotent.
 jmap '[["x:MtaInboundThrottle/query",{},"q"],
   ["x:MtaInboundThrottle/get",{"#ids":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"g"]]' |
-  grep -o '"id":"[a-z0-9]*"' | cut -d'"' -f4 |
+  object_ids |
   while read -r id; do
     jmap '[["x:MtaInboundThrottle/set",{"update":{"'"$id"'":{"enable":false}}},"u"]]' >/dev/null
   done
