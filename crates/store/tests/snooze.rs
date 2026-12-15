@@ -268,22 +268,52 @@ fn unsnoozing_brings_the_thread_back_as_it_was() {
 }
 
 #[test]
-fn moving_a_snoozed_thread_out_of_the_inbox_takes_it_off_the_snoozed_list() {
+fn moving_a_snoozed_thread_out_of_the_inbox_and_back_lists_it_in_the_inbox_again() {
     let mut fixture = inbox_with(&[read(1, "Lunch")]);
-    let archive = fixture.store.save_mailbox(ACCOUNT, &mailbox("Archive")).unwrap();
+    let mut archive_box = mailbox("Archive");
+    archive_box.sync = Some(SyncState {
+        uid_validity: validity(),
+        uid_next: uid(100),
+        message_count: 0,
+        highest_modseq: None,
+    });
+    let archive = fixture.store.save_mailbox(ACCOUNT, &archive_box).unwrap();
     snooze(&mut fixture, 1, noon() + HOUR);
     let id = id_at(&fixture, 1);
-    let to_archive = Action::Move {
+    let mov = |from: &str, n: u32, to: &str| Action::Move {
         messages: Messages {
-            mailbox: "INBOX".into(),
+            mailbox: from.into(),
             uid_validity: validity(),
-            uids: vec![uid(1)],
+            uids: vec![uid(n)],
         },
-        to: "Archive".into(),
+        to: to.into(),
     };
-    fixture.store.queue(ACCOUNT, &to_archive).unwrap();
+    fixture.store.queue(ACCOUNT, &mov("INBOX", 1, "Archive")).unwrap();
     assert_eq!(
         (snoozed(&fixture.store), listed(&fixture.store, archive)),
+        (vec![], vec![id])
+    );
+    fixture.store.add_messages(archive, &[read(1, "Lunch")]).unwrap();
+    fixture.store.queue(ACCOUNT, &mov("Archive", 1, "INBOX")).unwrap();
+    assert_eq!(
+        (snoozed(&fixture.store), listed(&fixture.store, fixture.inbox)),
+        (vec![], vec![id])
+    );
+}
+
+#[test]
+fn a_snoozed_copy_another_client_moves_away_and_back_is_listed_again() {
+    let mut fixture = inbox_with(&[read(1, "Lunch")]);
+    let archive = fixture.store.save_mailbox(ACCOUNT, &mailbox("Archive")).unwrap();
+    fixture.store.add_messages(archive, &[read(1, "Lunch")]).unwrap();
+    snooze(&mut fixture, 1, noon() + HOUR);
+    let id = id_at(&fixture, 1);
+    fixture.store.remove_messages(fixture.inbox, &[uid(1)]).unwrap();
+    let mut back = read(2, "Lunch");
+    back.envelope.message_id = Some("1@example.com".into());
+    fixture.store.add_messages(fixture.inbox, &[back]).unwrap();
+    assert_eq!(
+        (snoozed(&fixture.store), listed(&fixture.store, fixture.inbox)),
         (vec![], vec![id])
     );
 }

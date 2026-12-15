@@ -67,8 +67,11 @@ impl Store {
     }
 
     /// Brings back, unread, the snoozed messages due at `now`, overdue ones included, and returns
-    /// the accounts whose server has changes queued.
+    /// the accounts whose server has changes queued. Takes no write lock while nothing is due.
     pub fn wake_snoozed(&mut self, now: SystemTime) -> Result<Vec<AccountId>> {
+        if self.next_wake()?.is_none_or(|at| at > now) {
+            return Ok(Vec::new());
+        }
         let tx = self.write()?;
         let now = unix_seconds(now);
         let copies = copies(&tx, "s.until <= ?1", [now])?;
@@ -191,4 +194,39 @@ fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: Flags)
         }
     }
     Ok(accounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{KeySource, TestKey};
+
+    #[test]
+    fn waking_with_nothing_due_waits_on_no_other_writer() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let key = TestKey.key().unwrap();
+        let mut store = Store::open(&path, &key).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+                 INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
+                 INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');
+                 INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords) VALUES (1, 1, 1, 0, '');
+                 INSERT INTO snoozed (message_id, mailbox_id, until) VALUES (1, 1, 2000);",
+            )
+            .unwrap();
+        store.conn.busy_timeout(Duration::ZERO).unwrap();
+        let mut sync = Store::open(&path, &key).unwrap();
+        let _writing = sync.write().unwrap();
+        assert!(
+            store
+                .wake_snoozed(UNIX_EPOCH + Duration::from_secs(1000))
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
