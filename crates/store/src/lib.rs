@@ -79,6 +79,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_cached_parts.sql"),
     include_str!("../migrations/0014_account_name.sql"),
     include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_smime.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -428,6 +429,8 @@ mod tests {
             "search",
             "secret_keys",
             "settings",
+            "smime_certificates",
+            "smime_identities",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

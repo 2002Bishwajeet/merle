@@ -210,3 +210,37 @@ fn an_autocrypt_key_never_replaces_an_imported_one() {
 fn an_address_without_a_public_key_has_none() {
     assert_eq!(open().store.public_key("nobody@example.org").unwrap(), None);
 }
+
+#[test]
+fn an_smime_identity_is_kept_once_per_fingerprint_until_removed() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_smime_identity("AB12", b"key", b"first").unwrap();
+    store.save_smime_identity("CD34", b"other", b"chain").unwrap();
+    store.save_smime_identity("AB12", b"key", b"second").unwrap();
+    store.remove_smime_identity("CD34").unwrap();
+    assert_eq!(
+        store.smime_identities().unwrap(),
+        vec![(b"key".to_vec(), b"second".to_vec())]
+    );
+}
+
+#[test]
+fn an_smime_certificate_is_kept_per_address_in_any_case_until_removed() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_smime_certificate("Bob@Example.org", b"old").unwrap();
+    store.save_smime_certificate("bob@example.org", b"new").unwrap();
+    store.save_smime_certificate("cy@example.org", b"cy").unwrap();
+    store.remove_smime_certificate("CY@example.org").unwrap();
+    assert_eq!(
+        (
+            store.smime_certificate("BOB@example.org").unwrap(),
+            store.smime_certificates().unwrap()
+        ),
+        (
+            Some(b"new".to_vec()),
+            vec![("bob@example.org".to_owned(), b"new".to_vec())]
+        )
+    );
+}
