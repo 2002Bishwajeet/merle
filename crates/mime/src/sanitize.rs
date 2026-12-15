@@ -132,7 +132,7 @@ fn cut_deep_nesting(html: &str) -> String {
 /// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
 /// html5ever is quadratic in nesting depth, so a hostile body would take minutes; a body the cut
 /// cannot make shallow keeps only its text.
-fn shallow(html: &str) -> Option<String> {
+pub(crate) fn shallow(html: &str) -> Option<String> {
     if !may_nest_too_deep(html) {
         return None;
     }

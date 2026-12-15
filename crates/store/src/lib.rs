@@ -76,6 +76,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_cached_parts.sql"),
     include_str!("../migrations/0014_account_name.sql"),
     include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_rich_drafts.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -414,6 +415,7 @@ mod tests {
             "bodies",
             "contacts",
             "counted_messages",
+            "draft_images",
             "drafts",
             "forgotten_contacts",
             "identities",

@@ -10,6 +10,7 @@ const APPEARANCE: &str = "appearance";
 const DENSITY: &str = "density";
 const ACCENT: &str = "accent";
 const AUTO_ENCRYPT: &str = "auto_encrypt";
+const COMPOSE_PLAIN: &str = "compose_plain";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 
@@ -76,6 +77,7 @@ impl Store {
                 .and_then(Accent::from_key)
                 .unwrap_or(defaults.accent),
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
+            compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
             agents,
         })
     }
@@ -90,6 +92,7 @@ impl Store {
             (DENSITY, settings.density.key()),
             (ACCENT, settings.accent.key()),
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
+            (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
         ] {

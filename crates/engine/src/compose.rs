@@ -23,6 +23,16 @@ pub struct AttachedFile {
     pub size: u64,
 }
 
+/// An image pasted or dropped into the text of a rich draft, which refers to it as
+/// `cid:<content_id>`. Kept with the draft, since a pasted image has no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineImage {
+    pub content_id: String,
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
 /// A draft as it is being written, saved in the store every few seconds so it survives closing
 /// the compose pane or the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,10 +47,16 @@ pub struct LocalDraft {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub subject: String,
-    /// The user's own words.
+    /// The user's own words: Markdown, unless the draft is plain.
     pub text: String,
+    /// Sent as plain text only, rather than as HTML with a plain-text alternative.
+    pub plain: bool,
     /// The quoted or forwarded message below them, which the user doesn't edit.
     pub quoted: String,
+    /// The same as HTML, when the original had HTML: what a rich draft sends.
+    pub quoted_html: String,
+    /// The images the text shows.
+    pub inline: Vec<InlineImage>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub attachments: Vec<AttachedFile>,
@@ -292,7 +308,10 @@ mod tests {
             bcc: vec![address(None, "bcc@example.org")],
             subject: String::new(),
             text: String::new(),
+            plain: true,
             quoted: String::new(),
+            quoted_html: String::new(),
+            inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
             attachments: vec![

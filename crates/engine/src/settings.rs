@@ -61,6 +61,8 @@ pub struct Settings {
     pub accent: Accent,
     /// Encrypt outgoing mail when every recipient's key is known.
     pub auto_encrypt: bool,
+    /// New messages are written in plain text, without formatting.
+    pub compose_plain: bool,
     pub agents: Agents,
 }
 
@@ -71,6 +73,7 @@ impl Default for Settings {
             density: Density::default(),
             accent: Accent::default(),
             auto_encrypt: true,
+            compose_plain: false,
             agents: Agents::default(),
         }
     }
