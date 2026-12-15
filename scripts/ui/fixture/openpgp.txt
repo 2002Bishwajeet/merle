@@ -44,6 +44,8 @@ screenshot openpgp-04-export-dark.png
 appearance light
 screenshot openpgp-04-export-light.png
 click cancel-export
+# Fails unless Carol's key row is laid out in the contacts' keys list.
+hover copy-key-carol@example.org
 key escape
 wait-idle 60000
 key c

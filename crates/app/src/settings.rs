@@ -17,8 +17,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
-    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, uniform_list,
+    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _, Render,
+    SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div,
+    prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
 
@@ -842,8 +843,7 @@ fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings))
     });
 }
 
-/// An address's key, with a way to generate one when there is none; `secret` when the user's
-/// secret key is kept, which can be exported.
+/// An address's key, to export or copy, with a way to generate one when there is none.
 fn key_item(
     title: String,
     key: Option<PublicKey>,
@@ -956,6 +956,7 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                 })
                 .collect()
         })
+        .with_sizing_behavior(ListSizingBehavior::Infer)
         .w_full()
         .max_h(theme::contact_keys_height())
         .into_any_element()

@@ -1265,6 +1265,31 @@ async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store
     assert_eq!((shown, kept, open), (Density::Compact, Density::Compact, false));
 }
 
+#[gpui_kit::test]
+async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        let key = mail_pgp::PublicKey::from_armored(include_str!("fixtures/bob-and-boss.pub.asc")).unwrap();
+        store
+            .import_public_key("carol@example.org", &key.to_bytes().unwrap())
+            .unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-3");
+    let height = cx
+        .update_window(*window, |_, window, _| {
+            window
+                .try_find("copy-key-carol@example.org")
+                .map(|button| button.bounds().size.height)
+        })
+        .unwrap();
+    assert!(
+        height.is_some_and(|height| height > px(0.)),
+        "no visible key row: {height:?}"
+    );
+}
+
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
     rows(cx, inbox, mailbox)[row].message.0
 }
