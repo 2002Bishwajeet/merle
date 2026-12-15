@@ -478,7 +478,11 @@ impl Driver {
                 self.on_window(|window, cx| {
                     let element =
                         element(window, &target).ok_or_else(|| format!("scroll: no element {target:?}"))?;
-                    window.scroll(element, ScrollDelta::Pixels(point(px(0.), px(-pixels))), cx);
+                    window.scroll(
+                        element,
+                        ScrollDelta::Pixels(point(Pixels::ZERO, Pixels::from(-pixels))),
+                        cx,
+                    );
                     Ok(())
                 })?;
                 Ok(format!(",\"scroll\":{target:?}"))
