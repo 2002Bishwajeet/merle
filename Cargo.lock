@@ -398,7 +398,6 @@ dependencies = [
  "keyring-core",
  "ksni",
  "log",
- "mail-mcp",
  "mail-mime",
  "mail-pgp",
  "mail-render",

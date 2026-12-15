@@ -739,6 +739,7 @@ mod tests {
     use mail_parser::MessageParser;
 
     use super::*;
+    use crate::{FlagUpdate, MessageSummary, SavedDraft, WantedBody};
 
     const MIB: u64 = 1024 * 1024;
 
@@ -1252,14 +1253,115 @@ mod tests {
         assert_eq!(fetch_whole(&mut session, uid, len).await.unwrap(), raw);
     }
 
+    /// A store holding one message in the Inbox, and recording what is saved of it.
+    struct OneMessage {
+        mailbox: Mailbox,
+        uid: Uid,
+        saved: Option<Vec<u8>>,
+    }
+
+    impl LocalStore for OneMessage {
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
+            Ok(Some((MailboxId(1), self.mailbox.clone(), self.uid)))
+        }
+        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Ok(self.saved.clone())
+        }
+        fn save_body(&mut self, _: MessageId, raw: &[u8]) -> Result<()> {
+            self.saved = Some(raw.to_vec());
+            Ok(())
+        }
+        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
+            unimplemented!()
+        }
+        fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
+            unimplemented!()
+        }
+        fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
+            unimplemented!()
+        }
+        fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
+            unimplemented!()
+        }
+        fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
+            unimplemented!()
+        }
+        fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
+            unimplemented!()
+        }
+        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
+            unimplemented!()
+        }
+        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
+            unimplemented!()
+        }
+        fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
+            unimplemented!()
+        }
+        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
+            unimplemented!()
+        }
+        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            unimplemented!()
+        }
+        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
+            unimplemented!()
+        }
+        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
+            unimplemented!()
+        }
+        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
+            unimplemented!()
+        }
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
+            unimplemented!()
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            unimplemented!()
+        }
+        fn dequeue(&mut self, _: u64) -> Result<()> {
+            unimplemented!()
+        }
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            unimplemented!()
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
+            unimplemented!()
+        }
+        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
+            unimplemented!()
+        }
+        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
+            unimplemented!()
+        }
+        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
+            unimplemented!()
+        }
+    }
+
     #[tokio::test]
     async fn unreadable_structure_falls_back_to_a_capped_whole_fetch() {
         let raw = mixed_with_text(100);
         let (server, mut session, uid) = inbox_with(&raw).await;
         server.break_message("INBOX", uid);
-        let err = text_parts(&mut session, uid, 10).await.unwrap_err();
-        assert!(matches!(err, Error::Protocol(_)));
-        let err = fetch_whole(&mut session, uid, 10).await.unwrap_err();
+        let state = session.select("INBOX").await.unwrap();
+        let mut store = OneMessage {
+            mailbox: Mailbox {
+                name: "INBOX".into(),
+                delimiter: None,
+                role: None,
+                sync: Some(state),
+            },
+            uid,
+            saved: None,
+        };
+        let message = MessageId(1);
+        let err = fetch_body_up_to(&mut session, &mut store, message, 10).await.unwrap_err();
         assert!(matches!(err, Error::TooLarge));
+        assert_eq!(store.saved, None);
+        let body = fetch_body_up_to(&mut session, &mut store, message, raw.len() as u64)
+            .await
+            .unwrap();
+        assert_eq!(body, raw);
     }
 }
