@@ -13,7 +13,7 @@ case $branch in ""|main) echo "ci-gate: run it on a feature branch" >&2; exit 2 
 sha=$(git rev-parse HEAD)
 git push -q origin "HEAD:refs/heads/$branch" 2>&1 | grep -v '^remote:' >&2
 # Newer gh refuses to print logs with colour codes unless told to; older gh has no such flag.
-esc=; gh api --help 2>/dev/null | grep -q allow-escape-sequences && esc=--allow-escape-sequences
+esc=; gh api --help 2>/dev/null | grep allow-escape-sequences >/dev/null && esc=--allow-escape-sequences
 run_id() { gh api "repos/$R/actions/runs?branch=$branch&event=workflow_dispatch&head_sha=$sha&per_page=1" --jq '.workflow_runs[0].id // empty' 2>/dev/null; }
 id=$(run_id)
 if [ -z "$id" ]; then
