@@ -2708,8 +2708,8 @@ mod tests {
         );
     }
 
-    /// A window over two demo accounts, with a message to the second newer than any other, which
-    /// it returns, and the unified Inbox shown.
+    /// A window over two demo accounts, with a message to an alias of the second newer than any
+    /// other, which it returns, and the unified Inbox shown.
     async fn unified_inbox(
         cx: &mut TestAppContext,
     ) -> (
@@ -2727,8 +2727,16 @@ mod tests {
         let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
         crate::demo::seed(&mut store, 3).unwrap();
         crate::demo::seed(&mut store, 0).unwrap();
+        let mut second = store.accounts().unwrap().remove(1);
+        second.identities.add(engine::Identity {
+            name: None,
+            email: "lunch@example.org".into(),
+            reply_to: None,
+            signature: String::new(),
+        });
+        store.save_account(&second).unwrap();
         let raw =
-            "From: Grace <grace@example.org>\r\nTo: demo2@example.org\r\nSubject: Lunch?\r\n\r\nNoon?\r\n";
+            "From: Grace <grace@example.org>\r\nTo: lunch@example.org\r\nSubject: Lunch?\r\n\r\nNoon?\r\n";
         let delivered = crate::demo::deliver(&mut store, raw.as_bytes()).unwrap().unwrap();
         drop(store);
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
@@ -2772,7 +2780,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_reply_in_the_unified_inbox_comes_from_the_account_the_message_arrived_at(
+    async fn a_reply_in_the_unified_inbox_comes_from_the_account_and_identity_the_message_arrived_at(
         cx: &mut TestAppContext,
     ) {
         let (_directory, window, view, _) = unified_inbox(cx).await;
@@ -2787,7 +2795,7 @@ mod tests {
         });
         assert_eq!(
             (draft.account, draft.from.email.as_str()),
-            (AccountId(2), "demo2@example.org")
+            (AccountId(2), "lunch@example.org")
         );
     }
 

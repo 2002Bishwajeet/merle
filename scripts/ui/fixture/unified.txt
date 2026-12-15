@@ -54,6 +54,15 @@ wait-idle 60000
 screenshot unified-06-sidebar-dark.png
 appearance light
 screenshot unified-06-sidebar-light.png
+# Bob's folders are below the window: scroll the sidebar down to them and back.
+scroll alice@rust-mail.test/Inbox 400
+wait 500
+screenshot unified-06-sidebar-scrolled-light.png
+appearance dark
+screenshot unified-06-sidebar-scrolled-dark.png
+appearance light
+scroll bob@rust-mail.test/Inbox -400
+wait 500
 key ctrl-k
 type Personal
 # The dialog fades in.
