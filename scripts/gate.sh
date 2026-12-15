@@ -22,8 +22,10 @@ mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
 fail=0
+# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests (CI runs them as parallel jobs).
 check() {
   local name=$1; shift
+  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [ "$name" != test ] && return ;; esac
   local log=.harness/gate/$name.log
   "$@" >"$log" 2>&1
   local code=$?
