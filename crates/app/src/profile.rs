@@ -159,6 +159,7 @@ mod tests {
     fn mail_is_submitted_to_the_smtp_server_named_like_the_imap_one() {
         let account = |host: &str| Account {
             id: engine::AccountId(1),
+            name: None,
             host: host.into(),
             port: 993,
             tls: TlsMode::Implicit,

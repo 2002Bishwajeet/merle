@@ -80,9 +80,14 @@ pub struct AccountState {
 }
 
 impl AccountState {
-    /// The account's address, as the sidebar names it.
+    /// The account's address.
     pub fn email(&self) -> String {
         self.account.identities.default_identity().email
+    }
+
+    /// What the sidebar calls the account: the name the user gave it, or its address.
+    pub fn label(&self) -> String {
+        self.account.name.clone().unwrap_or_else(|| self.email())
     }
 
     /// A short sentence on the sync, or `None` when it is up to date.
@@ -874,6 +879,7 @@ impl Mail {
     pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let account = Account {
             id: self.next_account_id(),
+            name: None,
             host: new.host.clone(),
             port: new.port,
             tls: TlsMode::Implicit,
@@ -918,6 +924,7 @@ impl Mail {
         }
         let account = Account {
             id: account,
+            name: None,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -968,6 +975,29 @@ impl Mail {
             this.update(cx, |mail, cx| mail.save_account(account, password, cx))
                 .map_err(closed)?
         })
+    }
+
+    /// Calls `account` `name`, or by its address when `name` is blank. Sync goes on as it was.
+    pub fn rename_account(
+        &mut self,
+        account: AccountId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let state = self
+            .accounts
+            .iter_mut()
+            .find(|state| state.account.id == account)
+            .ok_or("The account was removed.")?;
+        let mut renamed = state.account.clone();
+        renamed.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+        self.store
+            .save_account(&renamed)
+            .map_err(|error| error.to_string())?;
+        state.account = renamed;
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
     }
 
     /// Takes `account`'s worker away, for its caller to wait until it stops.
@@ -1093,6 +1123,7 @@ impl Mail {
             });
         if let Some(index) = existing {
             account.id = self.accounts[index].account.id;
+            account.name = self.accounts[index].account.name.clone();
             if !same_login(&self.accounts[index].account, &account) {
                 self.store
                     .forget_server(account.id)
@@ -2441,6 +2472,7 @@ mod tests {
         let port = server.local_addr().unwrap().port();
         Account {
             id: AccountId(7),
+            name: None,
             host: "127.0.0.1".into(),
             port,
             tls: TlsMode::Implicit,
@@ -2475,6 +2507,33 @@ mod tests {
             (ids, restarted, cx.update(|cx| mail.read(cx).accounts().len())),
             (vec![AccountId(7)], (Status::Syncing, true), 1)
         );
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn editing_or_adding_an_account_again_keeps_its_name(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let names = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.rename_account(account.id, "Personal", cx).unwrap();
+            let names = |mail: &Mail| {
+                let shown = mail.accounts()[0].account.name.clone();
+                (shown, mail.store.accounts().unwrap()[0].name.clone())
+            };
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            let edited = names(mail);
+            let again = Account {
+                id: AccountId(8),
+                ..account.clone()
+            };
+            mail.save_account(again, "secret".into(), cx).unwrap();
+            (edited, names(mail))
+        });
+        let personal = (Some("Personal".to_owned()), Some("Personal".to_owned()));
+        assert_eq!(names, (personal.clone(), personal));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
@@ -2872,6 +2931,7 @@ mod tests {
     fn a_refused_login_is_explained_without_the_server_text() {
         let account = Account {
             id: AccountId(1),
+            name: None,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,
