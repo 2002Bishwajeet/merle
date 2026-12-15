@@ -77,6 +77,12 @@ Format: **Feature** — what it does — key files and types — main tests — 
 - **Sign and encrypt (engine)** — protects outgoing mail; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`
 - **WKD lookup** — finds recipient keys over HTTPS — `crates/pgp/src/wkd.rs` `wkd_lookup` `HttpsWkd` — `wkd.rs` unit tests
 
+## Encryption (S/MIME)
+
+- **Verify and decrypt on read** — `multipart/signed` and opaque `application/pkcs7-mime` signed data, enveloped data (AES-CBC, 3DES; RSA key transport) with the user's certificate; chains checked against the OS trust store, expired, revoked (CRLs in the message) and self-signed shown as unverified — `crates/smime/src/open.rs` `open`, `crates/smime/src/cert.rs` `validate` `system_roots`, `crates/app/src/smime.rs` `read` — `crates/smime/tests/smime.rs`, `crates/app/src/smime.rs` tests, `reader_header.rs` `an_untrusted_certificate_*`
+- **Sign and encrypt** — compose's Sign and Encrypt use S/MIME when the sending identity has a certificate and no OpenPGP key; Encrypt is offered only when every recipient has a certificate — `crates/smime/src/protect.rs` `protect`, `crates/mime/src/build.rs` `build_smime_signed` `build_smime_enveloped`, `crates/app/src/compose.rs` `encrypt_offered` — `crates/smime/tests/smime.rs`, `compose.rs` `smime_encrypt_*`
+- **Certificates** — import a PKCS#12 file into the encrypted store, view and remove it; correspondents' certificates collected from their trusted signed mail, listed and removable in Settings — `crates/smime/src/cert.rs` `Identity::from_pkcs12`, `crates/store/src/settings.rs` `save_smime_identity` `save_smime_certificate`, `crates/app/src/settings.rs` `smime_groups` — `crates/store/tests/settings.rs` `an_smime_*`, `crates/app/src/smime.rs` tests
+
 ## Offline & outbox
 
 - **Queued actions** — flag/move/delete taken offline are queued and replayed — `crates/engine/src/actions.rs` `replay` `Queued`, `crates/store/src/outbox.rs` — `crates/store/tests/sync.rs`, `actions.rs` tests
