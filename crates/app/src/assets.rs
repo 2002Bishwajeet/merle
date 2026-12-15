@@ -35,7 +35,12 @@ icon_assets!(
         MailCheck,
         AlarmClock,
         AlarmClockOff,
-        CalendarClock
+        CalendarClock,
+        Bold,
+        Italic,
+        Link,
+        List,
+        ListOrdered
     ]
 );
 

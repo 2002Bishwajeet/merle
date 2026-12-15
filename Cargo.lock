@@ -5858,6 +5858,7 @@ dependencies = [
  "insta",
  "mail-builder",
  "mail-parser",
+ "markdown",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Answer, AttachedFile, LocalDraft, MessageId};
-use rusqlite::{OptionalExtension, Row, params};
+use engine::{AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::messages::{FIELD, RECORD, decode_addresses, encode_addresses, unix_seconds};
 use crate::{Result, Store};
@@ -18,7 +18,7 @@ pub const UNDO_SEND_MIN: u32 = 5;
 pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html";
 
 impl Store {
     /// Saves `draft` in place of the version saved before.
@@ -27,10 +27,10 @@ impl Store {
             Some((message, answer)) => (Some(message.0), Some(answer_name(answer))),
             None => (None, None),
         };
-        self.conn
-            .prepare_cached(&format!(
+        let tx = self.write()?;
+        tx.prepare_cached(&format!(
                 "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
             ))?
             .execute(params![
                 draft.id,
@@ -50,14 +50,50 @@ impl Store {
                 draft.sending,
                 draft.encrypt,
                 draft.sign,
+                draft.plain,
+                draft.quoted_html,
                 unix_seconds(SystemTime::now()),
             ])?;
+        put_images(&tx, draft)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// `draft` with its images, which its row doesn't hold.
+    fn with_images(&self, mut draft: LocalDraft) -> rusqlite::Result<LocalDraft> {
+        draft.inline = self
+            .conn
+            .prepare_cached(
+                "SELECT content_id, name, content_type, data FROM draft_images WHERE draft_id = ?1
+                 ORDER BY content_id",
+            )?
+            .query_map([draft.id], |row| {
+                Ok(InlineImage {
+                    content_id: row.get(0)?,
+                    name: row.get(1)?,
+                    content_type: row.get(2)?,
+                    data: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(draft)
     }
 
     pub fn draft(&self, id: u64) -> Result<Option<LocalDraft>> {
         let sql = format!("SELECT {DRAFT_COLUMNS} FROM drafts WHERE id = ?1");
-        Ok(self.conn.query_row(&sql, [id], draft).optional()?)
+        let found = self.conn.query_row(&sql, [id], draft).optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
+    }
+
+    /// Whether draft `id` is being sent and whether it goes out encrypted, read without its
+    /// text and images; `None` when it isn't kept.
+    pub fn draft_state(&self, id: u64) -> Result<Option<(bool, bool)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT sending, encrypt FROM drafts WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
     }
 
     /// The draft of `account` that answers `answers` that way, or the newest new message when
@@ -75,10 +111,11 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0
              AND answers_message IS ?2 AND answer IS ?3 ORDER BY saved_at DESC, id DESC LIMIT 1"
         );
-        Ok(self
+        let found = self
             .conn
             .query_row(&sql, params![account.0, message, answer], draft)
-            .optional()?)
+            .optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
 
     /// The drafts of `account` handed over to be sent, oldest first.
@@ -87,7 +124,15 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending != 0 ORDER BY saved_at, id"
         ))?;
         let drafts = stmt.query_map([account.0], draft)?;
-        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
+    }
+
+    fn all_with_images(&self, drafts: Vec<LocalDraft>) -> Result<Vec<LocalDraft>> {
+        Ok(drafts
+            .into_iter()
+            .map(|draft| self.with_images(draft))
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Hands `draft` over to be sent, held until `at` if given: until then [`Store::unsend`]
@@ -151,9 +196,9 @@ impl Store {
                  ORDER BY saved_at, id"
             ))?
             .query_map([account.0], draft)?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
-        Ok(due)
+        self.all_with_images(due)
     }
 
     /// When the next draft of `account` held by [`Store::hand_over`] is due.
@@ -192,7 +237,8 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND uncertain = 1 ORDER BY saved_at, id"
         ))?;
         let drafts = stmt.query_map([account.0], draft)?;
-        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
     }
 
     /// How long a sent message waits to be unsent, 5 to 30 seconds: by default 10. A stored value
@@ -220,6 +266,40 @@ impl Store {
         self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Stores the images new to `draft` and forgets those it no longer has; one kept before is
+/// not written again.
+fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
+    let kept: Vec<String> = conn
+        .prepare_cached("SELECT content_id FROM draft_images WHERE draft_id = ?1")?
+        .query_map([draft.id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let has = |content_id: &str| draft.inline.iter().any(|image| image.content_id == content_id);
+    for gone in kept.iter().filter(|content_id| !has(content_id)) {
+        conn.execute(
+            "DELETE FROM draft_images WHERE draft_id = ?1 AND content_id = ?2",
+            params![draft.id, gone],
+        )?;
+    }
+    for image in draft
+        .inline
+        .iter()
+        .filter(|image| !kept.contains(&image.content_id))
+    {
+        conn.prepare_cached(
+            "INSERT INTO draft_images (draft_id, content_id, name, content_type, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![
+            draft.id,
+            image.content_id,
+            image.name,
+            image.content_type,
+            image.data
+        ])?;
+    }
+    Ok(())
 }
 
 fn answer_name(answer: Answer) -> &'static str {
@@ -263,6 +343,9 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         sending: row.get(14)?,
         encrypt: row.get(15)?,
         sign: row.get(16)?,
+        plain: row.get(17)?,
+        quoted_html: row.get(18)?,
+        inline: Vec::new(),
     })
 }
 
@@ -289,7 +372,7 @@ fn decode_files(text: &str) -> Vec<AttachedFile> {
 
 #[cfg(test)]
 mod tests {
-    use engine::{Account, Address, Identities, Identity, TlsMode};
+    use engine::{Account, Address, Identities, Identity, InlineImage, TlsMode};
     use tempfile::TempDir;
 
     use super::*;
@@ -323,6 +406,15 @@ mod tests {
         }
     }
 
+    fn image(content_id: &str) -> InlineImage {
+        InlineImage {
+            content_id: content_id.into(),
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 0],
+        }
+    }
+
     fn draft(id: u64, answers: Option<(MessageId, Answer)>) -> LocalDraft {
         LocalDraft {
             id,
@@ -333,8 +425,11 @@ mod tests {
             cc: vec![person("cc@example.com")],
             bcc: vec![person("bcc@example.com"), person("bcc2@example.com")],
             subject: "Re: plans".into(),
-            text: "Sounds good.\n\nAda".into(),
+            text: "Sounds **good**.\n\n![a.png](cid:a@x)\n\nAda".into(),
+            plain: false,
             quoted: "\n\nOn Monday, Bob wrote:\n> Lunch?".into(),
+            quoted_html: "<p>On Monday, Bob wrote:</p><blockquote>Lunch?</blockquote>".into(),
+            inline: vec![image("a@x"), image("b@x")],
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
             attachments: vec![
@@ -372,6 +467,7 @@ mod tests {
         let edited = LocalDraft {
             text: "Edited".into(),
             attachments: Vec::new(),
+            inline: vec![image("b@x"), image("c@x")],
             ..draft(4, None)
         };
         store.put_draft(&edited).unwrap();
@@ -422,12 +518,33 @@ mod tests {
     }
 
     #[test]
+    fn the_state_of_a_draft_reads_without_the_draft() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        let before = store.draft_state(1).unwrap();
+        store.hand_over(1, None).unwrap();
+        assert_eq!(
+            [
+                before,
+                store.draft_state(1).unwrap(),
+                store.draft_state(2).unwrap()
+            ],
+            [Some((false, true)), Some((true, true)), None]
+        );
+    }
+
+    #[test]
     fn a_removed_draft_is_gone() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         store.put_draft(&draft(1, None)).unwrap();
         store.remove_draft(1).unwrap();
-        assert_eq!(store.draft(1).unwrap(), None);
+        let images: u32 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM draft_images", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((store.draft(1).unwrap(), images), (None, 0));
     }
 
     #[test]
