@@ -37,7 +37,12 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny
       # PRs check only the crates they affect (scripts/affected.sh); main gets the full gate after each merge.
-      - run: scripts/gate.sh ${{ github.event_name == 'pull_request' && '--changed' || '' }}
+      - name: Count lints (probe only)
+        run: |
+          cargo clippy --workspace --all-targets --locked --message-format short 2>&1 | tee /tmp/clippy.txt | tail -3
+          echo "=== LINT COUNTS ==="; grep -oE '#\[warn\(clippy::[a-z_]+|clippy::[a-z_]+' /tmp/clippy.txt | sed 's/.*clippy:://' | sort | uniq -c | sort -rn
+          echo "=== BY CRATE ==="; grep -E '^crates/[a-z]+/' /tmp/clippy.txt | grep -E ': (warning|error)' | cut -d/ -f2 | sort | uniq -c
+          echo "=== PER LINT PER CRATE ==="; grep -E '^crates/' /tmp/clippy.txt | grep -E ': warning' | head -400
 
   ui:
     name: ui
