@@ -8,12 +8,14 @@ use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use const_oid::db::rfc4519::CN;
 use const_oid::db::rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_EMAIL_PROTECTION};
 use const_oid::db::rfc5912::{
-    ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION, SHA_256_WITH_RSA_ENCRYPTION,
+    ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ECDSA_WITH_SHA_512, ID_EC_PUBLIC_KEY, ID_SHA_256, ID_SHA_384,
+    ID_SHA_512, RSA_ENCRYPTION, SECP_256_R_1, SECP_384_R_1, SHA_256_WITH_RSA_ENCRYPTION,
     SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
 };
 use der::asn1::{BitString, Ia5StringRef, PrintableStringRef, Utf8StringRef};
 use der::referenced::OwnedToRef;
 use der::{Decode, Encode, Reader, SliceReader};
+use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -113,6 +115,25 @@ impl Certificate {
             .flatten()
     }
 
+    /// Its public key, when it is one this crate checks signatures with.
+    pub(crate) fn key(&self) -> Option<Key> {
+        let spki = &self.0.tbs_certificate.subject_public_key_info;
+        if spki.algorithm.oid != ID_EC_PUBLIC_KEY {
+            return self.rsa_key().map(Key::Rsa);
+        }
+        let curve: ObjectIdentifier = spki.algorithm.parameters.as_ref()?.decode_as().ok()?;
+        let point = spki.subject_public_key.as_bytes()?;
+        match curve {
+            SECP_256_R_1 => p256::ecdsa::VerifyingKey::from_sec1_bytes(point)
+                .ok()
+                .map(Key::P256),
+            SECP_384_R_1 => p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+                .ok()
+                .map(Key::P384),
+            _ => None,
+        }
+    }
+
     pub(crate) fn issuer_and_serial(&self) -> IssuerAndSerialNumber {
         let tbs = &self.0.tbs_certificate;
         IssuerAndSerialNumber {
@@ -139,13 +160,15 @@ impl Certificate {
         }
     }
 
-    /// Whether mail may be encrypted to it: it names no key usage, or allows key encipherment.
+    /// Whether mail may be encrypted to it: its key is RSA, the only kind this crate encrypts to,
+    /// and it names no key usage or allows key encipherment.
     pub fn encrypts(&self) -> bool {
-        match self.0.tbs_certificate.get::<KeyUsage>() {
+        let enciphers = match self.0.tbs_certificate.get::<KeyUsage>() {
             Ok(None) => true,
             Ok(Some((_, usage))) => usage.key_encipherment(),
             Err(_) => false,
-        }
+        };
+        enciphers && self.rsa_key().is_some()
     }
 
     /// Whether it may issue a certificate with `below` authorities between it and the signer:
@@ -180,11 +203,15 @@ impl Certificate {
 
     /// Whether this certificate's key made `signature` over the DER of `tbs` with `algorithm`.
     fn signed(&self, tbs: &impl Encode, algorithm: ObjectIdentifier, signature: &BitString) -> bool {
-        let (Some(key), Ok(tbs), Some(signature)) = (self.rsa_key(), tbs.to_der(), signature.as_bytes())
-        else {
+        let (Some(key), Some(hash), Ok(tbs), Some(signature)) = (
+            self.key(),
+            Hash::of_signature(algorithm),
+            tbs.to_der(),
+            signature.as_bytes(),
+        ) else {
             return false;
         };
-        Hash::of_signature(algorithm).is_some_and(|hash| hash.verify(&key, &tbs, signature))
+        key.verifies(hash, &tbs, signature)
     }
 
     /// Whether one of `crls` that `issuer` signed lists this certificate.
@@ -250,9 +277,9 @@ impl Hash {
 
     pub(crate) fn of_signature(oid: ObjectIdentifier) -> Option<Hash> {
         match oid {
-            SHA_256_WITH_RSA_ENCRYPTION => Some(Hash::Sha256),
-            SHA_384_WITH_RSA_ENCRYPTION => Some(Hash::Sha384),
-            SHA_512_WITH_RSA_ENCRYPTION => Some(Hash::Sha512),
+            SHA_256_WITH_RSA_ENCRYPTION | ECDSA_WITH_SHA_256 => Some(Hash::Sha256),
+            SHA_384_WITH_RSA_ENCRYPTION | ECDSA_WITH_SHA_384 => Some(Hash::Sha384),
+            SHA_512_WITH_RSA_ENCRYPTION | ECDSA_WITH_SHA_512 => Some(Hash::Sha512),
             _ => None,
         }
     }
@@ -264,15 +291,34 @@ impl Hash {
             Hash::Sha512 => Sha512::digest(data).to_vec(),
         }
     }
+}
 
-    /// Whether `signature` is `key`'s RSASSA-PKCS1-v1_5 signature over `data`.
-    pub(crate) fn verify(self, key: &RsaPublicKey, data: &[u8], signature: &[u8]) -> bool {
-        let scheme = match self {
-            Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
-            Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
-            Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
-        };
-        key.verify(scheme, &self.digest(data), signature).is_ok()
+/// A public key of a kind this crate checks signatures with.
+pub(crate) enum Key {
+    Rsa(RsaPublicKey),
+    P256(p256::ecdsa::VerifyingKey),
+    P384(p384::ecdsa::VerifyingKey),
+}
+
+impl Key {
+    /// Whether `signature` over `data`, hashed with `hash`, is this key's: RSASSA-PKCS1-v1_5 for
+    /// an RSA key, DER-encoded ECDSA for the others.
+    pub(crate) fn verifies(&self, hash: Hash, data: &[u8], signature: &[u8]) -> bool {
+        let digest = hash.digest(data);
+        match self {
+            Key::Rsa(key) => {
+                let scheme = match hash {
+                    Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
+                    Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
+                    Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
+                };
+                key.verify(scheme, &digest, signature).is_ok()
+            }
+            Key::P256(key) => p256::ecdsa::Signature::from_der(signature)
+                .is_ok_and(|signature| key.verify_prehash(&digest, &signature).is_ok()),
+            Key::P384(key) => p384::ecdsa::Signature::from_der(signature)
+                .is_ok_and(|signature| key.verify_prehash(&digest, &signature).is_ok()),
+        }
     }
 }
 
@@ -501,6 +547,19 @@ mod tests {
                 Hash::of_signature(SHA_1_WITH_RSA_ENCRYPTION)
             ),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn only_an_rsa_certificate_that_may_encipher_keys_is_encrypted_to() {
+        let ca = crate::testing::Ca::new("Test CA");
+        assert_eq!(
+            (
+                ca.issue("ann@example.org").certificate().encrypts(),
+                ca.issue_for_signing("ann@example.org").certificate().encrypts(),
+                ca.issue_ecdsa("ann@example.org").1.encrypts()
+            ),
+            (true, false, false)
         );
     }
 

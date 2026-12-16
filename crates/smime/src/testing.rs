@@ -9,10 +9,10 @@ use der::asn1::{BitString, Ia5String};
 use p12_keystore::{KeyStore, KeyStoreEntry, PrivateKeyChain};
 use rand::RngCore;
 use rand::rngs::OsRng;
+use rsa::RsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::EncodePrivateKey;
-use rsa::signature::{SignatureEncoding, Signer};
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::signature::{Keypair, SignatureEncoding, Signer};
 use sha2::Sha256;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
@@ -20,17 +20,34 @@ use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{ExtendedKeyUsage, SubjectAltName};
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
-use x509_cert::spki::{DynSignatureAlgorithmIdentifier, SubjectPublicKeyInfoOwned};
+use x509_cert::spki::{DynSignatureAlgorithmIdentifier, EncodePublicKey, SubjectPublicKeyInfoOwned};
 use x509_cert::time::{Time, Validity};
 
 use crate::{Certificate, Identity};
 
 const YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
+/// The key an authority signs certificates with.
+enum CaKey {
+    Rsa(RsaPrivateKey),
+    P384(p384::ecdsa::SigningKey),
+}
+
+impl CaKey {
+    fn public(&self) -> SubjectPublicKeyInfoOwned {
+        match self {
+            CaKey::Rsa(key) => spki(key),
+            CaKey::P384(key) => {
+                SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).expect("a P-384 key")
+            }
+        }
+    }
+}
+
 /// A certificate authority: a root, to be trusted in place of the system's roots, or one a root
 /// issued.
 pub struct Ca {
-    key: RsaPrivateKey,
+    key: CaKey,
     pub certificate: Certificate,
     /// The authorities from this one up to its root, which stays out: sent beside the
     /// certificates it issues.
@@ -39,12 +56,12 @@ pub struct Ca {
 
 impl Ca {
     pub fn new(name: &str) -> Ca {
-        let key = rsa_key();
+        let key = CaKey::Rsa(rsa_key());
         let certificate = certificate(
             Profile::Root,
             ca_name(name),
             None,
-            &key.to_public_key(),
+            key.public(),
             &key,
             two_years(),
             None,
@@ -58,7 +75,19 @@ impl Ca {
 
     /// An authority this one issued, with at most `path_len` authorities below it.
     pub fn intermediate(&self, name: &str, path_len: Option<u8>) -> Ca {
-        let key = rsa_key();
+        self.sub_ca(name, path_len, CaKey::Rsa(rsa_key()))
+    }
+
+    /// An authority this one issued that signs with an ECDSA P-384 key.
+    pub fn ecdsa_intermediate(&self, name: &str) -> Ca {
+        self.sub_ca(
+            name,
+            None,
+            CaKey::P384(p384::ecdsa::SigningKey::random(&mut OsRng)),
+        )
+    }
+
+    fn sub_ca(&self, name: &str, path_len: Option<u8>, key: CaKey) -> Ca {
         let profile = Profile::SubCA {
             issuer: self.certificate.0.tbs_certificate.subject.clone(),
             path_len_constraint: path_len,
@@ -67,7 +96,7 @@ impl Ca {
             profile,
             ca_name(name),
             None,
-            &key.to_public_key(),
+            key.public(),
             &self.key,
             two_years(),
             None,
@@ -114,6 +143,28 @@ impl Ca {
         self.identity(cert)
     }
 
+    /// A certificate for `email` with an ECDSA P-256 key whose usage names key encipherment too,
+    /// and that key.
+    pub fn issue_ecdsa(&self, email: &str) -> (p256::ecdsa::SigningKey, Certificate) {
+        let key = p256::ecdsa::SigningKey::random(&mut OsRng);
+        let profile = Profile::Leaf {
+            issuer: self.certificate.0.tbs_certificate.subject.clone(),
+            enable_key_agreement: true,
+            enable_key_encipherment: true,
+        };
+        let public = SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).expect("a P-256 key");
+        let cert = certificate(
+            profile,
+            subject(email),
+            Some(email),
+            public,
+            &self.key,
+            two_years(),
+            None,
+        );
+        (key, cert)
+    }
+
     fn leaf(
         &self,
         email: &str,
@@ -138,9 +189,13 @@ impl Ca {
         identity(&key, [vec![cert], self.chain.clone()].concat())
     }
 
-    /// A certificate revocation list naming `revoked`, signed by this authority.
+    /// A certificate revocation list naming `revoked`, signed by this authority, which signs
+    /// with RSA.
     pub fn revoke(&self, revoked: &Certificate) -> CertificateList {
-        let signer = SigningKey::<Sha256>::new(self.key.clone());
+        let CaKey::Rsa(key) = &self.key else {
+            panic!("only an RSA authority revokes");
+        };
+        let signer = SigningKey::<Sha256>::new(key.clone());
         let now = Time::try_from(SystemTime::now()).expect("a time after 1970");
         let tbs = TbsCertList {
             version: x509_cert::Version::V2,
@@ -167,7 +222,7 @@ impl Ca {
 /// A certificate for `email` that `holder`, who is no authority, issued with their key: what a
 /// forger makes of any certificate an authority gave them. It carries `holder`'s chain.
 pub fn forged(holder: &Identity, email: &str) -> Identity {
-    let issuer = holder.rsa_key().expect("an RSA key");
+    let issuer = CaKey::Rsa(holder.rsa_key().expect("an RSA key"));
     let key = rsa_key();
     let cert = issue(
         holder.certificate(),
@@ -188,8 +243,8 @@ pub fn self_signed(email: &str) -> Identity {
         Profile::Root,
         subject(email),
         Some(email),
-        &key.to_public_key(),
-        &key,
+        spki(&key),
+        &CaKey::Rsa(key.clone()),
         two_years(),
         None,
     );
@@ -212,6 +267,10 @@ pub fn pkcs12(identity: &Identity, password: &str) -> Vec<u8> {
 
 fn rsa_key() -> RsaPrivateKey {
     RsaPrivateKey::new(&mut OsRng, 2048).expect("an RSA key")
+}
+
+fn spki(key: &RsaPrivateKey) -> SubjectPublicKeyInfoOwned {
+    SubjectPublicKeyInfoOwned::from_key(key.to_public_key()).expect("an RSA public key")
 }
 
 fn ca_name(name: &str) -> Name {
@@ -244,7 +303,7 @@ fn identity(key: &RsaPrivateKey, chain: Vec<Certificate>) -> Identity {
 /// encrypt when `encipherment` says so.
 fn issue(
     issuer: &Certificate,
-    issuer_key: &RsaPrivateKey,
+    issuer_key: &CaKey,
     key: &RsaPrivateKey,
     email: &str,
     validity: Validity,
@@ -260,7 +319,7 @@ fn issue(
         profile,
         subject(email),
         Some(email),
-        &key.to_public_key(),
+        spki(key),
         issuer_key,
         validity,
         usage,
@@ -271,24 +330,43 @@ fn certificate(
     profile: Profile,
     subject: Name,
     email: Option<&str>,
-    key: &RsaPublicKey,
-    issuer: &RsaPrivateKey,
+    key: SubjectPublicKeyInfoOwned,
+    issuer: &CaKey,
     validity: Validity,
     usage: Option<ExtendedKeyUsage>,
 ) -> Certificate {
     let mut serial = [0u8; 8];
     OsRng.fill_bytes(&mut serial);
     serial[0] = (serial[0] & 0x7f) | 0x01;
-    let signer = SigningKey::<Sha256>::new(issuer.clone());
-    let mut builder = CertificateBuilder::new(
-        profile,
-        SerialNumber::new(&serial).expect("a serial number"),
-        validity,
-        subject,
-        SubjectPublicKeyInfoOwned::from_key(key.clone()).expect("an RSA public key"),
-        &signer,
+    let serial = SerialNumber::new(&serial).expect("a serial number");
+    Certificate(
+        match issuer {
+            CaKey::Rsa(issuer) => {
+                let signer = SigningKey::<Sha256>::new(issuer.clone());
+                let builder = CertificateBuilder::new(profile, serial, validity, subject, key, &signer);
+                with_extensions(builder.expect("a certificate builder"), email, usage)
+                    .build::<rsa::pkcs1v15::Signature>()
+            }
+            CaKey::P384(signer) => {
+                let builder = CertificateBuilder::new(profile, serial, validity, subject, key, signer);
+                with_extensions(builder.expect("a certificate builder"), email, usage)
+                    .build::<p384::ecdsa::DerSignature>()
+            }
+        }
+        .expect("a certificate"),
     )
-    .expect("a certificate builder");
+}
+
+/// `builder` with the subject alternative name `email` and the extended key `usage`, if any.
+fn with_extensions<'s, S>(
+    mut builder: CertificateBuilder<'s, S>,
+    email: Option<&str>,
+    usage: Option<ExtendedKeyUsage>,
+) -> CertificateBuilder<'s, S>
+where
+    S: Keypair + DynSignatureAlgorithmIdentifier,
+    S::VerifyingKey: EncodePublicKey,
+{
     if let Some(email) = email {
         let san = SubjectAltName(vec![GeneralName::Rfc822Name(
             Ia5String::new(email).expect("an address"),
@@ -298,11 +376,7 @@ fn certificate(
     if let Some(usage) = usage {
         builder.add_extension(&usage).expect("an extension");
     }
-    Certificate(
-        builder
-            .build::<rsa::pkcs1v15::Signature>()
-            .expect("a certificate"),
-    )
+    builder
 }
 
 /// `entity` signed by `identity` as an opaque `application/pkcs7-mime` message, the way some

@@ -21,6 +21,9 @@ der = "0.7"
 des = "0.8"
 mail-mime = { path = "../mime" }
 p12-keystore = "0.4"
+# ECDSA certificates and signatures; the versions rPGP already builds.
+p256 = "0.13"
+p384 = "0.13"
 # rsa 0.9 takes its RNG from rand 0.8.
 rand = "0.8"
 rsa = { version = "0.9", features = ["sha2"] }

@@ -233,11 +233,11 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
             signer,
         };
     }
-    let pkcs1 = algorithm == RSA_ENCRYPTION || Hash::of_signature(algorithm).is_some();
-    let (Some(cert), Some(hash), true) = (&signer, Hash::of_digest(info.digest_alg.oid), pkcs1) else {
+    let known = algorithm == RSA_ENCRYPTION || Hash::of_signature(algorithm).is_some();
+    let (Some(cert), Some(hash), true) = (&signer, Hash::of_digest(info.digest_alg.oid), known) else {
         return uncheckable;
     };
-    let Some(key) = cert.rsa_key() else {
+    let Some(key) = cert.key() else {
         return uncheckable;
     };
     let digest = hash.digest(content);
@@ -264,7 +264,7 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
         .map(|time| time.to_system_time())
         .filter(|time| *time <= now)
         .unwrap_or(now);
-    let status = if hash.verify(&key, &signed_bytes, info.signature.as_bytes()) {
+    let status = if key.verifies(hash, &signed_bytes, info.signature.as_bytes()) {
         match validate(cert, &certs, roots, &crls, signed_at) {
             Ok(()) => SignatureStatus::Valid,
             Err(distrust) => SignatureStatus::Unverified(distrust),
@@ -378,8 +378,9 @@ where
 #[cfg(test)]
 mod tests {
     use base64::Engine;
+    use cms::builder::{SignedDataBuilder, SignerInfoBuilder};
     use cms::enveloped_data::RecipientInfos;
-    use cms::signed_data::SignerInfos;
+    use cms::signed_data::{EncapsulatedContentInfo, SignerInfos};
     use const_oid::db::rfc5911::ID_DATA;
     use const_oid::db::rfc5912::ID_RSASSA_PSS;
     use der::asn1::SetOfVec;
@@ -484,6 +485,37 @@ mod tests {
             (content.as_deref(), check.status),
             (Some(&b"hello"[..]), SignatureStatus::Valid)
         );
+    }
+
+    #[test]
+    fn a_signature_made_with_an_ecdsa_key_verifies() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let (key, cert) = ca.issue_ecdsa(ANN);
+        let content = EncapsulatedContentInfo {
+            econtent_type: ID_DATA,
+            econtent: Some(Any::new(Tag::OctetString, b"hello".to_vec()).unwrap()),
+        };
+        let sha256 = AlgorithmIdentifierOwned {
+            oid: ID_SHA_256,
+            parameters: None,
+        };
+        let sid = SignerIdentifier::IssuerAndSerialNumber(cert.issuer_and_serial());
+        let signer_info = SignerInfoBuilder::new(&key, sid, sha256.clone(), &content, None).unwrap();
+        let mut signed = SignedDataBuilder::new(&content);
+        signed.add_digest_algorithm(sha256).unwrap();
+        signed
+            .add_certificate(CertificateChoices::Certificate(cert.0))
+            .unwrap();
+        signed
+            .add_signer_info::<_, p256::ecdsa::DerSignature>(signer_info)
+            .unwrap();
+        let (_, check) = verify(
+            &signed.build().unwrap(),
+            None,
+            &[ca.certificate],
+            SystemTime::now(),
+        );
+        assert_eq!(check.status, SignatureStatus::Valid);
     }
 
     #[test]

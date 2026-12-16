@@ -177,6 +177,15 @@ fn a_signer_an_intermediate_authority_issued_is_valid() {
 }
 
 #[test]
+fn a_signer_an_ecdsa_intermediate_authority_issued_is_valid() {
+    let ca = Ca::new("Test CA");
+    let ann = ca.ecdsa_intermediate("Test ECC Mail CA").issue(ANN);
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ann).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(status(&opened), Some(SignatureStatus::Valid));
+}
+
+#[test]
 fn a_certificate_issued_by_one_that_is_no_authority_is_unverified() {
     let ca = Ca::new("Test CA");
     let eve = ca.issue("eve@example.org");
