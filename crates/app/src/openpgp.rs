@@ -50,14 +50,14 @@ pub struct Readable {
 /// aren't protected. Mail that can't be decrypted is shown as it came, saying why. Decrypts and
 /// parses: call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, store: &mut Store) -> Readable {
-    if mail_mime::smime_payload(&raw).is_some() {
-        return smime::read(raw, from, store, &mail_smime::system_roots());
-    }
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
     if let Some(from) = from {
         collect_autocrypt(&raw, from, date, &own, store);
+    }
+    if mail_mime::smime_payload(&raw).is_some() {
+        return smime::read(raw, from, store, &mail_smime::system_roots());
     }
     let contact = from.and_then(|from| contact_key(store, &from.email));
     let mut keyring = own.clone();
@@ -616,6 +616,20 @@ mod tests {
     #[test]
     fn reading_mail_keeps_the_key_its_autocrypt_header_offers() {
         let (raw, mut bob_store, _, _dirs) = ann_to_bob(false, false);
+        read(raw, Some(&ann()), None, &mut bob_store);
+        assert!(contact_key(&bob_store, "ann@example.org").is_some());
+    }
+
+    #[test]
+    fn reading_smime_mail_keeps_the_key_its_autocrypt_header_offers() {
+        let (_ann_dir, mut ann_store) = store();
+        with_certificate(&mut ann_store, &Ca::new("Test CA"), &ann());
+        let (built, local) = draft(ann(), bob(), false, true);
+        let signed = outgoing(&mut ann_store, &built, &local).unwrap();
+        let (_key_dir, _, ann_key) = with_key(&ann());
+        let header = mail_pgp::autocrypt_header("ann@example.org", &ann_key).unwrap();
+        let raw = [format!("Autocrypt: {header}\r\n").into_bytes(), signed].concat();
+        let (_bob_dir, mut bob_store) = store();
         read(raw, Some(&ann()), None, &mut bob_store);
         assert!(contact_key(&bob_store, "ann@example.org").is_some());
     }

@@ -31,9 +31,15 @@ fn own(store: &Store) -> Vec<Identity> {
         .unwrap_or_default()
 }
 
+/// The user's certificate for `email`: the newest one valid now, or the newest when none is.
 fn identity_for<'a>(own: &'a [Identity], email: &str) -> Option<&'a Identity> {
+    let now = SystemTime::now();
     own.iter()
-        .find(|identity| identity.certificate().has_email(email))
+        .filter(|identity| identity.certificate().has_email(email))
+        .max_by_key(|identity| {
+            let cert = identity.certificate();
+            (cert.valid_at(now), cert.not_before())
+        })
 }
 
 /// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
@@ -108,16 +114,17 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
         None => Signature::None,
         Some(check) => match (check.status, &check.signer) {
             (SignatureStatus::Invalid, _) => Signature::Bad,
-            (SignatureStatus::Uncheckable, _) | (_, None) => Signature::Unverified(
-                labels::sender(from).into(),
-                "the signature can't be checked".into(),
-            ),
+            (_, None) => Signature::UnknownKey(sender.into()),
             (_, Some(cert)) if !cert.has_email(sender) => Signature::OtherSigner(
                 cert.emails()
                     .first()
                     .cloned()
                     .unwrap_or_else(|| cert.name())
                     .into(),
+            ),
+            (SignatureStatus::Uncheckable, Some(_)) => Signature::Unverified(
+                labels::sender(from).into(),
+                "the signature can't be checked".into(),
             ),
             (SignatureStatus::Valid, Some(_)) => Signature::Verified(labels::sender(from).into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
@@ -169,10 +176,8 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
 }
 
 fn recipient_certificate(store: &Store, own: &[Identity], email: &str) -> Option<Certificate> {
-    own.iter()
-        .map(Identity::certificate)
-        .find(|cert| cert.has_email(email))
-        .cloned()
+    identity_for(own, email)
+        .map(|identity| identity.certificate().clone())
         .or_else(|| certificate(store, email))
 }
 
@@ -254,6 +259,7 @@ fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
 
 #[cfg(test)]
 mod tests {
+    use mail_smime::SignatureCheck;
     use mail_smime::testing::{Ca, forged, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
@@ -418,6 +424,57 @@ mod tests {
             std::slice::from_ref(&ca.certificate),
         );
         assert_eq!(read.trust.signature, Signature::OtherSigner(ANN.into()));
+    }
+
+    fn signed(status: SignatureStatus, signer: Option<Certificate>) -> Opened {
+        Opened {
+            message: mail_mime::parse(b"Subject: Plans\r\n\r\nMeet at noon.\r\n"),
+            encrypted: false,
+            signature: Some(SignatureCheck { status, signer }),
+            entity: None,
+        }
+    }
+
+    #[test]
+    fn an_uncheckable_signature_by_a_certificate_for_another_address_names_its_signer() {
+        let eve = self_signed("eve@example.org");
+        let opened = signed(SignatureStatus::Uncheckable, Some(eve.certificate().clone()));
+        assert_eq!(
+            trust(&opened, Some(&address(ANN))).signature,
+            Signature::OtherSigner("eve@example.org".into())
+        );
+    }
+
+    #[test]
+    fn a_signature_without_its_certificate_does_not_name_the_sender_as_signer() {
+        let opened = signed(SignatureStatus::Uncheckable, None);
+        assert_eq!(
+            trust(&opened, Some(&address(ANN))).signature,
+            Signature::UnknownKey(ANN.into())
+        );
+    }
+
+    #[test]
+    fn mail_is_signed_with_the_sender_s_certificate_valid_now() {
+        let ca = Ca::new("Test CA");
+        let valid = ca.issue(ANN);
+        let (_ann_dir, mut ann_store) = with_identity(&ca.issue_expired(ANN));
+        import_pkcs12(&mut ann_store, &pkcs12(&valid, "pw"), "pw").unwrap();
+        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        let read = read(
+            raw,
+            Some(&address(ANN)),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(
+            (read.trust.signature, certificate(&bob_store, ANN)),
+            (
+                Signature::Verified("ann".into()),
+                Some(valid.certificate().clone())
+            )
+        );
     }
 
     #[test]

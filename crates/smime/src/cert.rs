@@ -100,7 +100,8 @@ impl Certificate {
         self.0.tbs_certificate.validity.not_after.to_system_time()
     }
 
-    fn valid_at(&self, now: SystemTime) -> bool {
+    /// Whether `now` falls within the certificate's validity period.
+    pub fn valid_at(&self, now: SystemTime) -> bool {
         let validity = &self.0.tbs_certificate.validity;
         validity.not_before.to_system_time() <= now && now <= validity.not_after.to_system_time()
     }
