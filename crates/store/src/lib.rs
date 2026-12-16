@@ -82,6 +82,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_openpgp.sql"),
     include_str!("../migrations/0016_snooze_and_schedule.sql"),
     include_str!("../migrations/0017_rich_drafts.sql"),
+    include_str!("../migrations/0018_key_discovery.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

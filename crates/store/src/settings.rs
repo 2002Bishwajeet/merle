@@ -1,6 +1,8 @@
 use std::time::SystemTime;
 
-use engine::{Accent, AccountId, Agents, Appearance, Density, MailboxAccess, Settings};
+use engine::{
+    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings,
+};
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::messages::unix_seconds;
@@ -10,6 +12,9 @@ const APPEARANCE: &str = "appearance";
 const DENSITY: &str = "density";
 const ACCENT: &str = "accent";
 const AUTO_ENCRYPT: &str = "auto_encrypt";
+const FIND_KEYS: &str = "find_keys";
+/// An address's key is looked up online at most this often, in seconds.
+const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -18,8 +23,22 @@ const AGENTS_SEND: &str = "agents_send";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptKey {
     pub key: Vec<u8>,
-    /// The user imported it, rather than an Autocrypt header offering it.
-    pub imported: bool,
+    pub origin: KeyOrigin,
+    pub acceptance: Acceptance,
+}
+
+const KEPT_KEY: &str = "SELECT address, key, origin, acceptance FROM public_keys";
+
+fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
+    let (origin, acceptance): (String, String) = (row.get(2)?, row.get(3)?);
+    Ok((
+        row.get(0)?,
+        KeptKey {
+            key: row.get(1)?,
+            origin: KeyOrigin::from_key(&origin).unwrap_or(KeyOrigin::Imported),
+            acceptance: Acceptance::from_key(&acceptance).unwrap_or_default(),
+        },
+    ))
 }
 
 impl Store {
@@ -77,6 +96,7 @@ impl Store {
                 .and_then(Accent::from_key)
                 .unwrap_or(defaults.accent),
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
+            find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
             agents,
         })
@@ -92,6 +112,7 @@ impl Store {
             (DENSITY, settings.density.key()),
             (ACCENT, settings.accent.key()),
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
+            (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
@@ -166,24 +187,71 @@ impl Store {
         Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keeps `key` as the OpenPGP public key of `address`, as the user imported it: it replaces
-    /// any key the address had.
+    /// Keeps `key` as the OpenPGP public key of `address`, as the user imported it, verified: it
+    /// replaces any key the address had.
     pub fn import_public_key(&mut self, address: &str, key: &[u8]) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO public_keys (address, key, autocrypt_at) VALUES (?1, ?2, NULL)",
+            "INSERT OR REPLACE INTO public_keys (address, key, autocrypt_at, origin, acceptance)
+             VALUES (?1, ?2, NULL, 'imported', 'verified')",
             params![address.to_lowercase(), key],
         )?;
         Ok(())
     }
 
     /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered,
-    /// unless the user imported a key for the address or mail sent later offered one.
+    /// unless the user imported a key for the address, accepted one found for it online, or mail
+    /// sent later offered one. A different key than the one kept is undecided again.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO public_keys (address, key, autocrypt_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3
-             WHERE autocrypt_at IS NOT NULL AND autocrypt_at < ?3",
+            "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
+             VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
+             ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
+                 acceptance = iif(key = ?2, acceptance, 'undecided')
+             WHERE autocrypt_at < ?3
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance IN ('undecided', 'rejected'))",
             params![address.to_lowercase(), key, unix_seconds(at)],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps `key`, found online for `address`, undecided until the user accepts it. It replaces
+    /// only another key found online that the user hasn't decided on. Says whether it was kept.
+    pub fn keep_found_key(&mut self, address: &str, key: &[u8], origin: KeyOrigin) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
+             VALUES (?1, ?2, NULL, ?3, 'undecided')
+             ON CONFLICT (address) DO UPDATE SET key = ?2, origin = ?3
+             WHERE origin IN ('wkd', 'keyserver') AND acceptance = 'undecided'",
+            params![address.to_lowercase(), key, origin.key()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Records what the user decided about the key kept for `address`.
+    pub fn set_acceptance(&mut self, address: &str, acceptance: Acceptance) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET acceptance = ?2 WHERE address = ?1",
+            params![address.to_lowercase(), acceptance.key()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `address` may be looked up online `now`, recording that it is: not when it was in
+    /// the day before, whether a key was found or not.
+    pub fn claim_key_lookup(&mut self, address: &str, now: SystemTime) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT INTO key_lookups (address, at) VALUES (?1, ?2)
+             ON CONFLICT (address) DO UPDATE SET at = ?2 WHERE at + ?3 <= ?2",
+            params![address.to_lowercase(), unix_seconds(now), LOOKUP_EVERY],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Forgets that `address` was looked up, as when the lookup failed and found out nothing.
+    pub fn release_key_lookup(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM key_lookups WHERE address = ?1",
+            [address.to_lowercase()],
         )?;
         Ok(())
     }
@@ -193,24 +261,18 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT key, autocrypt_at IS NULL FROM public_keys WHERE address = ?1",
+                &format!("{KEPT_KEY} WHERE address = ?1"),
                 [address.to_lowercase()],
-                |row| {
-                    Ok(KeptKey {
-                        key: row.get(0)?,
-                        imported: row.get(1)?,
-                    })
-                },
+                kept_key,
             )
-            .optional()?)
+            .optional()?
+            .map(|(_, kept)| kept))
     }
 
     /// Every public key kept, with its address, by address.
-    pub fn public_keys(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut keys = self
-            .conn
-            .prepare("SELECT address, key FROM public_keys ORDER BY address")?;
-        let keys = keys.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    pub fn public_keys(&self) -> Result<Vec<(String, KeptKey)>> {
+        let mut keys = self.conn.prepare(&format!("{KEPT_KEY} ORDER BY address"))?;
+        let keys = keys.query_map([], kept_key)?;
         Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
 }

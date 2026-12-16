@@ -6,6 +6,7 @@
 //! exits, so concurrent test runs in other worktrees on the same machine wait their turn. The ports and accounts here match `scripts/fixture/lib.sh` and `seed.sh`.
 
 mod client;
+mod http;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,6 +18,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 pub use client::{Connection, Imap, Reply, Untagged};
+pub use http::HttpServer;
 
 /// The fixture listens on localhost only.
 pub const HOST: &str = "127.0.0.1";

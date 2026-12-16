@@ -16,5 +16,9 @@ rand = "0.8"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
+[dev-dependencies]
+# Its local HTTP server answers WKD and keyserver lookups.
+fixture = { path = "../fixture" }
+
 [lints]
 workspace = true

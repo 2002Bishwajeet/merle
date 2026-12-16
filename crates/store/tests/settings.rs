@@ -2,8 +2,8 @@ mod common;
 
 use common::{account, message, open};
 use engine::{
-    Accent, AccountId, Action, Agents, Appearance, Density, Mailbox, MailboxAccess, Messages, Settings,
-    SyncState, Uid, UidValidity,
+    Accent, Acceptance, AccountId, Action, Agents, Appearance, Density, KeyOrigin, Mailbox, MailboxAccess,
+    Messages, Settings, SyncState, Uid, UidValidity,
 };
 use mail_store::{KeptKey, Store};
 
@@ -13,6 +13,7 @@ fn changed() -> Settings {
         density: Density::Compact,
         accent: Accent::Green,
         auto_encrypt: false,
+        find_keys: false,
         compose_plain: true,
         agents: Agents {
             enabled: true,
@@ -131,6 +132,18 @@ fn secret_keys_are_kept_once_per_fingerprint() {
     );
 }
 
+fn kept(key: &[u8], origin: KeyOrigin, acceptance: Acceptance) -> KeptKey {
+    KeptKey {
+        key: key.to_vec(),
+        origin,
+        acceptance,
+    }
+}
+
+fn imported(key: &[u8]) -> KeptKey {
+    kept(key, KeyOrigin::Imported, Acceptance::Verified)
+}
+
 fn at(secs: u64) -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
 }
@@ -144,10 +157,7 @@ fn a_public_key_is_found_by_its_address_in_any_case() {
         .unwrap();
     assert_eq!(
         fixture.store.public_key("bob@EXAMPLE.org").unwrap(),
-        Some(KeptKey {
-            key: b"bob".to_vec(),
-            imported: true
-        })
+        Some(imported(b"bob"))
     );
 }
 
@@ -164,7 +174,7 @@ fn an_imported_public_key_replaces_the_one_before() {
         .unwrap();
     assert_eq!(
         fixture.store.public_keys().unwrap(),
-        vec![("bob@example.org".to_owned(), b"new".to_vec())]
+        vec![("bob@example.org".to_owned(), imported(b"new"))]
     );
 }
 
@@ -183,10 +193,7 @@ fn an_autocrypt_key_from_newer_mail_replaces_one_from_older_mail() {
         .unwrap();
     assert_eq!(
         store.public_key("bob@example.org").unwrap(),
-        Some(KeptKey {
-            key: b"new".to_vec(),
-            imported: false
-        })
+        Some(kept(b"new", KeyOrigin::Autocrypt, Acceptance::Undecided))
     );
 }
 
@@ -200,14 +207,187 @@ fn an_autocrypt_key_never_replaces_an_imported_one() {
         .unwrap();
     assert_eq!(
         store.public_key("bob@example.org").unwrap(),
-        Some(KeptKey {
-            key: b"imported".to_vec(),
-            imported: true
-        })
+        Some(imported(b"imported"))
     );
 }
 
 #[test]
 fn an_address_without_a_public_key_has_none() {
     assert_eq!(open().store.public_key("nobody@example.org").unwrap(), None);
+}
+
+#[test]
+fn a_found_key_is_kept_undecided() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    assert!(
+        store
+            .keep_found_key("Bob@example.org", b"found", KeyOrigin::Wkd)
+            .unwrap()
+    );
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(kept(b"found", KeyOrigin::Wkd, Acceptance::Undecided))
+    );
+}
+
+#[test]
+fn a_found_key_never_replaces_one_the_user_decided_on() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .keep_found_key("bob@example.org", b"first", KeyOrigin::Wkd)
+        .unwrap();
+    store
+        .set_acceptance("bob@example.org", Acceptance::Rejected)
+        .unwrap();
+    assert_eq!(
+        (
+            store
+                .keep_found_key("bob@example.org", b"second", KeyOrigin::Keyserver)
+                .unwrap(),
+            store.public_key("bob@example.org").unwrap()
+        ),
+        (false, Some(kept(b"first", KeyOrigin::Wkd, Acceptance::Rejected)))
+    );
+}
+
+#[test]
+fn a_found_key_never_replaces_an_autocrypt_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
+        .unwrap();
+    store
+        .keep_found_key("bob@example.org", b"found", KeyOrigin::Wkd)
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(kept(b"offered", KeyOrigin::Autocrypt, Acceptance::Undecided))
+    );
+}
+
+#[test]
+fn an_autocrypt_key_replaces_a_found_one_the_user_has_not_accepted() {
+    for acceptance in [Acceptance::Undecided, Acceptance::Rejected] {
+        let mut fixture = open();
+        let store = &mut fixture.store;
+        store
+            .keep_found_key("bob@example.org", b"found", KeyOrigin::Keyserver)
+            .unwrap();
+        store.set_acceptance("bob@example.org", acceptance).unwrap();
+        store
+            .collect_autocrypt_key("bob@example.org", b"offered", at(100))
+            .unwrap();
+        assert_eq!(
+            store.public_key("bob@example.org").unwrap(),
+            Some(kept(b"offered", KeyOrigin::Autocrypt, Acceptance::Undecided)),
+            "{acceptance:?}"
+        );
+    }
+}
+
+#[test]
+fn an_autocrypt_key_never_replaces_an_accepted_found_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .keep_found_key("bob@example.org", b"found", KeyOrigin::Wkd)
+        .unwrap();
+    store
+        .set_acceptance("bob@example.org", Acceptance::Accepted)
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"offered", at(100))
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(kept(b"found", KeyOrigin::Wkd, Acceptance::Accepted))
+    );
+}
+
+#[test]
+fn a_newer_undecided_found_key_replaces_the_one_before() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .keep_found_key("bob@example.org", b"old", KeyOrigin::Wkd)
+        .unwrap();
+    store
+        .keep_found_key("bob@example.org", b"new", KeyOrigin::Keyserver)
+        .unwrap();
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(kept(b"new", KeyOrigin::Keyserver, Acceptance::Undecided))
+    );
+}
+
+#[test]
+fn an_accepted_autocrypt_key_stays_accepted_when_mail_offers_it_again() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .collect_autocrypt_key("bob@example.org", b"key", at(100))
+        .unwrap();
+    store
+        .set_acceptance("bob@example.org", Acceptance::Accepted)
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"key", at(200))
+        .unwrap();
+    assert_eq!(
+        store
+            .public_key("bob@example.org")
+            .unwrap()
+            .map(|kept| kept.acceptance),
+        Some(Acceptance::Accepted)
+    );
+}
+
+#[test]
+fn a_different_autocrypt_key_is_undecided_again() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .collect_autocrypt_key("bob@example.org", b"key", at(100))
+        .unwrap();
+    store
+        .set_acceptance("bob@example.org", Acceptance::Accepted)
+        .unwrap();
+    store
+        .collect_autocrypt_key("bob@example.org", b"other key", at(200))
+        .unwrap();
+    assert_eq!(
+        store
+            .public_key("bob@example.org")
+            .unwrap()
+            .map(|kept| kept.acceptance),
+        Some(Acceptance::Undecided)
+    );
+}
+
+#[test]
+fn an_address_is_looked_up_at_most_once_a_day() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    let day = 24 * 60 * 60;
+    let claims = [
+        store.claim_key_lookup("bob@example.org", at(1000)).unwrap(),
+        store
+            .claim_key_lookup("BOB@example.org", at(1000 + day - 1))
+            .unwrap(),
+        store.claim_key_lookup("carol@example.org", at(1001)).unwrap(),
+        store.claim_key_lookup("bob@example.org", at(1000 + day)).unwrap(),
+    ];
+    assert_eq!(claims, [true, false, true, true]);
+}
+
+#[test]
+fn an_address_whose_lookup_is_released_may_be_looked_up_again_at_once() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.claim_key_lookup("bob@example.org", at(1000)).unwrap();
+    store.release_key_lookup("Bob@example.org").unwrap();
+    assert!(store.claim_key_lookup("bob@example.org", at(1001)).unwrap());
 }
