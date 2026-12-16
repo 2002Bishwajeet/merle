@@ -1025,10 +1025,19 @@ mod tests {
             remote_resources: vec![format!("{origin}/0.css")],
             ..SanitizedHtml::default()
         };
+        let started = Instant::now();
         paint(&html, 100., Remote::Allowed, &Session::default());
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until(|| requests.served.load(Ordering::SeqCst) >= MAX_REQUESTS);
         let served = requests.served.load(Ordering::SeqCst);
-        assert_eq!((served > 2, served <= MAX_REQUESTS), (true, true), "{served}");
+        assert_eq!(
+            (
+                served > 2,
+                served <= MAX_REQUESTS,
+                started.elapsed() < REMOTE_TIMEOUT / 2
+            ),
+            (true, true, true),
+            "{served}"
+        );
     }
 
     #[test]
