@@ -41,7 +41,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      # PRs and harness runs (workflow_dispatch from scripts/harness/ci-gate.sh) check only the crates they
+      # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
 

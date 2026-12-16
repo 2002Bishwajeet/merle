@@ -1,5 +1,7 @@
 /target
-/.harness/
+/.harness/*
+!/.harness/config.toml
+!/.harness/bin/
 /.claude/worktrees/
 /.claude/settings.local.json
 /evidence/

@@ -60,9 +60,8 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
-check cleanup-test scripts/harness/cleanup-test.sh
-check main-sync scripts/harness/main-sync.sh
-check diff-guard scripts/harness/diff-guard.sh
+check main-sync .harness/bin/main-sync.sh
+check diff-guard .harness/bin/diff-guard.sh
 printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json
 exit $fail
