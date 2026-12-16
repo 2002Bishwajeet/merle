@@ -6,7 +6,11 @@ use cms::cert::IssuerAndSerialNumber;
 use const_oid::ObjectIdentifier;
 use const_oid::db::rfc3280::EMAIL_ADDRESS;
 use const_oid::db::rfc4519::CN;
-use const_oid::db::rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_EMAIL_PROTECTION};
+use const_oid::db::rfc5280::{
+    ANY_EXTENDED_KEY_USAGE, ID_CE_AUTHORITY_KEY_IDENTIFIER, ID_CE_BASIC_CONSTRAINTS, ID_CE_EXT_KEY_USAGE,
+    ID_CE_KEY_USAGE, ID_CE_NAME_CONSTRAINTS, ID_CE_SUBJECT_ALT_NAME, ID_CE_SUBJECT_KEY_IDENTIFIER,
+    ID_KP_EMAIL_PROTECTION,
+};
 use const_oid::db::rfc5912::{
     ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ECDSA_WITH_SHA_512, ID_EC_PUBLIC_KEY, ID_SHA_256, ID_SHA_384,
     ID_SHA_512, RSA_ENCRYPTION, SECP_256_R_1, SECP_384_R_1, SHA_256_WITH_RSA_ENCRYPTION,
@@ -147,7 +151,7 @@ impl Certificate {
         Some(ski.0.as_bytes().to_vec())
     }
 
-    /// Whether it may sign mail: it names no extended key usage, or names email protection or
+    /// Whether it is for email: it names no extended key usage, or names email protection or
     /// any usage.
     fn protects_email(&self) -> bool {
         match self.0.tbs_certificate.get::<ExtendedKeyUsage>() {
@@ -158,6 +162,38 @@ impl Certificate {
                 .any(|oid| *oid == ID_KP_EMAIL_PROTECTION || *oid == ANY_EXTENDED_KEY_USAGE),
             Err(_) => false,
         }
+    }
+
+    /// Whether it may sign mail: it names no key usage, or allows digital signatures or
+    /// non-repudiation (RFC 8550 §4.4.2).
+    pub fn signs(&self) -> bool {
+        match self.0.tbs_certificate.get::<KeyUsage>() {
+            Ok(None) => true,
+            Ok(Some((_, usage))) => usage.digital_signature() || usage.non_repudiation(),
+            Err(_) => false,
+        }
+    }
+
+    /// Whether [`validate`] understands every extension it has to: each critical one, and name
+    /// constraints however they are marked, since it doesn't enforce them (RFC 5280 §4.2).
+    fn understood(&self) -> bool {
+        const UNDERSTOOD: [ObjectIdentifier; 6] = [
+            ID_CE_BASIC_CONSTRAINTS,
+            ID_CE_KEY_USAGE,
+            ID_CE_EXT_KEY_USAGE,
+            ID_CE_SUBJECT_ALT_NAME,
+            ID_CE_SUBJECT_KEY_IDENTIFIER,
+            ID_CE_AUTHORITY_KEY_IDENTIFIER,
+        ];
+        self.0
+            .tbs_certificate
+            .extensions
+            .iter()
+            .flatten()
+            .all(|extension| {
+                extension.extn_id != ID_CE_NAME_CONSTRAINTS
+                    && (!extension.critical || UNDERSTOOD.contains(&extension.extn_id))
+            })
     }
 
     /// Whether mail may be encrypted to it: its key is RSA, the only kind this crate encrypts to,
@@ -328,7 +364,8 @@ pub enum Distrust {
     /// It, or a certificate above it, is outside its validity period.
     Expired,
     SelfSigned,
-    /// It doesn't chain to a root the system trusts, or it isn't for email.
+    /// It doesn't chain to a root the system trusts, it or an authority above it isn't for
+    /// email or has an extension this crate doesn't understand, or its key may not sign.
     Untrusted,
     /// Its issuer revoked it.
     Revoked,
@@ -348,14 +385,29 @@ pub fn validate(
     crls: &[CertificateList],
     now: SystemTime,
 ) -> std::result::Result<(), Distrust> {
+    trusted(cert, Certificate::signs, intermediates, roots, crls, now)
+}
+
+/// [`validate`], for a certificate whose key is to be used as `usable` says.
+pub(crate) fn trusted(
+    cert: &Certificate,
+    usable: fn(&Certificate) -> bool,
+    intermediates: &[Certificate],
+    roots: &[Certificate],
+    crls: &[CertificateList],
+    now: SystemTime,
+) -> std::result::Result<(), Distrust> {
     if cert.issued_by(cert) {
         return Err(Distrust::SelfSigned);
     }
-    if !cert.protects_email() {
+    if !usable(cert) {
         return Err(Distrust::Untrusted);
     }
     let mut current = cert;
     for below in 0..MAX_CHAIN {
+        if !current.protects_email() || !current.understood() {
+            return Err(Distrust::Untrusted);
+        }
         if !current.valid_at(now) {
             return Err(Distrust::Expired);
         }
@@ -454,18 +506,30 @@ impl fmt::Debug for Identity {
 }
 
 impl Identity {
-    /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: its first RSA private key
-    /// and the certificates in it, the key's own first, so signatures carry its chain.
-    pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Identity> {
+    /// Reads a PKCS#12 (.p12, .pfx) file protected with `password`: an identity for each RSA
+    /// private key in it whose certificate is there too, such as one key to sign and one to
+    /// encrypt, each with all the file's certificates, its own first, so signatures carry them.
+    pub fn from_pkcs12(pkcs12: &[u8], password: &str) -> Result<Vec<Identity>> {
         let archive = p12_keystore::Pkcs12Archive::from_pkcs12(pkcs12, password)
             .map_err(|error| Error::Pkcs12(error.to_string()))?;
-        let key = archive.keys.first().ok_or(Error::NoPrivateKey)?;
         let certs = archive
             .certs
             .iter()
             .map(|bag| Certificate::from_der(bag.cert.as_der()))
             .collect::<Result<Vec<_>>>()?;
-        Identity::new(key.key.as_der().to_vec(), certs)
+        let mut identities = Vec::with_capacity(archive.keys.len());
+        let mut failure = Error::NoPrivateKey;
+        for bag in &archive.keys {
+            match Identity::new(bag.key.as_der().to_vec(), certs.clone()) {
+                Ok(identity) => identities.push(identity),
+                Err(error) => failure = error,
+            }
+        }
+        if identities.is_empty() {
+            Err(failure)
+        } else {
+            Ok(identities)
+        }
     }
 
     /// The identity [`Identity::key_der`] and [`Identity::chain_der`] wrote.

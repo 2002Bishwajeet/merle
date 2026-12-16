@@ -3,6 +3,7 @@
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
+use const_oid::AssociatedOid;
 use const_oid::db::rfc5280::ID_KP_SERVER_AUTH;
 use der::Encode;
 use der::asn1::{BitString, Ia5String};
@@ -16,8 +17,10 @@ use rsa::signature::{Keypair, SignatureEncoding, Signer};
 use sha2::Sha256;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
+use x509_cert::ext::pkix::constraints::name::GeneralSubtree;
 use x509_cert::ext::pkix::name::GeneralName;
-use x509_cert::ext::pkix::{ExtendedKeyUsage, SubjectAltName};
+use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, KeyUsages, NameConstraints, SubjectAltName};
+use x509_cert::ext::{AsExtension, Extension};
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{DynSignatureAlgorithmIdentifier, EncodePublicKey, SubjectPublicKeyInfoOwned};
@@ -87,6 +90,58 @@ impl Ca {
         )
     }
 
+    /// An authority this one issued whose certificate is only for TLS servers.
+    pub fn intermediate_for_servers(&self, name: &str) -> Ca {
+        self.constrained(name, &ExtendedKeyUsage(vec![ID_KP_SERVER_AUTH]))
+    }
+
+    /// An authority this one issued whose name constraints let it issue certificates only for
+    /// addresses at `domain`.
+    pub fn intermediate_for_domain(&self, name: &str, domain: &str) -> Ca {
+        let permitted = GeneralSubtree {
+            base: GeneralName::Rfc822Name(Ia5String::new(domain).expect("a domain")),
+            minimum: 0,
+            maximum: None,
+        };
+        let constraints = NameConstraints {
+            permitted_subtrees: Some(vec![permitted]),
+            excluded_subtrees: None,
+        };
+        self.constrained(name, &constraints)
+    }
+
+    /// An authority this one issued, its certificate carrying `constraint` too.
+    fn constrained(&self, name: &str, constraint: &impl AsExtension) -> Ca {
+        let mut ca = self.intermediate(name, None);
+        ca.certificate = self.amended(&ca.certificate, |subject, extensions| {
+            let extension = constraint
+                .to_extension(subject, extensions)
+                .expect("an extension");
+            extensions.push(extension);
+        });
+        ca.chain[0] = ca.certificate.clone();
+        ca
+    }
+
+    /// `cert`, which this authority issued, with its extensions changed by `change` and signed
+    /// again.
+    fn amended(&self, cert: &Certificate, change: impl FnOnce(&Name, &mut Vec<Extension>)) -> Certificate {
+        let mut cert = cert.0.clone();
+        let tbs = &mut cert.tbs_certificate;
+        change(&tbs.subject, tbs.extensions.get_or_insert_with(Vec::new));
+        cert.signature = self.rsa_signature(&cert.tbs_certificate);
+        Certificate(cert)
+    }
+
+    /// This authority's signature over `tbs`, which it makes with RSA and SHA-256.
+    fn rsa_signature(&self, tbs: &impl Encode) -> BitString {
+        let CaKey::Rsa(key) = &self.key else {
+            panic!("only an RSA authority signs here");
+        };
+        let signature = SigningKey::<Sha256>::new(key.clone()).sign(&tbs.to_der().expect("encodable"));
+        BitString::from_bytes(&signature.to_bytes()).expect("a signature")
+    }
+
     fn sub_ca(&self, name: &str, path_len: Option<u8>, key: CaKey) -> Ca {
         let profile = Profile::SubCA {
             issuer: self.certificate.0.tbs_certificate.subject.clone(),
@@ -119,6 +174,19 @@ impl Ca {
     pub fn issue_for_signing(&self, email: &str) -> Identity {
         let cert = self.leaf(email, two_years(), None, false);
         self.identity(cert)
+    }
+
+    /// A certificate for `email` whose key may encrypt but not sign.
+    pub fn issue_for_encryption(&self, email: &str) -> Identity {
+        let (key, cert) = self.leaf(email, two_years(), None, true);
+        let cert = self.amended(&cert, |subject, extensions| {
+            extensions.retain(|extension| extension.extn_id != KeyUsage::OID);
+            let usage = KeyUsage(KeyUsages::KeyEncipherment.into())
+                .to_extension(subject, extensions)
+                .expect("an extension");
+            extensions.push(usage);
+        });
+        self.identity((key, cert))
     }
 
     /// A certificate for `email`, valid from two years ago for three years: older than one
@@ -236,11 +304,16 @@ pub fn forged(holder: &Identity, email: &str) -> Identity {
     identity(&key, [vec![cert], holder.chain().to_vec()].concat())
 }
 
-/// A self-signed certificate for `email`, and its key.
+/// A self-signed certificate for `email` whose key may sign and encrypt, and its key.
 pub fn self_signed(email: &str) -> Identity {
     let key = rsa_key();
+    let profile = Profile::Leaf {
+        issuer: subject(email),
+        enable_key_agreement: false,
+        enable_key_encipherment: true,
+    };
     let cert = certificate(
-        Profile::Root,
+        profile,
         subject(email),
         Some(email),
         spki(&key),
@@ -253,15 +326,24 @@ pub fn self_signed(email: &str) -> Identity {
 
 /// `identity` as a PKCS#12 file protected with `password`.
 pub fn pkcs12(identity: &Identity, password: &str) -> Vec<u8> {
-    let key = p12_keystore::PrivateKey::from_der(identity.key_der()).expect("a PKCS#8 key");
-    let certs = identity.chain().iter().map(|cert| {
-        p12_keystore::Certificate::from_der(&cert.to_der().expect("a certificate")).expect("a certificate")
-    });
+    pkcs12_of(&[identity], password)
+}
+
+/// `identities`, each key with its chain, as one PKCS#12 file protected with `password`.
+pub fn pkcs12_of(identities: &[&Identity], password: &str) -> Vec<u8> {
     let mut store = KeyStore::new();
-    store.add_entry(
-        "identity",
-        KeyStoreEntry::PrivateKeyChain(PrivateKeyChain::new(b"1".to_vec(), key, certs)),
-    );
+    for (index, identity) in identities.iter().enumerate() {
+        let key = p12_keystore::PrivateKey::from_der(identity.key_der()).expect("a PKCS#8 key");
+        let certs = identity.chain().iter().map(|cert| {
+            p12_keystore::Certificate::from_der(&cert.to_der().expect("a certificate"))
+                .expect("a certificate")
+        });
+        let id = index.to_string().into_bytes();
+        store.add_entry(
+            &format!("identity {index}"),
+            KeyStoreEntry::PrivateKeyChain(PrivateKeyChain::new(id, key, certs)),
+        );
+    }
     store.writer(password).write().expect("a PKCS#12 file")
 }
 

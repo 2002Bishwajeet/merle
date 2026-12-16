@@ -25,8 +25,8 @@ pub enum Protection {
 
 /// Serialises `draft` as S/MIME (RFC 8551), signed with the sender's `identity` and encrypted
 /// with AES-256-CBC to the sender and to every To and Cc recipient, with the certificate
-/// `certificates` holds for that recipient's address unless it is the sender's own. Signed and
-/// encrypted mail is signed first, then encrypted (§3.7).
+/// `certificates` holds for each one's address. Signed and encrypted mail is signed first,
+/// then encrypted (§3.7).
 pub fn protect(
     draft: &Draft,
     protection: Protection,
@@ -41,12 +41,8 @@ pub fn protect(
             &sign(&entity, identity, false)?,
         ));
     }
-    let own = identity.certificate();
-    let mut recipients = vec![own];
-    for address in draft.to.iter().chain(&draft.cc) {
-        if own.has_email(&address.email) {
-            continue;
-        }
+    let mut recipients: Vec<&Certificate> = Vec::new();
+    for address in std::iter::once(&draft.from).chain(&draft.to).chain(&draft.cc) {
         let (_, cert) = certificates
             .iter()
             .find(|(email, _)| email.eq_ignore_ascii_case(&address.email))

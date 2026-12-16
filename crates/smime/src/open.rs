@@ -8,9 +8,10 @@ use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, RecipientIdentifier, RecipientInfo};
 use cms::revocation::RevocationInfoChoice;
 use cms::signed_data::{SignedData, SignerIdentifier};
+use const_oid::ObjectIdentifier;
 use const_oid::db::rfc5911::{
-    DES_EDE_3_CBC, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC, ID_ENVELOPED_DATA, ID_MESSAGE_DIGEST,
-    ID_SIGNED_DATA, ID_SIGNING_TIME,
+    DES_EDE_3_CBC, ID_AA_ENCRYP_KEY_PREF, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC, ID_ENVELOPED_DATA,
+    ID_MESSAGE_DIGEST, ID_SIGNED_DATA, ID_SIGNING_TIME,
 };
 use const_oid::db::rfc5912::{
     ID_MGF_1, ID_RSAES_OAEP, ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION,
@@ -26,7 +27,7 @@ use x509_cert::ext::pkix::SubjectKeyIdentifier;
 use x509_cert::time::Time;
 
 use crate::ber;
-use crate::cert::{Hash, validate};
+use crate::cert::{Hash, trusted, validate};
 use crate::{Certificate, Distrust, Error, Identity, Result};
 
 /// A received message with its S/MIME protection removed and checked.
@@ -47,6 +48,10 @@ pub struct SignatureCheck {
     pub status: SignatureStatus,
     /// The signer's certificate, when the message carries it.
     pub signer: Option<Certificate>,
+    /// When the signature is valid, the certificate to encrypt to the signer with: one the
+    /// message carries for an address of the signer's that may encrypt and is trusted now, the
+    /// one the signer prefers (RFC 8551 §2.5.3), else the signer's own, else the newest.
+    pub encrypt_to: Option<Certificate>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,13 +70,14 @@ pub enum SignatureStatus {
 const BROKEN: SignatureCheck = SignatureCheck {
     status: SignatureStatus::Invalid,
     signer: None,
+    encrypt_to: None,
 };
 
 /// Decrypts and verifies a raw message protected with S/MIME (RFC 8551), with the user's own
 /// `identities`, trusting signers whose certificates chain to `roots` when the signature says it
 /// was made, or at `now` when it doesn't say or says later, as NSS does. A message without
 /// S/MIME, or with S/MIME content that is neither signed nor encrypted, comes back parsed,
-/// neither encrypted nor signed.
+/// neither encrypted nor signed. The errors are all about encrypted data it can't open.
 pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: SystemTime) -> Result<Opened> {
     let outer = parse(raw);
     let Some(payload) = smime_payload(raw) else {
@@ -122,7 +128,11 @@ fn open_payload(
             Ok(Some(signed(content, check)))
         }
         SmimePayload::Opaque(der) => {
-            let info = ContentInfo::from_der(&ber::to_der(&der)?)?;
+            let info = match ber::to_der(&der).and_then(|der| Ok(ContentInfo::from_der(&der)?)) {
+                Ok(info) => info,
+                Err(error) if leading_content_type(&der) == Some(ID_ENVELOPED_DATA) => return Err(error),
+                Err(_) => return Ok(Some(signed(Vec::new(), BROKEN))),
+            };
             match info.content_type {
                 ID_SIGNED_DATA => {
                     let (entity, check) = verify(&info, None, roots, now);
@@ -148,6 +158,21 @@ fn open_payload(
             }
         }
     }
+}
+
+/// The content type a CMS object that doesn't parse starts with, read from its first bytes:
+/// what is left of a truncated object says whether it was encrypted.
+fn leading_content_type(cms: &[u8]) -> Option<ObjectIdentifier> {
+    let (&0x30, rest) = cms.split_first()? else {
+        return None;
+    };
+    let (&length, rest) = rest.split_first()?;
+    let skipped = match length {
+        0..=0x80 => 0,
+        long => usize::from(long & 0x7f),
+    };
+    let mut reader = SliceReader::new(rest.get(skipped..)?).ok()?;
+    ObjectIdentifier::decode(&mut reader).ok()
 }
 
 /// Checks the first signature of the signed data in `info` over `detached`, or over the
@@ -229,12 +254,14 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
     let uncheckable = SignatureCheck {
         status: SignatureStatus::Uncheckable,
         signer: signer.clone(),
+        encrypt_to: None,
     };
     let algorithm = info.signature_algorithm.oid;
     if info.digest_alg.oid == ID_SHA_1 || algorithm == SHA_1_WITH_RSA_ENCRYPTION {
         return SignatureCheck {
             status: SignatureStatus::Invalid,
             signer,
+            encrypt_to: None,
         };
     }
     let known = algorithm == RSA_ENCRYPTION || Hash::of_signature(algorithm).is_some();
@@ -276,7 +303,45 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
     } else {
         SignatureStatus::Invalid
     };
-    SignatureCheck { status, signer }
+    let preference = attribute(ID_AA_ENCRYP_KEY_PREF);
+    let encrypt_to = certs
+        .iter()
+        .filter(|candidate| {
+            status == SignatureStatus::Valid
+                && candidate.emails().iter().any(|email| cert.has_email(email))
+                && trusted(candidate, Certificate::encrypts, &certs, roots, &crls, now).is_ok()
+        })
+        .max_by_key(|candidate| {
+            (
+                preference.is_some_and(|preference| names(preference, candidate)),
+                *candidate == cert,
+                candidate.not_before(),
+            )
+        })
+        .cloned();
+    SignatureCheck {
+        status,
+        signer,
+        encrypt_to,
+    }
+}
+
+/// Whether the SMIMEEncryptionKeyPreference value `preference` names `cert`, by issuer and serial
+/// number or by subject key identifier, both tagged implicitly.
+fn names(preference: &Any, cert: &Certificate) -> bool {
+    match preference.tag() {
+        Tag::ContextSpecific {
+            number: TagNumber::N0,
+            ..
+        } => Any::new(Tag::Sequence, preference.value())
+            .and_then(|id| id.decode_as::<IssuerAndSerialNumber>())
+            .is_ok_and(|id| issued_as(&id, cert)),
+        Tag::ContextSpecific {
+            number: TagNumber::N2,
+            ..
+        } => cert.subject_key_identifier().as_deref() == Some(preference.value()),
+        _ => false,
+    }
 }
 
 fn identifies(sid: &SignerIdentifier, cert: &Certificate) -> bool {
@@ -389,6 +454,7 @@ mod tests {
     use const_oid::db::rfc5912::ID_RSASSA_PSS;
     use der::asn1::SetOfVec;
     use rand::rngs::OsRng;
+    use x509_cert::attr::Attribute;
     use x509_cert::spki::AlgorithmIdentifierOwned;
 
     use super::*;
@@ -529,6 +595,73 @@ mod tests {
             SystemTime::now(),
         );
         assert_eq!(check.status, SignatureStatus::Valid);
+    }
+
+    /// Signed data by `signer` that carries `others` too, with an SMIMEEncryptionKeyPreference
+    /// of `preference` when there is one.
+    fn signed_preferring(signer: &Identity, others: &[&Certificate], preference: Option<Any>) -> ContentInfo {
+        let key = rsa::pkcs1v15::SigningKey::<Sha256>::new(signer.rsa_key().unwrap());
+        let content = EncapsulatedContentInfo {
+            econtent_type: ID_DATA,
+            econtent: Some(Any::new(Tag::OctetString, b"hello".to_vec()).unwrap()),
+        };
+        let sha256 = AlgorithmIdentifierOwned {
+            oid: ID_SHA_256,
+            parameters: None,
+        };
+        let sid = SignerIdentifier::IssuerAndSerialNumber(signer.certificate().issuer_and_serial());
+        let mut info = SignerInfoBuilder::new(&key, sid, sha256.clone(), &content, None).unwrap();
+        if let Some(preference) = preference {
+            let values = SetOfVec::try_from(vec![preference]).unwrap();
+            info.add_signed_attribute(Attribute {
+                oid: ID_AA_ENCRYP_KEY_PREF,
+                values,
+            })
+            .unwrap();
+        }
+        let mut signed = SignedDataBuilder::new(&content);
+        signed.add_digest_algorithm(sha256).unwrap();
+        for cert in std::iter::once(signer.certificate()).chain(others.iter().copied()) {
+            signed
+                .add_certificate(CertificateChoices::Certificate(cert.0.clone()))
+                .unwrap();
+        }
+        signed
+            .add_signer_info::<_, rsa::pkcs1v15::Signature>(info)
+            .unwrap();
+        signed.build().unwrap()
+    }
+
+    #[test]
+    fn the_certificate_the_signer_prefers_is_the_one_to_encrypt_to() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let (ann, other) = (ca.issue(ANN), ca.issue_for_encryption(ANN));
+        let other = other.certificate();
+        let context = |constructed, number| Tag::ContextSpecific { constructed, number };
+        let serial = Any::encode_from(&other.issuer_and_serial()).unwrap();
+        let by_serial = Any::new(context(true, TagNumber::N0), serial.value()).unwrap();
+        let by_key = Any::new(
+            context(false, TagNumber::N2),
+            other.subject_key_identifier().unwrap(),
+        )
+        .unwrap();
+        let roots = [ca.certificate];
+        let encrypt_to = |preference| {
+            let info = signed_preferring(&ann, &[other], preference);
+            verify(&info, None, &roots, SystemTime::now()).1.encrypt_to
+        };
+        assert_eq!(
+            (
+                encrypt_to(None),
+                encrypt_to(Some(by_serial)),
+                encrypt_to(Some(by_key))
+            ),
+            (
+                Some(ann.certificate().clone()),
+                Some(other.clone()),
+                Some(other.clone())
+            )
+        );
     }
 
     #[test]

@@ -36,22 +36,27 @@ fn own(store: &Store) -> Vec<Identity> {
         .unwrap_or_default()
 }
 
-/// The user's certificate for `email`: the newest one valid now, or the newest when none is.
-fn identity_for<'a>(own: &'a [Identity], email: &str) -> Option<&'a Identity> {
+/// The user's newest certificate for `email` that is valid now and whose key may be used as
+/// `usable` says: [`Certificate::signs`] to sign, [`Certificate::encrypts`] to encrypt to.
+/// Expired ones still decrypt the mail sent to them.
+fn identity_for<'a>(
+    own: &'a [Identity],
+    email: &str,
+    usable: fn(&Certificate) -> bool,
+) -> Option<&'a Identity> {
     let now = SystemTime::now();
     own.iter()
-        .filter(|identity| identity.certificate().has_email(email))
-        .max_by_key(|identity| {
+        .filter(|identity| {
             let cert = identity.certificate();
-            (cert.valid_at(now), cert.not_before())
+            cert.has_email(email) && cert.valid_at(now) && usable(cert)
         })
+        .max_by_key(|identity| identity.certificate().not_before())
 }
 
 /// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
-/// checks its signature against `roots`. A good signature whose certificate chains to them, is
-/// still valid, names the sender and may encrypt keeps that certificate for the sender, to
-/// encrypt to them later. Mail that
-/// can't be decrypted is shown as it came, saying why. Call it off the UI thread.
+/// checks its signature against `roots`. A good signature by the sender keeps the certificate
+/// the message offers to encrypt to them with, while it is valid. Mail that can't be decrypted
+/// is shown as it came, saying why. Call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Certificate]) -> Readable {
     let own = own(store);
     match mail_smime::open(&raw, &own, roots, SystemTime::now()) {
@@ -89,8 +94,13 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     let Some(check) = &opened.signature else {
         return;
     };
-    let Some(cert) = check.signer.as_ref().filter(|cert| {
-        check.status == SignatureStatus::Valid
+    let by_sender = check.status == SignatureStatus::Valid
+        && check
+            .signer
+            .as_ref()
+            .is_some_and(|signer| signer.has_email(&from.email));
+    let Some(cert) = check.encrypt_to.as_ref().filter(|cert| {
+        by_sender
             && cert.valid_at(SystemTime::now())
             && cert.has_email(&from.email)
             && cert.encrypts()
@@ -165,10 +175,10 @@ fn certificate(store: &Store, email: &str) -> Option<Certificate> {
 }
 
 /// What compose can do for a draft from `from` to `recipients` with S/MIME: `None` when the
-/// sender has no certificate of their own.
+/// sender has no certificate of their own to sign with that is valid now.
 pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<KeyStatus> {
     let own = own(store);
-    identity_for(&own, from)?;
+    identity_for(&own, from, Certificate::signs)?;
     let missing = recipients
         .iter()
         .filter(|address| recipient_certificate(store, &own, &address.email).is_none())
@@ -176,7 +186,7 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
         .collect();
     Some(KeyStatus {
         own: true,
-        encrypts: true,
+        encrypts: identity_for(&own, from, Certificate::encrypts).is_some(),
         missing,
         smime: true,
         ..KeyStatus::default()
@@ -184,15 +194,15 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
 }
 
 /// The certificate to encrypt to `email` with: the user's own, or the one kept for a
-/// correspondent while it is valid.
+/// correspondent, while it is valid.
 fn recipient_certificate(store: &Store, own: &[Identity], email: &str) -> Option<Certificate> {
-    identity_for(own, email)
+    identity_for(own, email, Certificate::encrypts)
         .map(|identity| identity.certificate().clone())
         .or_else(|| certificate(store, email).filter(|cert| cert.valid_at(SystemTime::now())))
 }
 
 /// `built` signed and encrypted with S/MIME as `draft` asks, when the sender has a certificate
-/// of their own; `None` when they have none.
+/// of their own to sign with that is valid now; `None` when they have none.
 pub fn outgoing(store: &Store, built: &Draft, draft: &LocalDraft) -> Option<Result<Vec<u8>, String>> {
     let protection = match (draft.encrypt, draft.sign) {
         (true, true) => Protection::SignAndEncrypt,
@@ -201,10 +211,9 @@ pub fn outgoing(store: &Store, built: &Draft, draft: &LocalDraft) -> Option<Resu
         (false, false) => return None,
     };
     let own = own(store);
-    let identity = identity_for(&own, &built.from.email)?;
-    let certificates: Vec<(String, Certificate)> = built
-        .to
-        .iter()
+    let identity = identity_for(&own, &built.from.email, Certificate::signs)?;
+    let certificates: Vec<(String, Certificate)> = std::iter::once(&built.from)
+        .chain(&built.to)
         .chain(&built.cc)
         .filter_map(|address| {
             Some((
@@ -221,22 +230,32 @@ pub fn outgoing(store: &Store, built: &Draft, draft: &LocalDraft) -> Option<Resu
     )
 }
 
-/// Imports a PKCS#12 file's certificate and private key, kept in the store without its
-/// password, and says whose it is.
+/// Imports each certificate in a PKCS#12 file that has its private key, kept in the store
+/// without the file's password, and says whose they are.
 pub fn import_pkcs12(store: &mut Store, pkcs12: &[u8], password: &str) -> Result<String, String> {
-    let identity = Identity::from_pkcs12(pkcs12, password).map_err(|error| match error {
+    let identities = Identity::from_pkcs12(pkcs12, password).map_err(|error| match error {
         Error::Pkcs12(_) => "Couldn't open the file. Check its password.".to_owned(),
         other => format!("Couldn't import the certificate: {other}."),
     })?;
-    let cert = identity.certificate();
-    let chain = identity.chain_der().map_err(|error| error.to_string())?;
-    store
-        .save_smime_identity(&cert.fingerprint(), identity.key_der(), &chain)
-        .map_err(|error| error.to_string())?;
-    Ok(format!(
-        "Imported the certificate for {}.",
-        cert.emails().join(", ")
-    ))
+    for identity in &identities {
+        let cert = identity.certificate();
+        let chain = identity.chain_der().map_err(|error| error.to_string())?;
+        store
+            .save_smime_identity(&cert.fingerprint(), identity.key_der(), &chain)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut emails: Vec<String> = identities
+        .iter()
+        .flat_map(|identity| identity.certificate().emails())
+        .collect();
+    emails.sort();
+    emails.dedup();
+    let what = if identities.len() == 1 {
+        "the certificate"
+    } else {
+        "the certificates"
+    };
+    Ok(format!("Imported {what} for {}.", emails.join(", ")))
 }
 
 /// The certificates Settings lists.
@@ -270,7 +289,7 @@ fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
 #[cfg(test)]
 mod tests {
     use mail_smime::SignatureCheck;
-    use mail_smime::testing::{Ca, forged, pkcs12, self_signed};
+    use mail_smime::testing::{Ca, forged, opaque_signed, pkcs12, pkcs12_of, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
@@ -484,7 +503,11 @@ mod tests {
         Opened {
             message: mail_mime::parse(b"Subject: Plans\r\n\r\nMeet at noon.\r\n"),
             encrypted: false,
-            signature: Some(SignatureCheck { status, signer }),
+            signature: Some(SignatureCheck {
+                status,
+                encrypt_to: signer.clone(),
+                signer,
+            }),
             entity: None,
         }
     }
@@ -542,6 +565,112 @@ mod tests {
                 Signature::Verified("ann".into()),
                 Some(valid.certificate().clone())
             )
+        );
+    }
+
+    #[test]
+    fn the_certificate_valid_now_signs_whichever_comes_first() {
+        let ca = Ca::new("Test CA");
+        let (expired, valid) = (ca.issue_expired(ANN), ca.issue(ANN));
+        assert_eq!(
+            (
+                identity_for(&[expired.clone(), valid.clone()], ANN, Certificate::signs),
+                identity_for(&[valid.clone(), expired], ANN, Certificate::signs)
+            ),
+            (Some(&valid), Some(&valid))
+        );
+    }
+
+    #[test]
+    fn a_sender_whose_only_certificate_has_expired_can_t_sign_with_it() {
+        let (_dir, store) = with_identity(&Ca::new("Test CA").issue_expired(ANN));
+        let (built, local) = draft(ANN, BOB, false, true);
+        assert_eq!(
+            (
+                key_status(&store, ANN, &[address(BOB)]),
+                outgoing(&store, &built, &local)
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn mail_is_signed_with_the_certificate_that_may_sign_and_encrypted_to_the_one_that_may_encrypt() {
+        let ca = Ca::new("Test CA");
+        let (signing, encryption) = (ca.issue_for_signing(ANN), ca.issue_for_encryption(ANN));
+        let both = [signing.clone(), encryption.clone()];
+        let reversed = [encryption.clone(), signing.clone()];
+        assert_eq!(
+            (
+                identity_for(&both, ANN, Certificate::signs),
+                identity_for(&reversed, ANN, Certificate::signs),
+                identity_for(&both, ANN, Certificate::encrypts),
+                identity_for(&reversed, ANN, Certificate::encrypts)
+            ),
+            (
+                Some(&signing),
+                Some(&signing),
+                Some(&encryption),
+                Some(&encryption)
+            )
+        );
+    }
+
+    #[test]
+    fn a_correspondent_with_a_signing_and_an_encryption_certificate_gets_encrypted_mail() {
+        let ca = Ca::new("Test CA");
+        let (signing, encryption, bob) = (
+            ca.issue_for_signing(ANN),
+            ca.issue_for_encryption(ANN),
+            ca.issue(BOB),
+        );
+        let (_ann_dir, mut ann_store) = store();
+        let file = pkcs12_of(&[&signing, &encryption], "pw");
+        import_pkcs12(&mut ann_store, &file, "pw").unwrap();
+        let signed = send(&ann_store, ANN, BOB, false, true).unwrap();
+        let (_bob_dir, mut bob_store) = with_identity(&bob);
+        let roots = std::slice::from_ref(&ca.certificate);
+        let read_by_bob = read(signed, Some(&address(ANN)), &mut bob_store, roots);
+        let encrypted = send(&bob_store, BOB, ANN, true, true).unwrap();
+        let read_by_ann = read(encrypted, Some(&address(BOB)), &mut ann_store, roots);
+        assert_eq!(
+            (
+                key_status(&ann_store, ANN, &[]).map(|status| status.encrypts),
+                read_by_bob.trust.signature,
+                certificate(&bob_store, ANN),
+                read_by_ann.trust.encrypted,
+                read_by_ann.message.text
+            ),
+            (
+                Some(true),
+                Signature::Verified("ann".into()),
+                Some(encryption.certificate().clone()),
+                true,
+                Some("Meet at noon.".into())
+            )
+        );
+    }
+
+    #[test]
+    fn a_damaged_opaque_signed_message_reads_as_a_bad_signature_not_as_encrypted() {
+        let ca = Ca::new("Test CA");
+        let raw = opaque_signed(b"Content-Type: text/plain\r\n\r\nhi", &ca.issue(ANN));
+        let raw = String::from_utf8(raw).unwrap();
+        let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+        let damaged = format!("{headers}\r\n\r\n{}\r\n", &body[..body.len() / 8 * 4]);
+        let (_dir, mut store) = store();
+        let read = read(
+            damaged.into_bytes(),
+            Some(&address(ANN)),
+            &mut store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(
+            read.trust,
+            Trust {
+                signature: Signature::Bad,
+                ..Trust::default()
+            }
         );
     }
 
