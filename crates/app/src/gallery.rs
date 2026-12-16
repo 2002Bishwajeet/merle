@@ -125,22 +125,32 @@ impl Gallery {
             Trust {
                 encrypted: true,
                 signature: Signature::Verified("Alice".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
             },
             Trust {
                 encrypted: false,
                 signature: Signature::Verified("Alice".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
             },
             Trust {
                 encrypted: false,
                 signature: Signature::UnknownKey("bob@example.org".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
+            },
+            Trust {
+                encrypted: false,
+                signature: Signature::OtherSigner("eve@example.org".into()),
+                ..Trust::default()
             },
             Trust {
                 encrypted: true,
                 signature: Signature::Bad,
-                remote_content_blocked: false,
+                ..Trust::default()
+            },
+            Trust {
+                encrypted: true,
+                undecryptable: Some("none of your keys opens it".into()),
+                ..Trust::default()
             },
             Trust {
                 remote_content_blocked: true,

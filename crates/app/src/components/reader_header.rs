@@ -4,8 +4,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::theme::{StyledText as _, TextRole};
@@ -15,10 +15,19 @@ use crate::theme::{StyledText as _, TextRole};
 pub enum Signature {
     #[default]
     None,
-    /// Signed by this person, with a key the user trusts.
+    /// Signed by the sender, named here, with the user's own key or one they verified.
     Verified(SharedString),
-    /// Signed by this person, with a key that is not verified.
+    /// Signed by the sender, named here, with a key the user accepted without verifying it.
+    Accepted(SharedString),
+    /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
+    /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
+    Undecided(SharedString, &'static str),
+    /// Signed by the sender, named here, with a key the user rejected.
+    Rejected(SharedString),
+    /// Signed, but no key is kept for the sender's address, named here, to check it with.
     UnknownKey(SharedString),
+    /// Signed with the key of this other address, not the sender's.
+    OtherSigner(SharedString),
     /// The signature does not match the message.
     Bad,
 }
@@ -28,33 +37,60 @@ pub enum Signature {
 pub struct Trust {
     pub encrypted: bool,
     pub signature: Signature,
+    /// Why an encrypted message couldn't be decrypted.
+    pub undecryptable: Option<SharedString>,
+    /// The message has attachments its protection doesn't cover, beside an inline PGP block.
+    pub unprotected_attachments: bool,
     pub remote_content_blocked: bool,
 }
 
 impl Trust {
-    /// The plain-language trust line: "Encrypted · Signed by Alice".
+    /// The plain-language trust line: "Encrypted · Signed by Alice ✓".
     pub fn summary(&self) -> SharedString {
+        if let Some(reason) = &self.undecryptable {
+            return format!("Encrypted · Can't decrypt: {reason}").into();
+        }
         let encryption = if self.encrypted {
             "Encrypted"
         } else {
             "Not encrypted"
         };
         let signature = match &self.signature {
-            Signature::None => "Not signed".to_string(),
-            Signature::Verified(signer) => format!("Signed by {signer}"),
-            Signature::UnknownKey(signer) => format!("Signed by {signer}, key not verified"),
-            Signature::Bad => "Signature doesn't match the message".to_string(),
+            Signature::None => "Not signed".to_owned(),
+            Signature::Verified(signer) => format!("Signed by {signer} \u{2713}"),
+            Signature::Accepted(signer) => format!("Signed by {signer}, key accepted but not verified"),
+            Signature::Undecided(signer, origin) => {
+                format!("Signed by {signer}, key not accepted ({origin})")
+            }
+            Signature::Rejected(signer) => format!("Signed by {signer} with a key you rejected"),
+            Signature::UnknownKey(address) => format!("Signed, unverified: no key for {address}"),
+            Signature::OtherSigner(address) => {
+                format!("Unverified: signed by {address}, not the sender")
+            }
+            Signature::Bad => "Signature failed: it doesn't match the message".to_owned(),
         };
-        format!("{encryption} · {signature}").into()
+        let attachments = if self.unprotected_attachments {
+            " · Attachments not protected"
+        } else {
+            ""
+        };
+        format!("{encryption} · {signature}{attachments}").into()
+    }
+
+    /// Whether the line warns: the signature failed or the message can't be read.
+    fn alarming(&self) -> bool {
+        matches!(self.signature, Signature::Bad | Signature::Rejected(_)) || self.undecryptable.is_some()
     }
 
     fn icon(&self) -> IconName {
         match (&self.signature, self.encrypted) {
-            (Signature::Bad, _) => IconName::ShieldAlert,
+            _ if self.alarming() => IconName::ShieldAlert,
             (_, true) => IconName::Lock,
-            (Signature::Verified(_), false) => IconName::ShieldCheck,
-            (Signature::UnknownKey(_), false) => IconName::ShieldQuestionMark,
-            (Signature::None, false) => IconName::LockOpen,
+            (Signature::Verified(_) | Signature::Accepted(_), false) => IconName::ShieldCheck,
+            (Signature::Undecided(..) | Signature::UnknownKey(_) | Signature::OtherSigner(_), false) => {
+                IconName::ShieldQuestionMark
+            }
+            (Signature::None | Signature::Bad | Signature::Rejected(_), false) => IconName::LockOpen,
         }
     }
 }
@@ -67,7 +103,8 @@ pub struct ReaderHeader {
     subject: SharedString,
     sender: SharedString,
     date: SharedString,
-    trust: Trust,
+    /// `None` until the message is read, so no line claims what isn't known yet.
+    trust: Option<Trust>,
     on_load_remote_content: Option<ClickHandler>,
 }
 
@@ -81,13 +118,13 @@ impl ReaderHeader {
             subject: subject.into(),
             sender: sender.into(),
             date: date.into(),
-            trust: Trust::default(),
+            trust: None,
             on_load_remote_content: None,
         }
     }
 
     pub fn trust(mut self, trust: Trust) -> Self {
-        self.trust = trust;
+        self.trust = Some(trust);
         self
     }
 
@@ -105,11 +142,14 @@ impl RenderOnce for ReaderHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let trust_color = if self.trust.signature == Signature::Bad {
+        let shown = self.trust.is_some();
+        let trust = self.trust.unwrap_or_default();
+        let trust_color = if trust.alarming() {
             theme.danger
         } else {
             theme.muted_foreground
         };
+        let blocked = trust.remote_content_blocked;
 
         v_flex()
             .gap(space.md)
@@ -134,22 +174,26 @@ impl RenderOnce for ReaderHeader {
                                     .child(self.date),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap(space.xs)
-                            .text_role(TextRole::Chrome)
-                            .text_color(trust_color)
-                            .child(
-                                h_flex()
-                                    .h(TextRole::Chrome.line_height())
-                                    .flex_shrink_0()
-                                    .child(Icon::new(self.trust.icon()).small()),
-                            )
-                            .child(div().flex_1().min_w_0().child(self.trust.summary())),
-                    ),
+                    .when(shown, |header| {
+                        header.child(
+                            h_flex()
+                                .id("trust-line")
+                                .test_support()
+                                .items_start()
+                                .gap(space.xs)
+                                .text_role(TextRole::Chrome)
+                                .text_color(trust_color)
+                                .child(
+                                    h_flex()
+                                        .h(TextRole::Chrome.line_height())
+                                        .flex_shrink_0()
+                                        .child(Icon::new(trust.icon()).small()),
+                                )
+                                .child(div().flex_1().min_w_0().child(trust.summary())),
+                        )
+                    }),
             )
-            .when(self.trust.remote_content_blocked, |header| {
+            .when(blocked, |header| {
                 header.child(
                     h_flex()
                         .gap(space.sm)
@@ -188,7 +232,7 @@ mod tests {
         Trust {
             encrypted,
             signature,
-            remote_content_blocked: false,
+            ..Trust::default()
         }
         .summary()
     }
@@ -197,7 +241,7 @@ mod tests {
     fn encrypted_and_verified() {
         assert_eq!(
             summary(true, Signature::Verified("Alice".into())),
-            "Encrypted · Signed by Alice"
+            "Encrypted · Signed by Alice \u{2713}"
         );
     }
 
@@ -210,7 +254,75 @@ mod tests {
     fn an_unknown_key_is_named_as_unverified() {
         assert_eq!(
             summary(false, Signature::UnknownKey("bob@example.org".into())),
-            "Not encrypted · Signed by bob@example.org, key not verified"
+            "Not encrypted · Signed, unverified: no key for bob@example.org"
+        );
+    }
+
+    #[test]
+    fn a_key_from_an_autocrypt_header_is_named_as_not_accepted() {
+        assert_eq!(
+            summary(false, Signature::Undecided("Alice".into(), "Autocrypt")),
+            "Not encrypted · Signed by Alice, key not accepted (Autocrypt)"
+        );
+    }
+
+    #[test]
+    fn an_accepted_key_is_named_as_not_verified() {
+        assert_eq!(
+            summary(false, Signature::Accepted("Alice".into())),
+            "Not encrypted · Signed by Alice, key accepted but not verified"
+        );
+    }
+
+    #[test]
+    fn a_rejected_key_warns() {
+        let trust = Trust {
+            signature: Signature::Rejected("Alice".into()),
+            ..Trust::default()
+        };
+        assert_eq!(
+            (trust.summary(), trust.icon()),
+            (
+                "Not encrypted · Signed by Alice with a key you rejected".into(),
+                IconName::ShieldAlert
+            )
+        );
+    }
+
+    #[test]
+    fn another_signer_is_named_as_unverified() {
+        assert_eq!(
+            summary(false, Signature::OtherSigner("eve@example.org".into())),
+            "Not encrypted · Unverified: signed by eve@example.org, not the sender"
+        );
+    }
+
+    #[test]
+    fn mail_that_cannot_be_decrypted_says_why() {
+        let trust = Trust {
+            encrypted: true,
+            undecryptable: Some("none of your keys opens it".into()),
+            ..Trust::default()
+        };
+        assert_eq!(
+            (trust.summary(), trust.icon()),
+            (
+                "Encrypted · Can't decrypt: none of your keys opens it".into(),
+                IconName::ShieldAlert
+            )
+        );
+    }
+
+    #[test]
+    fn attachments_beside_a_signed_block_are_said_to_be_unprotected() {
+        let trust = Trust {
+            signature: Signature::Verified("Alice".into()),
+            unprotected_attachments: true,
+            ..Trust::default()
+        };
+        assert_eq!(
+            trust.summary(),
+            "Not encrypted · Signed by Alice \u{2713} · Attachments not protected"
         );
     }
 
@@ -218,7 +330,7 @@ mod tests {
     fn a_bad_signature_is_explained() {
         assert_eq!(
             summary(true, Signature::Bad),
-            "Encrypted · Signature doesn't match the message"
+            "Encrypted · Signature failed: it doesn't match the message"
         );
     }
 
@@ -227,7 +339,7 @@ mod tests {
         let trust = Trust {
             encrypted: true,
             signature: Signature::Bad,
-            remote_content_blocked: false,
+            ..Trust::default()
         };
         assert_eq!(trust.icon(), IconName::ShieldAlert);
     }

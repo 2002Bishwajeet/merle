@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Writes the GnuPG interop fixtures next to this script: two keys and messages GnuPG produced.
+"""Writes the GnuPG interop fixtures next to this script: keys and messages GnuPG produced.
 
 Alice is the reader (we hold her secret key, protected with PASSPHRASE); Bob is a GnuPG user
-who writes to her. Keys and signatures are random, so rerunning rewrites every file.
+who writes to her, and also has a key that can only sign. Keys and signatures are random, so
+rerunning rewrites every file.
 Run: python3 crates/pgp/tests/fixtures/generate.py (needs gpg 2.2+).
 """
 
@@ -97,6 +98,11 @@ def main():
         write("inline-signed-message.eml", headers("Inline signed message", "inline-signed-message")
               + "Content-Type: text/plain; charset=utf-8\r\n\r\n"
               + signed.replace("\n", "\r\n"))
+
+    with tempfile.TemporaryDirectory() as home:
+        os.chmod(home, 0o700)
+        gpg(home, "--quick-gen-key", BOB, "ed25519", "cert,sign", "never")
+        write("bob-signing-only.pub.asc", gpg(home, "--armor", "--export", BOB))
 
 
 if __name__ == "__main__":

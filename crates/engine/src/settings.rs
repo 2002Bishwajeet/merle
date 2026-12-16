@@ -53,6 +53,33 @@ macro_rules! keyed {
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Violet => "violet", Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
+keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
+
+/// What the user decided about a contact's OpenPGP key, as Thunderbird asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Acceptance {
+    /// Not decided yet: a key found online isn't used until the user accepts it.
+    #[default]
+    Undecided,
+    Rejected,
+    /// Used, without the user having compared its fingerprint.
+    Accepted,
+    /// Used, and the user compared its fingerprint with its owner, or imported it.
+    Verified,
+}
+
+/// Where a contact's OpenPGP key came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOrigin {
+    Imported,
+    /// The Autocrypt header of mail from the address.
+    Autocrypt,
+    /// The Web Key Directory of the address's domain.
+    Wkd,
+    /// keys.openpgp.org.
+    Keyserver,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -61,6 +88,10 @@ pub struct Settings {
     pub accent: Accent,
     /// Encrypt outgoing mail when every recipient's key is known.
     pub auto_encrypt: bool,
+    /// Look up a recipient's key on their domain (WKD) and keys.openpgp.org when they are added.
+    pub find_keys: bool,
+    /// New messages are written in plain text, without formatting.
+    pub compose_plain: bool,
     pub agents: Agents,
 }
 
@@ -71,6 +102,8 @@ impl Default for Settings {
             density: Density::default(),
             accent: Accent::default(),
             auto_encrypt: true,
+            find_keys: true,
+            compose_plain: false,
             agents: Agents::default(),
         }
     }

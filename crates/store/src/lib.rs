@@ -11,6 +11,7 @@ mod outbox;
 mod parts;
 mod search;
 mod settings;
+mod snooze;
 mod thread;
 
 use std::fs::File;
@@ -20,14 +21,19 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_log::AgentCall;
+pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
-pub use key::{Key, KeySource, KeyringKey};
+pub use key::{
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    password_login, profile_directory,
+};
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
+pub use settings::KeptKey;
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +78,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_settings.sql"),
     include_str!("../migrations/0012_remote_content.sql"),
     include_str!("../migrations/0013_cached_parts.sql"),
+    include_str!("../migrations/0014_account_name.sql"),
+    include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_snooze_and_schedule.sql"),
+    include_str!("../migrations/0017_rich_drafts.sql"),
+    include_str!("../migrations/0018_key_discovery.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -150,6 +161,7 @@ impl Store {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn lock_error(error: std::io::Error) -> Error {
     Error::Database(format!("cannot lock the database: {error}"))
 }
@@ -260,7 +272,7 @@ mod tests {
             .map(|name| fs::read_to_string(format!("{dir}/{name}")).unwrap())
             .collect();
         let expected: Vec<String> = (1..=MIGRATIONS.len()).map(|n| format!("{n:04}")).collect();
-        let migrations: Vec<String> = MIGRATIONS.iter().map(|sql| sql.to_string()).collect();
+        let migrations: Vec<String> = MIGRATIONS.iter().map(std::string::ToString::to_string).collect();
         assert_eq!((numbers, contents), (expected, migrations));
     }
 
@@ -410,6 +422,7 @@ mod tests {
             "bodies",
             "contacts",
             "counted_messages",
+            "draft_images",
             "drafts",
             "forgotten_contacts",
             "identities",
@@ -419,6 +432,9 @@ mod tests {
             "messages",
             "outbox",
             "search",
+            "secret_keys",
+            "settings",
+            "snoozed",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

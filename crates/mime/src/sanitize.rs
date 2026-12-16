@@ -49,14 +49,41 @@ const VOID_ELEMENTS: &[&str] = &[
 
 /// Sanitises an HTML body. `attachments` are the message's, to resolve `cid:` images.
 pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
+    sanitize(html, attachments, false)
+}
+
+/// [`sanitize_html`], but a `style` that hides its element by `visibility`, `opacity` or a zero
+/// `font-size` also gets `display:none`, which the text converter honours.
+fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> SanitizedHtml {
     let resolver = Arc::new(Resolver {
+        hide_invisible,
         content_ids: attachments.iter().map(|a| a.content_id.clone()).collect(),
         remote: Mutex::default(),
         inline: Mutex::default(),
     });
     let filter = Arc::clone(&resolver);
     let shallow_input = shallow(html);
-    let html = Builder::default()
+    let html = builder()
+        .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
+        .clean(shallow_input.as_deref().unwrap_or(html))
+        .to_string();
+    let html = cut_deep_nesting(&html);
+    let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
+    remote.sort_unstable_by_key(|&(_, index)| index);
+    let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
+    let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
+    SanitizedHtml {
+        html,
+        remote_resources,
+        inline,
+    }
+}
+
+/// What received HTML may keep, shown or sent on: no scripts, styles, titles or frames, and no
+/// event handlers.
+pub(crate) fn builder() -> Builder<'static> {
+    let mut builder = Builder::default();
+    builder
         .add_tags(&["font", "link", "tfoot", "caption"])
         .add_clean_content_tags(&["title", "iframe"])
         .add_generic_attributes(&[
@@ -77,26 +104,43 @@ pub fn sanitize_html(html: &str, attachments: &[Attachment]) -> SanitizedHtml {
         ])
         .add_tag_attributes("link", &["href", "rel", "media", "type"])
         .add_url_schemes(&["cid"])
-        .url_relative(UrlRelative::Deny)
-        .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
-        .clean(shallow_input.as_deref().unwrap_or(html))
-        .to_string();
-    let html = flatten(&html, MAX_DEPTH);
-    let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
-    remote.sort_unstable_by_key(|&(_, index)| index);
-    let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
-    let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
-    SanitizedHtml {
-        html,
-        remote_resources,
-        inline,
+        .url_relative(UrlRelative::Deny);
+    builder
+}
+
+/// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
+/// and their text kept.
+fn cut_deep_nesting(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut kept = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        rest = after;
+        let name = tag_name(tag.trim_start_matches(['<', '/']));
+        if tag.starts_with("</") {
+            if kept.pop().unwrap_or(true) {
+                out.push_str(tag);
+            }
+        } else if VOID_ELEMENTS.iter().any(|void| name.eq_ignore_ascii_case(void)) {
+            out.push_str(tag);
+        } else {
+            let keep = kept.len() < MAX_DEPTH;
+            kept.push(keep);
+            if keep {
+                out.push_str(tag);
+            }
+        }
     }
+    out.push_str(rest);
+    out
 }
 
 /// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
 /// html5ever is quadratic in nesting depth, so a hostile body would take minutes; a body the cut
 /// cannot make shallow keeps only its text.
-fn shallow(html: &str) -> Option<String> {
+pub(crate) fn shallow(html: &str) -> Option<String> {
     if !may_nest_too_deep(html) {
         return None;
     }
@@ -451,17 +495,51 @@ pub fn html_to_text(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     let shallow = shallow(html);
     let html = shallow.as_deref().unwrap_or(html);
+    to_text(html)
+}
+
+/// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
+/// blocks, so only `style` attributes apply; on the `html_to_text` path raw `<style>` blocks apply too.
+fn to_text(html: &str) -> String {
     let text = html2text::config::plain_no_decorate()
+        .use_doc_css()
         .raw_mode(true)
         .allow_width_overflow()
         .string_from_read(html.as_bytes(), 80)
         .unwrap_or_default();
     text.lines()
-        .map(|line| line.trim_end().to_owned() + "\n")
+        .map(|line| format!("{}\n", line.trim_end()))
         .collect()
 }
 
+/// The text a human sees in an HTML body, for agents: the sanitised HTML without what its inline
+/// styles hide. Surface reduction, not a boundary: CSS from `<style>` blocks is not applied.
+pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
+    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
+    to_text(&sanitize(html, attachments, true).html)
+}
+
+fn hides_content(style: &str) -> bool {
+    style.split(';').any(|declaration| {
+        let Some((name, value)) = declaration.split_once(':') else {
+            return false;
+        };
+        let value = value.to_ascii_lowercase();
+        let value = value.split("!important").next().unwrap_or_default().trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "display" => value == "none",
+            "visibility" => matches!(value, "hidden" | "collapse"),
+            "opacity" | "font-size" => {
+                let number = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+                number.parse::<f64>().is_ok_and(|n| n == 0.0)
+            }
+            _ => false,
+        }
+    })
+}
+
 struct Resolver {
+    hide_invisible: bool,
     content_ids: Vec<Option<String>>,
     remote: Mutex<HashMap<String, usize>>,
     inline: Mutex<BTreeSet<usize>>,
@@ -474,7 +552,19 @@ impl Resolver {
             ("img", "src") | ("link", "href") | (_, "background")
         );
         if attribute == "style" {
-            rewrite_css_urls(value, |url| self.resolve(url)).map(Cow::Owned)
+            let rewritten = rewrite_css_urls(value, |url| self.resolve(url));
+            if !self.hide_invisible {
+                return rewritten.map(Cow::Owned);
+            }
+            let css = match rewritten {
+                Some(css) if !value.contains("/*") && !hides_content(value) => css
+                    .split(';')
+                    .filter(|declaration| declaration.contains(':'))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+                _ => "display:none".to_owned(),
+            };
+            Some(Cow::Owned(css))
         } else if loads_resource {
             self.resolve(value).map(Cow::Owned)
         } else {
@@ -545,6 +635,15 @@ mod tests {
     }
 
     #[test]
+    fn well_formed_nesting_keeps_its_structure() {
+        let list =
+            clean("<ul><li>Item<table><tr><td><li>sub</li></td><td>B</td></tr></table>after</li></ul>").html;
+        assert!(list.ends_with("</table>after</li></ul>"), "{list}");
+        let quote = clean("<ul><li>a<blockquote><li>q</li></blockquote>after</li></ul>").html;
+        assert!(quote.ends_with("</blockquote>after</li></ul>"), "{quote}");
+    }
+
+    #[test]
     fn deep_nesting_is_flattened() {
         let depth = 10_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
@@ -561,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
+    fn perf_hostile_nesting_is_rejected_before_the_sanitiser_parses_it() {
         let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 100 });
         for unit in ["<div></span>", "<div>"] {
             let body = format!("{}deep text", unit.repeat((MAX_HTML_BYTES - 16) / unit.len()));
@@ -622,7 +721,7 @@ mod tests {
             .allow_width_overflow()
             .string_from_read(body.as_bytes(), 80)
             .unwrap();
-        let direct: String = direct.lines().map(|l| l.trim_end().to_owned() + "\n").collect();
+        let direct: String = direct.lines().map(|l| format!("{}\n", l.trim_end())).collect();
         assert_eq!(html_to_text(&body), direct);
     }
 
@@ -685,6 +784,7 @@ mod tests {
             part: vec![1],
             encoding: crate::TransferEncoding::Plain,
             stored: true,
+            body: 0..0,
         }
     }
 
@@ -859,6 +959,63 @@ mod tests {
             clean(r#"<img src="data:image/png;base64,AA=="><img src="/x.png">"#).html,
             "<img><img>"
         );
+    }
+
+    #[test]
+    fn visible_text_drops_what_inline_styles_hide() {
+        for style in [
+            "display:none",
+            "DISPLAY : NONE",
+            "visibility:hidden",
+            "visibility: collapse",
+            "font-size:0",
+            "font-size: 0px !important",
+            "color:red;font-size:0pt",
+            "opacity:0",
+            "font-size:0;",
+            "visibility:hidden;",
+            "opacity:0;",
+            ";display:none",
+            "x;display:none",
+            "color:red;;font-size:0",
+        ] {
+            let html = format!(
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
+            );
+            let text = visible_text(&html, &[]);
+            assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(!text.contains("secret"), "{style}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn visible_text_drops_content_whose_style_cannot_be_inspected() {
+        for style in [
+            r"display:none;font-family:\\",
+            r"d\69splay:none",
+            "display:none;background:image-set(x)",
+            "visibility:/**/hidden",
+            "font-size:/**/0",
+            "visibility/**/:hidden",
+        ] {
+            let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
+            let text = visible_text(&html, &[]);
+            assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(!text.contains("secret"), "{style}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn visible_text_keeps_what_styles_leave_visible() {
+        let html = r#"<p style="font-size:0.8em">a</p><p style="font-size:12px;visibility:visible">b</p><p style="opacity:0.5">c</p>"#;
+        let text = visible_text(html, &[]);
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn sanitised_html_keeps_visibility_hidden_for_display() {
+        let html = clean(r#"<p style="visibility:hidden">x</p>"#).html;
+        assert!(!html.contains("display"), "{html}");
     }
 
     #[test]

@@ -1,30 +1,38 @@
 //! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, and the checks before sending. The draft is kept in the store every few
-//! seconds and saved to the server's Drafts once typing pauses and when the pane closes.
+//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store
+//! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
+    AccountId, Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
     mentions_attachment,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    Action, App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseUpEvent,
-    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    Action, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    div, prelude::FluentBuilder as _,
 };
 
-use crate::mail::Mail;
+use crate::labels;
+use crate::mail::{self, Mail};
+use crate::markup::{self, Format};
+use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -33,21 +41,42 @@ actions!(
     [
         /// Sends the draft, after asking about a missing subject or a forgotten attachment.
         Send,
+        /// Asks when to send the draft, then schedules it, after the same questions as Send.
+        SendLater,
         /// Closes the compose pane, keeping the draft.
         Close,
         AttachFiles,
         /// Deletes the draft, after asking.
         Discard,
         /// Opens To, Cc, Bcc and Subject for editing.
-        EditRecipients
+        EditRecipients,
+        /// Turns OpenPGP encryption on or off.
+        ToggleEncrypt,
+        /// Turns the OpenPGP signature on or off.
+        ToggleSign,
+        Bold,
+        Italic,
+        /// Makes the selected text a link.
+        InsertLink,
+        BulletedList,
+        NumberedList,
+        /// Writes this message in plain text, or with formatting.
+        TogglePlainText
     ]
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Compose";
+/// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
+const BODY_CONTEXT: &str = "ComposeBody";
 const SEND_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
     "ctrl-enter"
+};
+const SEND_LATER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-enter"
+} else {
+    "ctrl-shift-enter"
 };
 const ATTACH_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-a"
@@ -64,6 +93,70 @@ const EDIT_RECIPIENTS_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-t"
 };
+const ENCRYPT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
+};
+const SIGN_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-s"
+} else {
+    "ctrl-shift-s"
+};
+/// `key` with Cmd on macOS and Ctrl elsewhere.
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+const PLAIN_TEXT_KEY: &str = secondary!("shift-p");
+/// Each format: its key, toolbar button, label and icon.
+const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
+    (
+        Format::Bold,
+        secondary!("b"),
+        "compose-bold",
+        "Bold",
+        IconName::Bold,
+    ),
+    (
+        Format::Italic,
+        secondary!("i"),
+        "compose-italic",
+        "Italic",
+        IconName::Italic,
+    ),
+    (
+        Format::Link,
+        secondary!("k"),
+        "compose-link",
+        "Link",
+        IconName::Link,
+    ),
+    (
+        Format::Bullets,
+        secondary!("shift-8"),
+        "compose-bullets",
+        "Bulleted list",
+        IconName::List,
+    ),
+    (
+        Format::Numbers,
+        secondary!("shift-7"),
+        "compose-numbers",
+        "Numbered list",
+        IconName::ListOrdered,
+    ),
+];
+/// Image types pasted or dropped into a rich message's text; others are attached.
+const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// An image larger than this is attached rather than shown in the text, since the draft keeps a
+/// shown one in memory and in the store.
+const INLINE_MAX: u64 = 5_000_000;
 /// How often the draft is kept in the store while it changes.
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// After this many autosaves without a change, typing has paused: the draft goes to the server.
@@ -74,22 +167,65 @@ const QUOTE_LINES_SHOWN: usize = 200;
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SEND_KEY, Send, Some(KEY_CONTEXT)),
+        KeyBinding::new(SEND_LATER_KEY, SendLater, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new(ATTACH_KEY, AttachFiles, Some(KEY_CONTEXT)),
         KeyBinding::new(DISCARD_KEY, Discard, Some(KEY_CONTEXT)),
         KeyBinding::new(EDIT_RECIPIENTS_KEY, EditRecipients, Some(KEY_CONTEXT)),
+        KeyBinding::new(ENCRYPT_KEY, ToggleEncrypt, Some(KEY_CONTEXT)),
+        KeyBinding::new(SIGN_KEY, ToggleSign, Some(KEY_CONTEXT)),
+        KeyBinding::new(PLAIN_TEXT_KEY, TogglePlainText, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(FORMATS.map(|(format, key, ..)| match format {
+        Format::Bold => KeyBinding::new(key, Bold, Some(BODY_CONTEXT)),
+        Format::Italic => KeyBinding::new(key, Italic, Some(BODY_CONTEXT)),
+        Format::Link => KeyBinding::new(key, InsertLink, Some(BODY_CONTEXT)),
+        Format::Bullets => KeyBinding::new(key, BulletedList, Some(BODY_CONTEXT)),
+        Format::Numbers => KeyBinding::new(key, NumberedList, Some(BODY_CONTEXT)),
+    }));
+}
+
+fn format_action(format: Format) -> Box<dyn Action> {
+    match format {
+        Format::Bold => Box::new(Bold),
+        Format::Italic => Box::new(Italic),
+        Format::Link => Box::new(InsertLink),
+        Format::Bullets => Box::new(BulletedList),
+        Format::Numbers => Box::new(NumberedList),
+    }
+}
+
+/// The Markdown that shows `image` in a rich draft's text, its name without brackets.
+fn image_markdown(image: &InlineImage) -> String {
+    let name = image.name.replace(['[', ']'], "");
+    format!("![{name}](cid:{})", image.content_id)
+}
+
+fn fits_inline(bytes: usize) -> bool {
+    u64::try_from(bytes).is_ok_and(|bytes| bytes <= INLINE_MAX)
+}
+
+/// `bytes` as an image for a rich draft's text, if it is a type mail clients show inline.
+fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<InlineImage> {
+    INLINE_TYPES.contains(&content_type).then(|| InlineImage {
+        content_id: mail_mime::new_content_id(),
+        name,
+        content_type: content_type.to_owned(),
+        data: bytes,
+    })
 }
 
 /// The compose pane closed: the draft was sent, kept or discarded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-/// The draft was handed over to be sent once `window` is over; until then it can be taken back.
+/// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
+/// can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub draft: u64,
     pub window: Duration,
+    pub scheduled: Option<SystemTime>,
 }
 
 /// What to ask before sending.
@@ -123,6 +259,78 @@ fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
     Ok(checks)
 }
 
+/// Whether `draft` goes out encrypted and signed unless the user says otherwise: when the
+/// auto-encrypt setting is on, every recipient and the sender have a key, and none is in Bcc.
+fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool) -> bool {
+    auto_encrypt
+        && keys.encrypts
+        && !draft.recipients().is_empty()
+        && draft.bcc.is_empty()
+        && keys.missing.is_empty()
+}
+
+/// The line about encryption under the headers, and whether it stops the draft being sent.
+fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
+    let missing = keys.missing.join(", ");
+    if draft.encrypt && !keys.own {
+        return Some((
+            format!(
+                "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
+                draft.from.email
+            ),
+            true,
+        ));
+    }
+    if draft.encrypt && !keys.encrypts {
+        return Some((
+            format!(
+                "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
+                draft.from.email
+            ),
+            true,
+        ));
+    }
+    if draft.encrypt && !draft.bcc.is_empty() {
+        return Some((
+            "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
+            true,
+        ));
+    }
+    let unaccepted = keys.unaccepted.join(", ");
+    let without_keys: Vec<&str> = keys
+        .missing
+        .iter()
+        .filter(|email| !keys.unaccepted.contains(email))
+        .map(String::as_str)
+        .collect();
+    let lacking = match (without_keys.is_empty(), unaccepted.is_empty()) {
+        (_, true) => format!("No key for {missing}."),
+        (true, false) => format!("The key found for {unaccepted} isn't accepted yet."),
+        (false, false) => format!(
+            "No key for {}, and the key found for {unaccepted} isn't accepted yet.",
+            without_keys.join(", ")
+        ),
+    };
+    if draft.encrypt && !keys.missing.is_empty() {
+        let fix = if unaccepted.is_empty() { "Import" } else { "Accept" };
+        return Some((
+            format!("{lacking} {fix} it in Settings or turn off Encrypt."),
+            true,
+        ));
+    }
+    let some_have_keys = keys.missing.len() < draft.recipients().len();
+    (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
+        if unaccepted.is_empty() {
+            (
+                format!("Won't be encrypted: there's no key for {missing}."),
+                false,
+            )
+        } else {
+            (format!("Won't be encrypted. {lacking}"), false)
+        }
+    })
+}
+
 /// A draft from what the mime crate prepared: a new message, or a reply or forward with its
 /// headers and quote.
 pub fn local_draft(
@@ -141,21 +349,29 @@ pub fn local_draft(
         bcc: Vec::new(),
         subject: draft.subject,
         text: draft.text,
+        plain: !draft.rich,
         quoted: draft.quoted,
+        quoted_html: draft.quoted_html,
+        inline: draft.inline,
         in_reply_to: draft.in_reply_to,
         references: draft.references,
         attachments: Vec::new(),
         sending: false,
+        encrypt: false,
+        sign: false,
     }
 }
 
 /// A file size as people read it.
-/// The line under `files` attachments of `total` bytes, and whether it warns that they are too
-/// large for many servers.
-fn attachments_note(files: usize, total: u64) -> (String, bool) {
-    let files = match files {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
+/// The line under `files` attachments and the `images` in the text, of `total` bytes, and
+/// whether it warns that they are too large for many servers.
+fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
+    let files = match (files, images) {
+        (0, _) => "Images".to_owned(),
+        (1, false) => "1 file".to_owned(),
+        (1, true) => "1 file and images".to_owned(),
+        (count, false) => format!("{count} files"),
+        (count, true) => format!("{count} files and images"),
     };
     if total > LARGE_ATTACHMENTS {
         let note = format!(
@@ -197,6 +413,15 @@ pub struct Compose {
     unsaved_on_server: Option<u32>,
     /// Files being dragged over the pane, and its bounds.
     dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
+    /// They are over the message's text, where images go inline.
+    over_text: bool,
+    /// The keys there are for the sender and the recipients.
+    keys: KeyStatus,
+    /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
+    protection_chosen: bool,
+    /// The recipients not to look up online: those the draft opened with, and those added since
+    /// whose keys were asked for. Only an address being added is looked up.
+    looked_up: HashSet<String>,
     focus_handle: FocusHandle,
     _autosave: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -213,8 +438,17 @@ impl Focusable for Compose {
 
 impl Compose {
     /// Opens `draft`. A reply starts in its text with the headers summed up; anything else
-    /// starts in To.
+    /// starts in To. A draft kept before, or one that starts encrypted, keeps its Encrypt and
+    /// Sign; the keys decide them for a new one.
     pub fn new(mail: Entity<Mail>, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kept = mail
+            .read(cx)
+            .store()
+            .draft_state(draft.id)
+            .ok()
+            .flatten()
+            .is_some();
+        let protection_chosen = kept || draft.encrypt;
         let recipients =
             |id: &str, addresses: &[engine::Address], window: &mut Window, cx: &mut Context<Self>| {
                 let mail = mail.clone();
@@ -241,7 +475,10 @@ impl Compose {
                     field,
                     window,
                     |this, _, event: &RecipientEvent, _, cx| match event {
-                        RecipientEvent::Changed => this.changed(cx),
+                        RecipientEvent::Changed => {
+                            this.check_keys(cx);
+                            this.changed(cx);
+                        }
                         RecipientEvent::Focused => this.expand(cx),
                     },
                 ),
@@ -271,14 +508,19 @@ impl Compose {
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
-                if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
+                if this.update(cx, Compose::autosave).is_err() {
                     break;
                 }
             }
         });
         let answering =
             matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll))) && !draft.to.is_empty();
-        let compose = Self {
+        let looked_up = draft
+            .recipients()
+            .into_iter()
+            .map(|address| address.email)
+            .collect();
+        let mut compose = Self {
             mail,
             draft,
             to,
@@ -290,10 +532,15 @@ impl Compose {
             unkept: false,
             unsaved_on_server: None,
             dragged_in: None,
+            over_text: false,
+            keys: KeyStatus::default(),
+            protection_chosen,
+            looked_up,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
             _subscriptions: subscriptions,
         };
+        compose.check_keys(cx);
         if answering {
             compose.body.update(cx, |body, cx| body.focus(window, cx));
         } else {
@@ -302,21 +549,117 @@ impl Compose {
         compose
     }
 
-    /// The draft as its fields stand.
+    /// The draft as its fields stand, with the images its text still shows.
     pub fn draft(&self, cx: &App) -> LocalDraft {
+        let text = self.body.read(cx).value().to_string();
+        let inline = self
+            .draft
+            .inline
+            .iter()
+            .filter(|image| image.shown_in(&text))
+            .cloned()
+            .collect();
         LocalDraft {
+            text,
+            quoted: self.draft.quoted.clone(),
+            quoted_html: self.draft.quoted_html.clone(),
+            inline,
+            ..self.headers(cx)
+        }
+    }
+
+    /// The draft without its text, quote and images: cheap enough for every frame.
+    fn headers(&self, cx: &App) -> LocalDraft {
+        let draft = &self.draft;
+        LocalDraft {
+            id: draft.id,
+            account: draft.account,
+            answers: draft.answers,
+            from: draft.from.clone(),
             to: self.to.read(cx).addresses(cx),
             cc: self.cc.read(cx).addresses(cx),
             bcc: self.bcc.read(cx).addresses(cx),
             subject: self.subject.read(cx).value().to_string(),
-            text: self.body.read(cx).value().to_string(),
-            ..self.draft.clone()
+            text: String::new(),
+            plain: draft.plain,
+            quoted: String::new(),
+            quoted_html: String::new(),
+            inline: Vec::new(),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+            attachments: draft.attachments.clone(),
+            sending: draft.sending,
+            encrypt: draft.encrypt,
+            sign: draft.sign,
         }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.unkept = true;
         cx.notify();
+    }
+
+    /// Looks up the keys for the draft's addresses and, unless the user chose, encrypts and signs
+    /// it when they allow. Without a key of the sender's it isn't signed, but a draft to be
+    /// encrypted stays so until the user turns Encrypt off, so it never goes out in the clear.
+    fn check_keys(&mut self, cx: &mut Context<Self>) {
+        let draft = self.headers(cx);
+        let recipients = draft.recipients();
+        self.keys = self
+            .mail
+            .update(cx, |mail, _| mail.key_status(&draft.from.email, &recipients));
+        let auto_encrypt = self.mail.read(cx).settings().auto_encrypt;
+        if !self.protection_chosen {
+            let protect = protected_by_default(&self.keys, &draft, auto_encrypt);
+            self.draft.encrypt = protect;
+            self.draft.sign = protect;
+        }
+        if !self.keys.own {
+            self.draft.sign = false;
+        }
+        self.find_keys(cx);
+    }
+
+    /// Looks up online the keys of the recipients added without one, typed in full rather than
+    /// still being typed, then checks the keys again.
+    fn find_keys(&mut self, cx: &mut Context<Self>) {
+        let added: Vec<String> = [&self.to, &self.cc, &self.bcc]
+            .into_iter()
+            .flat_map(|field| field.read(cx).finished())
+            .map(|address| address.email.clone())
+            .filter(|email| self.keys.unknown.contains(email) && !self.looked_up.contains(email))
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        self.looked_up.extend(added.iter().cloned());
+        let finding = self.mail.update(cx, |mail, cx| mail.find_keys(added, cx));
+        cx.spawn(async move |this, cx| {
+            if finding.await {
+                this.update(cx, |this, cx| {
+                    this.check_keys(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
+        if self.keys.own || self.draft.encrypt {
+            self.protection_chosen = true;
+            self.draft.encrypt = !self.draft.encrypt;
+            self.changed(cx);
+        }
+    }
+
+    fn toggle_sign(&mut self, cx: &mut Context<Self>) {
+        if self.keys.own {
+            self.protection_chosen = true;
+            self.draft.sign = !self.draft.sign;
+            self.changed(cx);
+        }
     }
 
     fn expand(&mut self, cx: &mut Context<Self>) {
@@ -371,7 +714,29 @@ impl Compose {
         cx.emit(Closed);
     }
 
-    fn send(&mut self, confirmed: &[Check], window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks when to send the draft, then sends it then.
+    fn send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        crate::later::pick(
+            "Send at\u{2026}",
+            "Schedule",
+            move |at, window, cx| {
+                this.update(cx, |this, cx| this.send(&[], Some(at), window, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sends the draft, at `at` if given, once the questions not in `confirmed` are answered.
+    fn send(
+        &mut self,
+        confirmed: &[Check],
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.draft(cx);
         let checks = match before_sending(&draft) {
             Ok(checks) => checks,
@@ -381,23 +746,42 @@ impl Compose {
                 return;
             }
         };
+        if let Some((problem, true)) = key_note(&draft, &self.keys) {
+            window.push_notification(problem, cx);
+            return;
+        }
         if let Some(check) = checks.into_iter().find(|check| !confirmed.contains(check)) {
             let mut confirmed = confirmed.to_vec();
             confirmed.push(check);
-            self.ask(check, confirmed, window, cx);
+            self.ask(check, confirmed, at, window, cx);
             return;
         }
         let id = draft.id;
-        match self.mail.update(cx, |mail, cx| mail.send(draft, cx)) {
+        let handed_over = self.mail.update(cx, |mail, cx| match at {
+            Some(at) => mail.schedule(draft, at, cx).map(|()| Duration::ZERO),
+            None => mail.send(draft, cx),
+        });
+        match handed_over {
             Ok(window) => {
-                cx.emit(Sent { draft: id, window });
+                cx.emit(Sent {
+                    draft: id,
+                    window,
+                    scheduled: at,
+                });
                 cx.emit(Closed);
             }
             Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
         }
     }
 
-    fn ask(&mut self, check: Check, confirmed: Vec<Check>, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(
+        &mut self,
+        check: Check,
+        confirmed: Vec<Check>,
+        at: Option<SystemTime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (title, description, send) = match check {
             Check::NoSubject => (
                 "Send without a subject?",
@@ -423,7 +807,8 @@ impl Compose {
                 .on_ok(move |_, window, cx| {
                     let (this, confirmed) = (this.clone(), confirmed.clone());
                     window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| this.send(&confirmed, window, cx)).ok();
+                        this.update(cx, |this, cx| this.send(&confirmed, at, window, cx))
+                            .ok();
                     });
                     true
                 })
@@ -499,6 +884,153 @@ impl Compose {
         }
     }
 
+    /// Applies `format` to the selection in the text of a rich draft.
+    fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.plain {
+            return;
+        }
+        self.body.update(cx, |body, cx| {
+            let edit = markup::apply(&body.value(), body.selected_range(), format);
+            body.set_selected_range(edit.range, cx);
+            body.replace(edit.with, window, cx);
+            body.set_selected_range(edit.selection, cx);
+            body.focus(window, cx);
+        });
+        self.changed(cx);
+    }
+
+    /// Switches between plain text and formatting. The text loses its formatting marks on the way
+    /// to plain text, which undo brings back.
+    fn toggle_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.plain = !self.draft.plain;
+        if self.draft.plain {
+            self.body.update(cx, |body, cx| {
+                let plain = mail_mime::markdown_to_text(&body.value());
+                body.replace_all(plain, window, cx);
+            });
+        }
+        self.changed(cx);
+    }
+
+    /// Puts pasted images into the text of a rich draft; whether there were any.
+    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.draft.plain {
+            return false;
+        }
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        let mut refused = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) if !fits_inline(image.bytes.len()) => {
+                    refused = true;
+                    window.push_notification(
+                        format!(
+                            "The pasted image is over {}. Save it to a file and attach that instead.",
+                            format_size(INLINE_MAX)
+                        ),
+                        cx,
+                    );
+                }
+                ClipboardEntry::Image(image) => {
+                    let content_type = image.format.mime_type();
+                    let name = format!("image.{}", content_type.trim_start_matches("image/"));
+                    images.extend(inline_image(name, content_type, image.bytes.clone()));
+                }
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if images.is_empty() && files.is_empty() {
+            return refused;
+        }
+        self.show_images(images, window, cx);
+        self.drop_into_text(files, window, cx);
+        true
+    }
+
+    /// Files dropped on the pane: into the text when they are over it, else attached.
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.over_text) {
+            self.drop_into_text(paths, window, cx);
+        } else {
+            self.attach(paths, window, cx);
+        }
+    }
+
+    /// Shows the images among `paths` in the text of a rich draft, read off the UI thread, and
+    /// attaches the other files and the images too large to show.
+    fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (images, mut files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
+        });
+        let (images, large): (Vec<PathBuf>, Vec<PathBuf>) = images
+            .into_iter()
+            .partition(|path| std::fs::metadata(path).map_or(true, |file| file.len() <= INLINE_MAX));
+        for path in &large {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            window.push_notification(
+                format!(
+                    "{name} is over {}, so it is attached rather than shown in the text.",
+                    format_size(INLINE_MAX)
+                ),
+                cx,
+            );
+        }
+        files.extend(large);
+        if !files.is_empty() {
+            self.attach(files, window, cx);
+        }
+        if images.is_empty() {
+            return;
+        }
+        let reading = cx.background_spawn(async move {
+            images
+                .into_iter()
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    std::fs::read(&path)
+                        .map(|bytes| inline_image(name.clone(), mail::content_type(&name), bytes))
+                        .map_err(|error| format!("{name} can't be added: {error}"))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                let mut images = Vec::new();
+                for image in read {
+                    match image {
+                        Ok(image) => images.extend(image),
+                        Err(problem) => window.push_notification(problem, cx),
+                    }
+                }
+                this.show_images(images, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds `images` to the draft and shows them in its text where the caret is.
+    fn show_images(&mut self, images: Vec<InlineImage>, window: &mut Window, cx: &mut Context<Self>) {
+        if images.is_empty() {
+            return;
+        }
+        let markdown: Vec<String> = images.iter().map(image_markdown).collect();
+        self.body.update(cx, |body, cx| {
+            body.replace(format!("{}\n", markdown.join("\n")), window, cx);
+            body.focus(window, cx);
+        });
+        self.draft.inline.extend(images);
+        self.changed(cx);
+    }
+
     fn title(&self) -> &'static str {
         match self.draft.answers {
             None => "New message",
@@ -518,11 +1050,48 @@ impl Compose {
                 .accessibility_label(label)
                 .tooltip_with_action(label, action, Some(KEY_CONTEXT))
         };
+        let toggle =
+            |id: &'static str, icon: IconName, label: &'static str, on: bool, action: &dyn Action| {
+                let tooltip = if self.keys.own || on {
+                    label
+                } else {
+                    "Generate a key in Settings to encrypt and sign"
+                };
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .selected(on)
+                    .toggled(on)
+                    .disabled(!self.keys.own && !on)
+                    .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+            };
         h_flex()
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
             .child(div().flex_1().text_role(TextRole::Title).child(self.title()))
+            .child(
+                toggle(
+                    "compose-encrypt",
+                    IconName::Lock,
+                    "Encrypt",
+                    self.draft.encrypt,
+                    &ToggleEncrypt,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
+            )
+            .child(
+                toggle(
+                    "compose-sign",
+                    IconName::ShieldCheck,
+                    "Sign",
+                    self.draft.sign,
+                    &ToggleSign,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
+            )
             .child(
                 button(
                     "compose-attach",
@@ -546,13 +1115,22 @@ impl Compose {
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
+                button(
+                    "compose-send-later",
+                    IconName::CalendarClock,
+                    "Send later",
+                    &SendLater,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
+            )
+            .child(
                 Button::new("compose-send")
                     .primary()
                     .small()
                     .icon(Icon::new(IconName::Send))
                     .label("Send")
                     .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
             )
     }
 
@@ -574,24 +1152,15 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
+        let from =
+            (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
         if !self.expanded {
-            let draft = self.draft(cx);
-            let names: Vec<String> = draft
-                .to
-                .iter()
-                .chain(&draft.cc)
-                .chain(&draft.bcc)
-                .map(|address| address.name.clone().unwrap_or_else(|| address.email.clone()))
-                .collect();
-            let recipients = if names.is_empty() {
-                "No recipients yet".to_owned()
-            } else {
-                names.join(", ")
-            };
-            let subject = match draft.subject.trim() {
-                "" => "(no subject)".to_owned(),
-                subject => subject.to_owned(),
-            };
+            let draft = self.headers(cx);
+            let recipients = labels::recipients(
+                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+                "No recipients yet",
+            );
+            let subject = labels::subject(Some(&draft.subject));
             return h_flex()
                 .id("compose-header")
                 .test_support()
@@ -603,6 +1172,12 @@ impl Compose {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.list_hover))
                 .text_role(TextRole::Chrome)
+                .when_some(from, |header, from| {
+                    header
+                        .child(div().text_color(theme.muted_foreground).child("From"))
+                        .child(div().flex_none().child(from))
+                        .child(div().text_color(theme.muted_foreground).child("·"))
+                })
                 .child(div().text_color(theme.muted_foreground).child("To"))
                 .child(div().min_w_0().truncate().child(recipients))
                 .child(div().text_color(theme.muted_foreground).child("·"))
@@ -613,6 +1188,16 @@ impl Compose {
         v_flex()
             .px(space.xl)
             .gap(space.sm)
+            .when_some(from, |rows, from| {
+                rows.child(row(
+                    "From",
+                    div()
+                        .pt(space.sm)
+                        .text_role(TextRole::Chrome)
+                        .child(from)
+                        .into_any_element(),
+                ))
+            })
             .child(row("To", self.to.clone().into_any_element()))
             .child(row("Cc", self.cc.clone().into_any_element()))
             .child(row("Bcc", self.bcc.clone().into_any_element()))
@@ -625,6 +1210,58 @@ impl Compose {
                     .into_any_element(),
             ))
             .into_any_element()
+    }
+
+    /// The formatting buttons of a rich draft, and the switch to plain text.
+    fn render_formatting(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let plain = self.draft.plain;
+        let formats = FORMATS.map(|(format, _, id, label, icon)| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .accessibility_label(label)
+                .tooltip_with_action(label, &*format_action(format), Some(BODY_CONTEXT))
+                .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
+        });
+        h_flex()
+            .gap(space.xs)
+            .when(!plain, |row| row.children(formats))
+            .child(div().flex_1())
+            .child(
+                Button::new("compose-plain")
+                    .ghost()
+                    .small()
+                    .label("Plain text")
+                    .selected(plain)
+                    .toggled(plain)
+                    .tooltip_with_action("Plain text", &TogglePlainText, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
+            )
+    }
+
+    fn render_key_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (note, blocks) = key_note(&self.headers(cx), &self.keys)?;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Some(
+            h_flex()
+                .id("compose-key-note")
+                .test_support()
+                .mx(space.xl)
+                .gap(space.xs)
+                .items_start()
+                .text_role(TextRole::Chrome)
+                .text_color(if blocks { theme.danger } else { theme.warning })
+                .child(
+                    h_flex()
+                        .h(TextRole::Chrome.line_height())
+                        .flex_none()
+                        .child(Icon::new(IconName::TriangleAlert).small()),
+                )
+                .child(div().flex_1().min_w_0().child(note)),
+        )
     }
 
     fn render_quote(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -654,13 +1291,36 @@ impl Compose {
         )
     }
 
+    /// The note on what the message carries, counting only the images the text still shows.
+    fn size_note(&self, cx: &App) -> (String, bool) {
+        let text = self.body.read(cx).value();
+        let (images, image_bytes) = self
+            .draft
+            .inline
+            .iter()
+            .filter(|image| image.shown_in(&text))
+            .fold((false, 0), |(_, total), image| {
+                (
+                    true,
+                    u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
+                )
+            });
+        let total = self
+            .draft
+            .attachments
+            .iter()
+            .map(|file| file.size)
+            .fold(image_bytes, u64::saturating_add);
+        attachments_note(self.draft.attachments.len(), images, total)
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if self.draft.attachments.is_empty() {
+        let (note, too_large) = self.size_note(cx);
+        if self.draft.attachments.is_empty() && !too_large {
             return None;
         }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let (note, too_large) = attachments_note(self.draft.attachments.len(), self.draft.attachments_size());
         let chips = self.draft.attachments.iter().enumerate().map(|(index, file)| {
             Attachment::new()
                 .id(SharedString::from(format!("compose-attachment-{index}")))
@@ -698,6 +1358,7 @@ impl Compose {
 impl Render for Compose {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
+        let this = cx.weak_entity();
         v_flex()
             .id("compose")
             .test_support()
@@ -706,10 +1367,11 @@ impl Render for Compose {
             .size_full()
             .gap(space.md)
             .pb(space.md)
-            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], window, cx)))
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
+            .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
-                    this.send(&[], window, cx);
+                    this.send(&[], None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
@@ -717,10 +1379,22 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEncrypt, _, cx| this.toggle_encrypt(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSign, _, cx| this.toggle_sign(cx)))
+            .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(Format::Bold, window, cx)))
+            .on_action(cx.listener(|this, _: &Italic, window, cx| this.format(Format::Italic, window, cx)))
+            .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.format(Format::Link, window, cx)))
+            .on_action(cx.listener(|this, _: &BulletedList, window, cx| {
+                this.format(Format::Bullets, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NumberedList, window, cx| {
+                this.format(Format::Numbers, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.dragged_in = None;
-                this.attach(paths.paths().to_vec(), window, cx);
+                this.dropped(paths.paths().to_vec(), window, cx);
             }))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dragged_in = event
@@ -738,25 +1412,38 @@ impl Render for Compose {
                         && bounds.contains(&event.position)
                     {
                         cx.stop_active_drag(window);
-                        this.attach(paths, window, cx);
+                        this.dropped(paths, window, cx);
                     }
                 }),
             )
             .child(self.render_toolbar(cx))
             .child(self.render_headers(cx))
+            .children(self.render_key_note(cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .px(space.xl)
                     .gap(space.md)
+                    .child(self.render_formatting(cx))
                     .child(
                         div()
                             .id("compose-body")
                             .test_support()
+                            .key_context(BODY_CONTEXT)
                             .flex_1()
                             .min_h_0()
-                            .child(Textarea::new(&self.body).h_full()),
+                            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
+                                this.over_text = event.bounds.contains(&event.event.position);
+                            }))
+                            .child(
+                                Textarea::new(&self.body)
+                                    .h_full()
+                                    .on_paste(move |item, window, cx| {
+                                        this.update(cx, |this, cx| this.paste(item, window, cx))
+                                            .unwrap_or(false)
+                                    }),
+                            ),
                     )
                     .children(self.render_quote(cx)),
             )
@@ -793,11 +1480,192 @@ mod tests {
             subject: "Slides".into(),
             text: "Here they are.".into(),
             quoted: String::new(),
+            plain: true,
+            quoted_html: String::new(),
+            inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
             sending: false,
+            encrypt: false,
+            sign: false,
         }
+    }
+
+    fn keys(own: bool, missing: &[&str]) -> KeyStatus {
+        KeyStatus {
+            own,
+            encrypts: own,
+            missing: missing.iter().map(|email| (*email).to_owned()).collect(),
+            ..KeyStatus::default()
+        }
+    }
+
+    fn unaccepted(missing: &[&str], unaccepted: &[&str]) -> KeyStatus {
+        KeyStatus {
+            unaccepted: unaccepted.iter().map(|email| (*email).to_owned()).collect(),
+            ..keys(true, missing)
+        }
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_to_a_key_not_yet_accepted_asks_to_accept_it() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        assert_eq!(
+            key_note(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
+            Some((
+                "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_with_a_key_not_yet_accepted_says_why_it_goes_out_unencrypted() {
+        assert_eq!(
+            key_note(
+                &grace_and_alan(),
+                &unaccepted(&["alan@example.org"], &["alan@example.org"])
+            ),
+            Some((
+                "Won't be encrypted. The key found for alan@example.org isn't accepted yet.".into(),
+                false
+            ))
+        );
+    }
+
+    fn signing_only() -> KeyStatus {
+        KeyStatus {
+            encrypts: false,
+            ..keys(true, &[])
+        }
+    }
+
+    fn grace_and_alan() -> LocalDraft {
+        LocalDraft {
+            cc: vec![Address {
+                name: None,
+                email: "alan@example.org".into(),
+            }],
+            ..draft()
+        }
+    }
+
+    fn grace_bcc_alan() -> LocalDraft {
+        LocalDraft {
+            bcc: grace_and_alan().cc,
+            ..draft()
+        }
+    }
+
+    #[test]
+    fn a_draft_is_protected_by_default_when_every_recipient_has_a_key() {
+        assert!(protected_by_default(&keys(true, &[]), &grace_and_alan(), true));
+    }
+
+    #[test]
+    fn a_draft_is_not_protected_by_default_without_every_key_or_the_setting() {
+        assert_eq!(
+            [
+                protected_by_default(&keys(true, &["alan@example.org"]), &grace_and_alan(), true),
+                protected_by_default(&keys(false, &[]), &grace_and_alan(), true),
+                protected_by_default(
+                    &keys(true, &[]),
+                    &LocalDraft {
+                        to: Vec::new(),
+                        ..draft()
+                    },
+                    true
+                ),
+                protected_by_default(&keys(true, &[]), &grace_and_alan(), false),
+                protected_by_default(&keys(true, &[]), &grace_bcc_alan(), true),
+                protected_by_default(&signing_only(), &grace_and_alan(), true),
+            ],
+            [false; 6]
+        );
+    }
+
+    #[test]
+    fn a_draft_that_some_recipients_cannot_decrypt_warns_it_goes_out_unencrypted() {
+        assert_eq!(
+            key_note(&grace_and_alan(), &keys(true, &["alan@example.org"])),
+            Some((
+                "Won't be encrypted: there's no key for alan@example.org.".into(),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_for_a_recipient_without_a_key_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        assert_eq!(
+            key_note(&encrypted, &keys(true, &["alan@example.org"])),
+            Some((
+                "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_with_bcc_recipients_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            bcc: grace_and_alan().cc,
+            ..draft()
+        };
+        assert!(matches!(key_note(&encrypted, &keys(true, &[])), Some((_, true))));
+    }
+
+    #[test]
+    fn plain_mail_to_people_without_keys_or_from_a_sender_without_one_has_no_note() {
+        assert_eq!(
+            [
+                key_note(&draft(), &keys(true, &["grace@example.org"])),
+                key_note(&grace_and_alan(), &keys(false, &["alan@example.org"])),
+            ],
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_from_a_sender_without_a_key_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..draft()
+        };
+        assert_eq!(
+            key_note(&encrypted, &keys(false, &[])),
+            Some((
+                "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_from_a_sender_whose_key_cannot_encrypt_is_not_sent() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..draft()
+        };
+        assert_eq!(
+            key_note(&encrypted, &signing_only()),
+            Some((
+                "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
     }
 
     #[test]
@@ -851,9 +1719,25 @@ mod tests {
         );
     }
 
-    /// A compose window on a new draft of the demo account, with grace@ typed in To.
-    async fn typed_in(
+    /// A compose window on the draft `prepare` makes for the demo account.
+    async fn opened(
         cx: &mut TestAppContext,
+        prepare: impl FnOnce(&mut Mail, AccountId, &mut Context<Mail>) -> LocalDraft,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        opened_with(cx, |_| {}, prepare).await
+    }
+
+    /// [`opened`], on a scratch profile `adjust` changes.
+    async fn opened_with(
+        cx: &mut TestAppContext,
+        adjust: impl FnOnce(&mut crate::Profile),
+        prepare: impl FnOnce(&mut Mail, AccountId, &mut Context<Mail>) -> LocalDraft,
     ) -> (
         tempfile::TempDir,
         Entity<Mail>,
@@ -866,33 +1750,314 @@ mod tests {
             crate::init(cx);
         });
         let directory = tempfile::tempdir().unwrap();
-        let mail = cx
-            .update(|cx| Mail::open(crate::Profile::scratch(directory.path()), cx))
-            .unwrap();
-        let account = mail.update(cx, |mail, cx| {
+        let mut profile = crate::Profile::scratch(directory.path());
+        adjust(&mut profile);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let (account, draft) = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
             mail.reload(cx);
-            account
+            (account, prepare(mail, account, cx))
         });
-        let new = LocalDraft {
-            account,
-            to: Vec::new(),
-            ..draft()
-        };
         let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Compose::new(shared, new, window, cx))
+                cx.new(|cx| Compose::new(shared, draft, window, cx))
             })
         });
         let (window, compose) = opening.await.expect("open the compose window");
-        cx.update_window(window, |_, window, cx| {
+        (directory, mail, account, window, compose)
+    }
+
+    /// A compose window on a new draft of the demo account, with grace@ typed in To.
+    async fn typed_in(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        let opened = opened(cx, |_, account, _| LocalDraft {
+            account,
+            to: Vec::new(),
+            ..draft()
+        })
+        .await;
+        cx.update_window(opened.3, |_, window, cx| {
             window.render_frame(cx);
             window.input("grace@example.org", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        (directory, mail, account, window, compose)
+        opened
+    }
+
+    /// Gives ada a key of her own and sets auto-encrypt.
+    fn ada_with_a_key(mail: &mut Mail, auto_encrypt: bool, cx: &mut Context<Mail>) {
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
+        mail.generate_key(&ada).unwrap();
+        mail.change_settings(|settings| settings.auto_encrypt = auto_encrypt, cx)
+            .unwrap();
+    }
+
+    /// Whether the compose pane encrypts and signs its draft.
+    fn protection(compose: &Entity<Compose>, cx: &mut TestAppContext) -> (bool, bool) {
+        cx.update(|cx| {
+            let draft = &compose.read(cx).draft;
+            (draft.encrypt, draft.sign)
+        })
+    }
+
+    /// GnuPG's key for `Bob <bob@example.org>`.
+    const BOB_KEY: &str = include_str!("../../pgp/tests/fixtures/bob.pub.asc");
+    const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\
+                           jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+    const BOB_DIRECT_WKD: &str =
+        "/example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
+    const BOB_KEYSERVER: &str = "/keys.openpgp.org/vks/v1/by-email/bob%40example.org";
+
+    fn bob() -> Address {
+        Address {
+            name: Some("Bob".into()),
+            email: "bob@example.org".into(),
+        }
+    }
+
+    /// A compose pane on a draft to `to`, whose keys are looked up on `server`, with the key
+    /// lookup setting `find_keys`.
+    async fn composing(
+        cx: &mut TestAppContext,
+        server: &fixture::HttpServer,
+        find_keys: bool,
+        to: Vec<Address>,
+    ) -> (tempfile::TempDir, Entity<Mail>, AnyWindowHandle, Entity<Compose>) {
+        cx.executor().allow_parking();
+        let base = server.base();
+        let (directory, mail, _, window, compose) = opened_with(
+            cx,
+            |profile| profile.keys = std::sync::Arc::new(mail_pgp::HttpsKeys::via(&base)),
+            |mail, account, cx| {
+                mail.change_settings(|settings| settings.find_keys = find_keys, cx)
+                    .unwrap();
+                LocalDraft {
+                    account,
+                    to,
+                    ..draft()
+                }
+            },
+        )
+        .await;
+        (directory, mail, window, compose)
+    }
+
+    /// Types `typed` in To, which the new draft starts in.
+    fn add(cx: &mut TestAppContext, window: AnyWindowHandle, typed: &str) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(typed, cx);
+        })
+        .unwrap();
+    }
+
+    /// A compose pane on a new draft with bob@ added to it.
+    async fn to_bob(
+        cx: &mut TestAppContext,
+        server: &fixture::HttpServer,
+        find_keys: bool,
+    ) -> (tempfile::TempDir, Entity<Mail>, AnyWindowHandle, Entity<Compose>) {
+        let opened = composing(cx, server, find_keys, Vec::new()).await;
+        add(cx, opened.2, "bob@example.org, ");
+        opened
+    }
+
+    fn wait_until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if cx.update(|cx| done(cx)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it never happened");
+    }
+
+    #[gpui_kit::test]
+    async fn a_recipient_without_a_key_has_it_found_online_and_waiting_to_be_accepted(
+        cx: &mut TestAppContext,
+    ) {
+        let bob_key = mail_pgp::PublicKey::from_armored(BOB_KEY).unwrap();
+        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
+        let (_directory, mail, _window, compose) = to_bob(cx, &server, true).await;
+        wait_until(cx, |cx| !compose.read(cx).keys.unaccepted.is_empty());
+        let kept = cx.update(|cx| mail.read(cx).store().public_key("bob@example.org").unwrap());
+        assert_eq!(
+            kept.map(|kept| (kept.origin, kept.acceptance)),
+            Some((engine::KeyOrigin::Wkd, engine::Acceptance::Undecided))
+        );
+    }
+
+    /// Looks bob@ up twice in a row with the fixture answering `routes`: whether each looked him
+    /// up, and how many requests were sent in all.
+    async fn bob_looked_up_twice(cx: &mut TestAppContext, routes: &[(&str, u16)]) -> (Vec<bool>, usize) {
+        let server = fixture::HttpServer::start(
+            routes
+                .iter()
+                .map(|(path, status)| ((*path).to_owned(), *status, Vec::new()))
+                .collect(),
+        );
+        let (_directory, mail, _window, _compose) = composing(cx, &server, true, Vec::new()).await;
+        let mut looked_up = Vec::new();
+        for _ in 0..2 {
+            let finding = mail.update(cx, |mail, cx| mail.find_keys(vec!["bob@example.org".into()], cx));
+            looked_up.push(finding.await);
+        }
+        (looked_up, server.requested().len())
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_without_a_key_online_is_not_looked_up_again_the_same_day(cx: &mut TestAppContext) {
+        assert_eq!(bob_looked_up_twice(cx, &[]).await, (vec![true, false], 3));
+    }
+
+    #[gpui_kit::test]
+    async fn a_domain_that_redirects_its_wkd_counts_as_no_key_for_the_day(cx: &mut TestAppContext) {
+        let routes = [(BOB_DIRECT_WKD, 302)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
+    }
+
+    #[gpui_kit::test]
+    async fn a_domain_refusing_its_wkd_with_no_key_on_the_keyserver_counts_as_no_key_for_the_day(
+        cx: &mut TestAppContext,
+    ) {
+        let routes = [(BOB_WKD, 403), (BOB_DIRECT_WKD, 403), (BOB_KEYSERVER, 404)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, false], 3));
+    }
+
+    #[gpui_kit::test]
+    async fn only_a_recipient_being_added_is_looked_up_not_those_the_draft_opened_with(
+        cx: &mut TestAppContext,
+    ) {
+        let server = fixture::HttpServer::start(Vec::new());
+        let (_directory, _mail, window, _compose) = composing(cx, &server, true, vec![bob()]).await;
+        cx.run_until_parked();
+        assert_eq!(server.requested(), Vec::<String>::new());
+        add(cx, window, "carol@example.org, ");
+        wait_until(cx, |_| server.requested().len() == 3);
+        let requested = server.requested();
+        assert!(
+            requested
+                .iter()
+                .all(|path| path.contains("carol") && !path.contains("bob")),
+            "{requested:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_whose_lookup_failed_is_looked_up_again(cx: &mut TestAppContext) {
+        let routes = [(BOB_WKD, 500), (BOB_DIRECT_WKD, 500), (BOB_KEYSERVER, 500)];
+        assert_eq!(bob_looked_up_twice(cx, &routes).await, (vec![true, true], 6));
+    }
+
+    #[gpui_kit::test]
+    async fn keys_are_not_looked_up_when_the_setting_is_off(cx: &mut TestAppContext) {
+        let server = fixture::HttpServer::start(Vec::new());
+        let (_directory, _mail, _window, compose) = to_bob(cx, &server, false).await;
+        cx.run_until_parked();
+        assert_eq!(
+            (
+                server.requested(),
+                cx.update(|cx| compose.read(cx).keys.unknown.clone())
+            ),
+            (Vec::<String>::new(), vec!["bob@example.org".to_owned()])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_kept_draft_reopens_with_the_encrypt_and_sign_chosen_for_it(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, false, cx);
+            let kept = LocalDraft {
+                account,
+                encrypt: true,
+                ..draft()
+            };
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, false));
+    }
+
+    /// A draft of the demo account from ada to herself, so every recipient has a key once she does.
+    fn to_ada(account: AccountId) -> LocalDraft {
+        let draft = draft();
+        LocalDraft {
+            account,
+            to: vec![draft.from.clone()],
+            ..draft
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_draft_to_recipients_who_all_have_keys_is_encrypted_and_signed(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            to_ada(account)
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_kept_draft_with_encrypt_off_stays_unencrypted_though_every_recipient_has_a_key(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            let kept = to_ada(account);
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (false, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_draft_that_starts_encrypted_stays_encrypted(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, true, cx);
+            LocalDraft {
+                account,
+                encrypt: true,
+                sign: true,
+                ..draft()
+            }
+        })
+        .await;
+        assert_eq!(protection(&compose, cx), (true, true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_to_encrypted_mail_from_a_sender_without_a_key_stays_encrypted_and_unsent(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            answers: Some((MessageId(1), Answer::Reply)),
+            encrypt: true,
+            sign: true,
+            ..draft()
+        })
+        .await;
+        let blocked = cx.update(|cx| {
+            let compose = compose.read(cx);
+            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
+        });
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
     }
 
     /// The draft whose save to the server is queued, if any.
@@ -951,6 +2116,198 @@ mod tests {
         assert_eq!(saves, expected);
     }
 
+    /// A compose window on a new rich draft with `text` typed into its body, which has focus.
+    async fn written(
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        let opened = opened(cx, |_, account, _| LocalDraft {
+            account,
+            text: String::new(),
+            plain: false,
+            ..draft()
+        })
+        .await;
+        let compose = opened.4.clone();
+        cx.update_window(opened.3, |_, window, cx| {
+            let body = compose.read(cx).body.clone();
+            body.update(cx, |body, cx| body.focus(window, cx));
+            window.render_frame(cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        opened
+    }
+
+    const SELECT_ALL: &str = secondary!("a");
+
+    fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, cx| {
+            for key in keys {
+                window.press(key, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn written_text(compose: &Entity<Compose>, cx: &mut TestAppContext) -> String {
+        cx.update(|cx| compose.read(cx).draft(cx).text)
+    }
+
+    #[gpui_kit::test]
+    async fn formatting_keys_mark_up_the_selected_text(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("milk", cx).await;
+        let [bold, list, link] = [Format::Bold, Format::Bullets, Format::Link]
+            .map(|format| FORMATS.iter().find(|row| row.0 == format).map_or("", |row| row.1));
+        press(window, &[SELECT_ALL, bold, SELECT_ALL, list], cx);
+        let listed = written_text(&compose, cx);
+        press(window, &["end", "enter"], cx);
+        cx.update_window(window, |_, window, cx| window.input("notes", cx))
+            .unwrap();
+        press(window, &["shift-home", link], cx);
+        cx.update_window(window, |_, window, cx| window.input("https://example.org", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (listed, written_text(&compose, cx)),
+            (
+                "- **milk**".to_owned(),
+                "- **milk**\n[notes](https://example.org)".to_owned()
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
+        press(window, &[PLAIN_TEXT_KEY], cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!((draft.text.as_str(), draft.plain), ("Hi Ada", true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_goes_into_the_text_and_out_with_it(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx)
+            })
+        })
+        .unwrap();
+        let pasted = cx.update(|cx| compose.read(cx).draft(cx));
+        let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (
+                text_shows_it,
+                pasted.inline[0].data.as_slice(),
+                deleted.inline.len()
+            ),
+            (true, b"png".as_slice(), 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_size_note_leaves_out_images_deleted_from_the_text(cx: &mut TestAppContext) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let file = directory.path().join("notes.txt");
+        std::fs::write(&file, b"notes").unwrap();
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx);
+                compose.dropped(vec![file], window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let pasted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).size_note(cx).0);
+        assert_eq!(
+            (pasted.as_str(), deleted.as_str()),
+            ("1 file and images, 8 bytes", "1 file, 5 bytes")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_image_dropped_over_the_text_shows_in_it_and_one_dropped_elsewhere_is_attached(
+        cx: &mut TestAppContext,
+    ) {
+        let (directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let small = directory.path().join("chart.png");
+        let large = directory.path().join("photo.png");
+        std::fs::write(&small, b"png").unwrap();
+        std::fs::write(&large, vec![0; usize::try_from(INLINE_MAX).unwrap() + 1]).unwrap();
+        let drop = |paths: Vec<PathBuf>, over_text: bool, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.over_text = over_text;
+                    compose.dropped(paths, window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| compose.read(cx).draft(cx))
+        };
+        let over_text = drop(vec![small.clone()], true, cx);
+        let elsewhere = drop(vec![small], false, cx);
+        let too_large = drop(vec![large], true, cx);
+        let shown = over_text.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let names = |draft: &LocalDraft| {
+            draft
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (
+                shown.len() == 1 && over_text.text == format!("See {}\n", shown[0]),
+                over_text.attachments.len(),
+                names(&elsewhere),
+                (names(&too_large), too_large.inline.len()),
+            ),
+            (
+                true,
+                0,
+                vec!["chart.png".to_owned()],
+                (vec!["chart.png".to_owned(), "photo.png".to_owned()], 1)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_too_large_to_show_is_refused(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let bytes = vec![0; usize::try_from(INLINE_MAX).unwrap() + 1];
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes);
+        let handled = cx
+            .update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.paste(&ClipboardItem::new_image(&image), window, cx)
+                })
+            })
+            .unwrap();
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (handled, draft.text.as_str(), draft.inline.len()),
+            (true, "See ", 0)
+        );
+    }
+
     #[test]
     fn sizes_read_in_bytes_kilobytes_and_megabytes() {
         assert_eq!(
@@ -962,13 +2319,23 @@ mod tests {
     #[test]
     fn attachments_over_20_mb_in_total_warn() {
         assert_eq!(
-            [attachments_note(1, 20_000_000), attachments_note(3, 20_000_001)],
+            [
+                attachments_note(1, false, 20_000_000),
+                attachments_note(3, false, 20_000_001),
+                attachments_note(0, true, 40_000_000),
+                attachments_note(1, true, 1_000),
+            ],
             [
                 ("1 file, 20.0 MB".to_owned(), false),
                 (
                     "3 files, 20.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
                     true
                 ),
+                (
+                    "Images, 40.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
+                    true
+                ),
+                ("1 file and images, 1 KB".to_owned(), false),
             ]
         );
     }

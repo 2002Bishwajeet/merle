@@ -32,7 +32,15 @@ icon_assets!(
         TextQuote,
         FolderInput,
         FolderPlus,
-        MailCheck
+        MailCheck,
+        AlarmClock,
+        AlarmClockOff,
+        CalendarClock,
+        Bold,
+        Italic,
+        Link,
+        List,
+        ListOrdered
     ]
 );
 

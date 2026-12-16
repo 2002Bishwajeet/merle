@@ -52,6 +52,30 @@ fn threads_are_listed_newest_first() {
 }
 
 #[test]
+fn threads_of_several_mailboxes_are_listed_together_newest_first() {
+    let mut fixture = open();
+    fixture.store.save_account(&common::account(2)).unwrap();
+    let other = fixture
+        .store
+        .save_mailbox(AccountId(2), &mailbox("INBOX"))
+        .unwrap();
+    let ours = add(&mut fixture, &[at(1, "Old", 100), at(2, "New", 300)]);
+    let theirs = fixture
+        .store
+        .add_messages(other, &[at(1, "Middle", 200)])
+        .unwrap();
+    let listed = fixture.store.threads_in(&[fixture.inbox, other]).unwrap();
+    assert_eq!(
+        listed,
+        [
+            (fixture.inbox, thread_of(&fixture, ours[1])),
+            (other, thread_of(&fixture, theirs[0])),
+            (fixture.inbox, thread_of(&fixture, ours[0])),
+        ]
+    );
+}
+
+#[test]
 fn a_thread_is_listed_once_by_its_newest_message() {
     let mut fixture = open();
     let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);
@@ -206,7 +230,7 @@ fn each_mailbox_comes_with_its_unseen_messages_counted() {
 }
 
 #[test]
-fn lists_and_pages_ten_thousand_messages_quickly() {
+fn perf_lists_and_pages_ten_thousand_messages_quickly() {
     let mut fixture = open();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let messages: Vec<MessageSummary> = (1..=10_000)

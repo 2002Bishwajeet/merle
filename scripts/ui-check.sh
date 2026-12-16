@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The UI checks CI's `ui` job runs (ADR-0007). Builds the app in release with its headless driver,
+# The UI checks CI's `ui` job runs (ADR-0007). Builds the app (release on CI, the faster `ui` profile locally) with its headless driver,
 # plays every scripts/ui/*.txt flow through it under xvfb-run, writing screenshots into
 # $EVIDENCE_DIR, then the scripts/ui/fixture/*.txt flows against the local mail fixture when podman
 # is installed (a fixture that doesn't start fails the check). Those share one profile, which holds
@@ -22,7 +22,10 @@ lavapipe=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)
 [ -n "$lavapipe" ] && export VK_ICD_FILENAMES=$lavapipe
 xvfb=(xvfb-run -a -s '-screen 0 1280x800x24')
 
-bin=$(cargo build -p app --features driver --release --locked --message-format=json-render-diagnostics |
+# CI builds the real release profile. Locally the `ui` profile (Cargo.toml) rebuilds much faster.
+# Its idle RSS is only a warning; the release build on CI is the one that counts.
+cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo release || echo ui)}
+bin=$(cargo build -p app --features driver --profile "$cargo_profile" --locked --message-format=json-render-diagnostics |
   jq -r 'select(.executable != null) | .executable' | tail -1)
 [ -x "$bin" ] || { echo "ui-check: build failed"; exit 1; }
 mkdir -p "$out"
@@ -52,5 +55,8 @@ else
   echo "seed 10000" | RUST_MAIL_HOME=$profile GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" >/dev/null ||
     { echo "FAIL seeding 10,000 messages"; fail=1; }
 fi
-RUST_MAIL_HOME=$profile "${xvfb[@]}" scripts/rss.sh "$budget" 10 "$bin" || { echo "FAIL idle RSS over budget"; fail=1; }
+if ! RUST_MAIL_HOME=$profile "${xvfb[@]}" scripts/rss.sh "$budget" 10 "$bin"; then
+  if [ "$cargo_profile" = release ]; then echo "FAIL idle RSS over budget"; fail=1
+  else echo "WARN idle RSS over budget on the '$cargo_profile' profile; CI's release build decides"; fi
+fi
 exit $fail

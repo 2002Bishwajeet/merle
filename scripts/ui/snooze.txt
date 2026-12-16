@@ -1,0 +1,73 @@
+# Snooze and scheduled send (#23) on a demo account, which never syncs. Snooze the newest thread
+# with b and pick Tomorrow: it leaves the Inbox, with an Undo toast, for the Snoozed view, which
+# shows when it is back. Look at the day-and-time picker too. Then write a message and schedule it
+# with Send later (Ctrl-Shift-Enter): it is listed in Scheduled with its time, where Delete asks
+# before deleting it and Edit opens it again. Light and dark at each step.
+seed 30
+wait-idle
+appearance light
+key b
+wait 300
+screenshot snooze-01-presets-light.png
+appearance dark
+screenshot snooze-01-presets-dark.png
+type tomorrow
+key enter
+wait-idle
+wait 500
+screenshot snooze-02-snoozed-dark.png
+appearance light
+screenshot snooze-02-snoozed-light.png
+click local/Snoozed
+wait-idle
+screenshot snooze-03-snoozed-view-light.png
+appearance dark
+screenshot snooze-03-snoozed-view-dark.png
+key b
+wait 300
+type pick
+key enter
+wait 300
+screenshot snooze-04-pick-a-day-dark.png
+appearance light
+screenshot snooze-04-pick-a-day-light.png
+key escape
+wait 300
+key c
+wait-idle
+type grace
+key enter
+click compose-subject
+type Lunch on Friday
+click compose-body
+type Shall we try the new place by the station at noon?
+key ctrl-shift-enter
+wait 300
+screenshot snooze-05-send-later-light.png
+appearance dark
+screenshot snooze-05-send-later-dark.png
+type next week
+key enter
+wait-idle
+wait 500
+screenshot snooze-06-scheduled-dark.png
+appearance light
+screenshot snooze-06-scheduled-light.png
+click local/Scheduled
+wait-idle
+screenshot snooze-07-scheduled-view-light.png
+appearance dark
+screenshot snooze-07-scheduled-view-dark.png
+click delete-scheduled
+wait 300
+screenshot snooze-08-delete-asks-dark.png
+appearance light
+screenshot snooze-08-delete-asks-light.png
+key escape
+wait 300
+click edit-scheduled
+wait-idle
+wait 500
+screenshot snooze-09-editing-light.png
+appearance dark
+screenshot snooze-09-editing-dark.png

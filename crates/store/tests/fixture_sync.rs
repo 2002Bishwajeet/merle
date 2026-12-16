@@ -57,7 +57,7 @@ with_and_without_condstore!(
     archive_creates_its_mailbox_when_the_server_has_none,
     action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
     syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
-    inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
+    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
 );
 
 /// Which fixture sync talks to. Stalwart can't turn CONDSTORE and QRESYNC off, so `Plain` hides
@@ -121,8 +121,7 @@ fn message(n: usize) -> Vec<u8> {
 }
 
 fn corpus(path: &str) -> Vec<u8> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixture/corpus/");
-    std::fs::read(format!("{dir}{path}")).unwrap()
+    std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
 }
 
 fn mailbox(store: &Store, name: &str) -> MailboxId {
@@ -1015,7 +1014,7 @@ fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
     assert!(status.starts_with("OK"), "{status}");
 }
 
-async fn inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
+async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
     const HISTORY: usize = 10_000;
     if !fresh_fixture() {
         return;
@@ -1048,6 +1047,7 @@ async fn inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server:
     );
 }
 
+#[allow(clippy::print_stderr)] // guard: the test reports its measured growth
 async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb(server: Server) {
     if !fresh_fixture() {
         return;
@@ -1073,7 +1073,7 @@ async fn fetch_all_bodies(imap: &mut impl ImapSession, store: &mut Store) -> Vec
     let mut events = Vec::new();
     let budget = ByteBudget::new(16 * 1024 * 1024);
     fetch_bodies(imap, store, &budget, ACCOUNT, SystemTime::now(), |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();

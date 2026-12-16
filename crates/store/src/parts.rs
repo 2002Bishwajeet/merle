@@ -147,6 +147,7 @@ mod tests {
         };
         let account = Account {
             id: AccountId(1),
+            name: None,
             host: "localhost".into(),
             port: 993,
             tls: TlsMode::Implicit,
@@ -222,7 +223,7 @@ mod tests {
                 let found = self
                     .other
                     .cached_part(self.message, &[2], |_| Ok::<_, Error>(()))
-                    .unwrap();
+                    .map_err(std::io::Error::other)?;
                 self.saw = Some((wrote, found));
             }
             self.content.read(buf)

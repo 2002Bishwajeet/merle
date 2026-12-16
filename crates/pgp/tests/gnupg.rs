@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::{MemoryStore, address, draft};
-use mail_mime::{PgpPayload, build_body, pgp_payload};
+use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
 use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, import_secret_key,
     open, protect,
@@ -45,11 +45,11 @@ fn open_fixture(name: &str) -> Opened {
     open(fixture(name).as_bytes(), &[public("bob")], &alice_store()).unwrap()
 }
 
-fn by_bob(status: SignatureStatus) -> Option<SignatureCheck> {
-    Some(SignatureCheck {
+fn by_bob(status: SignatureStatus) -> SignatureCheck {
+    SignatureCheck {
         status,
         signer: Some(fingerprint("bob")),
-    })
+    }
 }
 
 fn text(opened: &Opened) -> String {
@@ -79,7 +79,7 @@ fn mime_signed_verifies() {
     let opened = open_fixture("mime-signed.eml");
     assert_eq!(
         (opened.encrypted, opened.signature),
-        (false, by_bob(SignatureStatus::Valid))
+        (false, Some(by_bob(SignatureStatus::Valid)))
     );
 }
 
@@ -105,14 +105,14 @@ fn mime_signed_keeps_outer_envelope() {
 fn tampered_mime_signed_is_invalid() {
     let raw = fixture("mime-signed.eml").replace("attached in my head", "attached in my bag");
     let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
-    assert_eq!(opened.signature, by_bob(SignatureStatus::Invalid));
+    assert_eq!(opened.signature, Some(by_bob(SignatureStatus::Invalid)));
 }
 
 #[test]
 fn mime_signed_by_unknown_key_names_the_issuer() {
     let raw = fixture("mime-signed.eml");
     let opened = open(raw.as_bytes(), &[public("alice")], &MemoryStore::default()).unwrap();
-    assert_eq!(opened.signature, by_bob(SignatureStatus::UnknownKey));
+    assert_eq!(opened.signature, Some(by_bob(SignatureStatus::UnknownKey)));
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn mime_encrypted_and_signed_decrypts_and_verifies() {
             opened.signature.clone(),
             text(&opened).contains("the plans are attached")
         ),
-        (true, by_bob(SignatureStatus::Valid), true)
+        (true, Some(by_bob(SignatureStatus::Valid)), true)
     );
 }
 
@@ -165,7 +165,7 @@ fn inline_signed_verifies_and_shows_the_cleartext() {
             opened.signature.clone(),
             text(&opened).contains("\n- inline plans")
         ),
-        (false, by_bob(SignatureStatus::Valid), true)
+        (false, Some(by_bob(SignatureStatus::Valid)), true)
     );
 }
 
@@ -186,16 +186,45 @@ fn text_outside_the_inline_block_is_not_shown_as_signed() {
 
 #[test]
 fn attachment_beside_the_inline_block_is_not_shown_as_signed() {
-    let raw = fixture("inline-signed.eml").replace(
+    let mut raw = fixture("inline-signed.eml").replace(
         "Content-Type: text/plain; charset=utf-8\r\n\r\n",
         "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n\
          --mix\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
-    ) + "--mix\r\nContent-Type: application/pdf\r\n\
-         Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n";
+    );
+    raw.push_str(
+        "--mix\r\nContent-Type: application/pdf\r\n\
+         Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\r\n%PDF\r\n--mix--\r\n",
+    );
     let opened = open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap();
+    let unprotected: Vec<_> = opened
+        .unprotected_attachments
+        .iter()
+        .map(|attachment| (attachment.name.as_deref(), attachment.part.clone()))
+        .collect();
     assert_eq!(
-        (opened.signature, opened.message.attachments),
-        (by_bob(SignatureStatus::Valid), vec![])
+        (opened.signature, opened.message.attachments, unprotected),
+        (
+            Some(by_bob(SignatureStatus::Valid)),
+            vec![],
+            vec![(Some("invoice.pdf"), vec![2])]
+        )
+    );
+}
+
+#[test]
+fn signed_mail_keeps_its_list_unsubscribe() {
+    let unsubscribe = "List-Unsubscribe: <https://lists.example.org/leave>\r\n";
+    let opened = |name: &str| {
+        let raw = format!("{unsubscribe}{}", fixture(name));
+        open(raw.as_bytes(), &[public("bob")], &MemoryStore::default()).unwrap()
+    };
+    let leave = Some(Unsubscribe::Browser("https://lists.example.org/leave".into()));
+    assert_eq!(
+        [
+            opened("mime-signed.eml").message.unsubscribe,
+            opened("inline-signed.eml").message.unsubscribe
+        ],
+        [leave.clone(), leave]
     );
 }
 
@@ -260,7 +289,7 @@ fn inline_signed_only_pgp_message_verifies_unencrypted() {
         (opened.encrypted, opened.signature.clone(), text(&opened)),
         (
             false,
-            by_bob(SignatureStatus::Valid),
+            Some(by_bob(SignatureStatus::Valid)),
             "Hello Alice,\n\n- inline plans\n".to_owned()
         )
     );
@@ -276,7 +305,7 @@ fn inline_encrypted_decrypts_and_verifies() {
             text(&opened).contains("- inline plans"),
             text(&opened).contains("-----BEGIN"),
         ),
-        (true, by_bob(SignatureStatus::Valid), true, false)
+        (true, Some(by_bob(SignatureStatus::Valid)), true, false)
     );
 }
 
@@ -284,6 +313,7 @@ fn inline_encrypted_decrypts_and_verifies() {
 struct GnuPg(PathBuf);
 
 impl GnuPg {
+    #[allow(clippy::print_stderr, clippy::unwrap_in_result)] // guard: a skipped test says why on the test console; a non-UTF-8 temp path is a setup error that must fail
     fn with_alice(name: &str) -> Option<GnuPg> {
         if Command::new("gpg").arg("--version").output().is_err() {
             eprintln!("gpg not installed; skipping");
@@ -355,7 +385,7 @@ fn gpg_decrypts_and_verifies_our_encrypted_message() {
     let raw = protect(
         &draft,
         Protection::SignAndEncrypt,
-        &[public("bob")],
+        &[("bob@example.org".into(), public("bob"))],
         &alice_store(),
     )
     .unwrap();

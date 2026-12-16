@@ -7,18 +7,15 @@ use std::sync::Arc;
 use engine::autoconfig::Net;
 use engine::{Account, TlsMode};
 use keyring_core::CredentialStore;
+use mail_pgp::{HttpsKeys, KeyClient};
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Key, KeySource as _, KeyringKey, Store};
-use rustls::crypto::CryptoProvider;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 
 use crate::autoconfig::{HttpNet, Offline};
 
-/// Overrides the directory the profile lives in.
-pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
-const DATABASE: &str = "mail.db";
-const PROFILE: &str = "default";
-const PASSWORD_SERVICE: &str = "rust-mail";
+pub use mail_store::HOME_VARIABLE;
+use mail_store::{DATABASE, KEYRING_SERVICE, PROFILE, password_login, profile_directory};
 const SUBMISSIONS_PORT: u16 = 465;
 
 pub struct Profile {
@@ -32,6 +29,8 @@ pub struct Profile {
     pub smtp: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
     /// Where account setup looks up an address's server.
     pub autoconfig: Arc<dyn Net>,
+    /// Where recipients' OpenPGP keys are looked up.
+    pub keys: Arc<dyn KeyClient + Send + Sync>,
 }
 
 impl Profile {
@@ -39,12 +38,7 @@ impl Profile {
     /// its key and the account passwords in the OS keyring, and TLS that trusts the web's root
     /// certificates.
     pub fn user() -> Result<Profile, String> {
-        let directory = match std::env::var_os(HOME_VARIABLE) {
-            Some(directory) => PathBuf::from(directory),
-            None => dirs::data_dir()
-                .ok_or("There is no data directory to keep mail in.")?
-                .join("rust-mail"),
-        };
+        let directory = profile_directory().ok_or("There is no data directory to keep mail in.")?;
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
         let database = directory.join(DATABASE);
         let keys = KeyringKey::new(PROFILE);
@@ -58,15 +52,16 @@ impl Profile {
             database,
             key,
             passwords: Passwords(passwords),
-            tls: web_tls(),
+            tls: imap::web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(HttpNet::new()),
+            keys: Arc::new(HttpsKeys::default()),
         })
     }
 
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
-    /// kept in memory only, and no autoconfig lookups.
+    /// kept in memory only, and no autoconfig or key lookups.
     pub fn scratch(directory: &Path) -> Profile {
         let passwords: Arc<CredentialStore> =
             keyring_core::mock::Store::new().expect("the in-memory keyring always opens");
@@ -74,10 +69,11 @@ impl Profile {
             database: directory.join(DATABASE),
             key: Key::from_bytes([0x5a; 32]),
             passwords: Passwords(passwords),
-            tls: web_tls(),
+            tls: imap::web_tls(),
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(Offline),
+            keys: Arc::new(Offline),
         }
     }
 }
@@ -125,30 +121,8 @@ impl Passwords {
     }
 
     fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
-        let login = format!("{username}@{}", host.to_lowercase());
-        keyring_core::Entry::new_in_store(&self.0, PASSWORD_SERVICE, &login)
+        keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
     }
-}
-
-#[expect(
-    deprecated,
-    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange; \
-              aws-lc-rs, the alternative, carries the OpenSSL licence"
-)]
-fn ring() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
-fn web_tls() -> Arc<ClientConfig> {
-    let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let config = ClientConfig::builder_with_provider(Arc::new(ring()))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config)
 }
 
 #[cfg(test)]
@@ -159,6 +133,7 @@ mod tests {
     fn mail_is_submitted_to_the_smtp_server_named_like_the_imap_one() {
         let account = |host: &str| Account {
             id: engine::AccountId(1),
+            name: None,
             host: host.into(),
             port: 993,
             tls: TlsMode::Implicit,

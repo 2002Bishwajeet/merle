@@ -12,12 +12,12 @@ use gpui_kit::{
     Window,
 };
 
-use crate::inbox::{Inbox, WINDOW_KEY_CONTEXT};
+use crate::inbox::{Inbox, Place, WINDOW_KEY_CONTEXT};
 
 pub(crate) enum Run {
     /// Dispatched to the message list, as if its key were pressed there.
     Action(Box<dyn Action>),
-    Mailbox(MailboxId),
+    Go(Place),
     /// Moves the selected threads there.
     Move(MailboxId),
     /// Sets the undo-send window to this many seconds.
@@ -63,15 +63,13 @@ pub(crate) fn open(
                         Some(Run::Action(action)) => {
                             let (action, list) = (action.boxed_clone(), list.clone());
                             window.defer(cx, move |window, cx| {
-                                list.dispatch_action(action.as_ref(), window, cx)
+                                list.dispatch_action(action.as_ref(), window, cx);
                             });
                         }
-                        Some(Run::Mailbox(mailbox)) => {
-                            let (mailbox, inbox) = (*mailbox, inbox.clone());
+                        Some(Run::Go(place)) => {
+                            let (place, inbox) = (*place, inbox.clone());
                             window.defer(cx, move |window, cx| {
-                                inbox
-                                    .update(cx, |inbox, cx| inbox.select_mailbox(mailbox, window, cx))
-                                    .ok();
+                                inbox.update(cx, |inbox, cx| inbox.select(place, window, cx)).ok();
                             });
                         }
                         Some(Run::Move(mailbox)) => {
@@ -104,7 +102,7 @@ fn item(entry: &Entry) -> CommandItem {
     let label = entry.label.clone();
     let action = match &entry.run {
         Run::Action(action) => Some(action.boxed_clone()),
-        Run::Mailbox(_) | Run::Move(_) | Run::UndoSend(_) => None,
+        Run::Go(_) | Run::Move(_) | Run::UndoSend(_) => None,
     };
     CommandItem::new().label(label.clone()).child(move |window, _| {
         let key = action

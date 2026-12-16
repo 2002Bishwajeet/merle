@@ -41,7 +41,7 @@ use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
-use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader};
+use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -124,6 +124,8 @@ pub struct Parsed {
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Without previews.
     pub attachments: Attachments,
+    /// `None` when the body couldn't be read.
+    pub trust: Option<Trust>,
 }
 
 impl From<Body> for Parsed {
@@ -132,6 +134,7 @@ impl From<Body> for Parsed {
             body,
             unsubscribe: None,
             attachments: Attachments::default(),
+            trust: None,
         }
     }
 }
@@ -141,7 +144,11 @@ impl Body {
     /// leave the list it came from; and its attachments. Parses the message: call it off the UI
     /// thread.
     pub fn parse(raw: &[u8]) -> Parsed {
-        let message = mail_mime::parse(raw);
+        Body::read(raw, mail_mime::parse(raw))
+    }
+
+    /// As [`Body::parse`], for `message` already parsed from `raw`.
+    pub fn read(raw: &[u8], message: mail_mime::ParsedMessage) -> Parsed {
         let sanitized = |html: &str| Arc::new(mail_mime::sanitize_html(html, &message.attachments));
         let html = message.html.as_deref().map(|html| (sanitized(html), html));
         let attachments = Attachments::read(raw, &message, html.as_ref().map(|(sanitized, _)| &**sanitized));
@@ -160,6 +167,7 @@ impl Body {
             body,
             unsubscribe: message.unsubscribe,
             attachments,
+            trust: None,
         }
     }
 
@@ -227,6 +235,8 @@ pub struct OpenMessage {
     /// The messages of its thread in the mailbox, oldest first, when there are several; the
     /// reader stacks the others, collapsed, above and below it, so each can be opened.
     pub thread: Vec<ThreadEntry>,
+    /// Its encryption and signature, once the body is read.
+    pub trust: Option<Trust>,
 }
 
 impl OpenMessage {
@@ -489,6 +499,7 @@ impl Reader {
             Some(message) => {
                 message.body = parsed.body;
                 message.unsubscribe = parsed.unsubscribe;
+                message.trust = parsed.trust;
                 drop_previews(
                     std::mem::replace(&mut message.attachments, parsed.attachments),
                     cx,
@@ -822,8 +833,7 @@ impl Reader {
         let images = self
             .message
             .as_ref()
-            .map(|message| message.attachments.images.clone())
-            .unwrap_or_default();
+            .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale } = target.viewport;
             mail_render::open(&html, &images, width, scale, target.remote, &session)
@@ -1382,14 +1392,14 @@ impl Reader {
             .pt(space.xl)
             .pb(space.md)
             .child(
-                div()
-                    .flex_1()
-                    .min_w(theme::reader_wrap_width())
-                    .child(ReaderHeader::new(
+                div().flex_1().min_w(theme::reader_wrap_width()).child(
+                    ReaderHeader::new(
                         message.subject.clone(),
                         message.sender.clone(),
                         message.date.clone(),
-                    )),
+                    )
+                    .when_some(message.trust.clone(), ReaderHeader::trust),
+                ),
             )
             .when(message.body.quotes(), |row| {
                 row.child(
@@ -1540,7 +1550,7 @@ impl Reader {
                 .pb(space.md)
                 .gap(space.xs)
                 .children(row("attachment-previews", previews))
-                .children(row("attachment-files", others).map(|files| files.flex_wrap())),
+                .children(row("attachment-files", others).map(gpui_kit::Styled::flex_wrap)),
         )
     }
 
@@ -2046,7 +2056,7 @@ fn render_page_element(
             div()
                 .id(("link", index))
                 .test_support()
-                .when_some(focus, |hotspot, focus| hotspot.track_focus(focus))
+                .when_some(focus, gpui_kit::InteractiveElement::track_focus)
                 .absolute()
                 .left(px(rect.x))
                 .top(px(rect.y))
@@ -2092,6 +2102,7 @@ fn render_page_element(
 
 /// The tiles of a page `tiles` tall, `scale` physical pixels per logical one, that cover `rows`
 /// (logical pixels): at least one.
+#[allow(clippy::cast_sign_loss)] // guard: clamped to at least zero, and a float cast saturates
 fn tiles_covering(rows: Range<f32>, scale: f32, tiles: u32) -> Range<u32> {
     let tile = TILE_ROWS as f32 / scale;
     let first = ((rows.start.max(0.) / tile) as u32).min(tiles.saturating_sub(1));
@@ -2192,6 +2203,7 @@ mod tests {
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
+            trust: None,
         }
     }
 
@@ -2299,7 +2311,7 @@ mod tests {
                         vec![url],
                     ),
                     cx,
-                )
+                );
             });
             InboxWindow {
                 _directory: directory,
@@ -2364,7 +2376,7 @@ mod tests {
         }
         cx.update_window(window, |_, window, cx| {
             let space = cx.theme().spacing_tokens();
-            window.click_at(("simplified-text", 1u64), point(space.xs, space.sm), cx)
+            window.click_at(("simplified-text", 1u64), point(space.xs, space.sm), cx);
         })
         .unwrap();
         cx.opened_url()
@@ -2658,7 +2670,7 @@ mod tests {
     async fn the_inline_banner_is_listed_while_the_body_is_simplified(cx: &mut TestAppContext) {
         let (window, reader, _) = photos(cx).await;
         let laid_out = found(cx, window, "save-attachment-5");
-        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        reader.update(cx, super::Reader::toggle_simplified);
         cx.run_until_parked();
         let previewed = cx.update(|cx| {
             reader
@@ -2785,7 +2797,7 @@ mod tests {
         let (window, reader, _) = stalled(cx).await;
         click(cx, window, "open-attachment-3");
         cx.update_window(window, |_, window, cx| {
-            reader.update(cx, |reader, cx| reader.open(3, window, cx))
+            reader.update(cx, |reader, cx| reader.open(3, window, cx));
         })
         .unwrap();
         let staging = cx.update(|cx| reader.read(cx).staging.as_ref().unwrap().path().to_owned());
@@ -2890,7 +2902,7 @@ mod tests {
         cx.update(|cx| {
             let opened = opened.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.set(Some(event.clone()))
+                opened.set(Some(event.clone()));
             })
             .detach();
         });
@@ -2918,7 +2930,7 @@ mod tests {
         cx.update(|cx| {
             let retried = retried.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                retried.set(Some(event.clone()))
+                retried.set(Some(event.clone()));
             })
             .detach();
         });
@@ -2949,7 +2961,7 @@ mod tests {
             quoted: false,
         };
         reader.update(cx, |reader, cx| {
-            reader.rendered(target, Err(mail_render::Error("boom".into())), cx)
+            reader.rendered(target, Err(mail_render::Error("boom".into())), cx);
         });
         cx.run_until_parked();
         let (page, markdown) =
@@ -2977,7 +2989,7 @@ mod tests {
                 .read(cx)
                 .markdown
                 .as_ref()
-                .map(|markdown| markdown.to_string())
+                .map(std::string::ToString::to_string)
         })
     }
 
@@ -3210,7 +3222,7 @@ mod tests {
         cx.update(|cx| {
             let opened = opened.clone();
             cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                opened.borrow_mut().push(event.clone())
+                opened.borrow_mut().push(event.clone());
             })
             .detach();
         });
@@ -3279,7 +3291,7 @@ mod tests {
             shown(cx, &reader).map(|target| target.remote),
             requests.load(Ordering::SeqCst),
         );
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
+        reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
         let allowed = (
             shown(cx, &reader).map(|target| target.remote),
@@ -3294,9 +3306,9 @@ mod tests {
     #[gpui_kit::test]
     async fn remote_content_stays_blocked_while_the_bar_is_hidden(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
-        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
-        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        reader.update(cx, super::Reader::toggle_simplified);
+        reader.update(cx, super::Reader::toggle_remote_content);
+        reader.update(cx, super::Reader::toggle_simplified);
         cx.run_until_parked();
         assert_eq!(
             (
@@ -3320,7 +3332,7 @@ mod tests {
     #[gpui_kit::test]
     async fn the_bar_says_loading_until_the_remote_page_is_rendered(cx: &mut TestAppContext) {
         let (reader, _) = reader_with_remote_image(cx);
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
+        reader.update(cx, super::Reader::toggle_remote_content);
         let loading = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
         cx.run_until_parked();
         let done = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
@@ -3330,11 +3342,11 @@ mod tests {
     #[gpui_kit::test]
     async fn the_bar_counts_remote_items_that_failed_and_retry_fetches_them_again(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
+        reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
         let failed = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Failed(failed) if failed.refused == 1));
         let first = requests.load(Ordering::SeqCst);
-        reader.update(cx, |reader, cx| reader.retry_remote_content(cx));
+        reader.update(cx, super::Reader::retry_remote_content);
         let page_kept = cx.update(|cx| reader.read(cx).page.is_some());
         let retrying = cx.update(|cx| matches!(reader.read(cx).remote_content_state(), RemoteState::Loading));
         cx.run_until_parked();
@@ -3363,7 +3375,7 @@ mod tests {
     #[gpui_kit::test]
     async fn remote_content_is_blocked_again_for_the_next_message(cx: &mut TestAppContext) {
         let (reader, _) = reader_with_remote_image(cx);
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
+        reader.update(cx, super::Reader::toggle_remote_content);
         reader.update(cx, |reader, cx| reader.show(newsletter(1), cx));
         assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
     }
@@ -3371,7 +3383,7 @@ mod tests {
     #[gpui_kit::test]
     async fn resizing_lays_the_page_out_again_without_fetching_again(cx: &mut TestAppContext) {
         let (reader, requests) = reader_with_remote_image(cx);
-        reader.update(cx, |reader, cx| reader.toggle_remote_content(cx));
+        reader.update(cx, super::Reader::toggle_remote_content);
         cx.run_until_parked();
         reader.update(cx, |reader, cx| {
             reader.set_viewport(
@@ -3380,7 +3392,7 @@ mod tests {
                     scale: 1.,
                 },
                 cx,
-            )
+            );
         });
         cx.run_until_parked();
         assert_eq!(
@@ -3455,7 +3467,7 @@ mod tests {
                 .values()
                 .map(|image| {
                     let size = image.size(0);
-                    size.width.0 as usize * size.height.0 as usize * 4
+                    size.width.0.unsigned_abs() as usize * size.height.0.unsigned_abs() as usize * 4
                 })
                 .sum();
             (
@@ -3520,7 +3532,7 @@ mod tests {
             })
         };
         reader.update(cx, |reader, _| {
-            reader.page.as_mut().expect("a page").asked.clear()
+            reader.page.as_mut().expect("a page").asked.clear();
         });
         let (tile, ..) = page(cx);
         let mut first = None;
@@ -3548,7 +3560,7 @@ mod tests {
         let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSounds good.\r\n\r\nOn Mon, Bob wrote:\r\n> Lunch?\r\n";
         let reader = cx.new(Reader::new);
         reader.update(cx, |reader, cx| {
-            reader.show(message(1, Body::parse(raw).body), cx)
+            reader.show(message(1, Body::parse(raw).body), cx);
         });
         let text = |cx: &mut TestAppContext| {
             cx.update(|cx| {
@@ -3557,7 +3569,7 @@ mod tests {
             })
         };
         let folded = text(cx);
-        reader.update(cx, |reader, cx| reader.toggle_quoted(cx));
+        reader.update(cx, super::Reader::toggle_quoted);
         let shown = text(cx);
         assert_eq!(
             (
@@ -3609,7 +3621,7 @@ mod tests {
     #[gpui_kit::test]
     async fn copying_in_the_simplified_view_leaves_the_hidden_pages_selection_alone(cx: &mut TestAppContext) {
         let (window, reader) = selected_page(cx, SELECTABLE).await;
-        reader.update(cx, |reader, cx| reader.toggle_simplified(cx));
+        reader.update(cx, super::Reader::toggle_simplified);
         cx.run_until_parked();
         assert_eq!(copy(cx, window).as_deref(), Some("kept"));
     }
@@ -3662,7 +3674,7 @@ mod tests {
         cx.update(|cx| {
             let events = events.clone();
             cx.subscribe(reader, move |_, event: &ReaderEvent, _| {
-                events.borrow_mut().push(event.clone())
+                events.borrow_mut().push(event.clone());
             })
             .detach();
         });

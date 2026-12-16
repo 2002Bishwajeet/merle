@@ -1,15 +1,19 @@
 //! OpenPGP for mail with rPGP: keys, reading PGP/MIME (RFC 3156) and inline PGP, writing
-//! PGP/MIME, and Web Key Directory lookups.
+//! PGP/MIME, Autocrypt headers, and finding keys online (Web Key Directory, keys.openpgp.org).
 
+mod autocrypt;
 mod keys;
 mod open;
 mod protect;
 mod wkd;
 
-pub use keys::{Fingerprint, PublicKey, SecretKeyStore, generate_key, import_secret_key, public_keys};
+pub use autocrypt::{autocrypt_header, autocrypt_key};
+pub use keys::{
+    Fingerprint, PublicKey, SecretKeyStore, export_secret_key, generate_key, import_secret_key, public_keys,
+};
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};
-pub use wkd::{HttpsWkd, WkdClient, wkd_lookup, wkd_urls};
+pub use wkd::{HttpsKeys, KeyClient, find_key};
 
 /// OpenPGP errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,8 +32,8 @@ pub enum Error {
     NoEncryptionSubkey(String),
     #[error("key store: {0}")]
     Store(String),
-    #[error("WKD: {0}")]
-    Wkd(String),
+    #[error("key lookup: {0}")]
+    Lookup(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -19,11 +19,13 @@ mod sync;
 pub mod testing;
 mod types;
 
-pub use actions::{Action, Messages, Queued, Replay, Reverse, Undo, cancel_draft, replay};
-pub use bodies::{ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_part, fetch_source};
+pub use actions::{Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, replay};
+pub use bodies::{
+    ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part, fetch_source,
+};
 pub use compose::{
-    Answer, AttachedFile, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment, parse_address,
-    parse_addresses, split_typed,
+    Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment,
+    parse_address, parse_addresses, split_typed,
 };
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
@@ -37,7 +39,7 @@ pub use pacing::{Check, Pacing, server_busy};
 pub use search::{Day, Query, Searchable, Term};
 pub use send::{Delivery, Outbox, Outgoing, Rejected, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
-pub use settings::{Accent, Agents, Appearance, Density, MailboxAccess, Settings};
+pub use settings::{Accent, Acceptance, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings};
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,

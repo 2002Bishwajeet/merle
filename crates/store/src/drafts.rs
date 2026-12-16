@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Answer, AttachedFile, LocalDraft, MessageId};
-use rusqlite::{OptionalExtension, Row, params};
+use engine::{AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::messages::{FIELD, RECORD, decode_addresses, encode_addresses, unix_seconds};
 use crate::{Result, Store};
@@ -13,10 +13,12 @@ const ANSWERS: [(Answer, &str); 3] = [
 ];
 
 /// The undo-send window unless the user chose another.
-const UNDO_SEND_SECONDS: u32 = 10;
+pub const UNDO_SEND_SECONDS: u32 = 10;
+pub const UNDO_SEND_MIN: u32 = 5;
+pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html";
 
 impl Store {
     /// Saves `draft` in place of the version saved before.
@@ -25,10 +27,10 @@ impl Store {
             Some((message, answer)) => (Some(message.0), Some(answer_name(answer))),
             None => (None, None),
         };
-        self.conn
-            .prepare_cached(&format!(
+        let tx = self.write()?;
+        tx.prepare_cached(&format!(
                 "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
             ))?
             .execute(params![
                 draft.id,
@@ -46,14 +48,52 @@ impl Store {
                 draft.references.join(" "),
                 encode_files(&draft.attachments),
                 draft.sending,
+                draft.encrypt,
+                draft.sign,
+                draft.plain,
+                draft.quoted_html,
                 unix_seconds(SystemTime::now()),
             ])?;
+        put_images(&tx, draft)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// `draft` with its images, which its row doesn't hold.
+    fn with_images(&self, mut draft: LocalDraft) -> rusqlite::Result<LocalDraft> {
+        draft.inline = self
+            .conn
+            .prepare_cached(
+                "SELECT content_id, name, content_type, data FROM draft_images WHERE draft_id = ?1
+                 ORDER BY content_id",
+            )?
+            .query_map([draft.id], |row| {
+                Ok(InlineImage {
+                    content_id: row.get(0)?,
+                    name: row.get(1)?,
+                    content_type: row.get(2)?,
+                    data: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(draft)
     }
 
     pub fn draft(&self, id: u64) -> Result<Option<LocalDraft>> {
         let sql = format!("SELECT {DRAFT_COLUMNS} FROM drafts WHERE id = ?1");
-        Ok(self.conn.query_row(&sql, [id], draft).optional()?)
+        let found = self.conn.query_row(&sql, [id], draft).optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
+    }
+
+    /// Whether draft `id` is being sent and whether it goes out encrypted, read without its
+    /// text and images; `None` when it isn't kept.
+    pub fn draft_state(&self, id: u64) -> Result<Option<(bool, bool)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT sending, encrypt FROM drafts WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
     }
 
     /// The draft of `account` that answers `answers` that way, or the newest new message when
@@ -71,10 +111,11 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0
              AND answers_message IS ?2 AND answer IS ?3 ORDER BY saved_at DESC, id DESC LIMIT 1"
         );
-        Ok(self
+        let found = self
             .conn
             .query_row(&sql, params![account.0, message, answer], draft)
-            .optional()?)
+            .optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
 
     /// The drafts of `account` handed over to be sent, oldest first.
@@ -83,17 +124,35 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending != 0 ORDER BY saved_at, id"
         ))?;
         let drafts = stmt.query_map([account.0], draft)?;
-        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
+    }
+
+    fn all_with_images(&self, drafts: Vec<LocalDraft>) -> Result<Vec<LocalDraft>> {
+        Ok(drafts
+            .into_iter()
+            .map(|draft| self.with_images(draft))
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Hands `draft` over to be sent, held until `at` if given: until then [`Store::unsend`]
     /// takes it back.
     pub fn hand_over(&mut self, draft: u64, at: Option<SystemTime>) -> Result<()> {
+        self.hold(draft, at, false)
+    }
+
+    /// Hands `draft` over to be sent at `at`, as [`Store::hand_over`] does, but quitting doesn't
+    /// send it early ([`Store::send_held_now`]): it is listed in [`Store::scheduled_drafts`].
+    pub fn schedule(&mut self, draft: u64, at: SystemTime) -> Result<()> {
+        self.hold(draft, Some(at), true)
+    }
+
+    fn hold(&mut self, draft: u64, at: Option<SystemTime>, scheduled: bool) -> Result<()> {
         let at = at.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         let at = at.map(|at| at.as_secs() + u64::from(at.subsec_nanos() > 0));
         self.conn.execute(
-            "UPDATE drafts SET sending = 1, send_at = ?2 WHERE id = ?1",
-            params![draft, at],
+            "UPDATE drafts SET sending = 1, send_at = ?2, scheduled = ?3 WHERE id = ?1",
+            params![draft, at, scheduled],
         )?;
         Ok(())
     }
@@ -101,9 +160,23 @@ impl Store {
     /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE drafts SET sending = 0, send_at = NULL WHERE id = ?1 AND sending = 1",
+            "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0 WHERE id = ?1 AND sending = 1",
             [draft],
         )? > 0)
+    }
+
+    /// The drafts of every account scheduled with [`Store::schedule`] that the sender hasn't
+    /// taken yet, the soonest first, each with when it goes.
+    pub fn scheduled_drafts(&self) -> Result<Vec<(LocalDraft, SystemTime)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {DRAFT_COLUMNS}, send_at FROM drafts WHERE sending = 1 AND scheduled = 1
+             ORDER BY send_at, id"
+        ))?;
+        let drafts = stmt.query_map([], |row| {
+            let at: u64 = row.get("send_at")?;
+            Ok((draft(row)?, UNIX_EPOCH + Duration::from_secs(at)))
+        })?;
+        Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The drafts of `account` for the sender to send at `now`, oldest first: it takes those
@@ -123,9 +196,9 @@ impl Store {
                  ORDER BY saved_at, id"
             ))?
             .query_map([account.0], draft)?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
-        Ok(due)
+        self.all_with_images(due)
     }
 
     /// When the next draft of `account` held by [`Store::hand_over`] is due.
@@ -138,12 +211,13 @@ impl Store {
         Ok(at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)))
     }
 
-    /// Ends the hold on every draft waiting to be sent, as quitting does, and returns how many
-    /// there were.
+    /// Ends the hold on every draft waiting out its undo-send window, as quitting does, and
+    /// returns how many there were. Scheduled drafts keep their time.
     pub fn send_held_now(&mut self) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute("UPDATE drafts SET send_at = NULL WHERE sending = 1", [])?)
+        Ok(self.conn.execute(
+            "UPDATE drafts SET send_at = NULL WHERE sending = 1 AND scheduled = 0",
+            [],
+        )?)
     }
 
     /// Notes that the end of `draft`'s data is about to go to the SMTP server (`true`), or that
@@ -163,10 +237,12 @@ impl Store {
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND uncertain = 1 ORDER BY saved_at, id"
         ))?;
         let drafts = stmt.query_map([account.0], draft)?;
-        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
     }
 
-    /// How long a sent message waits to be unsent, 0 for not at all: by default 10 seconds.
+    /// How long a sent message waits to be unsent, 5 to 30 seconds: by default 10. A stored value
+    /// outside that is read as the nearest one inside it.
     pub fn undo_send_seconds(&self) -> Result<u32> {
         let seconds: Option<String> = self
             .conn
@@ -174,7 +250,8 @@ impl Store {
                 row.get(0)
             })
             .optional()?;
-        Ok(seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS))
+        let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(UNDO_SEND_SECONDS);
+        Ok(seconds.clamp(UNDO_SEND_MIN, UNDO_SEND_MAX))
     }
 
     pub fn set_undo_send_seconds(&mut self, seconds: u32) -> Result<()> {
@@ -189,6 +266,40 @@ impl Store {
         self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Stores the images new to `draft` and forgets those it no longer has; one kept before is
+/// not written again.
+fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
+    let kept: Vec<String> = conn
+        .prepare_cached("SELECT content_id FROM draft_images WHERE draft_id = ?1")?
+        .query_map([draft.id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let has = |content_id: &str| draft.inline.iter().any(|image| image.content_id == content_id);
+    for gone in kept.iter().filter(|content_id| !has(content_id)) {
+        conn.execute(
+            "DELETE FROM draft_images WHERE draft_id = ?1 AND content_id = ?2",
+            params![draft.id, gone],
+        )?;
+    }
+    for image in draft
+        .inline
+        .iter()
+        .filter(|image| !kept.contains(&image.content_id))
+    {
+        conn.prepare_cached(
+            "INSERT INTO draft_images (draft_id, content_id, name, content_type, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![
+            draft.id,
+            image.content_id,
+            image.name,
+            image.content_type,
+            image.data
+        ])?;
+    }
+    Ok(())
 }
 
 fn answer_name(answer: Answer) -> &'static str {
@@ -230,6 +341,11 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         references: refs.split_whitespace().map(String::from).collect(),
         attachments: decode_files(&row.get::<_, String>(13)?),
         sending: row.get(14)?,
+        encrypt: row.get(15)?,
+        sign: row.get(16)?,
+        plain: row.get(17)?,
+        quoted_html: row.get(18)?,
+        inline: Vec::new(),
     })
 }
 
@@ -256,7 +372,7 @@ fn decode_files(text: &str) -> Vec<AttachedFile> {
 
 #[cfg(test)]
 mod tests {
-    use engine::{Account, Address, Identities, Identity, TlsMode};
+    use engine::{Account, Address, Identities, Identity, InlineImage, TlsMode};
     use tempfile::TempDir;
 
     use super::*;
@@ -267,6 +383,7 @@ mod tests {
         store
             .save_account(&Account {
                 id: AccountId(1),
+                name: None,
                 host: "localhost".into(),
                 port: 993,
                 tls: TlsMode::Implicit,
@@ -289,6 +406,15 @@ mod tests {
         }
     }
 
+    fn image(content_id: &str) -> InlineImage {
+        InlineImage {
+            content_id: content_id.into(),
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 0],
+        }
+    }
+
     fn draft(id: u64, answers: Option<(MessageId, Answer)>) -> LocalDraft {
         LocalDraft {
             id,
@@ -299,8 +425,11 @@ mod tests {
             cc: vec![person("cc@example.com")],
             bcc: vec![person("bcc@example.com"), person("bcc2@example.com")],
             subject: "Re: plans".into(),
-            text: "Sounds good.\n\nAda".into(),
+            text: "Sounds **good**.\n\n![a.png](cid:a@x)\n\nAda".into(),
+            plain: false,
             quoted: "\n\nOn Monday, Bob wrote:\n> Lunch?".into(),
+            quoted_html: "<p>On Monday, Bob wrote:</p><blockquote>Lunch?</blockquote>".into(),
+            inline: vec![image("a@x"), image("b@x")],
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
             attachments: vec![
@@ -316,6 +445,8 @@ mod tests {
                 },
             ],
             sending: false,
+            encrypt: true,
+            sign: true,
         }
     }
 
@@ -336,6 +467,7 @@ mod tests {
         let edited = LocalDraft {
             text: "Edited".into(),
             attachments: Vec::new(),
+            inline: vec![image("b@x"), image("c@x")],
             ..draft(4, None)
         };
         store.put_draft(&edited).unwrap();
@@ -386,12 +518,33 @@ mod tests {
     }
 
     #[test]
+    fn the_state_of_a_draft_reads_without_the_draft() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        let before = store.draft_state(1).unwrap();
+        store.hand_over(1, None).unwrap();
+        assert_eq!(
+            [
+                before,
+                store.draft_state(1).unwrap(),
+                store.draft_state(2).unwrap()
+            ],
+            [Some((false, true)), Some((true, true)), None]
+        );
+    }
+
+    #[test]
     fn a_removed_draft_is_gone() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         store.put_draft(&draft(1, None)).unwrap();
         store.remove_draft(1).unwrap();
-        assert_eq!(store.draft(1).unwrap(), None);
+        let images: u32 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM draft_images", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((store.draft(1).unwrap(), images), (None, 0));
     }
 
     #[test]
@@ -497,12 +650,115 @@ mod tests {
         );
     }
 
+    /// A fixed "now", so the tests run on a clock of their own.
+    fn noon() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_796_904_000)
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    fn scheduled(store: &mut Store, id: u64, at: SystemTime) {
+        store.put_draft(&draft(id, None)).unwrap();
+        store.schedule(id, at).unwrap();
+    }
+
+    #[test]
+    fn a_scheduled_draft_is_due_at_its_time_and_not_before() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        assert_eq!(
+            (
+                ids(store.take_drafts_due(AccountId(1), noon()).unwrap()),
+                ids(store.take_drafts_due(AccountId(1), noon() + DAY).unwrap()),
+            ),
+            (vec![], vec![1])
+        );
+    }
+
+    #[test]
+    fn a_scheduled_draft_survives_a_restart_and_goes_once_overdue() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        drop(store);
+        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let next = store.next_send_at(AccountId(1)).unwrap();
+        let due = ids(store.take_drafts_due(AccountId(1), noon() + DAY * 2).unwrap());
+        assert_eq!((next, due), (Some(noon() + DAY), vec![1]));
+    }
+
+    #[test]
+    fn quitting_leaves_scheduled_drafts_to_their_time() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        let ended = store.send_held_now().unwrap();
+        let due = ids(store.take_drafts_due(AccountId(1), noon()).unwrap());
+        assert_eq!((ended, due), (0, vec![]));
+    }
+
+    #[test]
+    fn scheduled_drafts_are_listed_soonest_first_with_their_time() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY * 2);
+        scheduled(&mut store, 2, noon() + DAY);
+        handed_over(&mut store, 3, Some(HOLD));
+        let listed: Vec<(u64, SystemTime)> = store
+            .scheduled_drafts()
+            .unwrap()
+            .into_iter()
+            .map(|(draft, at)| (draft.id, at))
+            .collect();
+        assert_eq!(listed, [(2, noon() + DAY), (1, noon() + DAY * 2)]);
+    }
+
+    #[test]
+    fn a_cancelled_scheduled_draft_is_back_among_the_drafts_and_no_longer_listed() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon() + DAY);
+        let unsent = store.unsend(1).unwrap();
+        assert_eq!(
+            (
+                unsent,
+                store.draft_for(AccountId(1), None).unwrap().map(|draft| draft.id),
+                store.scheduled_drafts().unwrap().len()
+            ),
+            (true, Some(1), 0)
+        );
+    }
+
+    #[test]
+    fn a_scheduled_draft_the_sender_took_is_no_longer_listed() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        scheduled(&mut store, 1, noon());
+        store.take_drafts_due(AccountId(1), noon()).unwrap();
+        assert!(store.scheduled_drafts().unwrap().is_empty());
+    }
+
     #[test]
     fn undo_send_waits_10_seconds_until_set_otherwise() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let default = store.undo_send_seconds().unwrap();
-        store.set_undo_send_seconds(0).unwrap();
-        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 0));
+        store.set_undo_send_seconds(15).unwrap();
+        assert_eq!((default, store.undo_send_seconds().unwrap()), (10, 15));
+    }
+
+    #[test]
+    fn undo_send_outside_5_to_30_is_read_as_the_nearest_valid_value() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let read = |store: &mut Store, seconds| {
+            store.set_undo_send_seconds(seconds).unwrap();
+            store.undo_send_seconds().unwrap()
+        };
+        assert_eq!(
+            [0, 4, 5, 30, 31, 600].map(|seconds| read(&mut store, seconds)),
+            [5, 5, 5, 30, 30, 30]
+        );
     }
 }

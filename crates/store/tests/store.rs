@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::sync::{Barrier, Mutex};
+use std::sync::{Barrier, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -56,6 +56,16 @@ fn saving_an_account_again_replaces_it() {
     changed.host = "imap.example.com".into();
     fixture.store.save_account(&changed).unwrap();
     assert_eq!(fixture.store.accounts().unwrap(), [changed]);
+}
+
+#[test]
+fn an_account_keeps_the_name_it_was_given() {
+    let mut fixture = open();
+    let mut named = account(1);
+    named.name = Some("Work".into());
+    fixture.store.save_account(&named).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(reopened.accounts().unwrap(), [named]);
 }
 
 #[test]
@@ -392,12 +402,12 @@ struct CreatedOnFirstUse(Mutex<Option<Key>>);
 
 impl KeySource for CreatedOnFirstUse {
     fn key(&self) -> mail_store::Result<Key> {
-        if let Some(key) = self.0.lock().unwrap().clone() {
+        if let Some(key) = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return Ok(key);
         }
         thread::sleep(Duration::from_millis(50));
         let key = Key::generate()?;
-        *self.0.lock().unwrap() = Some(key.clone());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key.clone());
         Ok(key)
     }
 }

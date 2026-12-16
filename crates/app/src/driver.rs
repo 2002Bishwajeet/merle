@@ -14,6 +14,7 @@
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
 //! drag row:2 alice@x.org/Archive  drag the third row of the list (or `message:<stored id>`) onto an element
 //! hover archive       move the pointer over the element with that id
+//! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
@@ -26,6 +27,7 @@
 //! profile is `$RUST_MAIL_HOME`, or a temporary directory, with passwords kept in memory, the
 //! local mail fixture's (`scripts/fixture/`) already among them, TLS that trusts the fixture, and
 //! the fixture's accounts submitting mail to its SMTP server.
+#![allow(clippy::print_stdout)] // guard: the driver answers each command on stdout
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
@@ -39,7 +41,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
-    InputEvent as _, KeyUpEvent, Keystroke, Pixels, SharedString, Size, px, size,
+    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, point, px, size,
 };
 use tempfile::TempDir;
 
@@ -92,6 +94,7 @@ enum Command {
     Click(String),
     Drag { from: String, to: String },
     Hover(String),
+    Scroll { target: String, pixels: f32 },
     Drop { target: String, path: PathBuf },
     Wait(Duration),
     WaitIdle(Duration),
@@ -151,6 +154,16 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         },
         "hover" if !argument.is_empty() => Command::Hover(argument.into()),
         "hover" => return Err("hover: missing element id".into()),
+        "scroll" => match argument
+            .split_once(' ')
+            .map(|(target, pixels)| (target, pixels.trim().parse()))
+        {
+            Some((target, Ok(pixels))) => Command::Scroll {
+                target: target.into(),
+                pixels,
+            },
+            _ => return Err("scroll: expected an element id and pixels".into()),
+        },
         "drop" => match argument.split_once(' ') {
             Some((target, path)) if !path.trim().is_empty() => Command::Drop {
                 target: target.into(),
@@ -216,6 +229,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.smtp = mail_smtp::Smtp::accepting_any_certificate;
     profile.autoconfig = Arc::new(DemoNet);
+    profile.keys = Arc::new(DemoKeys);
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
@@ -241,6 +255,20 @@ impl Net for DemoNet {
 
     fn mx(&self, domain: &str) -> Option<String> {
         (domain == "example.net").then(|| "mx.example.com".to_owned())
+    }
+}
+
+/// Key lookups for scripted runs, which must not reach the network: keys.openpgp.org knows
+/// alice@example.org.
+struct DemoKeys;
+
+const DEMO_KEY: &str = include_str!("../../pgp/tests/fixtures/alice.pub.asc");
+
+impl mail_pgp::KeyClient for DemoKeys {
+    fn get(&self, url: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
+        Ok(url
+            .ends_with("/by-email/alice%40example.org")
+            .then(|| DEMO_KEY.as_bytes().to_vec()))
     }
 }
 
@@ -462,6 +490,19 @@ impl Driver {
                 })?;
                 Ok(format!(",\"drag\":{from:?}"))
             }
+            Command::Scroll { target, pixels } => {
+                self.on_window(|window, cx| {
+                    let element =
+                        element(window, &target).ok_or_else(|| format!("scroll: no element {target:?}"))?;
+                    window.scroll(
+                        element,
+                        ScrollDelta::Pixels(point(Pixels::ZERO, Pixels::from(-pixels))),
+                        cx,
+                    );
+                    Ok(())
+                })?;
+                Ok(format!(",\"scroll\":{target:?}"))
+            }
             Command::Hover(id) => {
                 self.on_window(|window, cx| {
                     let id = SharedString::from(id.clone());
@@ -660,6 +701,19 @@ mod tests {
             }))
         );
         assert!(parse("drag row:3").is_err());
+    }
+
+    #[test]
+    fn scroll_names_an_element_and_pixels() {
+        assert_eq!(
+            parse("scroll all/Inbox -400"),
+            Ok(Some(Command::Scroll {
+                target: "all/Inbox".into(),
+                pixels: -400.
+            }))
+        );
+        assert!(parse("scroll all/Inbox").is_err());
+        assert!(parse("scroll all/Inbox far").is_err());
     }
 
     #[test]

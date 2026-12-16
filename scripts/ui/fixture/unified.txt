@@ -1,0 +1,95 @@
+# Multiple accounts (#53) against the local mail fixture, after alice.txt and compose.txt left the
+# demo account and alice's in this profile and alice's "Lunch on Friday" in bob's Inbox: add bob's
+# account, which syncs on its own, open All inboxes and reply to bob's newest message, which comes
+# from bob; look at All sent; rename bob's account and see Settings, the sidebar and the palette
+# call it that; back in All inboxes, remove it, leaving the profile as it was for the RSS
+# measurement. Light and dark at each step.
+wait-idle 60000
+click add-account
+click setup-email
+type bob@rust-mail.test
+click setup-password
+type bob-fixture-pw
+click setup-host
+type 127.0.0.1
+click setup-port
+key backspace 3
+type 31993
+click add-account
+wait-idle 60000
+click all/Inbox
+wait-idle 60000
+appearance light
+screenshot unified-01-all-inboxes-light.png
+appearance dark
+screenshot unified-01-all-inboxes-dark.png
+key r
+wait-idle 60000
+screenshot unified-02-reply-from-bob-dark.png
+appearance light
+screenshot unified-02-reply-from-bob-light.png
+click compose-close
+wait-idle 60000
+click all/Sent
+wait-idle 60000
+screenshot unified-03-all-sent-light.png
+appearance dark
+screenshot unified-03-all-sent-dark.png
+click open-settings
+wait-idle
+click rename-account-3
+# The dialog fades in.
+wait 500
+type Personal
+screenshot unified-04-rename-dark.png
+appearance light
+screenshot unified-04-rename-light.png
+key enter
+wait 500
+screenshot unified-05-renamed-light.png
+appearance dark
+screenshot unified-05-renamed-dark.png
+key escape
+wait-idle 60000
+screenshot unified-06-sidebar-dark.png
+appearance light
+screenshot unified-06-sidebar-light.png
+# Bob's folders are below the window: scroll the sidebar down to them and back.
+scroll alice@rust-mail.test/Inbox 400
+wait 500
+screenshot unified-06-sidebar-scrolled-light.png
+appearance dark
+screenshot unified-06-sidebar-scrolled-dark.png
+appearance light
+scroll bob@rust-mail.test/Inbox -400
+wait 500
+key ctrl-k
+type Personal
+# The dialog fades in.
+wait 500
+screenshot unified-07-palette-light.png
+appearance dark
+screenshot unified-07-palette-dark.png
+# The first Escape clears the query, the second closes the palette.
+key escape
+key escape
+wait 500
+click all/Inbox
+wait-idle 60000
+screenshot unified-08-all-inboxes-light.png
+appearance dark
+screenshot unified-08-all-inboxes-dark.png
+click open-settings
+wait-idle
+click remove-account-3
+wait 500
+screenshot unified-09-remove-dark.png
+appearance light
+screenshot unified-09-remove-light.png
+key enter
+wait 500
+key escape
+wait-idle 60000
+screenshot unified-10-removed-light.png
+appearance dark
+screenshot unified-10-removed-dark.png

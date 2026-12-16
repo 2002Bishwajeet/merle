@@ -1,8 +1,11 @@
+use std::borrow::Cow;
+use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
 use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
+use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
@@ -51,6 +54,9 @@ pub struct Attachment {
     /// Whether the parsed message holds the content, unlike a part the engine left on the
     /// server.
     pub stored: bool,
+    /// Where the part's content, still transfer-encoded, sits in the raw message it was parsed
+    /// from.
+    pub body: Range<usize>,
 }
 
 /// How a message is protected with OpenPGP.
@@ -91,7 +97,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
             subject: message.subject().map(str::to_owned),
             date: message
                 .date()
-                .filter(|date| date.is_valid())
+                .filter(mail_parser::DateTime::is_valid)
                 .and_then(|date| u64::try_from(date.to_timestamp()).ok())
                 .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             message_id: message.message_id().map(str::to_owned),
@@ -101,8 +107,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .map(str::to_owned),
             references: message
                 .references()
-                .map(|ids| ids.iter().map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.iter().map(str::to_owned).collect()),
             bulk: sent_in_bulk(&fields),
         },
         reply_to: addresses(message.reply_to()),
@@ -142,12 +147,6 @@ fn merged_body<'m>(
     has_wanted.then(|| bodies.join("\n"))
 }
 
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 /// Every leaf part that is not a text or HTML body part, in document order. mail-parser follows
 /// RFC 8621 §4.1.4, which leaves inline media shown in both bodies out of `attachments`.
 fn attachment_parts<'m>(message: &'m Message<'_>) -> Vec<MessagePart<'m>> {
@@ -184,11 +183,13 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<Address> {
 fn attachment(part: MessagePart<'_>) -> Attachment {
     let content_type = part
         .content_type()
-        .map(|ct| match ct.subtype() {
-            Some(subtype) => format!("{}/{subtype}", ct.ctype()),
-            None => ct.ctype().to_owned(),
-        })
-        .unwrap_or_else(|| "application/octet-stream".to_owned())
+        .map_or_else(
+            || "application/octet-stream".to_owned(),
+            |ct| match ct.subtype() {
+                Some(subtype) => format!("{}/{subtype}", ct.ctype()),
+                None => ct.ctype().to_owned(),
+            },
+        )
         .to_ascii_lowercase();
     let announced = announced_size(&part);
     let decoded = part.decoded_len();
@@ -207,7 +208,12 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
             Encoding::None => TransferEncoding::Plain,
         },
         stored: decoded > 0 || announced.is_none(),
+        body: offset(part.offset_body())..offset(part.offset_end()),
     }
+}
+
+fn offset(at: impl TryInto<usize>) -> usize {
+    at.try_into().unwrap_or(usize::MAX)
 }
 
 /// The IMAP section path of `part`: its position in each enclosing multipart, and `[1]` for
@@ -230,13 +236,13 @@ fn path(part: &MessagePart<'_>) -> Vec<u32> {
 /// The decoded content of the part at `path` of a raw message, as [`Attachment::part`] names it.
 pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
     let mut content = None;
-    with_part_contents(raw, &[path], |part| content = part.map(<[u8]>::to_vec));
+    with_part_contents(raw, &[path], |part| content = part.map(Cow::into_owned));
     content
 }
 
 /// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
 /// `None` for a part it lacks, parsing the message once.
-pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<&[u8]>)) {
+pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<Cow<'_, [u8]>>)) {
     let message = MessageParser::new().parse(raw);
     let root = message.as_ref().map(Message::root_part);
     for path in paths {
@@ -246,7 +252,7 @@ pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Opt
                 part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
             }),
         });
-        each(part.as_ref().map(MessagePart::decoded).as_deref());
+        each(part.as_ref().map(MessagePart::decoded));
     }
 }
 
@@ -490,8 +496,26 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(msg.attachments, expected);
+    }
+
+    #[test]
+    fn an_attachment_names_where_its_encoded_content_sits() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: image/png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let msg = parse(&raw);
+        let body = msg.attachments[0].body.clone();
+        assert_eq!(raw[body].trim_ascii(), b"AAECAwQF");
     }
 
     #[test]
@@ -581,7 +605,7 @@ mod tests {
         ]);
         let mut contents = Vec::new();
         with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
-            contents.push(part.map(<[u8]>::to_vec))
+            contents.push(part.map(Cow::into_owned));
         });
         assert_eq!(
             contents,
@@ -654,6 +678,7 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(
             (msg.text.as_deref(), msg.attachments),

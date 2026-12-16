@@ -44,7 +44,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-webpki-roots = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # `async-io`, not ksni's default `tokio`: that would switch zbus to tokio for GPUI's accesskit and
@@ -55,6 +54,7 @@ notify-rust = "4.19"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [dev-dependencies]
+base64 = "0.22"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }

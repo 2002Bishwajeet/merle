@@ -282,7 +282,7 @@ fn record(
         return Ok(());
     }
     let name = address.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    let words = format!(" {} {email}", name.map(str::to_lowercase).unwrap_or_default());
+    let words = format!(" {} {email}", name.map_or_default(str::to_lowercase));
     let at = unix_seconds(at.min(SystemTime::now()));
     let (sent, received, weight) = match direction {
         Direction::Sent => (1, 0, SENT_WEIGHT),
@@ -394,6 +394,7 @@ mod tests {
             store
                 .save_account(&Account {
                     id: AccountId(1),
+                    name: None,
                     host: "localhost".into(),
                     port: 993,
                     tls: TlsMode::Implicit,
@@ -435,7 +436,7 @@ mod tests {
             .record_sent("m1", &[ada.clone(), ada_again.clone()], at(1))
             .unwrap();
         let sent = mailbox(&mut store, "Sent", Some(MailboxRole::Sent));
-        let mut msg = message(1, person("", "me@example.com"), vec![ada.clone()], 2);
+        let mut msg = message(1, person("", "me@example.com"), vec![ada], 2);
         msg.envelope.cc = vec![ada_again];
         store.add_messages(sent, &[msg]).unwrap();
         let count: i64 = store
@@ -861,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn suggests_within_5_ms_among_20000_contacts() {
+    fn perf_suggests_within_5_ms_among_20000_contacts() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let people: Vec<Address> = (0..20_000)

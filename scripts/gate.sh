@@ -22,8 +22,10 @@ mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
 fail=0
+# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests (CI runs them as parallel jobs).
 check() {
   local name=$1; shift
+  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [ "$name" != test ] && return ;; esac
   local log=.harness/gate/$name.log
   "$@" >"$log" 2>&1
   local code=$?
@@ -48,9 +50,15 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
     fi
   fi
   if [ ${#tests[@]} = 0 ]; then echo "SKIP test (GUI crates only; CI runs them)"
-  else check test cargo nextest run "${tests[@]}" --locked --no-tests=warn; fi
+  else
+    # perf_* tests assert wall-clock budgets; a loaded local machine fails them without a regression.
+    [ -z "${CI:-}" ] && tests+=(-E 'not test(/(^|::)perf_/)')
+    check test cargo nextest run "${tests[@]}" --locked --no-tests=warn
+  fi
 fi
 check deny cargo deny --log-level error check
+check boundaries scripts/harness/boundaries.sh
+check main-sync scripts/harness/main-sync.sh
 check diff-guard scripts/harness/diff-guard.sh
 printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json

@@ -18,9 +18,10 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 const DEFAULT_ACTION: &str = "default";
 
 /// Shows `alert` from a thread of its own, which waits for a click until the notification closes.
-pub(super) fn show(alert: Alert, requests: Sender<Request>) {
-    let (title, body) = text(&alert);
-    let opens = target(&alert);
+pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
+    let (title, body) = text(alert);
+    let opens = target(alert);
+    let id = alert.id;
     let mut notification = Notification::new();
     notification
         .appname(APP_NAME)
@@ -38,13 +39,13 @@ pub(super) fn show(alert: Alert, requests: Sender<Request>) {
         .name("notification".into())
         .spawn(move || match notification.show() {
             Ok(shown) => {
-                let _ = requests.send_blocking(Request::Shown(alert.id, shown.id()));
+                let _ = requests.send_blocking(Request::Shown(id, shown.id()));
                 shown.wait_for_action(|action| {
                     if action == DEFAULT_ACTION {
                         let _ = requests.send_blocking(Request::Open(opens));
                     }
                 });
-                let _ = requests.send_blocking(Request::Closed(alert.id));
+                let _ = requests.send_blocking(Request::Closed(id));
             }
             Err(error) => log::warn!("can't show a notification: {error}"),
         });

@@ -19,7 +19,7 @@ screenshot compose-02-suggestions-dark.png
 appearance light
 screenshot compose-02-suggestions-light.png
 key enter
-drop compose compose-01-reply-light.png
+drop compose-subject compose-01-reply-light.png
 screenshot compose-03-attached-light.png
 appearance dark
 screenshot compose-03-attached-dark.png
