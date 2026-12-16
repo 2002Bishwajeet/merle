@@ -1308,7 +1308,7 @@ async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut 
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-3");
+    click(cx, *window, "0-4");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     cx.update_window(*window, |_, window, cx| {
         window.render_frame(cx);
@@ -1342,7 +1342,7 @@ async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-3");
+    click(cx, *window, "0-4");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     let height = cx
         .update_window(*window, |_, window, _| {
