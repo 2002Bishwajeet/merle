@@ -1,0 +1,129 @@
+# Ergane harness config for rust-mail. Reference: the Ergane README and templates/config.toml.
+repo              = "2002Bishwajeet/rust-mail"   # REPO / R / repo in every script
+default_branch    = "main"
+lanes             = 5                            # implement-epic.js LANES
+fix_rounds        = 5                            # MAX_FIX_ROUNDS
+should_fix_rounds = 2                            # MAX_SHOULD_FIX_ROUNDS
+fails_in_a_row    = 3                            # MAX_FAILS_IN_A_ROW
+max_issues        = 20                           # implement.md --max default
+branch_prefix     = "agent/"                     # agent/<n>-<slug>
+worktree_dir      = ".claude/worktrees"          # cleanup.sh, ciFixPrompt
+
+[run]
+max_attempts = 3   # three needs-fix attempts, then blocked (publishPrompt); now within one run, not one per wave
+
+[labels]   # all as hard-coded in select.mjs, lander.sh and implement-epic.js
+ready        = "agent-ready"
+needs_fix    = "needs-fix"
+blocked      = "blocked"
+hold         = "hold"
+ci_failed    = "ci-failed"
+harness_pr   = "agent-harness"
+owner        = "owner"
+needs_design = "needs-design"
+
+[gate]
+command         = "scripts/gate.sh --changed"   # the definition of done; agents never run it locally
+ci_workflow     = "ci.yml"                      # ci-gate.sh: gh workflow run ci.yml
+ci_jobs         = ["gate", "test", "ui"]        # lander.sh required gate + ui (test always reports with them); ui skips itself when the app isn't affected
+ci_wait_minutes = 9                             # ci-gate.sh: 18 polls x 30 s
+autofix         = ["cargo fmt --all"]           # ci-gate.sh
+autofix_message = "style: cargo fmt"
+failure_pattern = '^(FAIL|PASS|SKIP) |^ +FAIL \[|panicked at|^error(\[|:)|^\[ui-check\]|budget|exceeded'
+local_hint      = """Locally, every build waits for one machine-wide lock, so iterate with only the tests you are \
+working on (`scripts/harness/serial.sh cargo nextest run -p <crate> -E 'test(<name>)'`) and \
+`serial.sh cargo clippy -p <crate> --all-targets -- -D warnings` for the crates you touched. Never run the GUI crates' \
+tests (app, mail-render) locally: CI runs them. Tests named `perf_*` assert wall-clock budgets and run on CI only; \
+name any new timing test that way. Never run `scripts/ui-check.sh` locally, even if the issue lists it."""
+
+[checks]   # ci-gate.sh runs these before the push; both stay in rust-mail and also run inside scripts/gate.sh on CI
+migrations = "scripts/harness/migrations.sh"   # was hard-coded in ci-gate.sh
+boundaries = "scripts/harness/boundaries.sh"   # cargo metadata --no-deps, no build
+
+[resources]   # #217: issues on the same entry never run at once. Issues declare `Touches: migrations`; without it, Scope paths under these globs count
+migrations = ["crates/store/migrations/**"]
+
+[diff_guard]   # diff-guard.sh
+files      = ["*.rs"]
+forbidden  = '#\[ignore|todo!\(|unimplemented!\(|dbg!\(|#!?\[(allow|expect)\((clippy|dead_code|unused)'
+test_files = '(^|/)tests?/|_test\.rs$'
+test_fn    = '^\s*#\[(tokio::|gpui::|gpui_kit::)?test'
+protected  = ["docs/adr", "docs/SPEC.md"]
+
+[throttle]   # serial.sh stays in rust-mail: per-worktree cargo target dirs seeded by reflink, then the heavy lock
+command = "scripts/harness/serial.sh"
+lock    = "/tmp/journal-heavy.lock"   # the machine-wide heavy lock cleanup.sh waits on
+heavy   = "cargo builds, tests and clippy (the machine has 16 GB)"
+
+[merge]
+method        = "squash"
+auto          = true
+max_ci_rounds = 2   # lander.sh MAX_CI_ROUNDS
+delete_branch = true
+owner_checks  = ["cla"]  # #220: rerun once, then report; never a fix round
+
+[commit]
+attribution = "none"   # CLAUDE.md: no Co-Authored-By, no "Generated with Claude Code", no session links
+style       = "Conventional commits referencing the issue (`feat(engine): … (#12)`)"
+
+[agent]
+docs          = "docs/SPEC.md sections and ADRs"
+stop_doc      = "docs/HARNESS.md (Unattended runs)"
+licensing_doc = "docs/LICENSING.md"
+prior_art     = "docs/PRIOR-ART.md (clones in ~/agent-work/prior-art/)"
+skills        = ["rust-best-practices", "rust-testing", "ponytail"]   # skillsFor(): every issue
+default_area  = "engine"
+ui_areas      = "ui|app|render"                                       # UI_AREAS
+review_focus  = """lost or duplicated mail on reconnect or UIDVALIDITY change, blocking I/O on the UI thread, \
+the engine depending on UI, credentials outside the keyring, remote content loaded by default, and any crate edge \
+boundaries.sh would reject."""
+ui_notes      = """verified headlessly: GPUI/GPUI Kit test contexts for interaction, and for flows the GPUI Kit driver \
+under a virtual display (`xvfb-run -a -s '-screen 0 1280x800x24' env GPUI_KIT_DRIVER=stdin cargo run -p app --features \
+driver < <script>`, the script ends with `screenshot <path>.png`). Save screenshots under `evidence/<issue>/` and open \
+every one with the Read tool: blank, clipped or overlapping output is a failure. Run only the driver flows this issue \
+adds or changes. Never run `scripts/ui-check.sh` locally: CI's ui job runs the full suite on every PR, and the lander \
+won't merge without it. Visual design is deferred until the owner's design session (docs/DESIGN.md, function first): \
+use GPUI Kit defaults and theme tokens, and don't spend time polishing looks."""
+models = { S = "sonnet", M = "opus", L = "opus" }
+effort = { S = "medium", M = "high", L = "xhigh" }
+
+[agent.area_skills]   # skillsFor(): regex on Area
+"imap|smtp|sync|mcp|fixture|engine" = ["rust-async-patterns"]
+"ui|app|render"                     = ["gpui-kit", "gpui-kit-design-guides", "docs/DESIGN.md", "accessibility"]
+
+[skills]   # rust-mail's own Rust skills, vendored in its .claude/skills/
+simplify = ["rust-best-practices"]   # simplifyPrompt: needless clones, Box<dyn>, single-use traits, dead code
+review   = []
+
+[report]
+journal      = "Journal"      # the claude.ai Journal MCP connector
+journal_tag  = "rust-mail"
+owner_issue  = 0              # the open issue labelled owner
+notify       = "yantra notify"
+runs_dir     = ".harness/runs"
+fallback_dir = "docs/reports"
+
+[hooks]
+post_run = """If crates/app exists on main, build and install the app so the owner can try it: in a clean checkout of \
+origin/main, `scripts/harness/serial.sh cargo build --release -p app`, copy the binary to `~/.local/bin/rust-mail`, and \
+add `~/.local/share/applications/rust-mail.desktop` (Name=rust-mail, Exec=rust-mail). Note in the report what works in \
+it and how to start it, or why it couldn't be built."""
+
+[runner]
+session      = "rm-overnight"
+log_dir      = "~/agent-work"
+path         = ["~/.local/bin", "~/.cargo/bin"]
+min_mem_gb   = 2
+max_restarts = 6
+
+[cleanup]
+idle_minutes       = 120
+cache_dir          = "~/.cache/rust-mail-target"      # the shared cargo target dir (CARGO_TARGET_DIR default)
+cache_max_gb       = 30                               # TARGET_MAX_GB
+min_free_gb        = 40                               # MIN_FREE_GB
+worktree_cache_dir = "~/.cache/rust-mail-target-wt"   # serial.sh per-worktree target dirs
+prune              = ["~/.cargo/registry/src", "~/.cargo/registry/cache", "~/.cargo/git/checkouts"]
+prune_days         = 14
+evidence           = ["evidence", ".harness/gate"]
+evidence_days      = 7
+
