@@ -54,6 +54,7 @@ notify-rust = "4.19"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [dev-dependencies]
+base64 = "0.22"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }

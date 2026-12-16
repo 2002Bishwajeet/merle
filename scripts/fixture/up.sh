@@ -3,6 +3,10 @@
 # domain. Safe to run again: a running fixture is left as it is.
 source "$(dirname "$0")/lib.sh"
 
+if podman container exists "$NAME" 2>/dev/null && ! podman port "$NAME" 587/tcp >/dev/null 2>&1; then
+  podman rm -f "$NAME" >/dev/null
+fi
+
 case $(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo missing) in
   true) ;;
   false) podman start "$NAME" >/dev/null ;;
@@ -33,11 +37,16 @@ if ! jmap '[["x:NetworkListener/get",{},"g"]]' | grep -q '"name":"submission"'; 
     "protocol":"smtp","useTls":true,"implicitTls":false}}},"c"]]' >/dev/null
   restart=1
 fi
-# Stalwart's default inbound throttles (25 mails per sender domain and recipient per hour) make the
-# send tests fail once a day's runs have used them up. Destroyed throttles apply after a restart.
-if jmap '[["x:MtaInboundThrottle/query",{},"q"]]' | grep -q '"ids":\["'; then
-  jmap '[["x:MtaInboundThrottle/query",{},"q"],
-    ["x:MtaInboundThrottle/set",{"#destroy":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"d"]]' >/dev/null
+# Stalwart's default inbound throttles (5 connections per second per sender IP, 25 mails per sender
+# domain and recipient per hour) fail concurrent and repeated send tests with 452 4.4.5. Destroyed
+# defaults come back after a restart, so they are disabled instead, which is idempotent. A running
+# server may keep enforcing a throttle it loaded as enabled, so it restarts once after one was.
+throttles=$(jmap '[["x:MtaInboundThrottle/query",{},"q"],
+  ["x:MtaInboundThrottle/get",{"#ids":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"g"]]')
+if grep -q '"enable":true' <<<"$throttles"; then
+  object_ids <<<"$throttles" | while read -r id; do
+    jmap '[["x:MtaInboundThrottle/set",{"update":{"'"$id"'":{"enable":false}}},"u"]]' >/dev/null
+  done
   restart=1
 fi
 if [ $restart = 1 ]; then

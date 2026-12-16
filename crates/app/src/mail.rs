@@ -2607,10 +2607,176 @@ mod tests {
             (Err(cancelled()), true, b"mine".to_vec())
         );
         assert_eq!(kept(&mut store, message, &download.attachment.part), None);
-        let staged = std::fs::read_dir(directory.path())
+        assert_eq!(staged_entries(&directory), 0);
+    }
+
+    fn staged_entries(directory: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(directory.path())
             .unwrap()
-            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".tmp"));
-        assert!(!staged);
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".tmp")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_download_that_fails_on_the_server_midway_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        let then = server.clone();
+        server.after_next("fetch_part_chunk", move || {
+            then.fail_next("fetch_part_chunk", Error::Network("reset".into()));
+        });
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                download.transfer.written() > 0,
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+                kept(&mut store, message, &download.attachment.part),
+            ),
+            (
+                Err(Error::Network("reset".into())),
+                true,
+                b"mine".to_vec(),
+                0,
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_download_from_a_renumbered_mailbox_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.change_uid_validity("INBOX").unwrap();
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                download.transfer.written(),
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+            ),
+            (
+                Err(Error::UidValidityChanged {
+                    mailbox: "INBOX".into()
+                }),
+                0,
+                b"mine".to_vec(),
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn a_download_of_a_message_gone_from_the_server_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.expunge("INBOX", engine::Uid::new(1).unwrap()).unwrap();
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+                kept(&mut store, message, &download.attachment.part),
+            ),
+            (Err(Error::Gone), b"mine".to_vec(), 0, None)
+        );
+    }
+
+    #[test]
+    fn a_download_that_cannot_open_the_store_leaves_the_chosen_file_as_it_was() {
+        let (directory, profile, _store, submission) = handed_over();
+        let to = directory.path().join("agenda.csv");
+        std::fs::write(&to, b"mine").unwrap();
+        let download = Download {
+            account: submission.account.id,
+            message: MessageId(1),
+            attachment: left_on_the_server(),
+            to: to.clone(),
+            transfer: Arc::default(),
+        };
+        let (files, queued) = unbounded_channel();
+        let (done, answer) = oneshot::channel();
+        files.send((download, done)).unwrap();
+        drop(files);
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let unopenable = directory.path().join("no-such-directory").join("mail.db");
+        let keys = (unopenable.as_path(), &profile.key);
+        let answer = runtime().block_on(async {
+            download_files(&login, keys, queued).await;
+            answer.await.unwrap()
+        });
+        assert_eq!(
+            (
+                answer.unwrap_err().starts_with("store: "),
+                std::fs::read(&to).unwrap(),
+                staged_entries(&directory)
+            ),
+            (true, b"mine".to_vec(), 0)
+        );
+    }
+
+    #[test]
+    fn a_download_that_cannot_reach_the_server_leaves_the_chosen_file_as_it_was() {
+        let (directory, profile, _store, submission) = handed_over();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            host: "127.0.0.1".into(),
+            port: closed.local_addr().unwrap().port(),
+            ..submission.account
+        };
+        drop(closed);
+        let to = directory.path().join("agenda.csv");
+        std::fs::write(&to, b"mine").unwrap();
+        let download = Download {
+            account: account.id,
+            message: MessageId(1),
+            attachment: left_on_the_server(),
+            to: to.clone(),
+            transfer: Arc::default(),
+        };
+        let (files, queued) = unbounded_channel();
+        let (done, answer) = oneshot::channel();
+        files.send((download, done)).unwrap();
+        drop(files);
+        let login = Login::new(&account, "secret".into(), profile.tls.clone());
+        let keys = (profile.database.as_path(), &profile.key);
+        let answer = runtime().block_on(async {
+            download_files(&login, keys, queued).await;
+            answer.await.unwrap()
+        });
+        assert_eq!(
+            (
+                answer.unwrap_err().starts_with("network error"),
+                std::fs::read(&to).unwrap(),
+                staged_entries(&directory)
+            ),
+            (true, b"mine".to_vec(), 0)
+        );
     }
 
     #[test]
