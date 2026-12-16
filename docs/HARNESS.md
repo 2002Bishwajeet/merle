@@ -3,7 +3,7 @@
 ## Checks
 
 `scripts/gate.sh` is the definition of done. It runs:
-- migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `scripts/harness/ci-gate.sh` also runs it before pushing;
+- migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `scripts/harness/ci-gate.sh` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo nextest run`;

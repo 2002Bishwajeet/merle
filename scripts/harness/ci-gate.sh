@@ -12,9 +12,9 @@ case $branch in ""|main) echo "ci-gate: run it on a feature branch" >&2; exit 2 
 [ -n "$(git status --porcelain --untracked-files=no)" ] && { echo "ci-gate: commit first; CI checks what is committed" >&2; exit 2; }
 sha=$(git rev-parse HEAD)
 git fetch -q origin main
-scripts/harness/migrations.sh || { mkdir -p .harness
+out=$(scripts/harness/migrations.sh 2>&1) || { echo "FAIL migrations (exit 1):"; sed 's/^/    /' <<<"$out"; mkdir -p .harness
   printf '{"sha":"%s","pass":false,"checks":[{"check":"migrations","exit":1}],"where":"local"}\n' "${sha:0:7}" > .harness/gate.json
-  echo "ci-gate: fix the migrations above first; CI was not started" >&2; exit 1; }
+  echo "ci-gate: CI was not started" >&2; exit 1; }
 git push -q origin "HEAD:refs/heads/$branch" 2>&1 | grep -v '^remote:' >&2
 # Newer gh refuses to print logs with colour codes unless told to; older gh has no such flag.
 esc=; gh api --help 2>/dev/null | grep allow-escape-sequences >/dev/null && esc=--allow-escape-sequences
