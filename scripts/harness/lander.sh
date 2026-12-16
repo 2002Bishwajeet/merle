@@ -3,6 +3,7 @@
 # For each open PR labelled agent-harness (not draft, hold, ci-failed or blocked):
 #   checks still running        → leave it for the next tick
 #   all green                   → squash-merge (or update the branch if it is behind), clean up its worktree
+#   a red cla check            → rerun it once, then report to the owner (never a fix round)
 #   a check red or a conflict   → comment the failing job's log tail and label ci-failed, so the next
 #                                 harness wave sends a fix agent; after MAX_CI_ROUNDS reds, label blocked
 set -uo pipefail
@@ -54,6 +55,19 @@ for pr in $prs; do
   for need in gate ui; do cut -f1 <<<"$rollup" | grep -qxF $need || continue 2; done
   grep -qvP '\tCOMPLETED\t' <<<"$rollup" && continue
   red=$(grep -P '\tCOMPLETED\t' <<<"$rollup" | grep -vP '\t(SUCCESS|SKIPPED|NEUTRAL)\t' || true)
+  # A red cla check is never the code's fault, so it never becomes a fix round: rerun it once, then ask the owner.
+  cla_red=$(grep -P '^cla\t' <<<"$red" || true)
+  red=$(grep -vP '^cla\t' <<<"$red" || true)
+  if [ -n "$cla_red" ] && [ -z "$red" ]; then
+    run=$(cut -f4 <<<"$cla_red" | sed -nE 's#.*/runs/([0-9]+).*#\1#p')
+    if [ -n "$run" ] && [ ! -e .harness/cla-rerun-$pr ] && gh run rerun "$run" --failed -R $REPO >/dev/null 2>&1; then
+      touch .harness/cla-rerun-$pr; note "#$pr cla failed; reran it once"
+    elif [ ! -e .harness/cla-reported-$pr ]; then
+      touch .harness/cla-reported-$pr; note "#$pr cla still failing; reported to the owner"
+      scripts/harness/report-problem.sh "The CLA check fails on PR #$pr after a rerun. That needs the owner (signature or allowlist), not a fix round." >/dev/null
+    fi
+    continue
+  fi
   if [ -n "$red" ]; then
     run=$(head -1 <<<"$red" | cut -f4 | sed -nE 's#.*/runs/([0-9]+).*#\1#p')
     logs=$( [ -n "$run" ] && gh run view "$run" -R $REPO --log-failed 2>/dev/null | cut -f2- | grep -vE '^\s*$' | tail -60)
