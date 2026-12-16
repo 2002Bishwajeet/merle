@@ -120,7 +120,7 @@ ${skillsFor(issue)}
 
 Write tests first for logic, then the code. ${HEAVY} ${GATE} ${UI_AREAS.test((issue.area || '').toLowerCase()) ? UI : ''}
 
-Work only inside this worktree, never in ${repoRoot} itself. Commit on the branch with conventional commits referencing #${issue.number}. ${NO_ATTRIBUTION} Don't push or open a PR; a later stage does. Before returning, commit and run \`scripts/harness/ci-gate.sh\` once and make sure it passes, or say exactly what still fails. (It pushes the branch; that's expected. Don't open a PR.)`
+Work only inside this worktree, never in ${repoRoot} itself. Commit on the branch with conventional commits referencing #${issue.number}. ${NO_ATTRIBUTION} Don't push or open a PR; a later stage does. Before returning, commit and run \`scripts/harness/ci-gate.sh\` once and make sure it passes, or say exactly what still fails. (It pushes the branch and may commit \`cargo fmt\` changes as "style: cargo fmt"; both are expected, keep that commit. Don't open a PR.)`
 }
 
 function simplifyPrompt(issue, impl) {
@@ -136,7 +136,7 @@ Return the implementer fields (status "done") with summary = what was removed or
 function checkPrompt(issue, impl) {
   return `Check issue #${issue.number} of ${REPO}, branch ${impl.branch}. ${cdInto(impl)} and work only there. Don't edit, commit or push.
 
-1. Run \`scripts/harness/ci-gate.sh > /tmp/rm-${issue.number}-gate.log 2>&1; echo exit=$?\` (600000 ms timeout, foreground; on exit=75 run it again, up to 6 times: CI is still running). It pushes the branch, which is fine. Copy \`.harness/gate.json\` verbatim into gateJson, and every FAIL block from the log verbatim into gateFailures.
+1. Run \`scripts/harness/ci-gate.sh > /tmp/rm-${issue.number}-gate.log 2>&1; echo exit=$?\` (600000 ms timeout, foreground; on exit=75 run it again, up to 6 times: CI is still running). It pushes the branch and may commit \`cargo fmt\` changes as "style: cargo fmt"; both are expected, so keep that commit. Copy \`.harness/gate.json\` verbatim into gateJson, and every FAIL block from the log verbatim into gateFailures.
 2. Run the issue's \`## Verification\` commands other than \`scripts/gate.sh\` and \`scripts/ui-check.sh\` (CI ran both in step 1), in order (\`gh issue view ${issue.number} -R ${REPO}\`). ${HEAVY}
 3. Go through each \`## Acceptance criteria\` box and decide from commands, tests and code whether it is met. List unmet ones with the evidence. Boxes only the owner can judge (taste, real accounts, real devices) go in ownerOnly.
 ${UI_AREAS.test((issue.area || '').toLowerCase()) ? `4. ${UI} List the screenshots you looked at.` : ''}
