@@ -164,6 +164,7 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
         encrypts: true,
         missing,
         smime: true,
+        ..KeyStatus::default()
     })
 }
 
@@ -469,6 +470,7 @@ mod tests {
                 encrypts: true,
                 missing: vec!["carol@example.org".into()],
                 smime: true,
+                ..KeyStatus::default()
             })
         );
     }

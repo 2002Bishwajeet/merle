@@ -1,35 +1,67 @@
 use std::time::Duration;
 
+use engine::KeyOrigin;
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::crypto::hash::HashAlgorithm;
 
 use crate::{Error, PublicKey, Result};
 
-/// HTTPS GET for WKD, behind a trait so tests use a fake.
-pub trait WkdClient {
-    /// The body at `url`, or `None` when the server has nothing there (404).
+/// The keyserver asked after the Web Key Directory: keys.openpgp.org's VKS API, which publishes
+/// a key for an address only once its owner confirmed the address.
+const VKS: &str = "https://keys.openpgp.org/vks/v1/by-email/";
+
+/// HTTPS GET for key lookups, behind a trait so tests use a fake.
+pub trait KeyClient {
+    /// The body at `url`, or `None` when the server has nothing there (404 or a redirect).
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>>;
 }
 
-/// [`WkdClient`] over HTTPS. Blocking: call it off the UI thread.
-pub struct HttpsWkd(ureq::Agent);
+/// [`KeyClient`] over HTTPS. It follows no redirects, so a lookup reaches only the hosts its URL
+/// names; a redirect counts as nothing there, since many domains redirect every path elsewhere.
+/// Blocking: call it off the UI thread.
+pub struct HttpsKeys {
+    agent: ureq::Agent,
+    /// Where every request goes instead, for tests against a local server.
+    via: Option<String>,
+}
 
 const MAX_KEY_BYTES: u64 = 1024 * 1024;
 
-impl Default for HttpsWkd {
-    fn default() -> Self {
+impl HttpsKeys {
+    fn new(via: Option<String>) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
+            .https_only(via.is_none())
+            .max_redirects(0)
             .http_status_as_error(false)
             .build();
-        HttpsWkd(config.into())
+        HttpsKeys {
+            agent: config.into(),
+            via,
+        }
+    }
+
+    /// Sends every request to `base` instead, as `{base}/{host}/{path}`: for tests against a
+    /// local HTTP server.
+    pub fn via(base: &str) -> Self {
+        Self::new(Some(base.to_owned()))
     }
 }
 
-impl WkdClient for HttpsWkd {
+impl Default for HttpsKeys {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl KeyClient for HttpsKeys {
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>> {
-        let wkd = |error: ureq::Error| Error::Wkd(format!("{url}: {error}"));
-        let mut response = self.0.get(url).call().map_err(wkd)?;
+        let fail = |error: ureq::Error| Error::Lookup(format!("{url}: {error}"));
+        let sent = match &self.via {
+            Some(base) => format!("{base}/{}", url.trim_start_matches("https://")),
+            None => url.to_owned(),
+        };
+        let mut response = self.agent.get(&sent).call().map_err(fail)?;
         match response.status().as_u16() {
             200 => Ok(Some(
                 response
@@ -37,19 +69,38 @@ impl WkdClient for HttpsWkd {
                     .with_config()
                     .limit(MAX_KEY_BYTES)
                     .read_to_vec()
-                    .map_err(wkd)?,
+                    .map_err(fail)?,
             )),
-            404 => Ok(None),
-            status => Err(Error::Wkd(format!("{url}: HTTP {status}"))),
+            300..=399 | 404 => Ok(None),
+            status => Err(Error::Lookup(format!("{url}: HTTP {status}"))),
         }
     }
+}
+
+/// Finds the public key for `email` online, as Thunderbird does: in its domain's Web Key
+/// Directory, then on keys.openpgp.org. Only `email` is sent, and only to its domain and
+/// keys.openpgp.org. `None` when neither publishes a valid key with that address, or when the
+/// domain couldn't be asked but keys.openpgp.org answered without one; an error when
+/// keys.openpgp.org couldn't be asked and the domain had no key.
+pub fn find_key(email: &str, client: &dyn KeyClient) -> Result<Option<(PublicKey, KeyOrigin)>> {
+    if wkd_urls(email).is_none() {
+        return Err(Error::Lookup(format!("not an address: {email}")));
+    }
+    let wkd = wkd_lookup(email, client);
+    if let Ok(Some(key)) = wkd {
+        return Ok(Some((key, KeyOrigin::Wkd)));
+    }
+    let found = client.get(&format!("{VKS}{}", percent_encode(email)))?;
+    Ok(found
+        .and_then(|body| key_for(&body, email))
+        .map(|key| (key, KeyOrigin::Keyserver)))
 }
 
 /// Looks up the public key for `email` in its domain's Web Key Directory, trying the advanced
 /// method, then the direct one (draft-koch-openpgp-webkey-service §3.1). `None` when neither
 /// publishes a valid key with that address.
-pub fn wkd_lookup(email: &str, client: &dyn WkdClient) -> Result<Option<PublicKey>> {
-    let urls = wkd_urls(email).ok_or_else(|| Error::Wkd(format!("not an address: {email}")))?;
+fn wkd_lookup(email: &str, client: &dyn KeyClient) -> Result<Option<PublicKey>> {
+    let urls = wkd_urls(email).ok_or_else(|| Error::Lookup(format!("not an address: {email}")))?;
     let mut outcome = Ok(None);
     for url in urls {
         outcome = client.get(&url);
@@ -63,7 +114,7 @@ pub fn wkd_lookup(email: &str, client: &dyn WkdClient) -> Result<Option<PublicKe
 }
 
 /// The advanced and the direct WKD URL for `email`.
-pub fn wkd_urls(email: &str) -> Option<[String; 2]> {
+fn wkd_urls(email: &str) -> Option<[String; 2]> {
     let (local, domain) = email.rsplit_once('@')?;
     if local.is_empty() || domain.is_empty() {
         return None;
@@ -148,7 +199,7 @@ mod tests {
         }
     }
 
-    impl WkdClient for FakeWkd {
+    impl KeyClient for FakeWkd {
         fn get(&self, url: &str) -> Result<Option<Vec<u8>>> {
             self.requested.borrow_mut().push(url.to_owned());
             self.responses.get(url).cloned().unwrap_or(Ok(None))
@@ -205,7 +256,7 @@ mod tests {
     #[test]
     fn falls_back_to_direct_method_when_advanced_fails() {
         let wkd = fake(vec![
-            (ADVANCED, Err(Error::Wkd("no such host".into()))),
+            (ADVANCED, Err(Error::Lookup("no such host".into()))),
             (DIRECT, Ok(Some(bob_binary()))),
         ]);
         assert!(wkd_lookup("bob@example.org", &wkd).unwrap().is_some());
@@ -228,7 +279,7 @@ mod tests {
 
     #[test]
     fn direct_failure_is_an_error() {
-        let wkd = fake(vec![(DIRECT, Err(Error::Wkd("HTTP 500".into())))]);
+        let wkd = fake(vec![(DIRECT, Err(Error::Lookup("HTTP 500".into())))]);
         assert!(wkd_lookup("bob@example.org", &wkd).is_err());
     }
 }

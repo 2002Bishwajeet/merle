@@ -14,9 +14,9 @@ use std::time::{Duration, SystemTime};
 
 use engine::autoconfig::{self, Found};
 use engine::{
-    Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession, InboxChange,
-    InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing,
-    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
+    Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing,
+    Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
     UidValidity, Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
@@ -450,6 +450,77 @@ impl Mail {
     /// What compose can do with the keys there are for mail from `from` to `recipients`.
     pub fn key_status(&mut self, from: &str, recipients: &[Address]) -> KeyStatus {
         openpgp::key_status(&mut self.store, from, recipients)
+    }
+
+    /// Looks up online the keys of `emails`, recipients just added without one: only when the
+    /// setting allows, and each address at most once a day unless its lookup failed. Resolves to
+    /// whether any was looked up.
+    pub fn find_keys(&mut self, emails: Vec<String>, cx: &App) -> Task<bool> {
+        if !self.settings.find_keys {
+            return Task::ready(false);
+        }
+        let now = SystemTime::now();
+        let due: Vec<String> = emails
+            .into_iter()
+            .filter(|email| {
+                self.store
+                    .claim_key_lookup(email, now)
+                    .inspect_err(|error| log::warn!("can't record the key lookup of {email}: {error}"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if due.is_empty() {
+            return Task::ready(false);
+        }
+        let finding = self.on_key_thread(cx, move |store, client| {
+            for email in &due {
+                if let Err(error) = openpgp::find_key(store, client, email) {
+                    log::warn!("{error}");
+                    if let Err(error) = store.release_key_lookup(email) {
+                        log::warn!("can't forget the failed key lookup of {email}: {error}");
+                    }
+                }
+            }
+            Ok(String::new())
+        });
+        cx.background_spawn(async move { finding.await.is_ok() })
+    }
+
+    /// Looks up `email`'s key online now, as Settings' Find key asks: whatever the setting and
+    /// however recently it was looked up. Says what came of it.
+    pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
+        self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))
+    }
+
+    /// Runs `lookup` on a thread of its own, with a store connection of its own: it waits on the
+    /// network.
+    fn on_key_thread(
+        &self,
+        cx: &App,
+        lookup: impl FnOnce(&mut Store, &dyn mail_pgp::KeyClient) -> Result<String, String> + Send + 'static,
+    ) -> Task<Result<String, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let client = self.profile.keys.clone();
+        let (found, received) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = Store::open(&database, &key)
+                .map_err(|error| error.to_string())
+                .and_then(|mut store| lookup(&mut store, &*client));
+            drop(found.try_send(result));
+        });
+        cx.background_spawn(async move {
+            received
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The key lookup stopped.".into()))
+        })
+    }
+
+    /// Records what the user decided about the key kept for `email`.
+    pub fn set_acceptance(&mut self, email: &str, acceptance: Acceptance) -> Result<(), String> {
+        self.store
+            .set_acceptance(email, acceptance)
+            .map_err(|error| error.to_string())
     }
 
     /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
@@ -2583,10 +2654,176 @@ mod tests {
             (Err(cancelled()), true, b"mine".to_vec())
         );
         assert_eq!(kept(&mut store, message, &download.attachment.part), None);
-        let staged = std::fs::read_dir(directory.path())
+        assert_eq!(staged_entries(&directory), 0);
+    }
+
+    fn staged_entries(directory: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(directory.path())
             .unwrap()
-            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".tmp"));
-        assert!(!staged);
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".tmp")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_download_that_fails_on_the_server_midway_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        let then = server.clone();
+        server.after_next("fetch_part_chunk", move || {
+            then.fail_next("fetch_part_chunk", Error::Network("reset".into()));
+        });
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                download.transfer.written() > 0,
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+                kept(&mut store, message, &download.attachment.part),
+            ),
+            (
+                Err(Error::Network("reset".into())),
+                true,
+                b"mine".to_vec(),
+                0,
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_download_from_a_renumbered_mailbox_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.change_uid_validity("INBOX").unwrap();
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                download.transfer.written(),
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+            ),
+            (
+                Err(Error::UidValidityChanged {
+                    mailbox: "INBOX".into()
+                }),
+                0,
+                b"mine".to_vec(),
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn a_download_of_a_message_gone_from_the_server_leaves_the_chosen_file_as_it_was() {
+        let raw = with_large_attachment();
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        std::fs::write(&download.to, b"mine").unwrap();
+        server.expunge("INBOX", engine::Uid::new(1).unwrap()).unwrap();
+        let keys = (profile.database.as_path(), &profile.key);
+        let result = on_server(&server, async |imap| {
+            stream_to_file(imap, &mut store, keys, &download).await
+        });
+        assert_eq!(
+            (
+                result,
+                std::fs::read(&download.to).unwrap(),
+                staged_entries(&directory),
+                kept(&mut store, message, &download.attachment.part),
+            ),
+            (Err(Error::Gone), b"mine".to_vec(), 0, None)
+        );
+    }
+
+    #[test]
+    fn a_download_that_cannot_open_the_store_leaves_the_chosen_file_as_it_was() {
+        let (directory, profile, _store, submission) = handed_over();
+        let to = directory.path().join("agenda.csv");
+        std::fs::write(&to, b"mine").unwrap();
+        let download = Download {
+            account: submission.account.id,
+            message: MessageId(1),
+            attachment: left_on_the_server(),
+            to: to.clone(),
+            transfer: Arc::default(),
+        };
+        let (files, queued) = unbounded_channel();
+        let (done, answer) = oneshot::channel();
+        files.send((download, done)).unwrap();
+        drop(files);
+        let login = Login::new(&submission.account, "secret".into(), profile.tls.clone());
+        let unopenable = directory.path().join("no-such-directory").join("mail.db");
+        let keys = (unopenable.as_path(), &profile.key);
+        let answer = runtime().block_on(async {
+            download_files(&login, keys, queued).await;
+            answer.await.unwrap()
+        });
+        assert_eq!(
+            (
+                answer.unwrap_err().starts_with("store: "),
+                std::fs::read(&to).unwrap(),
+                staged_entries(&directory)
+            ),
+            (true, b"mine".to_vec(), 0)
+        );
+    }
+
+    #[test]
+    fn a_download_that_cannot_reach_the_server_leaves_the_chosen_file_as_it_was() {
+        let (directory, profile, _store, submission) = handed_over();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            host: "127.0.0.1".into(),
+            port: closed.local_addr().unwrap().port(),
+            ..submission.account
+        };
+        drop(closed);
+        let to = directory.path().join("agenda.csv");
+        std::fs::write(&to, b"mine").unwrap();
+        let download = Download {
+            account: account.id,
+            message: MessageId(1),
+            attachment: left_on_the_server(),
+            to: to.clone(),
+            transfer: Arc::default(),
+        };
+        let (files, queued) = unbounded_channel();
+        let (done, answer) = oneshot::channel();
+        files.send((download, done)).unwrap();
+        drop(files);
+        let login = Login::new(&account, "secret".into(), profile.tls.clone());
+        let keys = (profile.database.as_path(), &profile.key);
+        let answer = runtime().block_on(async {
+            download_files(&login, keys, queued).await;
+            answer.await.unwrap()
+        });
+        assert_eq!(
+            (
+                answer.unwrap_err().starts_with("network error"),
+                std::fs::read(&to).unwrap(),
+                staged_entries(&directory)
+            ),
+            (true, b"mine".to_vec(), 0)
+        );
     }
 
     #[test]

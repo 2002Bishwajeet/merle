@@ -104,6 +104,11 @@ impl RecipientInput {
         addresses
     }
 
+    /// The addresses typed in full, as chips: not the one still being typed.
+    pub fn finished(&self) -> &[Address] {
+        &self.recipients
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }

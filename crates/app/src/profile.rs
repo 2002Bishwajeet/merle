@@ -7,6 +7,7 @@ use std::sync::Arc;
 use engine::autoconfig::Net;
 use engine::{Account, TlsMode};
 use keyring_core::CredentialStore;
+use mail_pgp::{HttpsKeys, KeyClient};
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Key, KeySource as _, KeyringKey, Store};
 use rustls::ClientConfig;
@@ -28,6 +29,8 @@ pub struct Profile {
     pub smtp: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
     /// Where account setup looks up an address's server.
     pub autoconfig: Arc<dyn Net>,
+    /// Where recipients' OpenPGP keys are looked up.
+    pub keys: Arc<dyn KeyClient + Send + Sync>,
 }
 
 impl Profile {
@@ -53,11 +56,12 @@ impl Profile {
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(HttpNet::new()),
+            keys: Arc::new(HttpsKeys::default()),
         })
     }
 
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
-    /// kept in memory only, and no autoconfig lookups.
+    /// kept in memory only, and no autoconfig or key lookups.
     pub fn scratch(directory: &Path) -> Profile {
         let passwords: Arc<CredentialStore> =
             keyring_core::mock::Store::new().expect("the in-memory keyring always opens");
@@ -69,6 +73,7 @@ impl Profile {
             smtp_server: submission_server,
             smtp: Smtp::new,
             autoconfig: Arc::new(Offline),
+            keys: Arc::new(Offline),
         }
     }
 }

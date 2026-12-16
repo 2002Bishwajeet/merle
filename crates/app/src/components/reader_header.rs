@@ -15,11 +15,15 @@ use crate::theme::{StyledText as _, TextRole};
 pub enum Signature {
     #[default]
     None,
-    /// Signed by the sender, named here, with the user's own key or one they imported.
+    /// Signed by the sender, named here, with the user's own key or one they verified.
     Verified(SharedString),
-    /// Signed by the sender, named here, with a key an Autocrypt header offered, which anyone
-    /// could have sent.
-    AutocryptKey(SharedString),
+    /// Signed by the sender, named here, with a key the user accepted without verifying it.
+    Accepted(SharedString),
+    /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
+    /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
+    Undecided(SharedString, &'static str),
+    /// Signed by the sender, named here, with a key the user rejected.
+    Rejected(SharedString),
     /// Signed, but no key is kept for the sender's address, named here, to check it with.
     UnknownKey(SharedString),
     /// Signed with the key of this other address, not the sender's.
@@ -57,9 +61,11 @@ impl Trust {
         let signature = match &self.signature {
             Signature::None => "Not signed".to_owned(),
             Signature::Verified(signer) => format!("Signed by {signer} \u{2713}"),
-            Signature::AutocryptKey(signer) => {
-                format!("Signed by {signer}, key not verified (Autocrypt)")
+            Signature::Accepted(signer) => format!("Signed by {signer}, key accepted but not verified"),
+            Signature::Undecided(signer, origin) => {
+                format!("Signed by {signer}, key not accepted ({origin})")
             }
+            Signature::Rejected(signer) => format!("Signed by {signer} with a key you rejected"),
             Signature::UnknownKey(address) => format!("Signed, unverified: no key for {address}"),
             Signature::OtherSigner(address) => {
                 format!("Unverified: signed by {address}, not the sender")
@@ -77,22 +83,22 @@ impl Trust {
 
     /// Whether the line warns: the signature failed or the message can't be read.
     fn alarming(&self) -> bool {
-        self.signature == Signature::Bad || self.undecryptable.is_some()
+        matches!(self.signature, Signature::Bad | Signature::Rejected(_)) || self.undecryptable.is_some()
     }
 
     fn icon(&self) -> IconName {
         match (&self.signature, self.encrypted) {
             _ if self.alarming() => IconName::ShieldAlert,
             (_, true) => IconName::Lock,
-            (Signature::Verified(_), false) => IconName::ShieldCheck,
+            (Signature::Verified(_) | Signature::Accepted(_), false) => IconName::ShieldCheck,
             (
-                Signature::AutocryptKey(_)
+                Signature::Undecided(..)
                 | Signature::UnknownKey(_)
                 | Signature::OtherSigner(_)
                 | Signature::Unverified(..),
                 false,
             ) => IconName::ShieldQuestionMark,
-            (Signature::None | Signature::Bad, false) => IconName::LockOpen,
+            (Signature::None | Signature::Bad | Signature::Rejected(_), false) => IconName::LockOpen,
         }
     }
 }
@@ -272,10 +278,33 @@ mod tests {
     }
 
     #[test]
-    fn a_key_from_an_autocrypt_header_is_named_as_unverified() {
+    fn a_key_from_an_autocrypt_header_is_named_as_not_accepted() {
         assert_eq!(
-            summary(false, Signature::AutocryptKey("Alice".into())),
-            "Not encrypted · Signed by Alice, key not verified (Autocrypt)"
+            summary(false, Signature::Undecided("Alice".into(), "Autocrypt")),
+            "Not encrypted · Signed by Alice, key not accepted (Autocrypt)"
+        );
+    }
+
+    #[test]
+    fn an_accepted_key_is_named_as_not_verified() {
+        assert_eq!(
+            summary(false, Signature::Accepted("Alice".into())),
+            "Not encrypted · Signed by Alice, key accepted but not verified"
+        );
+    }
+
+    #[test]
+    fn a_rejected_key_warns() {
+        let trust = Trust {
+            signature: Signature::Rejected("Alice".into()),
+            ..Trust::default()
+        };
+        assert_eq!(
+            (trust.summary(), trust.icon()),
+            (
+                "Not encrypted · Signed by Alice with a key you rejected".into(),
+                IconName::ShieldAlert
+            )
         );
     }
 

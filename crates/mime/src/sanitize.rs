@@ -784,6 +784,7 @@ mod tests {
             part: vec![1],
             encoding: crate::TransferEncoding::Plain,
             stored: true,
+            body: 0..0,
         }
     }
 
