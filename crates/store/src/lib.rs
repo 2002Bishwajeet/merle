@@ -83,6 +83,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0016_snooze_and_schedule.sql"),
     include_str!("../migrations/0017_rich_drafts.sql"),
     include_str!("../migrations/0018_key_discovery.sql"),
+    include_str!("../migrations/0019_smime.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -434,6 +435,8 @@ mod tests {
             "search",
             "secret_keys",
             "settings",
+            "smime_certificates",
+            "smime_identities",
             "snoozed",
         ];
         assert!(

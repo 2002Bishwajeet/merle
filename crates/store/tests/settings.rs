@@ -391,3 +391,60 @@ fn an_address_whose_lookup_is_released_may_be_looked_up_again_at_once() {
     store.release_key_lookup("Bob@example.org").unwrap();
     assert!(store.claim_key_lookup("bob@example.org", at(1001)).unwrap());
 }
+
+#[test]
+fn an_smime_identity_is_kept_once_per_fingerprint_until_removed() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_smime_identity("AB12", b"key", b"first").unwrap();
+    store.save_smime_identity("CD34", b"other", b"chain").unwrap();
+    store.save_smime_identity("AB12", b"key", b"second").unwrap();
+    store.remove_smime_identity("CD34").unwrap();
+    assert_eq!(
+        store.smime_identities().unwrap(),
+        vec![(b"key".to_vec(), b"second".to_vec())]
+    );
+}
+
+#[test]
+fn an_smime_certificate_is_kept_per_address_in_any_case_until_removed() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .save_smime_certificate("Bob@Example.org", b"old", 1)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"new", 2)
+        .unwrap();
+    store.save_smime_certificate("cy@example.org", b"cy", 1).unwrap();
+    store.remove_smime_certificate("CY@example.org").unwrap();
+    assert_eq!(
+        (
+            store.smime_certificate("BOB@example.org").unwrap(),
+            store.smime_certificates().unwrap()
+        ),
+        (
+            Some(b"new".to_vec()),
+            vec![("bob@example.org".to_owned(), b"new".to_vec())]
+        )
+    );
+}
+
+#[test]
+fn an_older_smime_certificate_never_replaces_a_newer_one() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store
+        .save_smime_certificate("bob@example.org", b"new", 2)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"old", 1)
+        .unwrap();
+    store
+        .save_smime_certificate("bob@example.org", b"same age", 2)
+        .unwrap();
+    assert_eq!(
+        store.smime_certificate("bob@example.org").unwrap(),
+        Some(b"new".to_vec())
+    );
+}

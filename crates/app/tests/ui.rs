@@ -1296,6 +1296,65 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut TestAppContext) {
+    let ann = mail_smime::testing::Ca::new("Test CA").issue("ann@example.org");
+    let fingerprint = ann.certificate().fingerprint();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        store
+            .save_smime_identity(&fingerprint, ann.key_der(), &ann.chain_der().unwrap())
+            .unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-4");
+    let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(remove, cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let kept = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let mail = inbox.read(cx).mail().read(cx);
+            mail.store().smime_identities().unwrap().len()
+        })
+    };
+    let asked = cx
+        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
+    let before = kept(cx);
+    click(cx, *window, "ok");
+    assert_eq!((asked, before, kept(cx)), (true, 1, 0));
+}
+
+#[gpui_kit::test]
+async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
+    let carol = mail_smime::testing::Ca::new("Test CA").issue("carol@example.org");
+    let fingerprint = carol.certificate().fingerprint();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        store
+            .save_smime_certificate("carol@example.org", &carol.certificate().to_der().unwrap(), 0)
+            .unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "0-4");
+    let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
+    let height = cx
+        .update_window(*window, |_, window, _| {
+            window.try_find(remove).map(|button| button.bounds().size.height)
+        })
+        .unwrap();
+    assert!(
+        height.is_some_and(|height| height > px(0.)),
+        "no visible certificate row: {height:?}"
+    );
+}
+
 fn message_id(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId, row: usize) -> u64 {
     rows(cx, inbox, mailbox)[row].message.0
 }

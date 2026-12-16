@@ -259,6 +259,41 @@ pub fn build_encrypted(draft: &Draft, armored: &str) -> Vec<u8> {
     serialize(headers(draft).body(MimePart::new(content_type, parts)))
 }
 
+/// An S/MIME `multipart/signed` entity without message headers (RFC 8551 §3.5.3): `entity` from
+/// [`build_body`], byte for byte, and the DER detached signature over it, made with SHA-256.
+pub fn smime_signed_entity(entity: &[u8], signature: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    MessageBuilder::new()
+        .body(smime_signed(entity, signature))
+        .serialize_body(&mut out);
+    out
+}
+
+/// The message `draft` as [`smime_signed_entity`] under its headers.
+pub fn build_smime_signed(draft: &Draft, entity: &[u8], signature: &[u8]) -> Vec<u8> {
+    serialize(headers(draft).body(smime_signed(entity, signature)))
+}
+
+/// An `application/pkcs7-mime` message carrying the DER CMS enveloped data (RFC 8551 §3.3).
+pub fn build_smime_enveloped(draft: &Draft, enveloped: &[u8]) -> Vec<u8> {
+    let content_type = ContentType::new("application/pkcs7-mime")
+        .attribute("smime-type", "enveloped-data")
+        .attribute("name", "smime.p7m");
+    serialize(headers(draft).body(MimePart::new(content_type, enveloped).attachment("smime.p7m")))
+}
+
+fn smime_signed<'e>(entity: &'e [u8], signature: &'e [u8]) -> MimePart<'e> {
+    let content_type = ContentType::new("multipart/signed")
+        .attribute("protocol", "application/pkcs7-signature")
+        .attribute("micalg", "sha-256");
+    let signature_type = ContentType::new("application/pkcs7-signature").attribute("name", "smime.p7s");
+    let parts = vec![
+        MimePart::raw(entity),
+        MimePart::new(signature_type, signature).attachment("smime.p7s"),
+    ];
+    MimePart::new(content_type, parts)
+}
+
 fn headers(draft: &Draft) -> MessageBuilder<'_> {
     let domain = draft
         .from
@@ -775,6 +810,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn smime_signed_message_carries_entity_byte_for_byte() {
+        let draft = draft_with_attachment();
+        let entity = build_body(&draft);
+        let raw = build_smime_signed(&draft, &entity, &[0x30, 0x80, 0xff]);
+        assert_eq!(
+            crate::smime_payload(&raw),
+            Some(crate::SmimePayload::Signed {
+                content: entity,
+                signature: vec![0x30, 0x80, 0xff]
+            })
+        );
+    }
+
     fn rich_reply() -> Draft {
         let mut original = original();
         original.html = Some(
@@ -804,6 +853,21 @@ mod tests {
             draft.quoted_html,
             "<p>On Sat, 20 Nov 2021 22:22:01 +0000, Ann &lt;ann@example.com&gt; wrote:</p>\n\
              <blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"
+        );
+    }
+
+    #[test]
+    fn smime_enveloped_message_carries_the_cms_object_and_headers() {
+        let raw = build_smime_enveloped(&draft_with_attachment(), &[0x30, 0x80, 0xff]);
+        assert_eq!(
+            (
+                crate::smime_payload(&raw),
+                parse(&raw).envelope.subject.as_deref()
+            ),
+            (
+                Some(crate::SmimePayload::Opaque(vec![0x30, 0x80, 0xff])),
+                Some("Fwd: Plans")
+            )
         );
     }
 
@@ -840,6 +904,20 @@ mod tests {
                 true,
                 Some("map@x".to_owned())
             )
+        );
+    }
+
+    #[test]
+    fn smime_signed_entity_is_the_signed_message_without_its_headers() {
+        let draft = draft_with_attachment();
+        let entity = build_body(&draft);
+        let signed = smime_signed_entity(&entity, b"sig");
+        assert_eq!(
+            crate::smime_payload(&signed),
+            Some(crate::SmimePayload::Signed {
+                content: entity,
+                signature: b"sig".to_vec()
+            })
         );
     }
 

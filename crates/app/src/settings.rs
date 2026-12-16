@@ -3,6 +3,7 @@
 //! switches are the tray menu's, kept with the notification queue (#22).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::{Accent, Acceptance, AccountId, Address, Appearance, Density, Settings, is_valid_email};
@@ -16,12 +17,13 @@ use gpui_kit::component::setting::{
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _, Render,
-    SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
+    actions, div, prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_smime::Certificate;
 
 use crate::attachments::download_dir;
 use crate::desktop;
@@ -87,13 +89,25 @@ struct Export {
     exporting: Option<Task<()>>,
 }
 
+/// A PKCS#12 file being imported, with its password.
+struct Pkcs12Import {
+    path: PathBuf,
+    password: Entity<InputState>,
+    importing: Option<Task<()>>,
+}
+
 pub struct SettingsScreen {
     mail: Entity<Mail>,
     focus: FocusHandle,
     checks: HashMap<AccountId, Check>,
     keys: Vec<PublicKey>,
+    /// The user's own S/MIME certificates.
+    certificates: Vec<Certificate>,
+    /// Correspondents' S/MIME certificates, by address.
+    contact_certificates: Rc<[(String, Certificate)]>,
+    pkcs12: Option<Pkcs12Import>,
     contact_keys: Rc<[ContactKey]>,
-    /// Contacts' keys being read off the UI thread.
+    /// Contacts' keys and S/MIME certificates being read off the UI thread.
     loading_contacts: Option<Task<()>>,
     /// What the last key action did, and whether it failed.
     keys_note: Option<(SharedString, bool)>,
@@ -122,6 +136,9 @@ impl SettingsScreen {
             focus,
             checks: HashMap::new(),
             keys: Vec::new(),
+            certificates: Vec::new(),
+            contact_certificates: Rc::from([]),
+            pkcs12: None,
             contact_keys: Rc::from([]),
             loading_contacts: None,
             keys_note: None,
@@ -134,8 +151,8 @@ impl SettingsScreen {
         screen
     }
 
-    /// Whether a connection test, a key import, export or lookup, or reading contacts' keys is
-    /// under way.
+    /// Whether a connection test, a key or certificate import or export, a key lookup, or reading
+    /// contacts' keys and certificates is under way.
     pub fn checking(&self) -> bool {
         self.checks.values().any(|check| matches!(check, Check::Running))
             || self
@@ -147,6 +164,10 @@ impl SettingsScreen {
                 .as_ref()
                 .is_some_and(|export| export.exporting.is_some())
             || self.loading_contacts.is_some()
+            || self
+                .pkcs12
+                .as_ref()
+                .is_some_and(|import| import.importing.is_some())
             || self.finding.is_some()
     }
 
@@ -155,12 +176,20 @@ impl SettingsScreen {
             Ok(keys) => self.keys = keys,
             Err(error) => self.keys_note = Some((error.into(), true)),
         }
-        let loading = self.mail.read(cx).contact_keys(cx);
+        let mail = self.mail.read(cx);
+        let (keys, certificates) = (mail.contact_keys(cx), mail.smime_certificates(cx));
         self.loading_contacts = Some(cx.spawn(async move |this, cx| {
-            let loaded = loading.await;
+            let (keys, certificates) = (keys.await, certificates.await);
             this.update(cx, |this, cx| {
-                match loaded {
+                match keys {
                     Ok(contact_keys) => this.contact_keys = contact_keys.into(),
+                    Err(error) => this.keys_note = Some((error.into(), true)),
+                }
+                match certificates {
+                    Ok(certificates) => {
+                        this.certificates = certificates.own;
+                        this.contact_certificates = certificates.contacts.into();
+                    }
                     Err(error) => this.keys_note = Some((error.into(), true)),
                 }
                 this.loading_contacts = None;
@@ -442,6 +471,153 @@ impl SettingsScreen {
         }));
         self.keys_note = None;
         cx.notify();
+    }
+
+    fn choose_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked
+                .await
+                .map(|picked| picked.map(|paths| paths?.into_iter().next()))
+            else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let password = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("Empty if it has none")
+                });
+                password.update(cx, |password, cx| password.focus(window, cx));
+                this.pkcs12 = Some(Pkcs12Import {
+                    path,
+                    password,
+                    importing: None,
+                });
+                this.keys_note = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_pkcs12(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(import) = self.pkcs12.as_mut().filter(|import| import.importing.is_none()) else {
+            return;
+        };
+        let password = import.password.read(cx).value().to_string();
+        let importing = self
+            .mail
+            .read(cx)
+            .import_pkcs12(import.path.clone(), password, cx);
+        import.importing = Some(cx.spawn_in(window, async move |this, cx| {
+            let imported = importing.await;
+            this.update_in(cx, |this, window, cx| {
+                match imported {
+                    Ok(note) => {
+                        this.keys_note = Some((note.into(), false));
+                        this.pkcs12 = None;
+                        this.focus.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.keys_note = Some((error.into(), true));
+                        if let Some(import) = &mut this.pkcs12 {
+                            import.importing = None;
+                        }
+                    }
+                }
+                this.reload_keys(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        self.keys_note = None;
+        cx.notify();
+    }
+
+    /// Asks before removing one of the user's own certificates: its private key goes with it.
+    fn confirm_remove_certificate(&mut self, removed: Removed, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, removed) = (this.clone(), removed.clone());
+            alert
+                .title("Remove this certificate?")
+                .description("Its private key is deleted from this computer. Without another copy, mail encrypted to it can't be read again.")
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.remove_certificate(&removed, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn remove_certificate(&mut self, removed: &Removed, cx: &mut Context<Self>) {
+        let done = self.mail.update(cx, |mail, _| match removed {
+            Removed::Own(fingerprint) => mail.remove_smime_identity(fingerprint),
+            Removed::Contact(email) => mail.remove_smime_certificate(email),
+        });
+        self.keys_note = Some(match done {
+            Ok(()) => ("Removed the certificate.".into(), false),
+            Err(error) => (error.into(), true),
+        });
+        self.reload_keys(cx);
+        cx.notify();
+    }
+
+    /// The S/MIME groups of the Encryption page: the user's certificates and their import, and
+    /// correspondents' certificates.
+    fn smime_groups(&self, cx: &Context<Self>) -> (SettingGroup, SettingGroup) {
+        let this = cx.entity().downgrade();
+        let mut own = SettingGroup::new().title("S/MIME certificates").description(
+            "Your certificates' private keys stay in the encrypted mail store on this computer. \
+             With a certificate and no OpenPGP key for an address, Sign and Encrypt use S/MIME.",
+        );
+        for cert in &self.certificates {
+            own = own.item(certificate_item(
+                cert.emails().join(", "),
+                cert,
+                Removed::Own(cert.fingerprint()),
+                this.clone(),
+            ));
+        }
+        own = own.item(match &self.pkcs12 {
+            Some(import) => pkcs12_form(import, this.clone()),
+            None => {
+                let this = this.clone();
+                SettingItem::render(move |_, _, _| {
+                    let this = this.clone();
+                    h_flex().child(
+                        Button::new("import-pkcs12")
+                            .outline()
+                            .small()
+                            .label("Import certificate (.p12)…")
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| this.choose_pkcs12(window, cx)).ok();
+                            }),
+                    )
+                })
+            }
+        });
+        let contacts = SettingGroup::new()
+            .title("Contacts' certificates")
+            .description(
+                "Kept from signed mail whose certificate a trusted authority issued, to encrypt to the sender.",
+            )
+            .item(contact_certificate_list(
+                self.contact_certificates.clone(),
+                self.loading_contacts.is_some(),
+                this,
+            ));
+        (own, contacts)
     }
 
     fn accounts_page(&self, cx: &Context<Self>) -> SettingPage {
@@ -769,10 +945,16 @@ impl SettingsScreen {
         }
         let mail = self.mail.clone();
         let finds = mail.clone();
-        SettingPage::new("Encryption").group(keys).group(contacts).group(
-            SettingGroup::new()
-                .title("Sending")
-                .item(
+        let (certificates, contact_certificates) = self.smime_groups(cx);
+        SettingPage::new("Encryption")
+            .group(keys)
+            .group(contacts)
+            .group(certificates)
+            .group(contact_certificates)
+            .group(
+                SettingGroup::new()
+                    .title("Sending")
+                    .item(
                     SettingItem::new(
                         "Encrypt automatically",
                         SettingField::render(move |_, _, cx| {
@@ -800,7 +982,7 @@ impl SettingsScreen {
                     )
                     .description("When you add a recipient without a key, look it up on their domain (Web Key Directory), then on keys.openpgp.org, at most once a day. Only that address is sent."),
                 ),
-        )
+            )
     }
 
     fn agents_page(&self, cx: &App) -> SettingPage {
@@ -1047,24 +1229,79 @@ fn key_item(
 
 /// Contacts' keys, listed virtually: Autocrypt keeps one for every sender that offers a key.
 fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    contacts_list(
+        "contact-keys",
+        keys,
+        loading,
+        "No contacts' keys yet.",
+        move |key, cx| {
+            let (email, this) = (key.email.clone(), this.clone());
+            let (decided, on_decide) = (email.clone(), this.clone());
+            (
+                key.email.clone(),
+                format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin)),
+                h_flex()
+                    .flex_none()
+                    .gap(cx.theme().spacing_tokens().sm)
+                    .child(
+                        RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
+                            .children(Acceptance::ALL.iter().map(|acceptance| {
+                                Radio::new(SharedString::from(format!("{}-{email}", acceptance.key())))
+                                    .label(acceptance_label(*acceptance))
+                            }))
+                            .selected_index(Acceptance::ALL.iter().position(|a| *a == key.acceptance))
+                            .on_click(move |index: &usize, _, cx| {
+                                if let Some(acceptance) = Acceptance::ALL.get(*index) {
+                                    on_decide
+                                        .update(cx, |this, cx| {
+                                            this.set_acceptance(&decided, *acceptance, cx);
+                                        })
+                                        .ok();
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("copy-key-{email}")))
+                            .outline()
+                            .small()
+                            .label("Copy public key")
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.copy_contact_key(&email, cx)).ok();
+                            }),
+                    )
+                    .into_any_element(),
+            )
+        },
+    )
+}
+
+/// `items` listed virtually, each as an address over a description beside its controls, or
+/// `empty` once loaded with none.
+fn contacts_list<T: 'static>(
+    id: &'static str,
+    items: Rc<[T]>,
+    loading: bool,
+    empty: &'static str,
+    row: impl Fn(&T, &App) -> (String, String, AnyElement) + 'static,
+) -> SettingItem {
+    let row = Rc::new(row);
     SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
-        if keys.is_empty() {
+        if items.is_empty() {
             return div()
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
-                .when(!loading, |empty| empty.child("No contacts' keys yet."))
+                .when(!loading, |list| list.child(empty))
                 .into_any_element();
         }
-        let (keys, this) = (keys.clone(), this.clone());
-        uniform_list("contact-keys", keys.len(), move |range, _, cx| {
+        let (items, row) = (items.clone(), row.clone());
+        uniform_list(id, items.len(), move |range, _, cx| {
             let theme = cx.theme();
             let space = theme.spacing_tokens();
-            keys[range]
+            items[range]
                 .iter()
-                .map(|key| {
-                    let (email, this) = (key.email.clone(), this.clone());
-                    let (decided, on_decide) = (email.clone(), this.clone());
+                .map(|item| {
+                    let (email, description, trailing) = row(item, cx);
                     h_flex()
                         .w_full()
                         .justify_between()
@@ -1073,55 +1310,15 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
                         .child(
                             v_flex()
                                 .min_w_0()
-                                .child(div().text_role(TextRole::Chrome).child(key.email.clone()))
+                                .child(div().text_role(TextRole::Chrome).child(email))
                                 .child(
                                     div()
                                         .text_role(TextRole::Meta)
                                         .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "{} · {}",
-                                            spaced(&key.fingerprint.0),
-                                            origin_label(key.origin)
-                                        )),
+                                        .child(description),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap(space.sm)
-                                .child(
-                                    RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
-                                        .children(Acceptance::ALL.iter().map(|acceptance| {
-                                            Radio::new(SharedString::from(format!(
-                                                "{}-{email}",
-                                                acceptance.key()
-                                            )))
-                                            .label(acceptance_label(*acceptance))
-                                        }))
-                                        .selected_index(
-                                            Acceptance::ALL.iter().position(|a| *a == key.acceptance),
-                                        )
-                                        .on_click(move |index: &usize, _, cx| {
-                                            if let Some(acceptance) = Acceptance::ALL.get(*index) {
-                                                on_decide
-                                                    .update(cx, |this, cx| {
-                                                        this.set_acceptance(&decided, *acceptance, cx);
-                                                    })
-                                                    .ok();
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("copy-key-{email}")))
-                                        .outline()
-                                        .small()
-                                        .label("Copy public key")
-                                        .on_click(move |_, _, cx| {
-                                            this.update(cx, |this, cx| this.copy_contact_key(&email, cx))
-                                                .ok();
-                                        }),
-                                ),
-                        )
+                        .child(trailing)
                 })
                 .collect()
         })
@@ -1285,6 +1482,145 @@ fn export_form(export: &Export, this: WeakEntity<SettingsScreen>) -> SettingItem
                             .disabled(exporting)
                             .on_click(move |_, window, cx| {
                                 on_save.update(cx, |this, cx| this.finish_export(window, cx)).ok();
+                            }),
+                    ),
+            )
+    })
+}
+
+/// A certificate to remove.
+#[derive(Clone)]
+enum Removed {
+    /// One of the user's own, by fingerprint.
+    Own(String),
+    /// A correspondent's, by address.
+    Contact(String),
+}
+
+/// Who `cert` is for, who issued it and until when.
+fn certificate_description(cert: &Certificate) -> String {
+    let expires = jiff::Timestamp::try_from(cert.not_after())
+        .map_or_default(|time| time.strftime("%-d %b %Y").to_string());
+    format!(
+        "{} · issued by {} · expires {expires}",
+        cert.name(),
+        cert.issuer()
+    )
+}
+
+fn remove_certificate_button(
+    cert: &Certificate,
+    removed: Removed,
+    this: WeakEntity<SettingsScreen>,
+) -> Button {
+    Button::new(SharedString::from(format!(
+        "remove-certificate-{}",
+        cert.fingerprint()
+    )))
+    .outline()
+    .small()
+    .label("Remove")
+    .on_click(move |_, window, cx| {
+        this.update(cx, |this, cx| match removed {
+            Removed::Own(_) => this.confirm_remove_certificate(removed.clone(), window, cx),
+            Removed::Contact(_) => this.remove_certificate(&removed, cx),
+        })
+        .ok();
+    })
+}
+
+/// One of the user's certificates, and a way to remove it.
+fn certificate_item(
+    title: String,
+    cert: &Certificate,
+    removed: Removed,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingItem {
+    let (description, cert) = (certificate_description(cert), cert.clone());
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| remove_certificate_button(&cert, removed.clone(), this.clone())),
+    )
+    .description(description)
+}
+
+/// Contacts' certificates, listed virtually: one is kept for every sender whose signed mail
+/// checks out.
+fn contact_certificate_list(
+    certificates: Rc<[(String, Certificate)]>,
+    loading: bool,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingItem {
+    contacts_list(
+        "contact-certificates",
+        certificates,
+        loading,
+        "No contacts' certificates yet.",
+        move |(email, cert), _| {
+            (
+                email.clone(),
+                certificate_description(cert),
+                remove_certificate_button(cert, Removed::Contact(email.clone()), this.clone())
+                    .into_any_element(),
+            )
+        },
+    )
+}
+
+fn pkcs12_form(import: &Pkcs12Import, this: WeakEntity<SettingsScreen>) -> SettingItem {
+    let password = import.password.clone();
+    let importing = import.importing.is_some();
+    let title: SharedString = format!(
+        "Password of {}",
+        import.path.file_name().map_or_else(
+            || import.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned()
+        )
+    )
+    .into();
+    SettingItem::render(move |_, _, cx| {
+        let space = cx.theme().spacing_tokens();
+        let (on_import, on_cancel) = (this.clone(), this.clone());
+        v_flex()
+            .w_full()
+            .gap(space.sm)
+            .child(div().text_role(TextRole::Chrome).child(title.clone()))
+            .child(
+                div()
+                    .id("pkcs12-password")
+                    .test_support()
+                    .child(Input::new(&password).mask_toggle()),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("cancel-pkcs12")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .disabled(importing)
+                            .on_click(move |_, window, cx| {
+                                on_cancel
+                                    .update(cx, |this, cx| {
+                                        this.pkcs12 = None;
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("finish-pkcs12")
+                            .primary()
+                            .small()
+                            .label(if importing { "Importing…" } else { "Import" })
+                            .disabled(importing)
+                            .on_click(move |_, window, cx| {
+                                on_import
+                                    .update(cx, |this, cx| this.finish_pkcs12(window, cx))
+                                    .ok();
                             }),
                     ),
             )

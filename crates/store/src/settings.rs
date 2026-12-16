@@ -275,4 +275,78 @@ impl Store {
         let keys = keys.query_map([], kept_key)?;
         Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Keeps an S/MIME private key and its certificate chain, replacing the one whose
+    /// certificate has the same fingerprint.
+    pub fn save_smime_identity(&mut self, fingerprint: &str, key: &[u8], chain: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO smime_identities (fingerprint, key, chain) VALUES (?1, ?2, ?3)",
+            params![fingerprint, key, chain],
+        )?;
+        Ok(())
+    }
+
+    /// Every S/MIME private key with its certificate chain, by fingerprint.
+    pub fn smime_identities(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut identities = self
+            .conn
+            .prepare("SELECT key, chain FROM smime_identities ORDER BY fingerprint")?;
+        let identities = identities.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(identities.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remove_smime_identity(&mut self, fingerprint: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM smime_identities WHERE fingerprint = ?1",
+            [fingerprint],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps `certificate` (DER), valid from `not_before` (Unix seconds), as the S/MIME
+    /// certificate of `address`, unless the one kept is as new: reading older mail never brings
+    /// back a certificate its sender has replaced.
+    pub fn save_smime_certificate(
+        &mut self,
+        address: &str,
+        certificate: &[u8],
+        not_before: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO smime_certificates (address, certificate, not_before) VALUES (?1, ?2, ?3)
+             ON CONFLICT (address) DO UPDATE SET certificate = ?2, not_before = ?3
+             WHERE not_before < ?3",
+            params![address.to_lowercase(), certificate, not_before],
+        )?;
+        Ok(())
+    }
+
+    /// The S/MIME certificate of `address`, if one is kept.
+    pub fn smime_certificate(&self, address: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT certificate FROM smime_certificates WHERE address = ?1",
+                [address.to_lowercase()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Every correspondent's S/MIME certificate, with its address, by address.
+    pub fn smime_certificates(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut certs = self
+            .conn
+            .prepare("SELECT address, certificate FROM smime_certificates ORDER BY address")?;
+        let certs = certs.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(certs.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remove_smime_certificate(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM smime_certificates WHERE address = ?1",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
 }

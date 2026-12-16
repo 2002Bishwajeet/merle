@@ -269,6 +269,12 @@ fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool
         && keys.missing.is_empty()
 }
 
+/// Whether Encrypt can be turned on: the sender has a key, and with S/MIME, which encrypts to
+/// certificates only, every recipient has a certificate.
+fn encrypt_offered(keys: &KeyStatus) -> bool {
+    keys.own && !(keys.smime && !keys.missing.is_empty())
+}
+
 /// The line about encryption under the headers, and whether it stops the draft being sent.
 fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
     let missing = keys.missing.join(", ");
@@ -296,6 +302,7 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
             true,
         ));
     }
+    let key = if keys.smime { "certificate" } else { "key" };
     let unaccepted = keys.unaccepted.join(", ");
     let without_keys: Vec<&str> = keys
         .missing
@@ -304,7 +311,7 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         .map(String::as_str)
         .collect();
     let lacking = match (without_keys.is_empty(), unaccepted.is_empty()) {
-        (_, true) => format!("No key for {missing}."),
+        (_, true) => format!("No {key} for {missing}."),
         (true, false) => format!("The key found for {unaccepted} isn't accepted yet."),
         (false, false) => format!(
             "No key for {}, and the key found for {unaccepted} isn't accepted yet.",
@@ -312,17 +319,20 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         ),
     };
     if draft.encrypt && !keys.missing.is_empty() {
-        let fix = if unaccepted.is_empty() { "Import" } else { "Accept" };
-        return Some((
-            format!("{lacking} {fix} it in Settings or turn off Encrypt."),
-            true,
-        ));
+        let fix = if keys.smime {
+            "Ask them to send you signed mail, or turn off Encrypt."
+        } else if unaccepted.is_empty() {
+            "Import it in Settings or turn off Encrypt."
+        } else {
+            "Accept it in Settings or turn off Encrypt."
+        };
+        return Some((format!("{lacking} {fix}"), true));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
         if unaccepted.is_empty() {
             (
-                format!("Won't be encrypted: there's no key for {missing}."),
+                format!("Won't be encrypted: there's no {key} for {missing}."),
                 false,
             )
         } else {
@@ -640,7 +650,7 @@ impl Compose {
     }
 
     fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
-        if self.keys.own || self.draft.encrypt {
+        if encrypt_offered(&self.keys) || self.draft.encrypt {
             self.protection_chosen = true;
             self.draft.encrypt = !self.draft.encrypt;
             self.changed(cx);
@@ -1043,23 +1053,29 @@ impl Compose {
                 .accessibility_label(label)
                 .tooltip_with_action(label, action, Some(KEY_CONTEXT))
         };
-        let toggle =
-            |id: &'static str, icon: IconName, label: &'static str, on: bool, action: &dyn Action| {
-                let tooltip = if self.keys.own || on {
-                    label
-                } else {
-                    "Generate a key in Settings to encrypt and sign"
-                };
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(icon))
-                    .label(label)
-                    .selected(on)
-                    .toggled(on)
-                    .disabled(!self.keys.own && !on)
-                    .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+        let toggle = |id: &'static str,
+                      icon: IconName,
+                      label: &'static str,
+                      on: bool,
+                      offered: bool,
+                      action: &dyn Action| {
+            let tooltip = if offered || on {
+                label
+            } else if self.keys.own {
+                "Every recipient needs a certificate to encrypt"
+            } else {
+                "Generate a key in Settings to encrypt and sign"
             };
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .label(label)
+                .selected(on)
+                .toggled(on)
+                .disabled(!offered && !on)
+                .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
+        };
         h_flex()
             .px(space.xl)
             .pt(space.md)
@@ -1071,6 +1087,7 @@ impl Compose {
                     IconName::Lock,
                     "Encrypt",
                     self.draft.encrypt,
+                    encrypt_offered(&self.keys),
                     &ToggleEncrypt,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
@@ -1081,6 +1098,7 @@ impl Compose {
                     IconName::ShieldCheck,
                     "Sign",
                     self.draft.sign,
+                    self.keys.own,
                     &ToggleSign,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
@@ -1518,6 +1536,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn smime_encrypt_is_offered_only_when_every_recipient_has_a_certificate() {
+        let smime = |missing: &[&str]| KeyStatus {
+            smime: true,
+            ..keys(true, missing)
+        };
+        assert_eq!(
+            (
+                encrypt_offered(&smime(&[])),
+                encrypt_offered(&smime(&["bob@example.org"])),
+                encrypt_offered(&keys(true, &["bob@example.org"]))
+            ),
+            (true, false, true)
+        );
+    }
+
     fn signing_only() -> KeyStatus {
         KeyStatus {
             encrypts: false,
@@ -1590,6 +1624,26 @@ mod tests {
             key_note(&encrypted, &keys(true, &["alan@example.org"])),
             Some((
                 "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_with_smime_for_a_recipient_without_a_certificate_says_how_to_get_one() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        let smime = KeyStatus {
+            smime: true,
+            ..keys(true, &["alan@example.org"])
+        };
+        assert_eq!(
+            key_note(&encrypted, &smime),
+            Some((
+                "No certificate for alan@example.org. Ask them to send you signed mail, or turn off Encrypt."
+                    .into(),
                 true
             ))
         );

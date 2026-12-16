@@ -13,7 +13,7 @@ use mail_pgp::{
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::labels;
+use crate::{labels, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
 pub struct Keys<'a>(pub &'a mut Store);
@@ -55,6 +55,9 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
         .unwrap_or_default();
     if let Some(from) = from {
         collect_autocrypt(&raw, from, date, &own, store);
+    }
+    if mail_mime::smime_payload(&raw).is_some() {
+        return smime::read(raw, from, store, &mail_smime::system_roots());
     }
     let contact = from.and_then(|from| contact_key(store, &from.email));
     let mut keyring = own.clone();
@@ -319,17 +322,25 @@ pub struct KeyStatus {
     pub encrypts: bool,
     /// The recipients without a key that can encrypt, by address.
     pub missing: Vec<String>,
+    /// The keys are S/MIME certificates: the sender has one and no OpenPGP key.
+    pub smime: bool,
     /// Those of `missing` with a key found online that the user hasn't accepted yet.
     pub unaccepted: Vec<String>,
     /// Those of `missing` with no key kept at all, to look up.
     pub unknown: Vec<String>,
 }
 
-/// The keys there are for a draft from `from` to `recipients`.
+/// The keys there are for a draft from `from` to `recipients`: S/MIME certificates when the
+/// sender has one and no OpenPGP key.
 pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyStatus {
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
+    if !own.iter().any(|key| key.has_email(from))
+        && let Some(status) = smime::key_status(store, from, recipients)
+    {
+        return status;
+    }
     let mut status = KeyStatus::default();
     for address in recipients {
         let email = &address.email;
@@ -363,7 +374,8 @@ fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Public
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
-/// Autocrypt header offering the sender's key when they have one.
+/// Autocrypt header offering the sender's key when they have one. A sender with an S/MIME
+/// certificate and no OpenPGP key protects it with S/MIME.
 pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
     let protection = match (draft.encrypt, draft.sign) {
         (true, true) => Some(Protection::SignAndEncrypt),
@@ -377,6 +389,11 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
             .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
             .unwrap_or_default(),
     };
+    if !own.iter().any(|key| key.has_email(&built.from.email))
+        && let Some(message) = smime::outgoing(store, built, draft)
+    {
+        return message;
+    }
     let message = match protection {
         Some(protection) => {
             let keys: Vec<(String, PublicKey)> = built
@@ -409,6 +426,7 @@ fn unprotected(error: &Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mail_smime::testing::{Ca, pkcs12};
     use mail_store::Key;
     use tempfile::TempDir;
 
@@ -496,6 +514,68 @@ mod tests {
         (raw, bob_store, ann_key, [ann_dir, bob_dir])
     }
 
+    /// Keeps in `store` a certificate `ca` issued for `owner`, with its key, and returns it.
+    fn with_certificate(store: &mut Store, ca: &Ca, owner: &Address) -> mail_smime::Identity {
+        let identity = ca.issue(&owner.email);
+        smime::import_pkcs12(store, &pkcs12(&identity, "pw"), "pw").unwrap();
+        identity
+    }
+
+    #[test]
+    fn a_sender_with_a_certificate_and_no_key_signs_and_encrypts_with_smime() {
+        let ca = Ca::new("Test CA");
+        let ((_ann_dir, mut ann_store), (_bob_dir, mut bob_store)) = (store(), store());
+        with_certificate(&mut ann_store, &ca, &ann());
+        let bob_identity = with_certificate(&mut bob_store, &ca, &bob());
+        smime::keep(&mut ann_store, "bob@example.org", bob_identity.certificate()).unwrap();
+        let (built, local) = draft(ann(), bob(), true, true);
+        let raw = outgoing(&mut ann_store, &built, &local).unwrap();
+        let smime = matches!(
+            mail_mime::smime_payload(&raw),
+            Some(mail_mime::SmimePayload::Opaque(_))
+        );
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        assert_eq!(
+            (
+                key_status(&mut ann_store, "ann@example.org", &[bob()]),
+                smime,
+                read.trust.encrypted,
+                read.message.text
+            ),
+            (
+                KeyStatus {
+                    own: true,
+                    encrypts: true,
+                    smime: true,
+                    ..KeyStatus::default()
+                },
+                true,
+                true,
+                Some("Meet at noon.".into())
+            )
+        );
+    }
+
+    #[test]
+    fn a_sender_with_a_key_and_a_certificate_uses_openpgp() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        store
+            .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
+            .unwrap();
+        with_certificate(&mut store, &Ca::new("Test CA"), &ann());
+        let (built, local) = draft(ann(), bob(), true, true);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        assert_eq!(
+            (
+                key_status(&mut store, "ann@example.org", &[bob()]).smime,
+                mail_mime::pgp_payload(&raw).is_some(),
+                mail_mime::smime_payload(&raw)
+            ),
+            (false, true, None)
+        );
+    }
+
     #[test]
     fn mail_signed_with_an_imported_key_of_the_sender_reads_as_verified() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
@@ -524,6 +604,20 @@ mod tests {
     #[test]
     fn reading_mail_keeps_the_key_its_autocrypt_header_offers() {
         let (raw, mut bob_store, _, _dirs) = ann_to_bob(false, false);
+        read(raw, Some(&ann()), None, &mut bob_store);
+        assert!(contact_key(&bob_store, "ann@example.org").is_some());
+    }
+
+    #[test]
+    fn reading_smime_mail_keeps_the_key_its_autocrypt_header_offers() {
+        let (_ann_dir, mut ann_store) = store();
+        with_certificate(&mut ann_store, &Ca::new("Test CA"), &ann());
+        let (built, local) = draft(ann(), bob(), false, true);
+        let signed = outgoing(&mut ann_store, &built, &local).unwrap();
+        let (_key_dir, _, ann_key) = with_key(&ann());
+        let header = mail_pgp::autocrypt_header("ann@example.org", &ann_key).unwrap();
+        let raw = [format!("Autocrypt: {header}\r\n").into_bytes(), signed].concat();
+        let (_bob_dir, mut bob_store) = store();
         read(raw, Some(&ann()), None, &mut bob_store);
         assert!(contact_key(&bob_store, "ann@example.org").is_some());
     }
@@ -604,6 +698,7 @@ mod tests {
                 own: true,
                 encrypts: true,
                 missing: vec!["carol@example.org".into()],
+                smime: false,
                 unaccepted: Vec::new(),
                 unknown: vec!["carol@example.org".into()],
             }

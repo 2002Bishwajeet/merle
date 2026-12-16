@@ -25,6 +25,7 @@ mod reader;
 mod recipients;
 pub mod settings;
 pub mod setup;
+mod smime;
 pub mod theme;
 mod thread_list;
 mod thumbnail;

@@ -143,6 +143,11 @@ impl Gallery {
                 ..Trust::default()
             },
             Trust {
+                encrypted: false,
+                signature: Signature::Unverified("Carol".into(), "the certificate has expired".into()),
+                ..Trust::default()
+            },
+            Trust {
                 encrypted: true,
                 signature: Signature::Bad,
                 ..Trust::default()
