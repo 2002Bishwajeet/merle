@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
@@ -52,6 +54,9 @@ pub struct Attachment {
     /// Whether the parsed message holds the content, unlike a part the engine left on the
     /// server.
     pub stored: bool,
+    /// Where the part's content, still transfer-encoded, sits in the raw message it was parsed
+    /// from.
+    pub body: Range<usize>,
 }
 
 /// How a message is protected with OpenPGP.
@@ -203,7 +208,12 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
             Encoding::None => TransferEncoding::Plain,
         },
         stored: decoded > 0 || announced.is_none(),
+        body: offset(part.offset_body())..offset(part.offset_end()),
     }
+}
+
+fn offset(at: impl TryInto<usize>) -> usize {
+    at.try_into().unwrap_or(usize::MAX)
 }
 
 /// The IMAP section path of `part`: its position in each enclosing multipart, and `[1]` for
@@ -226,13 +236,13 @@ fn path(part: &MessagePart<'_>) -> Vec<u32> {
 /// The decoded content of the part at `path` of a raw message, as [`Attachment::part`] names it.
 pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
     let mut content = None;
-    with_part_contents(raw, &[path], |part| content = part.map(<[u8]>::to_vec));
+    with_part_contents(raw, &[path], |part| content = part.map(Cow::into_owned));
     content
 }
 
 /// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
 /// `None` for a part it lacks, parsing the message once.
-pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<&[u8]>)) {
+pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<Cow<'_, [u8]>>)) {
     let message = MessageParser::new().parse(raw);
     let root = message.as_ref().map(Message::root_part);
     for path in paths {
@@ -242,7 +252,7 @@ pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Opt
                 part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
             }),
         });
-        each(part.as_ref().map(MessagePart::decoded).as_deref());
+        each(part.as_ref().map(MessagePart::decoded));
     }
 }
 
@@ -486,8 +496,26 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(msg.attachments, expected);
+    }
+
+    #[test]
+    fn an_attachment_names_where_its_encoded_content_sits() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: image/png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let msg = parse(&raw);
+        let body = msg.attachments[0].body.clone();
+        assert_eq!(raw[body].trim_ascii(), b"AAECAwQF");
     }
 
     #[test]
@@ -577,7 +605,7 @@ mod tests {
         ]);
         let mut contents = Vec::new();
         with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
-            contents.push(part.map(<[u8]>::to_vec));
+            contents.push(part.map(Cow::into_owned));
         });
         assert_eq!(
             contents,
@@ -650,6 +678,7 @@ mod tests {
             part: vec![2],
             encoding: TransferEncoding::Base64,
             stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(
             (msg.text.as_deref(), msg.attachments),

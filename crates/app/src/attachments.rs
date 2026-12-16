@@ -2,14 +2,14 @@
 //! they are saved or opened from. Nothing is downloaded until asked: a part the engine left on the
 //! server is listed by name and size only.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use image::{Frame, RgbaImage};
-use mail_mime::{Attachment, ParsedMessage, SanitizedHtml};
+use mail_mime::{Attachment, ParsedMessage, SanitizedHtml, TransferDecoder, TransferEncoding};
 use mail_render::Bytes;
 
 use crate::compose::format_size;
@@ -101,7 +101,7 @@ impl Attachments {
         let mut at = held.iter();
         mail_mime::with_part_contents(raw, &paths, |content| {
             if let Some(&index) = at.next() {
-                images[index] = content.map(Bytes::copy_from_slice);
+                images[index] = content.map(|content| Bytes::from(content.into_owned()));
             }
         });
         let (mut files, inline): (Vec<File>, Vec<File>) = message
@@ -151,30 +151,120 @@ impl Attachments {
 
     /// The parts of up to [`THUMBNAILS`] stored image attachments to preview, by index in
     /// `files`: inline ones too, for when the body isn't laid out and they are listed instead.
-    pub fn to_preview(&self) -> Vec<(usize, Vec<u32>)> {
+    pub fn to_preview(&self) -> Vec<(usize, Attachment)> {
         self.files
             .iter()
             .enumerate()
             .filter(|(_, file)| file.is_image() && file.attachment.stored)
             .take(THUMBNAILS)
-            .map(|(index, file)| (index, file.attachment.part.clone()))
+            .map(|(index, file)| (index, file.attachment.clone()))
             .collect()
     }
 }
 
 /// Previews of the parts of `raw` [`Attachments::to_preview`] picked, by the same index. Decodes
 /// images: call it off the UI thread.
-pub fn previews(raw: &[u8], wanted: &[(usize, Vec<u32>)]) -> Vec<(usize, Arc<RenderImage>)> {
-    let paths: Vec<&[u32]> = wanted.iter().map(|(_, path)| path.as_slice()).collect();
-    let mut indexes = wanted.iter().map(|(index, _)| *index);
-    let mut previews = Vec::new();
-    mail_mime::with_part_contents(raw, &paths, |content| {
-        let index = indexes.next();
-        if let (Some(index), Some(preview)) = (index, content.and_then(|bytes| preview(Cursor::new(bytes)))) {
-            previews.push((index, preview));
+pub fn previews(raw: &[u8], wanted: &[(usize, Attachment)]) -> Vec<(usize, Arc<RenderImage>)> {
+    wanted
+        .iter()
+        .filter_map(|(index, attachment)| {
+            let encoded = raw.get(attachment.body.clone())?;
+            Some((*index, preview(Decoded::new(attachment.encoding, encoded))?))
+        })
+        .collect()
+}
+
+/// How much of a part's transfer encoding [`Decoded`] decodes at a time.
+const ENCODED_CHUNK: usize = 64 << 10;
+
+/// A part's content decoded as it is read, a chunk at a time, so a 20 MB photo is never held
+/// whole beside the message it came from. Seeking back decodes from the start again.
+struct Decoded<'a> {
+    encoding: TransferEncoding,
+    encoded: &'a [u8],
+    next: usize,
+    decoder: TransferDecoder,
+    chunk: Vec<u8>,
+    at: usize,
+    chunk_start: u64,
+}
+
+impl<'a> Decoded<'a> {
+    fn new(encoding: TransferEncoding, encoded: &'a [u8]) -> Self {
+        Self {
+            encoding,
+            encoded,
+            next: 0,
+            decoder: TransferDecoder::new(encoding),
+            chunk: Vec::new(),
+            at: 0,
+            chunk_start: 0,
         }
-    });
-    previews
+    }
+
+    fn position(&self) -> u64 {
+        self.chunk_start + self.at as u64
+    }
+}
+
+impl Read for Decoded<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for Decoded<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        while self.at >= self.chunk.len() && self.next < self.encoded.len() {
+            self.chunk_start += self.chunk.len() as u64;
+            self.chunk.clear();
+            self.at = 0;
+            let end = (self.next + ENCODED_CHUNK).min(self.encoded.len());
+            self.decoder
+                .decode(&self.encoded[self.next..end], &mut self.chunk);
+            self.next = end;
+        }
+        Ok(&self.chunk[self.at..])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.at = (self.at + amount).min(self.chunk.len());
+    }
+}
+
+impl Seek for Decoded<'_> {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let target = match from {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.position().checked_add_signed(by),
+            SeekFrom::End(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "the decoded length isn't known before reading it",
+                ));
+            }
+        }
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the start"))?;
+        if target < self.chunk_start {
+            *self = Self::new(self.encoding, self.encoded);
+        }
+        if let Ok(within) = usize::try_from(target - self.chunk_start) {
+            self.at = within.min(self.chunk.len());
+        }
+        while self.position() < target {
+            let skip = self.fill_buf()?.len();
+            if skip == 0 {
+                break;
+            }
+            let wanted = usize::try_from(target - self.position()).unwrap_or(usize::MAX);
+            self.consume(skip.min(wanted));
+        }
+        Ok(self.position())
+    }
 }
 
 /// The inline images fetched for [`Attachments::to_fetch`], for [`Attachments::fetched`], and
@@ -413,6 +503,8 @@ fn is_executable(name: &str, content_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
     use super::*;
 
     const PNG_1X1: &str =
@@ -516,6 +608,165 @@ mod tests {
         let fetched: Vec<_> = (0..40).map(|index| (index, png.clone())).collect();
         let previews = |previewed| fetched_images(fetched.clone(), previewed).1.len();
         assert_eq!((previews(0), previews(10), previews(20)), (16, 6, 0));
+    }
+
+    fn noise_jpeg(side: u32) -> Vec<u8> {
+        let mut seed = 1u32;
+        let image = image::RgbImage::from_fn(side, side, |_, _| {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u8::try_from(seed >> 24).unwrap()
+            };
+            image::Rgb([next(), next(), next()])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&image)
+            .unwrap();
+        jpeg
+    }
+
+    fn photo_message(jpeg: &[u8]) -> Vec<u8> {
+        [
+            &b"Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+            --m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
+            --m\r\nContent-Type: image/jpeg; name=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"[..],
+            &base64_of(jpeg),
+            b"\r\n--m--\r\n",
+        ]
+        .concat()
+    }
+
+    struct Counting;
+
+    static LIVE: AtomicIsize = AtomicIsize::new(0);
+    static PEAK: AtomicIsize = AtomicIsize::new(0);
+
+    fn size(layout: std::alloc::Layout) -> isize {
+        isize::try_from(layout.size()).unwrap_or(isize::MAX)
+    }
+
+    #[allow(unsafe_code)]
+    // SAFETY: forwards every call to `System` and only counts bytes in atomics; the decoder frees
+    // on its own thread what this one allocated, so a per-thread count would never come down.
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let live = LIVE.fetch_add(size(layout), Ordering::Relaxed) + size(layout);
+            PEAK.fetch_max(live, Ordering::Relaxed);
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            LIVE.fetch_sub(size(layout), Ordering::Relaxed);
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    #[test]
+    fn perf_a_20_mb_stored_jpeg_in_a_25_mb_message_previews_within_10_mb() {
+        let mut jpeg = noise_jpeg(1600);
+        jpeg.resize(20 << 20, 0);
+        let raw = photo_message(&jpeg);
+        drop(jpeg);
+        assert!(raw.len() > 25 << 20);
+        let attachments = read(&raw);
+        let wanted = attachments.to_preview();
+        let baseline = LIVE.load(Ordering::Relaxed);
+        PEAK.store(baseline, Ordering::Relaxed);
+        let previews = previews(&raw, &wanted);
+        let peak = PEAK.load(Ordering::Relaxed) - baseline;
+        assert_eq!(previews.len(), 1);
+        assert!(peak < 10 << 20, "previewing allocated {peak} bytes at its peak");
+    }
+
+    #[test]
+    fn perf_a_20_mb_inline_jpeg_is_held_without_a_second_copy() {
+        let mut jpeg = noise_jpeg(1600);
+        jpeg.resize(20 << 20, 0);
+        let encoded = String::from_utf8(base64_of(&jpeg)).unwrap();
+        drop(jpeg);
+        let raw = format!(
+            "Subject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+             --r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:p\">\r\n\
+             --r\r\nContent-Type: image/jpeg\r\nContent-ID: <p>\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+             --r--\r\n"
+        )
+        .into_bytes();
+        drop(encoded);
+        let message = mail_mime::parse(&raw);
+        let html =
+            mail_mime::sanitize_html(message.html.as_deref().unwrap_or_default(), &message.attachments);
+        let baseline = LIVE.load(Ordering::Relaxed);
+        PEAK.store(baseline, Ordering::Relaxed);
+        let attachments = Attachments::read(&raw, &message, Some(&html));
+        let peak = PEAK.load(Ordering::Relaxed) - baseline;
+        assert!(
+            attachments.images[0]
+                .as_ref()
+                .is_some_and(|jpeg| jpeg.len() == 20 << 20)
+        );
+        assert!(peak < 30 << 20, "reading allocated {peak} bytes at its peak");
+    }
+
+    fn base64_of(bytes: &[u8]) -> Vec<u8> {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        encoded
+            .as_bytes()
+            .chunks(76)
+            .flat_map(|line| line.iter().copied().chain(*b"\r\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_large_part_is_read_through_a_buffer_far_smaller_than_itself() {
+        let content: Vec<u8> = (0..6_000_000u32)
+            .map(|n| u8::try_from(n % 251).unwrap())
+            .collect();
+        let encoded = base64_of(&content);
+        let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
+        let copied = std::io::copy(&mut part, &mut std::io::sink()).unwrap();
+        assert_eq!(copied, u64::try_from(content.len()).unwrap());
+        assert!(part.chunk.capacity() < content.len() / 8);
+    }
+
+    #[test]
+    fn a_part_is_decoded_a_chunk_at_a_time_and_can_be_read_again() {
+        let content: Vec<u8> = (0..3 * ENCODED_CHUNK)
+            .map(|n| u8::try_from(n * 7 % 251).unwrap())
+            .collect();
+        let encoded = base64_of(&content);
+        let mut part = Decoded::new(TransferEncoding::Base64, &encoded);
+        let mut read = Vec::new();
+        part.read_to_end(&mut read).unwrap();
+        assert!(read == content);
+        part.seek(SeekFrom::Start(100_000)).unwrap();
+        let mut again = [0; 4];
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[100_000..100_004]);
+        part.seek(SeekFrom::Start(10)).unwrap();
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[10..14]);
+        assert_eq!(part.seek(SeekFrom::Current(-4)).unwrap(), 10);
+        part.read_exact(&mut again).unwrap();
+        assert_eq!(again, content[10..14]);
+    }
+
+    #[test]
+    fn a_stored_jpeg_is_previewed_from_its_encoded_content_as_it_is_whole() {
+        let jpeg = noise_jpeg(900);
+        assert!(jpeg.len() > 4 * ENCODED_CHUNK);
+        let raw = photo_message(&jpeg);
+        let attachments = read(&raw);
+        assert_eq!(attachments.images[..], [None]);
+        let previews = previews(&raw, &attachments.to_preview());
+        let whole = preview(Cursor::new(jpeg)).unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].1.size(0).width.0, i32::try_from(THUMBNAIL).unwrap());
+        assert!(previews[0].1.as_bytes(0) == whole.as_bytes(0));
     }
 
     #[test]
