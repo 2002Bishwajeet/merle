@@ -73,5 +73,5 @@ For environment problems, run `scripts/harness/report-problem.sh "<what is wrong
 Helpers live in `scripts/harness/`:
 - `select.mjs`: decides which issues are ready;
 - `watchdog.sh`: restarts a dead run;
-- `cleanup.sh`: removes worktrees, branches and caches;
+- `cleanup.sh`: removes worktrees (locked ones once their holder has exited), branches and caches; `cleanup-test.sh` checks the lock handling on a throwaway repo;
 - `overnight.sh`: starts a run.
