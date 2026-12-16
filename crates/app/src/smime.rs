@@ -14,14 +14,19 @@ use crate::components::{Signature, Trust};
 use crate::labels;
 use crate::openpgp::{KeyStatus, Readable};
 
-/// The user's own certificates with their private keys.
+/// The user's own certificates with their private keys, leaving out, and logging, any that
+/// can't be read, so the others still work.
 pub fn identities(store: &Store) -> Result<Vec<Identity>, String> {
-    store
+    Ok(store
         .smime_identities()
         .map_err(|error| error.to_string())?
         .into_iter()
-        .map(|(key, chain)| Identity::from_parts(key, &chain).map_err(|error| error.to_string()))
-        .collect()
+        .filter_map(|(key, chain)| {
+            Identity::from_parts(key, &chain)
+                .inspect_err(|error| log::warn!("an S/MIME certificate of yours can't be read: {error}"))
+                .ok()
+        })
+        .collect())
 }
 
 /// The user's own certificates, or none when they can't be read, which is logged.
@@ -43,8 +48,9 @@ fn identity_for<'a>(own: &'a [Identity], email: &str) -> Option<&'a Identity> {
 }
 
 /// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
-/// checks its signature against `roots`. A good signature whose certificate chains to them and
-/// names the sender keeps that certificate for the sender, to encrypt to them later. Mail that
+/// checks its signature against `roots`. A good signature whose certificate chains to them,
+/// names the sender and may encrypt keeps that certificate for the sender, to encrypt to them
+/// later. Mail that
 /// can't be decrypted is shown as it came, saying why. Call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Certificate]) -> Readable {
     let own = own(store);
@@ -86,6 +92,7 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     let Some(cert) = check.signer.as_ref().filter(|cert| {
         check.status == SignatureStatus::Valid
             && cert.has_email(&from.email)
+            && cert.encrypts()
             && !own.iter().any(|identity| identity.certificate() == *cert)
     }) else {
         return;
@@ -175,10 +182,12 @@ pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<K
     })
 }
 
+/// The certificate to encrypt to `email` with: the user's own, or the one kept for a
+/// correspondent while it is valid.
 fn recipient_certificate(store: &Store, own: &[Identity], email: &str) -> Option<Certificate> {
     identity_for(own, email)
         .map(|identity| identity.certificate().clone())
-        .or_else(|| certificate(store, email))
+        .or_else(|| certificate(store, email).filter(|cert| cert.valid_at(SystemTime::now())))
 }
 
 /// `built` signed and encrypted with S/MIME as `draft` asks, when the sender has a certificate
@@ -371,6 +380,50 @@ mod tests {
             );
         }
         assert_eq!(certificate(&bob_store, ANN).as_ref(), Some(new.certificate()));
+    }
+
+    #[test]
+    fn a_certificate_that_may_only_sign_is_not_kept_to_encrypt_to() {
+        let ca = Ca::new("Test CA");
+        let (_ann_dir, ann_store) = with_identity(&ca.issue_for_signing(ANN));
+        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        let read = read(
+            raw,
+            Some(&address(ANN)),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(
+            (read.trust.signature, certificates(&bob_store).unwrap()),
+            (Signature::Verified("ann".into()), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_recipient_whose_certificate_has_expired_has_none_to_encrypt_to() {
+        let ca = Ca::new("Test CA");
+        let (_dir, mut store) = with_identity(&ca.issue(ANN));
+        keep(&mut store, BOB, ca.issue_expired(BOB).certificate()).unwrap();
+        assert_eq!(
+            key_status(&store, ANN, &[address(BOB)]).map(|status| status.missing),
+            Some(vec![BOB.to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_certificate_of_yours_that_cant_be_read_leaves_the_others_working() {
+        let ann = Ca::new("Test CA").issue(ANN);
+        let (_dir, mut store) = with_identity(&ann);
+        store
+            .save_smime_identity("00", b"not a key", b"not a chain")
+            .unwrap();
+        let certificates = identities(&store).map(|own| {
+            own.iter()
+                .map(|identity| identity.certificate().clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(certificates, Ok(vec![ann.certificate().clone()]));
     }
 
     #[test]

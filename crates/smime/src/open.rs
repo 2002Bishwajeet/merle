@@ -10,14 +10,20 @@ use cms::revocation::RevocationInfoChoice;
 use cms::signed_data::{SignedData, SignerIdentifier};
 use const_oid::db::rfc5911::{
     DES_EDE_3_CBC, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC, ID_ENVELOPED_DATA, ID_MESSAGE_DIGEST,
-    ID_SIGNED_DATA,
+    ID_SIGNED_DATA, ID_SIGNING_TIME,
 };
-use const_oid::db::rfc5912::{ID_RSAES_OAEP, ID_SHA_1, RSA_ENCRYPTION, SHA_1_WITH_RSA_ENCRYPTION};
+use const_oid::db::rfc5912::{
+    ID_MGF_1, ID_RSAES_OAEP, ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION,
+    SHA_1_WITH_RSA_ENCRYPTION,
+};
 use der::asn1::OctetString;
 use der::{Any, Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use mail_mime::{ParsedMessage, SmimePayload, parse, smime_payload};
+use rsa::pkcs1::RsaOaepParams;
 use rsa::{Oaep, Pkcs1v15Encrypt};
+use sha2::{Sha256, Sha384, Sha512};
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
+use x509_cert::time::Time;
 
 use crate::ber;
 use crate::cert::{Hash, validate};
@@ -62,8 +68,10 @@ const BROKEN: SignatureCheck = SignatureCheck {
 };
 
 /// Decrypts and verifies a raw message protected with S/MIME (RFC 8551), with the user's own
-/// `identities`, trusting signers whose certificates chain to `roots` at `now`. A message
-/// without S/MIME comes back parsed, neither encrypted nor signed.
+/// `identities`, trusting signers whose certificates chain to `roots` when the signature says it
+/// was made, or at `now` when it doesn't say or says later, as NSS does. A message without
+/// S/MIME, or with S/MIME content that is neither signed nor encrypted, comes back parsed,
+/// neither encrypted nor signed.
 pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: SystemTime) -> Result<Opened> {
     let outer = parse(raw);
     let Some(payload) = smime_payload(raw) else {
@@ -74,22 +82,29 @@ pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: Sys
             entity: None,
         });
     };
-    let mut opened = open_payload(payload, identities, roots, now, true)?;
+    let Some(mut opened) = open_payload(payload, identities, roots, now, true)? else {
+        return Ok(Opened {
+            message: outer,
+            encrypted: false,
+            signature: None,
+            entity: None,
+        });
+    };
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
     Ok(opened)
 }
 
-/// Opens `payload`. A decrypted entity that is signed is verified, but one encrypted again is
-/// shown as it is when `decrypt` is false.
+/// Opens `payload`: `None` when it is neither signed nor encrypted data, or is encrypted again
+/// when `decrypt` is false, to be shown as it is.
 fn open_payload(
     payload: SmimePayload,
     identities: &[Identity],
     roots: &[Certificate],
     now: SystemTime,
     decrypt: bool,
-) -> Result<Opened> {
+) -> Result<Option<Opened>> {
     let signed = |entity: Vec<u8>, signature| Opened {
         message: parse(&entity),
         encrypted: false,
@@ -103,30 +118,29 @@ fn open_payload(
                 Ok(info) => verify(&info, Some(&content), roots, now).1,
                 Err(_) => BROKEN,
             };
-            Ok(signed(content, check))
+            Ok(Some(signed(content, check)))
         }
         SmimePayload::Opaque(der) => {
             let info = ContentInfo::from_der(&ber::to_der(&der)?)?;
             match info.content_type {
                 ID_SIGNED_DATA => {
                     let (entity, check) = verify(&info, None, roots, now);
-                    Ok(signed(entity.unwrap_or_default(), check))
+                    Ok(Some(signed(entity.unwrap_or_default(), check)))
                 }
                 ID_ENVELOPED_DATA if decrypt => {
                     let entity = decrypt_enveloped(&info.content.decode_as()?, identities)?;
-                    let mut inner = match smime_payload(&entity) {
-                        Some(payload) => open_payload(payload, identities, roots, now, false)?,
-                        None => Opened {
-                            message: parse(&entity),
-                            encrypted: false,
-                            signature: None,
-                            entity: Some(entity),
-                        },
-                    };
+                    let inner = smime_payload(&entity)
+                        .and_then(|payload| open_payload(payload, identities, roots, now, false).ok()?);
+                    let mut inner = inner.unwrap_or_else(|| Opened {
+                        message: parse(&entity),
+                        encrypted: false,
+                        signature: None,
+                        entity: Some(entity),
+                    });
                     inner.encrypted = true;
-                    Ok(inner)
+                    Ok(Some(inner))
                 }
-                other => Err(Error::Unsupported(format!("CMS content {other}"))),
+                _ => Ok(None),
             }
         }
     }
@@ -227,22 +241,31 @@ fn check(signed: &SignedData, content: &[u8], roots: &[Certificate], now: System
         return uncheckable;
     };
     let digest = hash.digest(content);
+    let attribute = |oid| {
+        info.signed_attrs
+            .iter()
+            .flat_map(|attrs| attrs.iter())
+            .find(|attr| attr.oid == oid)
+            .and_then(|attr| attr.values.iter().next())
+    };
     let signed_bytes = match &info.signed_attrs {
         None => content.to_vec(),
         Some(attrs) => {
-            let message_digest = attrs
-                .iter()
-                .find(|attr| attr.oid == ID_MESSAGE_DIGEST)
-                .and_then(|attr| attr.values.iter().next())
-                .and_then(|value| value.decode_as::<OctetString>().ok());
+            let message_digest =
+                attribute(ID_MESSAGE_DIGEST).and_then(|value| value.decode_as::<OctetString>().ok());
             match (message_digest, attrs.to_der()) {
                 (Some(expected), Ok(der)) if expected.as_bytes() == digest => der,
                 _ => return BROKEN,
             }
         }
     };
+    let signed_at = attribute(ID_SIGNING_TIME)
+        .and_then(|value| Time::from_der(&value.to_der().ok()?).ok())
+        .map(|time| time.to_system_time())
+        .filter(|time| *time <= now)
+        .unwrap_or(now);
     let status = if hash.verify(&key, &signed_bytes, info.signature.as_bytes()) {
-        match validate(cert, &certs, roots, &crls, now) {
+        match validate(cert, &certs, roots, &crls, signed_at) {
             Ok(()) => SignatureStatus::Valid,
             Err(distrust) => SignatureStatus::Unverified(distrust),
         }
@@ -292,7 +315,9 @@ fn decrypt_enveloped(enveloped: &EnvelopedData, identities: &[Identity]) -> Resu
             let encrypted = ktri.enc_key.as_bytes();
             match ktri.key_enc_alg.oid {
                 RSA_ENCRYPTION => private.decrypt(Pkcs1v15Encrypt, encrypted).ok(),
-                ID_RSAES_OAEP => private.decrypt(Oaep::new::<sha1::Sha1>(), encrypted).ok(),
+                ID_RSAES_OAEP => private
+                    .decrypt(oaep(ktri.key_enc_alg.parameters.as_ref())?, encrypted)
+                    .ok(),
                 _ => None,
             }
         })
@@ -319,6 +344,26 @@ fn decrypt_enveloped(enveloped: &EnvelopedData, identities: &[Identity]) -> Resu
     }
 }
 
+/// RSAES-OAEP with the hash its `parameters` name for both the digest and the mask, SHA-1 when
+/// it names none (RFC 8017 A.2.1); `None` for another hash, or a mask made with a different one.
+fn oaep(parameters: Option<&Any>) -> Option<Oaep> {
+    let Some(parameters) = parameters else {
+        return Some(Oaep::new::<sha1::Sha1>());
+    };
+    let parameters: RsaOaepParams<'_> = parameters.decode_as().ok()?;
+    let mask_hash = parameters.mask_gen.parameters?.oid;
+    if parameters.mask_gen.oid != ID_MGF_1 || mask_hash != parameters.hash.oid {
+        return None;
+    }
+    Some(match parameters.hash.oid {
+        ID_SHA_1 => Oaep::new::<sha1::Sha1>(),
+        ID_SHA_256 => Oaep::new::<Sha256>(),
+        ID_SHA_384 => Oaep::new::<Sha384>(),
+        ID_SHA_512 => Oaep::new::<Sha512>(),
+        _ => return None,
+    })
+}
+
 /// `data` decrypted in CBC mode with `key` and `iv`; a wrong key shows as broken padding.
 fn cbc_decrypt<C: BlockCipher + BlockDecryptMut>(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>>
 where
@@ -332,11 +377,90 @@ where
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use cms::enveloped_data::RecipientInfos;
     use cms::signed_data::SignerInfos;
+    use const_oid::db::rfc5911::ID_DATA;
     use const_oid::db::rfc5912::ID_RSASSA_PSS;
     use der::asn1::SetOfVec;
+    use rand::rngs::OsRng;
+    use x509_cert::spki::AlgorithmIdentifierOwned;
 
     use super::*;
+    use crate::protect::envelope;
+
+    const ANN: &str = "ann@example.org";
+
+    /// The DER CMS object `cms` as an `application/pkcs7-mime` entity.
+    fn pkcs7_mime(cms: &[u8]) -> Vec<u8> {
+        let body = base64::engine::general_purpose::STANDARD.encode(cms);
+        format!(
+            "Content-Type: application/pkcs7-mime; name=smime.p7m\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{body}\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn mail_encrypted_twice_shows_the_inner_encrypted_entity_as_it_is() {
+        let ann = crate::testing::Ca::new("Test CA").issue(ANN);
+        let text = b"Content-Type: text/plain\r\n\r\nhello";
+        let inner = pkcs7_mime(&envelope(text, &[ann.certificate()]).unwrap());
+        let outer = pkcs7_mime(&envelope(&inner, &[ann.certificate()]).unwrap());
+        let opened = open(&outer, &[ann], &[], SystemTime::now()).unwrap();
+        assert_eq!(
+            (opened.encrypted, opened.signature, opened.entity),
+            (true, None, Some(inner))
+        );
+    }
+
+    #[test]
+    fn cms_content_neither_signed_nor_encrypted_is_shown_as_it_came() {
+        let data = ContentInfo {
+            content_type: ID_DATA,
+            content: Any::new(Tag::OctetString, b"hello".to_vec()).unwrap(),
+        };
+        let opened = open(&pkcs7_mime(&data.to_der().unwrap()), &[], &[], SystemTime::now()).unwrap();
+        assert_eq!(
+            (opened.encrypted, opened.signature, opened.entity),
+            (false, None, None)
+        );
+    }
+
+    /// Data enveloped for `identity` with its content key wrapped again with `scheme`, named
+    /// with `parameters`.
+    fn rewrapped(identity: &Identity, scheme: Oaep, parameters: Option<Any>) -> EnvelopedData {
+        let info = ContentInfo::from_der(&envelope(b"hello", &[identity.certificate()]).unwrap()).unwrap();
+        let mut enveloped: EnvelopedData = info.content.decode_as().unwrap();
+        let mut infos = enveloped.recip_infos.0.clone().into_vec();
+        let RecipientInfo::Ktri(ktri) = &mut infos[0] else {
+            panic!("a key transport recipient");
+        };
+        let private = identity.rsa_key().unwrap();
+        let key = private.decrypt(Pkcs1v15Encrypt, ktri.enc_key.as_bytes()).unwrap();
+        let wrapped = private.to_public_key().encrypt(&mut OsRng, scheme, &key).unwrap();
+        ktri.enc_key = OctetString::new(wrapped).unwrap();
+        ktri.key_enc_alg = AlgorithmIdentifierOwned {
+            oid: ID_RSAES_OAEP,
+            parameters,
+        };
+        enveloped.recip_infos = RecipientInfos(SetOfVec::try_from(infos).unwrap());
+        enveloped
+    }
+
+    #[test]
+    fn a_content_key_wrapped_with_rsaes_oaep_opens_with_the_hash_its_parameters_name() {
+        let ann = crate::testing::Ca::new("Test CA").issue(ANN);
+        let sha256 = Any::encode_from(&RsaOaepParams::new::<Sha256>()).unwrap();
+        let identities = std::slice::from_ref(&ann);
+        assert_eq!(
+            (
+                decrypt_enveloped(&rewrapped(&ann, Oaep::new::<sha1::Sha1>(), None), identities),
+                decrypt_enveloped(&rewrapped(&ann, Oaep::new::<Sha256>(), Some(sha256)), identities)
+            ),
+            (Ok(b"hello".to_vec()), Ok(b"hello".to_vec()))
+        );
+    }
 
     #[test]
     fn a_signature_whose_certificate_set_lists_a_certificate_twice_still_verifies() {

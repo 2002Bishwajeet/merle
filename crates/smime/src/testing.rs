@@ -82,7 +82,13 @@ impl Ca {
 
     /// A certificate for `email`, valid from a year ago for two years, and its key.
     pub fn issue(&self, email: &str) -> Identity {
-        let cert = self.leaf(email, two_years(), None);
+        let cert = self.leaf(email, two_years(), None, true);
+        self.identity(cert)
+    }
+
+    /// A certificate for `email` whose key may sign but not encrypt.
+    pub fn issue_for_signing(&self, email: &str) -> Identity {
+        let cert = self.leaf(email, two_years(), None, false);
         self.identity(cert)
     }
 
@@ -90,21 +96,21 @@ impl Ca {
     /// [`Ca::issue`] makes.
     pub fn issue_older(&self, email: &str) -> Identity {
         let now = SystemTime::now();
-        let cert = self.leaf(email, validity(now - 2 * YEAR, now + YEAR), None);
+        let cert = self.leaf(email, validity(now - 2 * YEAR, now + YEAR), None, true);
         self.identity(cert)
     }
 
     /// A certificate for `email` that expired yesterday.
     pub fn issue_expired(&self, email: &str) -> Identity {
         let yesterday = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-        let cert = self.leaf(email, validity(yesterday - YEAR, yesterday), None);
+        let cert = self.leaf(email, validity(yesterday - YEAR, yesterday), None, true);
         self.identity(cert)
     }
 
     /// A certificate for `email` whose key is only for TLS servers.
     pub fn issue_for_servers(&self, email: &str) -> Identity {
         let servers = ExtendedKeyUsage(vec![ID_KP_SERVER_AUTH]);
-        let cert = self.leaf(email, two_years(), Some(servers));
+        let cert = self.leaf(email, two_years(), Some(servers), true);
         self.identity(cert)
     }
 
@@ -113,9 +119,18 @@ impl Ca {
         email: &str,
         validity: Validity,
         usage: Option<ExtendedKeyUsage>,
+        encipherment: bool,
     ) -> (RsaPrivateKey, Certificate) {
         let key = rsa_key();
-        let cert = issue(&self.certificate, &self.key, &key, email, validity, usage);
+        let cert = issue(
+            &self.certificate,
+            &self.key,
+            &key,
+            email,
+            validity,
+            usage,
+            encipherment,
+        );
         (key, cert)
     }
 
@@ -154,7 +169,15 @@ impl Ca {
 pub fn forged(holder: &Identity, email: &str) -> Identity {
     let issuer = holder.rsa_key().expect("an RSA key");
     let key = rsa_key();
-    let cert = issue(holder.certificate(), &issuer, &key, email, two_years(), None);
+    let cert = issue(
+        holder.certificate(),
+        &issuer,
+        &key,
+        email,
+        two_years(),
+        None,
+        true,
+    );
     identity(&key, [vec![cert], holder.chain().to_vec()].concat())
 }
 
@@ -217,7 +240,8 @@ fn identity(key: &RsaPrivateKey, chain: Vec<Certificate>) -> Identity {
     Identity::new(der, chain).expect("a certificate for the key")
 }
 
-/// A certificate for `email` and `key`, that `issuer` signed with `issuer_key`.
+/// A certificate for `email` and `key`, that `issuer` signed with `issuer_key`, whose key may
+/// encrypt when `encipherment` says so.
 fn issue(
     issuer: &Certificate,
     issuer_key: &RsaPrivateKey,
@@ -225,11 +249,12 @@ fn issue(
     email: &str,
     validity: Validity,
     usage: Option<ExtendedKeyUsage>,
+    encipherment: bool,
 ) -> Certificate {
     let profile = Profile::Leaf {
         issuer: issuer.0.tbs_certificate.subject.clone(),
         enable_key_agreement: false,
-        enable_key_encipherment: true,
+        enable_key_encipherment: encipherment,
     };
     certificate(
         profile,

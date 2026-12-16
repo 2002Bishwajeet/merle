@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use engine::{Address, Identity as Sender};
 use mail_mime::Draft;
@@ -145,6 +145,15 @@ fn an_expired_signer_is_unverified() {
         status(&opened),
         Some(SignatureStatus::Unverified(Distrust::Expired))
     );
+}
+
+#[test]
+fn mail_signed_while_its_certificate_was_valid_stays_valid_after_it_expires() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
+    let in_two_years = SystemTime::now() + Duration::from_secs(2 * 365 * 24 * 60 * 60);
+    let opened = open(&raw, &[], std::slice::from_ref(&ca.certificate), in_two_years).unwrap();
+    assert_eq!(status(&opened), Some(SignatureStatus::Valid));
 }
 
 #[test]

@@ -139,6 +139,15 @@ impl Certificate {
         }
     }
 
+    /// Whether mail may be encrypted to it: it names no key usage, or allows key encipherment.
+    pub fn encrypts(&self) -> bool {
+        match self.0.tbs_certificate.get::<KeyUsage>() {
+            Ok(None) => true,
+            Ok(Some((_, usage))) => usage.key_encipherment(),
+            Err(_) => false,
+        }
+    }
+
     /// Whether it may issue a certificate with `below` authorities between it and the signer:
     /// it is an authority whose key may sign certificates, and its path length allows that many.
     fn may_issue(&self, below: usize) -> bool {
