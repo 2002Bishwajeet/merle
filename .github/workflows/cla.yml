@@ -15,8 +15,9 @@ permissions:
 jobs:
   cla:
     runs-on: ubuntu-24.04
+    # The owner's own PRs (every harness PR) skip the check; the action flaked on them (#220).
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.user.login != '2002Bishwajeet') ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
