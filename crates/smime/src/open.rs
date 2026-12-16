@@ -10,8 +10,8 @@ use cms::revocation::RevocationInfoChoice;
 use cms::signed_data::{SignedData, SignerIdentifier};
 use const_oid::ObjectIdentifier;
 use const_oid::db::rfc5911::{
-    DES_EDE_3_CBC, ID_AA_ENCRYP_KEY_PREF, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC, ID_ENVELOPED_DATA,
-    ID_MESSAGE_DIGEST, ID_SIGNED_DATA, ID_SIGNING_TIME,
+    DES_EDE_3_CBC, ID_AA_ENCRYP_KEY_PREF, ID_AES_128_CBC, ID_AES_192_CBC, ID_AES_256_CBC,
+    ID_CT_AUTH_ENVELOPED_DATA, ID_ENVELOPED_DATA, ID_MESSAGE_DIGEST, ID_SIGNED_DATA, ID_SIGNING_TIME,
 };
 use const_oid::db::rfc5912::{
     ID_MGF_1, ID_RSAES_OAEP, ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512, RSA_ENCRYPTION,
@@ -104,7 +104,9 @@ pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: Sys
 
 /// Opens `payload`: `None` when it is neither signed nor encrypted data, or is encrypted again
 /// when `decrypt` is false, to be shown as it is. Inside decrypted content, a CMS object that
-/// doesn't parse is a broken signature, the only other thing RFC 8551 puts there.
+/// doesn't parse is a broken signature, the only other thing RFC 8551 puts there. Signed
+/// encrypted data (§3.7) is decrypted too when `decrypt` is true, under the signature inside it,
+/// or the outer one when there is none.
 fn open_payload(
     payload: SmimePayload,
     identities: &[Identity],
@@ -112,56 +114,79 @@ fn open_payload(
     now: SystemTime,
     decrypt: bool,
 ) -> Result<Option<Opened>> {
-    let signed = |entity: Vec<u8>, signature| Opened {
-        message: parse(&entity),
-        encrypted: false,
-        signature: Some(signature),
-        entity: Some(entity),
-    };
-    match payload {
+    let (entity, check) = match payload {
         SmimePayload::Signed { content, signature } => {
             let info = ber::to_der(&signature).and_then(|der| Ok(ContentInfo::from_der(&der)?));
             let check = match info {
                 Ok(info) => verify(&info, Some(&content), roots, now).1,
                 Err(_) => BROKEN,
             };
-            Ok(Some(signed(content, check)))
+            (content, check)
         }
-        SmimePayload::Opaque(der) => {
-            let info = match ber::to_der(&der).and_then(|der| Ok(ContentInfo::from_der(&der)?)) {
-                Ok(info) => info,
-                Err(error) if leading_content_type(&der) == Some(ID_ENVELOPED_DATA) => return Err(error),
-                Err(_) => return Ok(Some(signed(Vec::new(), BROKEN))),
-            };
-            match info.content_type {
+        SmimePayload::Opaque(der) => match ber::to_der(&der).and_then(|der| Ok(ContentInfo::from_der(&der)?))
+        {
+            Ok(info) => match info.content_type {
                 ID_SIGNED_DATA => {
                     let (entity, check) = verify(&info, None, roots, now);
-                    Ok(Some(signed(entity.unwrap_or_default(), check)))
+                    (entity.unwrap_or_default(), check)
                 }
                 ID_ENVELOPED_DATA if decrypt => {
-                    let entity = decrypt_enveloped(&info.content.decode_as()?, identities)?;
-                    let inner = smime_payload(&entity)
-                        .map(|payload| open_payload(payload, identities, roots, now, false));
-                    let mut inner = match inner {
-                        Some(Ok(Some(inner))) => inner,
-                        shown_as_it_is => Opened {
-                            message: parse(&entity),
-                            encrypted: false,
-                            signature: matches!(shown_as_it_is, Some(Err(_))).then_some(BROKEN),
-                            entity: Some(entity),
-                        },
-                    };
-                    inner.encrypted = true;
-                    Ok(Some(inner))
+                    return open_enveloped(&info, identities, roots, now).map(Some);
                 }
-                _ => Ok(None),
-            }
-        }
+                ID_CT_AUTH_ENVELOPED_DATA if decrypt => {
+                    return Err(Error::Unsupported("authenticated encryption".into()));
+                }
+                _ => return Ok(None),
+            },
+            Err(error) if leading_content_type(&der).is_some_and(encrypted) => return Err(error),
+            Err(_) => (Vec::new(), BROKEN),
+        },
+    };
+    if decrypt
+        && let Some(SmimePayload::Opaque(der)) = smime_payload(&entity)
+        && leading_content_type(&der).is_some_and(encrypted)
+        && let Some(mut inner) = open_payload(SmimePayload::Opaque(der), identities, roots, now, true)?
+    {
+        inner.signature.get_or_insert(check);
+        return Ok(Some(inner));
     }
+    Ok(Some(Opened {
+        message: parse(&entity),
+        encrypted: false,
+        signature: Some(check),
+        entity: Some(entity),
+    }))
 }
 
-/// The content type a CMS object that doesn't parse starts with, read from its first bytes:
-/// what is left of a truncated object says whether it was encrypted.
+/// The decrypted content of the enveloped data in `info`, with a signature inside it checked;
+/// content encrypted again is shown as it is.
+fn open_enveloped(
+    info: &ContentInfo,
+    identities: &[Identity],
+    roots: &[Certificate],
+    now: SystemTime,
+) -> Result<Opened> {
+    let entity = decrypt_enveloped(&info.content.decode_as()?, identities)?;
+    let inner = smime_payload(&entity).map(|payload| open_payload(payload, identities, roots, now, false));
+    let mut inner = match inner {
+        Some(Ok(Some(inner))) => inner,
+        shown_as_it_is => Opened {
+            message: parse(&entity),
+            encrypted: false,
+            signature: matches!(shown_as_it_is, Some(Err(_))).then_some(BROKEN),
+            entity: Some(entity),
+        },
+    };
+    inner.encrypted = true;
+    Ok(inner)
+}
+
+fn encrypted(content_type: ObjectIdentifier) -> bool {
+    content_type == ID_ENVELOPED_DATA || content_type == ID_CT_AUTH_ENVELOPED_DATA
+}
+
+/// The content type a CMS object starts with, read from its first bytes, so even from what is
+/// left of a truncated object.
 fn leading_content_type(cms: &[u8]) -> Option<ObjectIdentifier> {
     let (&0x30, rest) = cms.split_first()? else {
         return None;
@@ -482,6 +507,74 @@ mod tests {
         assert_eq!(
             (opened.encrypted, opened.signature, opened.entity),
             (true, None, Some(inner))
+        );
+    }
+
+    #[test]
+    fn mail_with_authenticated_encryption_reads_as_encryption_it_can_t_read() {
+        let ann = crate::testing::Ca::new("Test CA").issue(ANN);
+        let auth_enveloped = ContentInfo {
+            content_type: ID_CT_AUTH_ENVELOPED_DATA,
+            content: Any::new(Tag::Sequence, Vec::new()).unwrap(),
+        };
+        let raw = pkcs7_mime(&auth_enveloped.to_der().unwrap());
+        assert_eq!(
+            open(&raw, &[ann], &[], SystemTime::now()),
+            Err(Error::Unsupported("authenticated encryption".into()))
+        );
+    }
+
+    #[test]
+    fn mail_encrypted_then_signed_is_decrypted_under_the_outer_signature() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let ann = ca.issue(ANN);
+        let text = b"Content-Type: text/plain\r\n\r\nhello".to_vec();
+        let enveloped = pkcs7_mime(&envelope(&text, &[ann.certificate()]).unwrap());
+        let detached = mail_mime::smime_signed_entity(
+            &enveloped,
+            &crate::protect::sign(&enveloped, &ann, false).unwrap(),
+        );
+        let opaque = pkcs7_mime(&crate::protect::sign(&enveloped, &ann, true).unwrap());
+        let roots = [ca.certificate];
+        let read = |raw: &[u8]| {
+            let opened = open(raw, std::slice::from_ref(&ann), &roots, SystemTime::now()).unwrap();
+            (
+                opened.encrypted,
+                opened.signature.map(|check| check.status),
+                opened.entity,
+            )
+        };
+        let expected = (true, Some(SignatureStatus::Valid), Some(text));
+        assert_eq!((read(&detached), read(&opaque)), (expected.clone(), expected));
+    }
+
+    #[test]
+    fn signed_encrypted_mail_signed_inside_too_shows_the_inner_signature() {
+        let ca = crate::testing::Ca::new("Test CA");
+        let (ann, eve) = (
+            ca.issue(ANN),
+            crate::testing::Ca::new("Other CA").issue("eve@example.org"),
+        );
+        let signed =
+            pkcs7_mime(&crate::protect::sign(b"Content-Type: text/plain\r\n\r\nhello", &ann, true).unwrap());
+        let enveloped = pkcs7_mime(&envelope(&signed, &[ann.certificate()]).unwrap());
+        let raw = pkcs7_mime(&crate::protect::sign(&enveloped, &eve, true).unwrap());
+        let opened = open(
+            &raw,
+            std::slice::from_ref(&ann),
+            &[ca.certificate],
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                opened.encrypted,
+                opened.signature.map(|check| (check.status, check.signer))
+            ),
+            (
+                true,
+                Some((SignatureStatus::Valid, Some(ann.certificate().clone())))
+            )
         );
     }
 
