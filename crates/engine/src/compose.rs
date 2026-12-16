@@ -76,6 +76,33 @@ pub struct LocalDraft {
 }
 
 impl LocalDraft {
+    /// An empty rich draft from `from`, not answering anything, unprotected and not being sent.
+    /// Build drafts as `LocalDraft { to, .., ..LocalDraft::new(id, account, from) }`, so a new
+    /// field only touches the code that sets it.
+    pub fn new(id: u64, account: AccountId, from: Address) -> Self {
+        LocalDraft {
+            id,
+            account,
+            answers: None,
+            from,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: String::new(),
+            text: String::new(),
+            plain: false,
+            quoted: String::new(),
+            quoted_html: String::new(),
+            inline: Vec::new(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            sending: false,
+            encrypt: false,
+            sign: false,
+        }
+    }
+
     /// Every To, Cc and Bcc address.
     pub fn recipients(&self) -> Vec<Address> {
         self.to.iter().chain(&self.cc).chain(&self.bcc).cloned().collect()
@@ -313,28 +340,33 @@ mod tests {
     }
 
     #[test]
+    fn a_new_draft_is_empty_unprotected_and_not_being_sent() {
+        let draft = LocalDraft::new(1, AccountId(1), address(None, "me@example.org"));
+        assert_eq!(
+            (
+                draft.answers,
+                draft.recipients(),
+                draft.subject.is_empty() && draft.text.is_empty() && draft.quoted.is_empty(),
+                draft.attachments_size(),
+                [draft.plain, draft.sending, draft.encrypt, draft.sign],
+            ),
+            (None, Vec::new(), true, 0, [false; 4])
+        );
+    }
+
+    #[test]
     fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
         let draft = LocalDraft {
-            id: 1,
-            account: AccountId(1),
-            answers: None,
-            from: address(None, "me@example.org"),
             to: vec![address(None, "to@example.org")],
             cc: vec![address(None, "cc@example.org")],
             bcc: vec![address(None, "bcc@example.org")],
-            subject: String::new(),
-            text: String::new(),
             plain: true,
-            quoted: String::new(),
-            quoted_html: String::new(),
             inline: vec![InlineImage {
                 content_id: "a@x".into(),
                 name: "a.png".into(),
                 content_type: "image/png".into(),
                 data: vec![0; 5],
             }],
-            in_reply_to: None,
-            references: Vec::new(),
             attachments: vec![
                 AttachedFile {
                     path: "/tmp/a".into(),
@@ -347,9 +379,7 @@ mod tests {
                     size: 4,
                 },
             ],
-            sending: false,
-            encrypt: false,
-            sign: false,
+            ..LocalDraft::new(1, AccountId(1), address(None, "me@example.org"))
         };
         let emails: Vec<String> = draft.recipients().into_iter().map(|a| a.email).collect();
         assert_eq!(

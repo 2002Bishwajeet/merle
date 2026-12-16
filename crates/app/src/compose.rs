@@ -340,13 +340,9 @@ pub fn local_draft(
     draft: mail_mime::Draft,
 ) -> LocalDraft {
     LocalDraft {
-        id,
-        account,
         answers,
-        from: draft.from,
         to: draft.to,
         cc: draft.cc,
-        bcc: Vec::new(),
         subject: draft.subject,
         text: draft.text,
         plain: !draft.rich,
@@ -355,10 +351,7 @@ pub fn local_draft(
         inline: draft.inline,
         in_reply_to: draft.in_reply_to,
         references: draft.references,
-        attachments: Vec::new(),
-        sending: false,
-        encrypt: false,
-        sign: false,
+        ..LocalDraft::new(id, account, draft.from)
     }
 }
 
@@ -1463,32 +1456,19 @@ mod tests {
     use super::*;
 
     fn draft() -> LocalDraft {
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
         LocalDraft {
-            id: 1,
-            account: AccountId(1),
-            answers: None,
-            from: Address {
-                name: None,
-                email: "ada@example.org".into(),
-            },
             to: vec![Address {
                 name: Some("Grace".into()),
                 email: "grace@example.org".into(),
             }],
-            cc: Vec::new(),
-            bcc: Vec::new(),
             subject: "Slides".into(),
             text: "Here they are.".into(),
-            quoted: String::new(),
             plain: true,
-            quoted_html: String::new(),
-            inline: Vec::new(),
-            in_reply_to: None,
-            references: Vec::new(),
-            attachments: Vec::new(),
-            sending: false,
-            encrypt: false,
-            sign: false,
+            ..LocalDraft::new(1, AccountId(1), ada)
         }
     }
 

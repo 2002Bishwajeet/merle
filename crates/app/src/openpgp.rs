@@ -472,25 +472,13 @@ mod tests {
             })
         };
         let local = LocalDraft {
-            id: 1,
-            account: engine::AccountId(1),
-            answers: None,
-            from,
             to: vec![to],
-            cc: Vec::new(),
-            bcc: Vec::new(),
             subject: built.subject.clone(),
             text: built.text.clone(),
             plain: true,
-            quoted: String::new(),
-            quoted_html: String::new(),
-            inline: Vec::new(),
-            in_reply_to: None,
-            references: Vec::new(),
-            attachments: Vec::new(),
-            sending: false,
             encrypt,
             sign,
+            ..LocalDraft::new(1, engine::AccountId(1), from)
         };
         (built, local)
     }
