@@ -18,7 +18,7 @@ Tests named `perf_*` assert wall-clock budgets. The local gate skips them (a bus
 
 It writes its result to `.harness/gate.json`.
 
-- Agents run it on GitHub, not on the G14: `scripts/harness/ci-gate.sh` pushes the branch, dispatches CI (gate + ui jobs, GUI tests included) and waits; exit 75 means still running, so run it again. Locally they only run the tests they are working on. A person can still run `scripts/harness/serial.sh scripts/gate.sh --changed`.
+- Agents run it on GitHub, not on the G14: `scripts/harness/ci-gate.sh` runs `cargo fmt --all` and commits what it changes (so formatting never costs a fix round), pushes the branch, dispatches CI (gate + ui jobs, GUI tests included) and waits; exit 75 means still running, so run it again. Locally they only run the tests they are working on. A person can still run `scripts/harness/serial.sh scripts/gate.sh --changed`.
 - `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.

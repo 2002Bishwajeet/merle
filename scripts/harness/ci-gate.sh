@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The full gate, run on GitHub instead of this machine: pushes the current branch, starts CI on it
-# (gate + ui jobs, the same ones a PR gets, GUI tests included) and waits. Writes .harness/gate.json like
-# scripts/gate.sh and prints each failing job's FAIL lines.
+# The full gate, run on GitHub instead of this machine: runs cargo fmt (committing any changes), pushes the
+# current branch, starts CI on it (gate + ui jobs, the same ones a PR gets, GUI tests included) and waits.
+# Writes .harness/gate.json like scripts/gate.sh and prints each failing job's FAIL lines.
 #   exit 0   CI passed          exit 1   CI failed (see the FAIL lines)
 #   exit 75  CI still running after ~9 min: run this again; it picks up the same run, it doesn't start another.
 set -uo pipefail
@@ -9,7 +9,16 @@ cd "$(git rev-parse --show-toplevel)"
 R=2002Bishwajeet/rust-mail
 branch=$(git branch --show-current)
 case $branch in ""|main) echo "ci-gate: run it on a feature branch" >&2; exit 2 ;; esac
+# Every exit before CI's result is in must leave a failing gate.json, never one from an earlier run.
+mkdir -p .harness
+echo "{\"sha\":\"$(git rev-parse --short=7 HEAD)\",\"pass\":false,\"checks\":[{\"check\":\"ci-gate\",\"exit\":2}],\"where\":\"ci\"}" > .harness/gate.json
 [ -n "$(git status --porcelain --untracked-files=no)" ] && { echo "ci-gate: commit first; CI checks what is committed" >&2; exit 2; }
+# A formatting slip shouldn't cost a CI round: format and commit the fix-up before pushing.
+cargo fmt --all || { echo "ci-gate: cargo fmt failed; fix the syntax error it printed" >&2; exit 2; }
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  git commit -qam "style: cargo fmt" || { git diff | git apply -R; echo "ci-gate: could not commit the cargo fmt changes; run this again" >&2; exit 2; }
+  echo "ci-gate: committed cargo fmt changes"
+fi
 sha=$(git rev-parse HEAD)
 git push -q origin "HEAD:refs/heads/$branch" 2>&1 | grep -v '^remote:' >&2
 # Newer gh refuses to print logs with colour codes unless told to; older gh has no such flag.
@@ -27,7 +36,6 @@ for _ in $(seq 1 18); do
   sleep 30
 done
 [ "$(gh api "repos/$R/actions/runs/$id" --jq .status)" = completed ] || { echo "ci-gate: still running; run this again to keep waiting (same run)"; exit 75; }
-mkdir -p .harness
 fail=0; parts=()
 while read -r name conclusion job; do
   echo "$name: $conclusion"
