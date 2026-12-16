@@ -2340,7 +2340,7 @@ async fn fetch_on(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -3379,7 +3379,16 @@ mod tests {
         );
     }
 
-    fn local_draft(account: AccountId, from: &str, attachments: Vec<engine::AttachedFile>) -> LocalDraft {
+    pub(crate) fn summary(uid: u32, envelope: engine::Envelope) -> engine::MessageSummary {
+        engine::MessageSummary {
+            uid: engine::Uid::new(uid).unwrap(),
+            flags: engine::Flags::default(),
+            envelope,
+            modseq: None,
+        }
+    }
+
+    pub(crate) fn local_draft(account: AccountId, from: &str, attachments: Vec<engine::AttachedFile>) -> LocalDraft {
         LocalDraft {
             id: 41,
             account,
@@ -3820,12 +3829,7 @@ mod tests {
                 .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
                 .map(|(id, _)| id)
                 .unwrap();
-            let summary = |uid| engine::MessageSummary {
-                uid: engine::Uid::new(uid).unwrap(),
-                flags: engine::Flags::default(),
-                envelope: engine::Envelope::default(),
-                modseq: None,
-            };
+            let summary = |uid| summary(uid, engine::Envelope::default());
             mail.store
                 .add_messages(drafts, &[summary(1), summary(2)])
                 .unwrap();
@@ -3876,14 +3880,14 @@ mod tests {
                     .unwrap()
             };
             let (archive, drafts) = (id_of(MailboxRole::Archive), id_of(MailboxRole::Drafts));
-            let summary = |uid| engine::MessageSummary {
-                uid: engine::Uid::new(uid).unwrap(),
-                flags: engine::Flags::default(),
-                envelope: engine::Envelope {
-                    message_id: Some("both@example.org".into()),
-                    ..engine::Envelope::default()
-                },
-                modseq: None,
+            let summary = |uid| {
+                summary(
+                    uid,
+                    engine::Envelope {
+                        message_id: Some("both@example.org".into()),
+                        ..engine::Envelope::default()
+                    },
+                )
             };
             mail.store.add_messages(archive, &[summary(7)]).unwrap();
             mail.store.add_messages(drafts, &[summary(9)]).unwrap();

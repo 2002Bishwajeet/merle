@@ -1714,15 +1714,12 @@ impl Inbox {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
         };
-        if self.mail.read(cx).in_drafts(key).is_none() {
+        let Some(copy) = self.mail.read(cx).in_drafts(key) else {
             window.push_notification("Only a message in Drafts can be edited.", cx);
             return;
-        }
+        };
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        let Some(copy) = mail.in_drafts(key) else {
-            return;
-        };
         let copy = match copy {
             InDrafts::Kept(draft) => {
                 self.open_compose(*draft, window, cx);
@@ -2887,27 +2884,8 @@ mod tests {
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
             id,
-            account,
-            answers: None,
-            from: engine::Address {
-                name: None,
-                email: "demo1@example.org".into(),
-            },
-            to: Vec::new(),
-            plain: false,
-            quoted_html: String::new(),
-            inline: Vec::new(),
-            cc: Vec::new(),
-            bcc: Vec::new(),
             subject: subject.into(),
-            text: String::new(),
-            quoted: String::new(),
-            in_reply_to: None,
-            references: Vec::new(),
-            attachments: Vec::new(),
-            sending: false,
-            encrypt: false,
-            sign: false,
+            ..crate::mail::tests::local_draft(account, "demo1@example.org", Vec::new())
         }
     }
 
@@ -2930,15 +2908,15 @@ mod tests {
             .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
             .unwrap();
         let uid_validity = mailbox.sync.unwrap().uid_validity;
-        let summary = |uid: u32, subject: &str| engine::MessageSummary {
-            uid: Uid::new(uid).unwrap(),
-            flags: Flags::default(),
-            envelope: engine::Envelope {
-                subject: Some(subject.into()),
-                date: Some(SystemTime::now()),
-                ..engine::Envelope::default()
-            },
-            modseq: None,
+        let summary = |uid: u32, subject: &str| {
+            crate::mail::tests::summary(
+                uid,
+                engine::Envelope {
+                    subject: Some(subject.into()),
+                    date: Some(SystemTime::now()),
+                    ..engine::Envelope::default()
+                },
+            )
         };
         let ids = store
             .add_messages(

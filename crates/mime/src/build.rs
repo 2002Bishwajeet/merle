@@ -165,7 +165,17 @@ impl Draft {
                     .split_once(&tail)
                     .map(|(text, quoted)| (text.to_owned(), quoted.to_owned()))
             });
-        let (text, quoted) = split.unwrap_or((whole, String::new()));
+        let (text, quoted, signature) = match split {
+            Some((text, quoted)) => (text, quoted, None),
+            None if whole.starts_with("-- \n") || whole.contains("\n-- \n") => {
+                (whole, String::new(), Some(String::new()))
+            }
+            None => (whole, String::new(), None),
+        };
+        let mut draft = Draft::new(&identity);
+        if let Some(signature) = signature {
+            draft.signature = signature;
+        }
         Ok(Draft {
             to: envelope.to.clone(),
             cc: envelope.cc.clone(),
@@ -174,7 +184,7 @@ impl Draft {
             quoted,
             in_reply_to: envelope.in_reply_to.clone(),
             references: envelope.references.clone(),
-            ..Draft::new(&identity)
+            ..draft
         })
     }
 
@@ -538,6 +548,19 @@ mod tests {
             (draft.text.as_str(), draft.quoted.as_str(), draft.body()),
             ("Hi", "\n\n> quoted\n", "Hi\n-- \nMe\n\n> quoted\n".to_owned())
         );
+    }
+
+    #[test]
+    fn a_saved_draft_with_another_signature_is_not_given_a_second_one() {
+        let identities = Identities::new(Identity {
+            signature: "New".into(),
+            ..identity("me@example.com", "Me")
+        });
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        saved.text = Some("Hi\n-- \nOld\n".into());
+        let draft = Draft::edit(&saved, &identities).unwrap();
+        assert_eq!(draft.body(), "Hi\n-- \nOld\n");
     }
 
     #[test]
