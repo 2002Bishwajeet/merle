@@ -3388,32 +3388,20 @@ mod tests {
     }
 
     fn local_draft(account: AccountId, from: &str, attachments: Vec<engine::AttachedFile>) -> LocalDraft {
+        let from = Address {
+            name: None,
+            email: from.into(),
+        };
         LocalDraft {
-            id: 41,
-            account,
-            answers: None,
-            from: Address {
-                name: None,
-                email: from.into(),
-            },
             to: vec![Address {
                 name: None,
                 email: "grace@example.org".into(),
             }],
-            cc: Vec::new(),
-            bcc: Vec::new(),
             subject: "Notes".into(),
             text: "Here they are.".into(),
-            quoted: String::new(),
             plain: true,
-            quoted_html: String::new(),
-            inline: Vec::new(),
-            in_reply_to: None,
-            references: Vec::new(),
             attachments,
-            sending: false,
-            encrypt: false,
-            sign: false,
+            ..LocalDraft::new(41, account, from)
         }
     }
 
