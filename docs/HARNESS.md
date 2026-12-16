@@ -3,13 +3,14 @@
 ## Checks
 
 `scripts/gate.sh` is the definition of done. It runs:
+- migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `scripts/harness/ci-gate.sh` also runs it before pushing;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo nextest run`;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
-- main sync (`scripts/harness/main-sync.sh`): the branch merges cleanly into `origin/main`, and no store migration reuses a number main already gave to another file;
+- main sync (`scripts/harness/main-sync.sh`): the branch merges cleanly into `origin/main`;
 - on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
 
 **Every repeated review finding becomes a check.** When the same kind of problem sends two fix rounds back, add a lint, test or gate script that catches it, with a message that says what to do instead. A rule in prose is the last resort, for judgement calls only. The run report counts fix rounds by cause to show where.
