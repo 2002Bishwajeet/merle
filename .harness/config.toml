@@ -35,6 +35,7 @@ working on (`scripts/harness/serial.sh cargo nextest run -p <crate> -E 'test(<na
 `serial.sh cargo clippy -p <crate> --all-targets -- -D warnings` for the crates you touched. Never run the GUI crates' \
 tests (app, mail-render) locally: CI runs them. Tests named `perf_*` assert wall-clock budgets and run on CI only; \
 name any new timing test that way. Never run `scripts/ui-check.sh` locally, even if the issue lists it."""
+fast            = "scripts/harness/serial.sh cargo check --all-targets $(printf -- '-p %s ' {packages})"   # Stop hook: the crates the branch touched
 
 [checks]   # ci-gate.sh runs these before the push; both stay in rust-mail and also run inside scripts/gate.sh on CI
 migrations = "scripts/harness/migrations.sh"   # was hard-coded in ci-gate.sh
@@ -50,10 +51,16 @@ test_files = '(^|/)tests?/|_test\.rs$'
 test_fn    = '^\s*#\[(tokio::|gpui::|gpui_kit::)?test'
 protected  = ["docs/adr", "docs/SPEC.md"]
 
+[redgreen]   # off: the diff guard runs in CI's gate job, which has no cargo-nextest and would cold-build the base workspace
+# command = "scripts/harness/serial.sh cargo nextest run --workspace -E 'test(/(^|::)({tests})$/)'"
+
 [throttle]   # serial.sh stays in rust-mail: per-worktree cargo target dirs seeded by reflink, then the heavy lock
 command = "scripts/harness/serial.sh"
 lock    = "/tmp/journal-heavy.lock"   # the machine-wide heavy lock cleanup.sh waits on
 heavy   = "cargo builds, tests and clippy (the machine has 16 GB)"
+
+[sync]   # sync-base.sh: a Cargo.lock conflict takes main's copy and regenerates it
+lockfiles = [{ path = "Cargo.lock", regen = "cargo update --workspace" }]   # adds what the branch needs, bumps nothing else
 
 [merge]
 method        = "squash"
@@ -108,6 +115,13 @@ post_run = """If crates/app exists on main, build and install the app so the own
 origin/main, `scripts/harness/serial.sh cargo build --release -p app`, copy the binary to `~/.local/bin/rust-mail`, and \
 add `~/.local/share/applications/rust-mail.desktop` (Name=rust-mail, Exec=rust-mail). Note in the report what works in \
 it and how to start it, or why it couldn't be built."""
+format   = { "*.rs" = "rustfmt --edition 2021 {file}" }   # PostToolUse hook: the edited file only
+
+[repo_map]   # the defaults: max_tokens = 4000
+
+[enforce]   # the defaults: min_prs = 3 (a review rule in 3 PRs files an issue for its check)
+
+[evals]   # the defaults: reviewer_min_precision = 0.8, real cases in .harness/reviewer-eval
 
 [runner]
 session      = "rm-overnight"
@@ -115,6 +129,22 @@ log_dir      = "~/agent-work"
 path         = ["~/.local/bin", "~/.cargo/bin"]
 min_mem_gb   = 2
 max_restarts = 6
+
+[smoke]   # overnight.sh builds main before starting lanes (gate.sh has no --smoke mode)
+command = "cargo build --workspace --all-targets"
+
+[flaky]   # a failing nextest test is rerun on main and once more on the branch before it costs a fix round
+rerun        = "cargo nextest run --workspace --no-fail-fast -E 'test(={test})'"
+test_pattern = '^\s+FAIL \[[^\]]*\] \S+ (\S+)'
+
+[postmerge]   # daily: the full gate (not --changed) on main, then bisect and revert
+command = "scripts/gate.sh"
+sample  = 2
+
+[liveness]   # watchdog: kill and refill a lane with no side effect for p90 x 1.5 of its stage
+enabled       = true
+factor        = 1.5
+floor_minutes = 30
 
 [cleanup]
 idle_minutes       = 120
