@@ -22,7 +22,7 @@ env:
   CARGO_TARGET_DIR: target
 
 jobs:
-  # The gate runs as two parallel jobs: lint (fmt, clippy, deny, boundaries, main sync, diff guard) and test.
+  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, main sync, diff guard) and test.
   gate:
     name: gate
     runs-on: ubuntu-24.04

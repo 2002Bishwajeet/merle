@@ -2,7 +2,7 @@
 # The full gate, run on GitHub instead of this machine: runs cargo fmt (committing any changes), pushes the
 # current branch, starts CI on it (gate + ui jobs, the same ones a PR gets, GUI tests included) and waits.
 # Writes .harness/gate.json like scripts/gate.sh and prints each failing job's FAIL lines.
-#   exit 0   CI passed          exit 1   CI failed (see the FAIL lines)
+#   exit 0   CI passed          exit 1   CI failed (see the FAIL lines), or migrations.sh failed before the push
 #   exit 75  CI still running after ~9 min: run this again; it picks up the same run, it doesn't start another.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -20,6 +20,10 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "ci-gate: committed cargo fmt changes"
 fi
 sha=$(git rev-parse HEAD)
+git fetch -q origin main
+out=$(scripts/harness/migrations.sh 2>&1) || { echo "FAIL migrations (exit 1):"; sed 's/^/    /' <<<"$out"
+  printf '{"sha":"%s","pass":false,"checks":[{"check":"migrations","exit":1}],"where":"local"}\n' "${sha:0:7}" > .harness/gate.json
+  echo "ci-gate: CI was not started" >&2; exit 1; }
 git push -q origin "HEAD:refs/heads/$branch" 2>&1 | grep -v '^remote:' >&2
 # Newer gh refuses to print logs with colour codes unless told to; older gh has no such flag.
 esc=; gh api --help 2>/dev/null | grep allow-escape-sequences >/dev/null && esc=--allow-escape-sequences

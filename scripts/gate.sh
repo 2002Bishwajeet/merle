@@ -34,6 +34,8 @@ check() {
     echo "FAIL $name (exit $code) — last lines of $log:"; tail -25 "$log" | sed 's/^/    /'; fail=1
   fi
 }
+check migrations scripts/harness/migrations.sh
+check migrations-test scripts/harness/migrations-test.sh
 check fmt cargo fmt --all -- --check
 if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   check clippy cargo clippy "${scope[@]}" --all-targets --locked -- -D warnings
