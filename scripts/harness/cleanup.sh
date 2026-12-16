@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Keeps the G14's disk in check. Runs hourly (systemd timer), at the start of every harness wave, and
 # after every merge. Safe any time: it skips anything in use.
-#   - worktrees under .claude/worktrees: removed when their branch has no open PR, nothing unpushed and no
-#     change in 2 hours; a locked one only once the process named in its lock has exited (the branch is
-#     kept); a worktree kept alive still loses its own target/ after 60 idle minutes
+#   - worktrees under .claude/worktrees: removed when their branch has no open PR, nothing unpushed (on a
+#     detached HEAD: no commit missing from every remote branch) and no change in 2 hours; a locked one only
+#     once the process named in its lock has exited (the branch is kept); a worktree kept alive still loses
+#     its own target/ after 60 idle minutes
 #   - merged agent/* branches and stale worktree records
 #   - per-worktree cargo target dirs (~/.cache/rust-mail-target-wt/<worktree>) whose worktree is gone or idle
 #   - the shared cargo target dir, once it passes $TARGET_MAX_GB (default 30) or the disk has less than
@@ -27,6 +28,12 @@ held() {
   read -r pid start < <(sed -n 's/.*(pid \([0-9]*\) start \([0-9]*\)).*/\1 \2/p' "$f")
   [ -z "$pid" ] || [ "$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$start" ]
 }
+# Nothing on HEAD is missing from origin/<branch>, or, on a detached HEAD, from every remote branch.
+pushed() {
+  local range=(HEAD --not --remotes)
+  [ -n "$2" ] && range=("origin/$2..HEAD")
+  [ -z "$(git -C "$1" log "${range[@]}" --oneline 2>/dev/null || echo unpushed)" ]
+}
 for wt in .claude/worktrees/*/; do
   [ -d "$wt" ] || continue
   wt=${wt%/}
@@ -34,7 +41,7 @@ for wt in .claude/worktrees/*/; do
   pr=
   [ -n "$br" ] && pr=$(gh pr list -R $repo --state open --head "$br" --json number -q '.[].number' 2>/dev/null)
   if [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] \
-     && { [ -z "$br" ] || [ -z "$(git -C "$wt" log "origin/$br..HEAD" --oneline 2>/dev/null || echo unpushed)" ]; } \
+     && pushed "$wt" "$br" \
      && [ -z "$pr" ] && idle "$wt" 120 && ! held "$wt"; then
     git worktree remove -f -f "$wt" && echo "removed worktree $wt"
   elif [ -d "$wt/target" ] && idle "$wt" 60; then

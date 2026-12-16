@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs cleanup.sh against a throwaway repo: worktrees locked by a dead pid, or by a reused pid whose
-# start time no longer matches, are removed (their branches kept); a live holder's worktree is kept.
+# start time no longer matches, are removed (their branches kept); a live holder's worktree is kept, and so
+# is a dead holder's on a detached HEAD with a commit no remote has.
 set -euo pipefail
 cleanup=$(cd "$(dirname "$0")" && pwd)/cleanup.sh
 tmp=$(mktemp -d)
@@ -26,11 +27,16 @@ add() {
 add live "$live" "$(start "$live")"
 add dead "$dead" 1
 add reused "$live" 1
+add detached "$dead" 1
+git -C .claude/worktrees/detached checkout -q --detach
+git -C .claude/worktrees/detached commit -q --allow-empty -m unpushed
+find .claude/worktrees/detached -exec touch -h -d '3 hours ago' {} +
 "$cleanup" "$tmp/repo" >/dev/null 2>&1
 fail=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 check "live holder's worktree kept" '[ -d .claude/worktrees/live ]'
 check "dead holder's worktree removed" '[ ! -d .claude/worktrees/dead ]'
 check "reused pid's worktree removed" '[ ! -d .claude/worktrees/reused ]'
+check "detached HEAD with an unpushed commit kept" '[ -d .claude/worktrees/detached ]'
 check "removed worktrees' branches kept" 'git rev-parse -q --verify agent/dead >/dev/null && git rev-parse -q --verify agent/reused >/dev/null'
 exit $fail
