@@ -3388,7 +3388,11 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn local_draft(account: AccountId, from: &str, attachments: Vec<engine::AttachedFile>) -> LocalDraft {
+    pub(crate) fn local_draft(
+        account: AccountId,
+        from: &str,
+        attachments: Vec<engine::AttachedFile>,
+    ) -> LocalDraft {
         LocalDraft {
             id: 41,
             account,
@@ -3586,6 +3590,42 @@ pub(crate) mod tests {
                 outcomes
             });
         (directory, store, outcomes, smtp.given)
+    }
+
+    /// How many messages the Sent folder holds after the [`handed_over`] draft is submitted to `host`.
+    fn sent_copies_after_submitting_to(host: &str) -> u32 {
+        let (_directory, _profile, mut store, mut submission) = handed_over();
+        submission.server.host = host.into();
+        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Sent", Some(MailboxRole::Sent));
+        let mut smtp = FakeSmtp {
+            answers: vec![Ok(())].into(),
+            ..FakeSmtp::default()
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut imap = server.session();
+                imap.login("demo1@example.org", "secret").await.unwrap();
+                let drafts = store.drafts_to_send(submission.account.id).unwrap();
+                Sender::default()
+                    .deliver(&mut store, &submission, &mut imap, &mut smtp, drafts)
+                    .await;
+                imap.status("Sent").await.unwrap().message_count
+            })
+    }
+
+    #[test]
+    fn a_sent_copy_is_appended_unless_the_configured_smtp_host_saves_one() {
+        assert_eq!(
+            (
+                sent_copies_after_submitting_to("smtp.office365.com"),
+                sent_copies_after_submitting_to("smtp.gmail.com"),
+                sent_copies_after_submitting_to("smtp.example.org")
+            ),
+            (0, 0, 1)
+        );
     }
 
     /// Whether the draft is still in the store and handed over, and who is suggested.

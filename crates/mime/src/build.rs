@@ -135,7 +135,7 @@ impl Draft {
     /// `saved`, a draft kept on the server, to be written on again: its headers and its text,
     /// split back into the user's words, and the quote below the identity's signature when it
     /// holds it. It is sent as the identity it was written as, or the default. Refused when it
-    /// is encrypted or has attachments, since neither is carried over and replacing it would
+    /// is encrypted, formatted (HTML) or has attachments, since none is carried over and replacing it would
     /// lose them.
     pub fn edit(saved: &ParsedMessage, identities: &Identities) -> Result<Draft, String> {
         if matches!(saved.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
@@ -143,6 +143,9 @@ impl Draft {
         }
         if !saved.attachments.is_empty() {
             return Err("A draft with attachments can't be edited here.".to_owned());
+        }
+        if saved.html.is_some() {
+            return Err("A draft with formatting can't be edited here.".to_owned());
         }
         let envelope = &saved.envelope;
         let identity = envelope
@@ -582,6 +585,13 @@ mod tests {
             ),
             (true, true)
         );
+    }
+
+    #[test]
+    fn a_draft_with_html_is_not_edited() {
+        let mut saved = original();
+        saved.html = Some("<p>Lunch?</p>".into());
+        assert!(Draft::edit(&saved, &mine()).is_err());
     }
 
     #[test]

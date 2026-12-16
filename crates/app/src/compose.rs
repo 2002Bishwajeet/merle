@@ -1857,9 +1857,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn flushing_keeps_the_draft_and_queues_its_save_to_the_server_as_the_quit_hook_does(
-        cx: &mut TestAppContext,
-    ) {
+    async fn flushing_keeps_the_draft_and_queues_its_save_to_the_server(cx: &mut TestAppContext) {
         let (_directory, mail, account, _window, compose) = typed_in(cx).await;
         cx.update(|cx| compose.update(cx, |compose, cx| compose.flush(cx)).detach());
         cx.run_until_parked();
