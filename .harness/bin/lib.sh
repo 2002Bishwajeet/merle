@@ -14,6 +14,12 @@ ergane_enter() {
   eval "$out"
 }
 
+# ergane_enter for hooks: returns 1 instead of exiting when $1 is no checkout or its config can't be read.
+ergane_try_enter() {
+  local top out
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && cd "$top" && out=$(node "$ERGANE_BIN/config.mjs" shell 2>/dev/null) && eval "$out"
+}
+
 # The main checkout (first worktree), where run state under .harness/ lives.
 ergane_main_root() { git worktree list --porcelain 2>/dev/null | awk 'NR==1{print $2}'; }
 
