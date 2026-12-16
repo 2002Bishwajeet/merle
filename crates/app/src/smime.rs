@@ -48,9 +48,9 @@ fn identity_for<'a>(own: &'a [Identity], email: &str) -> Option<&'a Identity> {
 }
 
 /// Reads the S/MIME message `raw` from `from`: decrypts it with the user's certificates and
-/// checks its signature against `roots`. A good signature whose certificate chains to them,
-/// names the sender and may encrypt keeps that certificate for the sender, to encrypt to them
-/// later. Mail that
+/// checks its signature against `roots`. A good signature whose certificate chains to them, is
+/// still valid, names the sender and may encrypt keeps that certificate for the sender, to
+/// encrypt to them later. Mail that
 /// can't be decrypted is shown as it came, saying why. Call it off the UI thread.
 pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Certificate]) -> Readable {
     let own = own(store);
@@ -91,6 +91,7 @@ fn collect(opened: &Opened, from: &Address, own: &[Identity], store: &mut Store)
     };
     let Some(cert) = check.signer.as_ref().filter(|cert| {
         check.status == SignatureStatus::Valid
+            && cert.valid_at(SystemTime::now())
             && cert.has_email(&from.email)
             && cert.encrypts()
             && !own.iter().any(|identity| identity.certificate() == *cert)
@@ -486,6 +487,20 @@ mod tests {
             signature: Some(SignatureCheck { status, signer }),
             entity: None,
         }
+    }
+
+    #[test]
+    fn a_certificate_that_has_expired_since_it_signed_is_not_kept() {
+        let ca = Ca::new("Test CA");
+        let (_dir, mut store) = store();
+        let expired = ca.issue_expired(ANN).certificate().clone();
+        collect(
+            &signed(SignatureStatus::Valid, Some(expired)),
+            &address(ANN),
+            &[],
+            &mut store,
+        );
+        assert_eq!(certificates(&store).unwrap(), Vec::new());
     }
 
     #[test]

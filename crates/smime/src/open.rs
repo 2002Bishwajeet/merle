@@ -97,7 +97,8 @@ pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: Sys
 }
 
 /// Opens `payload`: `None` when it is neither signed nor encrypted data, or is encrypted again
-/// when `decrypt` is false, to be shown as it is.
+/// when `decrypt` is false, to be shown as it is. Inside decrypted content, a CMS object that
+/// doesn't parse is a broken signature, the only other thing RFC 8551 puts there.
 fn open_payload(
     payload: SmimePayload,
     identities: &[Identity],
@@ -130,13 +131,16 @@ fn open_payload(
                 ID_ENVELOPED_DATA if decrypt => {
                     let entity = decrypt_enveloped(&info.content.decode_as()?, identities)?;
                     let inner = smime_payload(&entity)
-                        .and_then(|payload| open_payload(payload, identities, roots, now, false).ok()?);
-                    let mut inner = inner.unwrap_or_else(|| Opened {
-                        message: parse(&entity),
-                        encrypted: false,
-                        signature: None,
-                        entity: Some(entity),
-                    });
+                        .map(|payload| open_payload(payload, identities, roots, now, false));
+                    let mut inner = match inner {
+                        Some(Ok(Some(inner))) => inner,
+                        shown_as_it_is => Opened {
+                            message: parse(&entity),
+                            encrypted: false,
+                            signature: matches!(shown_as_it_is, Some(Err(_))).then_some(BROKEN),
+                            entity: Some(entity),
+                        },
+                    };
                     inner.encrypted = true;
                     Ok(Some(inner))
                 }
@@ -413,6 +417,15 @@ mod tests {
             (opened.encrypted, opened.signature, opened.entity),
             (true, None, Some(inner))
         );
+    }
+
+    #[test]
+    fn a_damaged_signature_inside_encrypted_mail_reads_as_broken() {
+        let ann = crate::testing::Ca::new("Test CA").issue(ANN);
+        let damaged = pkcs7_mime(&[0x30, 0x03, 0x02]);
+        let raw = pkcs7_mime(&envelope(&damaged, &[ann.certificate()]).unwrap());
+        let opened = open(&raw, &[ann], &[], SystemTime::now()).unwrap();
+        assert_eq!((opened.encrypted, opened.signature), (true, Some(BROKEN)));
     }
 
     #[test]
