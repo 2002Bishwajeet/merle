@@ -79,8 +79,14 @@ jobs:
           fetch-depth: 0
       - name: Does this change touch the app?
         id: scope
+        # Fails closed: when the scope can't be worked out, the UI checks run. A skipped check reports green.
         run: |
-          if [ "${{ github.event_name }}" = push ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = push ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! affected=$(scripts/affected.sh); then
+            echo "affected.sh failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)' || true)
+          if grep -qwE 'ALL|app' <<<"$affected" || [ -n "$ui_files" ]; then echo run=true >> "$GITHUB_OUTPUT"
           else echo "app not affected; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
