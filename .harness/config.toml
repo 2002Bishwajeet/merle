@@ -129,6 +129,7 @@ log_dir      = "~/agent-work"
 path         = ["~/.local/bin", "~/.cargo/bin"]
 min_mem_gb   = 2
 max_restarts = 6
+protected_paths = [".github/workflows/**", ".claude/settings*.json", ".claude/hooks/**", ".harness/bin/**", ".harness/config.toml", "scripts/ci-*.sh"]   # agents may not edit these: the files that check them
 
 [smoke]   # overnight.sh builds main before starting lanes (gate.sh has no --smoke mode)
 command = "cargo build --workspace --all-targets"
