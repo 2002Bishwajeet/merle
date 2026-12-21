@@ -88,3 +88,7 @@ These rules apply to the UI. For the full method, see the `charles-design-princi
 - Urgency is said in words, never only in red.
 - Shadows appear only on menus and dialogs, and are tinted with the ink colour, never black. The brand assets have none.
 - Quote marks hang outside the text block.
+
+## Banner and link preview
+
+The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds and as light line on the near-black dark ground.

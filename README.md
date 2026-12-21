@@ -1,11 +1,13 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/banner-dark.png">
-    <img alt="merle: fast, private mail for every account you have" src="docs/brand/banner-light.png" width="880">
+    <img alt="merle. Open code. Sealed letters. Agents by invitation. Over an etching of the Seine at the Pont-au-Change, Paris" src="docs/brand/banner-light.png" width="880">
   </picture>
 </p>
 
 # Merle
+
+*Open code. Sealed letters. Agents by invitation.*
 
 Merle is the product; `rust-mail` is the repository and crate workspace.
 
@@ -18,3 +20,5 @@ Status: pre-alpha. See `docs/SPEC.md` and `docs/adr/`.
 ```sh
 scripts/gate.sh        # fmt, clippy, tests, licences, diff guard
 ```
+
+Banner: Charles Meryon, *Le Pont-au-Change, Paris*, 1854 (The Metropolitan Museum of Art, CC0).
