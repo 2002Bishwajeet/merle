@@ -32,7 +32,7 @@ pub use key::{
     password_login, profile_directory,
 };
 pub use listing::ThreadRow;
-pub use messages::StoredMessage;
+pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use search::{Found, Order};
@@ -89,6 +89,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_smime.sql"),
     include_str!("../migrations/0020_smtp_server.sql"),
     include_str!("../migrations/0021_agent_sends.sql"),
+    include_str!("../migrations/0022_snippets.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

@@ -274,3 +274,33 @@ fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
         [uid(1), uid(3)]
     );
 }
+
+#[test]
+fn a_thread_row_carries_its_newest_messages_snippet() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);
+    fixture.store.set_body(ids[0], b"raw", "Noon at the usual place?").unwrap();
+    fixture.store.set_body(ids[1], b"raw", "Yes,\r\n  see you   there.").unwrap();
+    assert_eq!(rows(&fixture)[0].snippet, "Yes, see you there.");
+}
+
+#[test]
+fn a_snippet_is_one_line_without_quotes() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), at(2, "Notes", 200)]);
+    fixture
+        .store
+        .set_body(ids[0], b"raw", "> Noon?\n>> Or one?\n\nNoon works.\n")
+        .unwrap();
+    fixture.store.set_body(ids[1], b"raw", &"word ".repeat(200)).unwrap();
+    let rows = rows(&fixture);
+    assert_eq!(rows[1].snippet, "Noon works.");
+    assert!(rows[0].snippet.chars().count() <= mail_store::SNIPPET_CHARS, "{}", rows[0].snippet);
+}
+
+#[test]
+fn a_message_without_a_body_has_no_snippet() {
+    let mut fixture = open();
+    add(&mut fixture, &[at(1, "Lunch", 100)]);
+    assert_eq!(rows(&fixture)[0].snippet, "");
+}

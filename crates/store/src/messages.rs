@@ -486,9 +486,9 @@ impl Store {
         )?;
         if written > 0 {
             tx.execute(
-                "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL
-                 WHERE id = ?1",
-                [id.0],
+                "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL,
+                 snippet = ?2 WHERE id = ?1",
+                params![id.0, snippet(text)],
             )?;
             index(&tx, id.0, &message.envelope, text)?;
             list_attachments(&tx, id, attachments)?;
@@ -773,6 +773,30 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
 }
 
 pub(crate) const SEEN: u8 = 1;
+/// The most characters of a message's text a thread row carries as its snippet: more than one
+/// line of the widest message list shows.
+pub const SNIPPET_CHARS: usize = 140;
+
+/// The start of `text` for the message list: its lines other than quoted ones, on one line with
+/// runs of whitespace as one space.
+fn snippet(text: &str) -> String {
+    let words = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .flat_map(str::split_whitespace);
+    let mut snippet = String::new();
+    for word in words {
+        if !snippet.is_empty() {
+            snippet.push(' ');
+        }
+        snippet.push_str(word);
+        if snippet.len() >= SNIPPET_CHARS {
+            break;
+        }
+    }
+    snippet.chars().take(SNIPPET_CHARS).collect()
+}
+
 const ANSWERED: u8 = 2;
 pub(crate) const FLAGGED: u8 = 4;
 const DELETED: u8 = 8;
