@@ -111,6 +111,7 @@ fn account() -> Account {
         port: 993,
         tls: TlsMode::Implicit,
         username: "ada".into(),
+        smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
         identities: Identities::new(identity()),
     }
 }

@@ -108,11 +108,13 @@ async fn fixture_an_agent_send_approved_in_the_app_reaches_the_fixture(cx: &mut 
     let directory = tempfile::tempdir().unwrap();
     let mut profile = Profile::scratch(directory.path());
     profile.tls = fixture::tls_config();
-    profile.smtp_server = |account| mail_smtp::SmtpServer {
-        port: fixture::SMTPS_PORT,
-        ..app::profile::submission_server(account)
+    profile.smtp = |server, password| {
+        let server = mail_smtp::SmtpServer {
+            port: fixture::SMTPS_PORT,
+            ..server.clone()
+        };
+        mail_smtp::Smtp::accepting_any_certificate(&server, password)
     };
-    profile.smtp = mail_smtp::Smtp::accepting_any_certificate;
     let (database, key) = (profile.database.clone(), profile.key.clone());
     let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
     let added = mail.update(cx, |mail, cx| mail.add_account(alice(), cx)).await;

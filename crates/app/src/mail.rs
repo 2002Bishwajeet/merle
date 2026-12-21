@@ -675,7 +675,6 @@ impl Mail {
         let login = Login::new(&state.account, password, self.profile.tls.clone());
         let submission = Submission {
             account: state.account.clone(),
-            server: (self.profile.smtp_server)(&state.account),
             connect: self.profile.smtp,
         };
         let wake = Arc::new(Notify::new());
@@ -1226,6 +1225,7 @@ impl Mail {
             port: new.port,
             tls: TlsMode::Implicit,
             username: new.username.clone(),
+            smtp: SmtpServer::named_like(&new.host, &new.username),
             identities: Identities::new(Identity {
                 name: None,
                 email: new.email.clone(),
@@ -1267,6 +1267,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
+            smtp: SmtpServer::named_like(&edited.host, &edited.username),
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -2003,7 +2004,6 @@ async fn stream_part(
 /// Where and how an account submits mail.
 struct Submission {
     account: Account,
-    server: SmtpServer,
     connect: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
 }
 
@@ -2101,7 +2101,7 @@ impl Sender {
         let outcomes = match login.connect().await {
             Err(error @ Error::Auth(_)) => failed_all(store, drafts, &error),
             Err(_) => self.wait(store, submission, drafts),
-            Ok(mut imap) => match (submission.connect)(&submission.server, &login.password) {
+            Ok(mut imap) => match (submission.connect)(&submission.account.smtp, &login.password) {
                 Ok(mut smtp) => {
                     self.deliver(store, submission, &mut imap, &mut smtp, drafts)
                         .await
@@ -2155,7 +2155,7 @@ impl Sender {
             drop(copies.flush(imap, smtp).await);
         }
         self.sent_copies.retain(|copies| !copies.is_empty());
-        let server = &submission.server;
+        let server = &submission.account.smtp;
         let mut outcomes = Vec::new();
         for draft in drafts {
             let message = match self.message(store, submission, &draft) {
@@ -3062,6 +3062,7 @@ mod tests {
             port,
             tls: TlsMode::Implicit,
             username: "ada".into(),
+            smtp: SmtpServer::named_like("127.0.0.1", "ada"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.org".into(),
@@ -3521,6 +3522,7 @@ mod tests {
             port: 993,
             tls: TlsMode::Implicit,
             username: "ada".into(),
+            smtp: SmtpServer::named_like("imap.example.org", "ada"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.org".into(),
@@ -3675,7 +3677,6 @@ mod tests {
         };
         store.put_draft(&draft).unwrap();
         let submission = Submission {
-            server: crate::profile::submission_server(&account),
             account,
             connect: Smtp::new,
         };
@@ -3685,7 +3686,17 @@ mod tests {
     /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
     /// server, the store afterwards, and the Message-IDs the server was given.
     fn delivered(answers: Vec<engine::Result<()>>) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
-        let (directory, _profile, mut store, submission) = handed_over();
+        let (directory, _profile, store, submission) = handed_over();
+        delivered_by(directory, store, &submission, answers)
+    }
+
+    /// [`delivered`], submitting as `submission` says.
+    fn delivered_by(
+        directory: tempfile::TempDir,
+        mut store: Store,
+        submission: &Submission,
+        answers: Vec<engine::Result<()>>,
+    ) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
         let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
         server.add_mailbox("Sent", Some(MailboxRole::Sent));
         let rounds = answers.len();
@@ -3704,7 +3715,7 @@ mod tests {
                 for _ in 0..rounds {
                     let drafts = store.drafts_to_send(submission.account.id).unwrap();
                     let round = sender
-                        .deliver(&mut store, &submission, &mut imap, &mut smtp, drafts)
+                        .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
                         .await;
                     outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
                 }
@@ -3805,6 +3816,41 @@ mod tests {
             }
         });
         assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[test]
+    fn mail_goes_to_the_accounts_stored_smtp_server() {
+        let (directory, _profile, mut store, submission) = handed_over();
+        let account = Account {
+            smtp: SmtpServer {
+                host: "outgoing.example.net".into(),
+                port: 2525,
+                tls: TlsMode::StartTls,
+                username: "demo1".into(),
+            },
+            ..submission.account
+        };
+        store.save_account(&account).unwrap();
+        let account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|found| found.id == account.id);
+        let submission = Submission {
+            account: account.unwrap(),
+            ..submission
+        };
+        let deferred = Err(Error::Deferred("452 too many recipients".into()));
+        let (_directory, _store, outcomes, _) =
+            delivered_by(directory, store, &submission, vec![deferred; SEND_TRIES as usize]);
+        assert_eq!(
+            outcomes.last(),
+            Some(&Sending::Failed(
+                "Couldn't send \u{201c}Notes\u{201d}: outgoing.example.net:2525 didn't take it after 5 \
+                 tries. It's in your drafts."
+                    .into()
+            ))
+        );
     }
 
     #[test]

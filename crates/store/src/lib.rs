@@ -86,7 +86,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017_rich_drafts.sql"),
     include_str!("../migrations/0018_key_discovery.sql"),
     include_str!("../migrations/0019_smime.sql"),
-    include_str!("../migrations/0020_agent_sends.sql"),
+    include_str!("../migrations/0020_smtp_server.sql"),
+    include_str!("../migrations/0021_agent_sends.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -305,6 +306,67 @@ mod tests {
             let uids = store.uids(MailboxId(1)).unwrap();
             assert_eq!(uids, [Uid::new(7).unwrap()], "from version {applied}");
         }
+    }
+
+    #[test]
+    fn an_account_from_before_smtp_servers_submits_where_it_did() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN smtp_host"))
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        let logins = [
+            ("imap.example.org", "ada"),
+            ("mail.example.org", "grace@example.org"),
+            ("IMAP.example.net", "alan"),
+            ("imap.", "edsger"),
+        ];
+        for (id, (host, username)) in logins.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (?1, ?2, 993, 'implicit', ?3)",
+                rusqlite::params![id, host, username],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO identities (account_id, position, email, signature, is_default)
+                 VALUES (?1, 0, 'me@example.org', '', 1)",
+                [id],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let servers: Vec<_> = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|account| account.smtp)
+            .collect();
+        let guessed: Vec<_> = logins
+            .iter()
+            .map(|(host, username)| engine::SmtpServer::named_like(host, username))
+            .collect();
+        let hosts: Vec<_> = servers.iter().map(|server| server.host.as_str()).collect();
+        assert_eq!(
+            (&servers, hosts),
+            (
+                &guessed,
+                vec![
+                    "smtp.example.org",
+                    "mail.example.org",
+                    "IMAP.example.net",
+                    "smtp."
+                ]
+            )
+        );
     }
 
     /// A store from before contacts were ranked, holding `sql`'s rows, opened and upgraded.
