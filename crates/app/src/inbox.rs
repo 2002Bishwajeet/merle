@@ -491,7 +491,9 @@ impl Inbox {
             }
             return;
         }
-        self.welcome = None;
+        if self.welcome.take().is_some() {
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+        }
         if self
             .setup
             .as_ref()

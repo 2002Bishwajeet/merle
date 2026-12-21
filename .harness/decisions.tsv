@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-21T20:22:07+01:00	start	new branch from origin/main	no earlier work	-	ok
 2026-12-21T20:22:07+01:00	design	Welcome entity in onboarding.rs; mark drawn as cta square plus tinted wave svg	svg() is single-tint; hex stays in theme	crates/app/src/onboarding.rs	screenshots read, ok
+2026-12-21T21:46:06+01:00	fix	refocus the list when the welcome closes on the first account	ui flows lost key focus (ctrl-, ignored) after seed	CI run 50888762370 ui job	fixed, unverified locally (lock wait)
