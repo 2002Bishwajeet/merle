@@ -356,7 +356,12 @@ mod tests {
             (&servers, hosts),
             (
                 &guessed,
-                vec!["smtp.example.org", "mail.example.org", "IMAP.example.net", "smtp."]
+                vec![
+                    "smtp.example.org",
+                    "mail.example.org",
+                    "IMAP.example.net",
+                    "smtp."
+                ]
             )
         );
     }

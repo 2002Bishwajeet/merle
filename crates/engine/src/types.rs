@@ -396,9 +396,24 @@ mod tests {
         assert_eq!(
             servers.map(|server| (server.host, server.port, server.tls, server.username)),
             [
-                ("smtp.example.org".to_owned(), 465, TlsMode::Implicit, "ada".to_owned()),
-                ("mail.example.org".to_owned(), 465, TlsMode::Implicit, "ada".to_owned()),
-                ("IMAP.example.org".to_owned(), 465, TlsMode::Implicit, "ada".to_owned()),
+                (
+                    "smtp.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "mail.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "IMAP.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
             ]
         );
     }

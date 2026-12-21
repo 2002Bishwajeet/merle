@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId, TlsMode, Uid,
-    UidValidity, WantedBody,
+    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId,
+    TlsMode, Uid, UidValidity, WantedBody,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -111,7 +111,8 @@ impl Store {
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username)) = row?;
+            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username)) =
+                row?;
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {

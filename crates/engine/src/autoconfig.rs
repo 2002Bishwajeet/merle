@@ -179,7 +179,11 @@ fn smtp_server(xml: &str, email: &str) -> Option<SmtpServer> {
     Some(SmtpServer {
         host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
         port: port(server, if starttls { 587 } else { 465 }),
-        tls: if starttls { TlsMode::StartTls } else { TlsMode::Implicit },
+        tls: if starttls {
+            TlsMode::StartTls
+        } else {
+            TlsMode::Implicit
+        },
         username: username(text_in(server, "username").as_deref(), email),
     })
 }

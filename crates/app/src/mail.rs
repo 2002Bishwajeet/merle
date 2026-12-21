@@ -3708,7 +3708,11 @@ mod tests {
             ..submission.account
         };
         store.save_account(&account).unwrap();
-        let account = store.accounts().unwrap().into_iter().find(|found| found.id == account.id);
+        let account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|found| found.id == account.id);
         let submission = Submission {
             account: account.unwrap(),
             ..submission
