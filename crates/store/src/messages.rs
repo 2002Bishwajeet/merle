@@ -338,6 +338,15 @@ impl Store {
         Ok(copy.optional()?)
     }
 
+    /// Every mailbox holding a copy of `message`.
+    pub fn mailboxes_holding(&self, message: MessageId) -> Result<Vec<MailboxId>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT DISTINCT mailbox_id FROM mailbox_messages WHERE message_id = ?1")?;
+        let mailboxes = stmt.query_map([message.0], |row| Ok(MailboxId(row.get(0)?)))?;
+        Ok(mailboxes.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Stores new messages of one mailbox. A UID the mailbox already has is skipped: a
     /// concurrent sync may have stored it first. A message whose Message-ID the account already
     /// has becomes another copy of that message, replacing the copy a queued move put in the
