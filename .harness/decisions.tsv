@@ -7,3 +7,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:31:29+01:00	design	Drafts total from new Store::message_count	unread query has no total	crates/store/src/listing.rs	store test pass
 2026-12-21T20:31:29+01:00	design	driver resize WxH reopens the inbox at that size	inbox.txt needs 900x700; no resize command existed	crates/app/src/driver.rs	ok
 2026-12-21T20:31:29+01:00	verify	clippy app+store all targets with driver	compiles clean	/tmp log clippy	exit 0
+2026-12-21T20:53:57+01:00	start	continue pushed branch at 40a7860 after merging origin/main	earlier agent pushed impl but no gate run recorded; old worktree had no unsaved work	1f7589d	ok
