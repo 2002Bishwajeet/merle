@@ -9,6 +9,7 @@
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
+//! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
@@ -89,6 +90,7 @@ enum Command {
     Open(View),
     Seed(usize),
     Deliver(&'static [u8]),
+    AgentSend,
     Key { key: String, count: usize },
     Type(String),
     Click(String),
@@ -137,6 +139,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
+        "agent-send" => Command::AgentSend,
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
             _ => return Err(format!("deliver: expected photos, got {argument:?}")),
@@ -421,6 +424,18 @@ impl Driver {
                 self.cx.run_until_parked();
                 let id = delivered.ok_or("deliver: seed a demo account first")?;
                 Ok(format!(",\"message\":{}", id.0))
+            }
+            Command::AgentSend => {
+                let mail = self.mail.clone();
+                let send = self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let send = crate::agents::ask_for_demo_send(mail.store_mut())?;
+                        mail.check_agents(cx);
+                        Ok::<_, String>(send)
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"send\":{send}"))
             }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {

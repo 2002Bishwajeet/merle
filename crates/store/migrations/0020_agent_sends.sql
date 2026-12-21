@@ -15,6 +15,8 @@ CREATE TABLE agent_drafts (
     client TEXT NOT NULL,
     message_id TEXT NOT NULL
 );
+CREATE INDEX agent_drafts_by_account ON agent_drafts (account_id);
+CREATE INDEX agent_drafts_by_message_id ON agent_drafts (message_id);
 
 -- Mail an agent asked to send: a draft waiting for the user's approval in the app, then what the
 -- user decided. Pending and approved ones count against the agents' send limits.
@@ -27,3 +29,4 @@ CREATE TABLE agent_sends (
     state TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX agent_sends_by_asked_at ON agent_sends (asked_at);
+CREATE INDEX agent_sends_by_account ON agent_sends (account_id);

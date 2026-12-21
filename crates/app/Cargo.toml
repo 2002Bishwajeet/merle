@@ -59,9 +59,16 @@ base64 = "0.22"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+# The end-to-end test of an agent's send (tests/fixture_agent_send.rs) runs the MCP server and a
+# client in-process; the app itself never depends on it (ADR-0006).
+mail-mcp = { path = "../mcp" }
 mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
+mail-smtp = { path = "../smtp", features = ["testing"] }
+rmcp = { version = "3.13", default-features = false, features = ["client", "transport-io"] }
+serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["io-util", "rt"] }
 
 [lints]
 workspace = true

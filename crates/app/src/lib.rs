@@ -1,5 +1,6 @@
 //! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
 
+mod agents;
 mod assets;
 mod attachments;
 mod autoconfig;

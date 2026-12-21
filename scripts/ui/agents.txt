@@ -1,0 +1,34 @@
+# Agents (#27) on a demo account, which never syncs: an agent asks to send an email over MCP, and
+# its approval card takes the reader's place with the whole message, Cc included. Reject it and
+# the reader comes back. The agent asks again; approve it and the undo-send toast shows. Then
+# Settings, Agents lists every call agents made, each with its send. Light and dark at each step.
+seed 30
+wait-idle
+agent-send
+wait-idle
+appearance light
+screenshot agents-01-approval-light.png
+appearance dark
+screenshot agents-01-approval-dark.png
+click reject-agent-send
+wait-idle
+wait 500
+screenshot agents-02-rejected-dark.png
+appearance light
+screenshot agents-02-rejected-light.png
+agent-send
+wait-idle
+click approve-agent-send
+wait-idle
+wait 500
+screenshot agents-03-approved-light.png
+appearance dark
+screenshot agents-03-approved-dark.png
+click open-settings
+wait-idle
+click 0-5
+scroll agents-enabled 3000
+wait 400
+screenshot agents-04-activity-dark.png
+appearance light
+screenshot agents-04-activity-light.png

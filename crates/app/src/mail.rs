@@ -15,16 +15,16 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
-    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing,
     Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
-    UidValidity, Undo, Wake, fetch_body, fetch_part, watch_inbox,
+    Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
 use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{Key, Store};
+use mail_store::{AgentSend, Key, Store};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
@@ -57,6 +57,8 @@ const SUGGESTIONS: usize = 8;
 const QUIT_SEND: Duration = Duration::from_secs(30);
 /// The longest snoozed or scheduled mail waits before the clock is read again.
 const WAKE_CHECK: Duration = Duration::from_secs(60);
+/// How often the store is checked for what agents did over MCP, which runs in its own process.
+const AGENT_CHECK: Duration = Duration::from_secs(1);
 
 /// How long to wait for `at`, at most [`WAKE_CHECK`]: a timer's clock stops while the computer
 /// sleeps, so a long wait would end late.
@@ -319,6 +321,10 @@ pub struct Mail {
     _quitting: Subscription,
     /// Wakes the snoozed mail next due.
     waking: Option<Task<()>>,
+    /// The newest agent call seen, and the send an agent asks for that waits for the user.
+    agent_log_end: u64,
+    pending_send: Option<(AgentSend, LocalDraft)>,
+    _watching_agents: Task<()>,
 }
 
 impl EventEmitter<MailEvent> for Mail {}
@@ -368,9 +374,20 @@ impl Mail {
                 _listening: listening,
                 _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
                 waking: None,
+                agent_log_end: 0,
+                pending_send: None,
+                _watching_agents: cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(AGENT_CHECK).await;
+                        if this.update(cx, Mail::check_agents).is_err() {
+                            break;
+                        }
+                    }
+                }),
             };
             mail.load_accounts();
             mail.wake_snoozed(cx);
+            mail.check_agents(cx);
             mail
         }))
     }
@@ -907,6 +924,69 @@ impl Mail {
                 this.update(cx, Mail::wake_snoozed).ok();
             })
         });
+    }
+
+    /// Picks up what agents did over MCP since the last look: a send that waits for the user's
+    /// approval, and drafts queued for the server, for the workers to save.
+    pub(crate) fn check_agents(&mut self, cx: &mut Context<Self>) {
+        let end = self.store.agent_log_end().unwrap_or(self.agent_log_end);
+        let pending = self.store.pending_agent_send().ok().flatten();
+        let waiting = |pending: &Option<(AgentSend, LocalDraft)>| pending.as_ref().map(|(send, _)| send.id);
+        if end == self.agent_log_end && waiting(&pending) == waiting(&self.pending_send) {
+            return;
+        }
+        self.agent_log_end = end;
+        self.pending_send = pending;
+        for state in &self.accounts {
+            if let Some(worker) = &state.worker {
+                worker.wake.notify_one();
+            }
+        }
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+    }
+
+    /// The send an agent asks for that waits for the user, with its message.
+    pub fn pending_agent_send(&self) -> Option<&(AgentSend, LocalDraft)> {
+        self.pending_send.as_ref()
+    }
+
+    /// Sends the message of agent send `send`, as the user approved it: handed over as
+    /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
+    pub fn approve_agent_send(&mut self, send: u64, cx: &mut Context<Self>) -> Result<(u64, Duration), String> {
+        let asked = self
+            .store
+            .agent_send(send)
+            .map_err(|error| error.to_string())?
+            .ok_or("the agent's send is gone")?;
+        let draft = self
+            .store
+            .draft(asked.draft)
+            .map_err(|error| error.to_string())?
+            .ok_or("the agent's message is gone")?;
+        if !self
+            .store
+            .decide_agent_send(send, true)
+            .map_err(|error| error.to_string())?
+        {
+            return Err("it was decided already".into());
+        }
+        self.pending_send = self.store.pending_agent_send().ok().flatten();
+        let id = draft.id;
+        let hold = self.send(draft, cx)?;
+        cx.emit(MailEvent::Changed);
+        Ok((id, hold))
+    }
+
+    /// Drops the message of agent send `send`, and tells the agent it was rejected.
+    pub fn reject_agent_send(&mut self, send: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        self.store
+            .decide_agent_send(send, false)
+            .map_err(|error| error.to_string())?;
+        self.pending_send = self.store.pending_agent_send().ok().flatten();
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
     }
 
     /// Loads remote content in mail from `sender` from now on, or with `load` false blocks it.
@@ -2368,6 +2448,7 @@ mod tests {
     use std::rc::Rc;
 
     use engine::testing::{FakeServer, FakeSession};
+    use engine::{Messages, UidValidity};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -2377,6 +2458,73 @@ mod tests {
         let profile = Profile::scratch(directory.path());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         (directory, mail)
+    }
+
+    /// A demo account with a send an agent asks for, seen by the app.
+    fn asked(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>, u64) {
+        let (directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        (directory, mail, send)
+    }
+
+    #[gpui_kit::test]
+    async fn approving_an_agent_send_sends_it_with_undo(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked(cx);
+        let shown = cx.update(|cx| mail.read(cx).pending_agent_send().map(|(send, _)| send.id));
+        let (draft, window) = mail
+            .update(cx, |mail, cx| mail.approve_agent_send(send, cx))
+            .unwrap();
+        let (state, handed_over, pending) = cx.update(|cx| {
+            let mail = mail.read(cx);
+            (
+                mail.store().agent_send(send).unwrap().map(|send| send.state),
+                mail.store().draft_state(draft).unwrap(),
+                mail.pending_agent_send().is_some(),
+            )
+        });
+        let undone = mail.update(cx, |mail, cx| mail.unsend(draft, cx)).unwrap();
+        assert_eq!(
+            (
+                shown,
+                state,
+                handed_over,
+                pending,
+                window,
+                undone.map(|draft| draft.subject)
+            ),
+            (
+                Some(send),
+                Some(mail_store::AgentSendState::Approved),
+                Some((true, false)),
+                false,
+                Duration::from_secs(mail_store::UNDO_SEND_SECONDS.into()),
+                Some("Notes from Tuesday".to_owned())
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn rejecting_an_agent_send_tells_the_agent(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked(cx);
+        mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx))
+            .unwrap();
+        let (state, pending) = cx.update(|cx| {
+            let mail = mail.read(cx);
+            (
+                mail.store().agent_send(send).unwrap().map(|send| send.state),
+                mail.pending_agent_send().is_some(),
+            )
+        });
+        assert_eq!(
+            (state, pending),
+            (Some(mail_store::AgentSendState::Rejected), false)
+        );
     }
 
     #[gpui_kit::test]

@@ -25,6 +25,7 @@ use gpui_kit::{
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
 
+use crate::agents;
 use crate::attachments::download_dir;
 use crate::desktop;
 use crate::mail::Mail;
@@ -1100,7 +1101,52 @@ impl SettingsScreen {
                     .description("Junk and Trash are hidden unless you show them."),
                 )
         });
-        SettingPage::new("Agents").group(access).groups(accounts)
+        let lines = agents::activity(mail_state.store());
+        let activity = SettingGroup::new().title("Activity").item(
+            SettingItem::new(
+                "Every call agents made",
+                SettingField::render(move |_, _, cx| {
+                    let theme = cx.theme();
+                    let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
+                    let (now, zone) = (std::time::SystemTime::now(), jiff::tz::TimeZone::system());
+                    let rows = lines.iter().enumerate().map(|(index, line)| {
+                        v_flex()
+                            .id(("agent-call", index))
+                            .gap(space.xs)
+                            .child(
+                                div()
+                                    .text_role(TextRole::Chrome)
+                                    .text_color(muted)
+                                    .child(format!(
+                                        "{} \u{b7} {} \u{b7} {}",
+                                        crate::dates::short(line.at, now, &zone),
+                                        line.client,
+                                        line.tool
+                                    )),
+                            )
+                            .child(div().text_role(TextRole::Chrome).child(line.summary.clone()))
+                            .children(
+                                line.linked
+                                    .clone()
+                                    .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
+                            )
+                    });
+                    v_flex()
+                        .id("agent-activity")
+                        .items_start()
+                        .gap(space.md)
+                        .when(lines.is_empty(), |list| {
+                            list.child(div().text_color(muted).child("No agent has made a call yet."))
+                        })
+                        .children(rows)
+                }),
+            )
+            .description("Newest first, with the draft or send each one wrote. Agents can't read or change this log."),
+        );
+        SettingPage::new("Agents")
+            .group(access)
+            .groups(accounts)
+            .group(activity)
     }
 
     fn about_page(&self, cx: &App) -> SettingPage {

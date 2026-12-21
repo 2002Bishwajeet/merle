@@ -36,7 +36,10 @@ fn message(subject: &str) -> LocalDraft {
 }
 
 fn ask(store: &mut Store, at: SystemTime) -> Result<u64, SendRefused> {
-    store.ask_to_send(&mut message("Lunch?"), "claude-code", at).unwrap()
+    match store.ask_to_send(&mut message("Lunch?"), "claude-code", at) {
+        Ok(asked) => asked,
+        Err(error) => panic!("the store failed: {error}"),
+    }
 }
 
 #[test]
