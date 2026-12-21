@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
-    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing,
-    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo,
-    Wake, fetch_body, fetch_part, watch_inbox,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing,
+    Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
+    Undo, Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
