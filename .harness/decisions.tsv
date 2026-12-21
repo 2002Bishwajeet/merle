@@ -10,3 +10,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T08:25:42+01:00	narrow	safety check is per tag and only javascript: in URL attributes or style url()	escaped noscript markup and title/align text are inert, not URLs	crates/mime/tests/prop_sanitize.rs	narrowed
 2026-12-21T08:25:42+01:00	verify	all 7 properties pass at 256 cases and at 3000/8000/20000 locally; no bug in our code found, so no proptest-regressions files	clippy clean; verify.sh exit 0	/tmp/ergane-rust-mail-227-deep2.log	pass
 2026-12-21T08:25:42+01:00	measure	property tests add about 4 s wall (13 s summed) at 256 cases	nextest Summary 3.4-4.3 s for the 7 tests	/tmp/ergane-rust-mail-227-verify.log	under 30 s
+2026-12-21T08:41:27+01:00	contract	verify.sh calls cargo directly, not scripts/harness/serial.sh	ci-gate runs verify.sh under heavy already; nested heavy waited on its own lock	.harness/verify.sh	fixed, criteria unchanged

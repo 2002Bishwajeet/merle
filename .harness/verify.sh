@@ -2,13 +2,13 @@
 # Acceptance contract for #227: property tests (proptest) for MIME and IMAP conversions.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-serial=scripts/harness/serial.sh
+# The gate runs this script under the machine-wide build lock already, so cargo runs directly.
 
 # Runs exactly one named test of a package and fails unless it exists in `file` and passes.
 prop() {
   local package=$1 file=$2 name=$3
   grep -q "fn $name" "$file" || { echo "missing $name in $file"; exit 1; }
-  "$serial" cargo nextest run -p "$package" --no-tests=fail -E "test(/(^|::)$name\$/)"
+  cargo nextest run -p "$package" --no-tests=fail -E "test(/(^|::)$name\$/)"
 }
 
 # "TransferDecoder chunk invariance: for any input bytes and any split into chunks, decoding chunk
@@ -59,11 +59,11 @@ fi
 
 # Scope: proptest is a dev-dependency only.
 grep -qE '^proptest\b' Cargo.toml
-if "$serial" cargo tree -e normal -p mail-mime -p imap | grep -q proptest; then
+if cargo tree -e normal -p mail-mime -p imap | grep -q proptest; then
   echo "proptest is a normal dependency"; exit 1
 fi
 
 # Verification: every property of both crates passes. The IMAP properties are unit tests, named
 # convert::tests::prop_*, so the issue's /^prop_/ filter would select none there.
-"$serial" cargo nextest run -p mail-mime --no-tests=fail -E 'test(/^prop_/)'
-"$serial" cargo nextest run -p imap --no-tests=fail -E 'test(/prop_/)'
+cargo nextest run -p mail-mime --no-tests=fail -E 'test(/^prop_/)'
+cargo nextest run -p imap --no-tests=fail -E 'test(/prop_/)'
