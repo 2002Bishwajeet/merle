@@ -12,10 +12,10 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Settings};
-use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Render, Rems,
+    App, Context, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Rems, Render,
     SharedString, Size, Stateful, Styled, Subscription, Window, px, rems, size,
 };
 
@@ -770,9 +770,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
