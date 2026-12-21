@@ -15,4 +15,4 @@ cargo nextest run -p app --test ui -E 'test(settings_add_account_skips_the_welco
 # "scripts/ui/onboarding.txt produces the welcome screenshot in light and dark at 1280x800 and
 # 900x700"
 test "$(grep -c '^screenshot welcome-' scripts/ui/onboarding.txt)" -ge 2
-grep -q 'welcome-' scripts/ui-check.sh
+grep -q '900x700' scripts/ui-check.sh
