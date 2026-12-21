@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:47:54+01:00	implement	field rows borderless with a 1 px rule that turns ink while focused	removes four bordered inputs and keeps focus visible	crates/app/src/compose.rs render_headers	done
 2026-12-21T20:47:54+01:00	blocker	local cargo check queued behind other lanes on the machine-wide lock for 30+ min	lock held by other worktrees	/tmp log	pushed to CI instead
 2026-12-21T21:54:18+01:00	verify	ci-gate local verify terminated (SIGTERM) mid-build after a 60 min wait for the build lock; CI not started	machine-wide lock congestion; termination not from this lane	/tmp/ergane-rust-mail-262-gate.log:61	retrying
+2026-12-21T22:12:38+01:00	handoff	stopped at the run deadline with the gate not run	build lock queue: five lanes waiting, retry never got the lock	.harness/progress.md	stopped
