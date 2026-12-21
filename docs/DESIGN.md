@@ -127,7 +127,7 @@ The first launch is a centred 440 px card on `frame`. It has a progress line of 
 
 **Mark.** `docs/brand/merle-mark.svg`: the Phoenician letter mem, the ancestor of M, which began as the Egyptian sign for water, drawn as one white wave stroke with a small wave beneath, on an Aegean (`cta`) rounded square. It must read at 16 px. It is the app icon, the top-bar mark, the welcome mark and the rail mark; nothing else is drawn as a logo.
 
-**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
+**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Every neutral carries a trace of the Aegean hue (owner, 21 Dec 2026, over the earlier warm greys), so all greys are one colour family. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
 
 ## Colour: roles
 
@@ -135,16 +135,16 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 | Role | Use | Light | Dark |
 |---|---|---|---|
-| `frame` | top bar, sidebar, onboarding page | `#f6f6f4` | `#101413` |
-| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#161b1a` |
-| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#efefec` | `#1c2221` |
-| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e6e6e2` | `#2a302e` |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#1a1f1d` | `#f1f1ee` |
-| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#5a5f63` | `#a2a7a6` |
+| `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0f1318` |
+| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#151a21` |
+| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1b2129` |
+| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#29303a` |
+| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#eff2f6` |
+| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#a0a8b3` |
 | `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1e3350` |
-| `active` | hover, pressed, checked rows (multi-select) | `#f1f1ee` | `#20262a` |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#ededea` | `#262c2b` |
-| `chip` | label chips, the folder chip, the thread count | `#ededea` | `#262c2b` |
+| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1f252e` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#252b34` |
+| `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#252b34` |
 | `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#8db8e8` / `#0e1a2b` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#8db8e8` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |

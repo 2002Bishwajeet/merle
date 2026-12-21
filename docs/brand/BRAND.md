@@ -18,7 +18,7 @@ A merle is a blackbird in French: a small, plain bird that is up before anyone e
 | `banner-light.png`, `banner-dark.png` | README banner, shown by colour scheme at 880 px. |
 | `social-preview.png` | Link preview (1280×640), set in the repo's Settings → Social preview. |
 
-The master tile works on both grounds, so there is no separate dark mark. It carries its own white strokes, and on the dark ground `#101413` the blue tile stands apart at about 2.8:1.
+The master tile works on both grounds, so there is no separate dark mark. It carries its own white strokes, and on the dark ground `#0f1318` the blue tile stands apart at about 2.8:1.
 
 ## Palette
 
@@ -26,12 +26,12 @@ The master tile works on both grounds, so there is no separate dark mark. It car
 |---|---|---|
 | Aegean | `#1f5fa6` | The only accent: the mark tile, primary buttons, links, focus and selection. White on it is 6.4:1. |
 | Aegean on dark | `#8db8e8` | The accent on dark grounds, for text, links and focus. 8.9:1 on dark ground. |
-| Wrought-iron ink | `#1a1f1d` | Text and the wordmark on light grounds. |
-| Zinc | `#5a5f63` | Secondary text, icons and borders. |
-| Off-white | `#f6f6f4` | The light app ground. |
+| Wrought-iron ink | `#19202a` | Text and the wordmark on light grounds. |
+| Zinc | `#57616e` | Secondary text, icons and borders. |
+| Off-white | `#f5f7fa` | The light app ground. |
 | White | `#ffffff` | Raised surfaces (the message sheet) and strokes on the tile. |
-| Dark ground | `#101413` | The dark app ground. |
-| Dark ink | `#f1f1ee` | Text and the wordmark on dark grounds. |
+| Dark ground | `#0f1318` | The dark app ground. |
+| Dark ink | `#eff2f6` | Text and the wordmark on dark grounds. |
 | Métro green | `#2e5e4e` | Success and verified signatures. |
 | Burgundy | `#7a1f2b` | Danger and destructive actions. |
 | Olive | `#6b7240` | Warnings, used where yellow would be. |
