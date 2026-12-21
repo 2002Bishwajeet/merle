@@ -223,6 +223,12 @@ struct BodyRequest {
     anyway: bool,
 }
 
+impl From<BodyRequest> for MessageId {
+    fn from(request: BodyRequest) -> Self {
+        request.message
+    }
+}
+
 enum Fetch {
     Pending,
     Offline,
@@ -2359,14 +2365,11 @@ async fn fetch_bodies(
     }
 }
 
-fn newest(
-    first: BodyRequest,
-    requests: &mut UnboundedReceiver<BodyRequest>,
-) -> (BodyRequest, Vec<MessageId>) {
+fn newest<R: Copy + Into<MessageId>>(first: R, requests: &mut UnboundedReceiver<R>) -> (R, Vec<MessageId>) {
     let mut newest = first;
     let mut older = Vec::new();
     while let Ok(next) = requests.try_recv() {
-        older.push(std::mem::replace(&mut newest, next).message);
+        older.push(std::mem::replace(&mut newest, next).into());
     }
     (newest, older)
 }
@@ -3387,17 +3390,26 @@ mod tests {
     #[test]
     fn only_the_newest_waiting_request_is_downloaded() {
         let (send, mut requests) = unbounded_channel();
+        for message in [2, 3, 4] {
+            send.send(MessageId(message)).unwrap();
+        }
+        assert_eq!(
+            newest(MessageId(1), &mut requests),
+            (MessageId(4), vec![MessageId(1), MessageId(2), MessageId(3)])
+        );
+    }
+
+    #[test]
+    fn the_newest_request_keeps_its_ask_to_download_anyway() {
+        let (send, mut requests) = unbounded_channel();
         let request = |message, anyway| BodyRequest {
             message: MessageId(message),
             anyway,
         };
-        for message in [2, 3] {
-            send.send(request(message, false)).unwrap();
-        }
-        send.send(request(4, true)).unwrap();
+        send.send(request(2, true)).unwrap();
         assert_eq!(
             newest(request(1, false), &mut requests),
-            (request(4, true), vec![MessageId(1), MessageId(2), MessageId(3)])
+            (request(2, true), vec![MessageId(1)])
         );
     }
 
