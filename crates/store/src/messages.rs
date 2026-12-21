@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, StoreMode, SyncState, ThreadId, TlsMode, Uid,
+    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId, TlsMode, Uid,
     UidValidity, WantedBody,
 };
 use mail_mime::Attachment;
@@ -42,15 +42,21 @@ impl Store {
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
         tx.execute(
-            "INSERT INTO accounts (id, host, port, tls, username, name) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6",
+            "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
+             smtp_username) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
+             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10",
             params![
                 account.id.0,
                 account.host,
                 account.port,
                 tls_name(account.tls),
                 account.username,
-                account.name
+                account.name,
+                account.smtp.host,
+                account.smtp.port,
+                tls_name(account.smtp.tls),
+                account.smtp.username
             ],
         )?;
         tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
@@ -81,22 +87,31 @@ impl Store {
             "SELECT name, email, reply_to_name, reply_to_email, signature, is_default
              FROM identities WHERE account_id = ?1 ORDER BY position",
         )?;
-        let mut accounts = self
-            .conn
-            .prepare("SELECT id, host, port, tls, username, name FROM accounts ORDER BY id")?;
+        let mut accounts = self.conn.prepare(
+            "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username
+             FROM accounts ORDER BY id",
+        )?;
         let rows = accounts.query_map([], |row| {
             Ok((
-                AccountId(row.get(0)?),
-                row.get::<_, String>(1)?,
-                row.get(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                (
+                    AccountId(row.get(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ),
+                (
+                    row.get::<_, String>(6)?,
+                    row.get(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                ),
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let (id, host, port, tls, username, name) = row?;
+            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username)) = row?;
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {
@@ -135,6 +150,12 @@ impl Store {
                 port,
                 tls: parse_tls(&tls)?,
                 username,
+                smtp: SmtpServer {
+                    host: smtp_host,
+                    port: smtp_port,
+                    tls: parse_tls(&smtp_tls)?,
+                    username: smtp_username,
+                },
                 identities: all,
             });
         }
@@ -872,6 +893,7 @@ mod tests {
             port: 993,
             tls: TlsMode::Implicit,
             username: "a".into(),
+            smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
         };
         store.save_account(&account).unwrap();
@@ -890,6 +912,20 @@ mod tests {
         };
         let id = store.add_messages(inbox, &[summary]).unwrap()[0];
         (dir, store, inbox, id)
+    }
+
+    #[test]
+    fn an_accounts_smtp_server_is_kept() {
+        let (_dir, mut store, _, _) = store_with_one_message();
+        let mut account = store.accounts().unwrap().remove(0);
+        account.smtp = SmtpServer {
+            host: "outgoing.example.net".into(),
+            port: 587,
+            tls: TlsMode::StartTls,
+            username: "a@example.com".into(),
+        };
+        store.save_account(&account).unwrap();
+        assert_eq!(store.accounts().unwrap(), [account]);
     }
 
     #[test]
