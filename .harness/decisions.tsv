@@ -3,3 +3,4 @@ ts	phase	decision	why	evidence	result
 1797849220	impl	dropped new store test for deferred AppendDraft	red-green rejects tests that pass on base; criterion 2 already held (existing deferred_action_stays_queued test covers replay_into)	CI run 50779701308	pivot
 1797850414	test	add deferred AppendDraft replay test in store/tests/sync.rs	criterion 2 needs test; code already correct	crates/store/tests/sync.rs	pass
 2026-12-21T12:04:36+01:00	fix	move duplicate-check tests to store/tests/sync.rs; drop Network and deferred-queue tests	in-module tests are not copied to base so red-green cannot judge them; the other two pass on base	crates/store/tests/sync.rs	2 tests fail on base, pass on head
+1797851137	fix	point verify.sh line 1 at mail-store --test sync	tests moved to store; engine filter matched 0	.harness/verify.sh	pass
