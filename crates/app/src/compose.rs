@@ -2177,9 +2177,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn quitting_the_app_keeps_the_draft_and_queues_its_save_to_the_server(
-        cx: &mut TestAppContext,
-    ) {
+    async fn quitting_the_app_keeps_the_draft_and_queues_its_save_to_the_server(cx: &mut TestAppContext) {
         let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
         cx.update(|cx| cx.quit());
         cx.run_until_parked();
