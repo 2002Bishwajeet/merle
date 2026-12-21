@@ -98,6 +98,22 @@ key escape
 wait-idle
 appearance light
 screenshot settings-11-restored-light.png
+# Dusk applies at once and keeps the inbox behind it.
+key ctrl-,
+click 0-1
+click appearance-dusk
+wait-idle
+screenshot settings-11-appearance-dusk.png
+key escape
+wait-idle
+screenshot settings-11-inbox-dusk.png
+key ctrl-,
+click 0-1
+click appearance-system
+click appearance-dark
+key escape
+wait-idle
+appearance light
 # Removing the only account asks first, then leaves the setup screen.
 key ctrl-,
 click remove-account-1
