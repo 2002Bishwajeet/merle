@@ -75,10 +75,15 @@ pub trait LocalStore {
     fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()>;
 
     /// Whether syncs of `mailbox` compare every flag until one succeeds: the server refused an
-    /// action on it, which it may have made in part.
-    fn full_compare_owed(&self, mailbox: MailboxId) -> Result<bool>;
+    /// action on it, which it may have made in part. A store that keeps no such record answers
+    /// `false`, and sync then compares as it would anyway.
+    fn full_compare_owed(&self, _mailbox: MailboxId) -> Result<bool> {
+        Ok(false)
+    }
 
-    fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> Result<()>;
+    fn set_full_compare_owed(&mut self, _mailbox: MailboxId, _owed: bool) -> Result<()> {
+        Ok(())
+    }
 
     /// Records whether the server keeps keywords a client makes up in `mailbox`.
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()>;

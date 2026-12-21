@@ -888,12 +888,6 @@ mod tests {
             };
             Ok(())
         }
-        fn full_compare_owed(&self, _: MailboxId) -> Result<bool> {
-            Ok(false)
-        }
-        fn set_full_compare_owed(&mut self, _: MailboxId, _: bool) -> Result<()> {
-            Ok(())
-        }
         fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Ok(())
         }
