@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T18:29:19+01:00	implement	early save keeps real uid_next, sets message_count 0	placeholder uid_next=1 would make first-sync mail notify (InboxChanges uses saved uid_next)	crates/engine/src/sync.rs	test red then green

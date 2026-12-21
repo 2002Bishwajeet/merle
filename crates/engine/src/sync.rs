@@ -325,6 +325,7 @@ async fn update(
         let history_below = (state.message_count > 0).then_some(state.uid_next);
         store.set_history_below(id, history_below)?;
         mailbox.sync = Some(SyncState {
+            message_count: 0,
             highest_modseq: None,
             ..state
         });
