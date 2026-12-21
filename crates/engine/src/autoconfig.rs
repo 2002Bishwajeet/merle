@@ -1,4 +1,4 @@
-//! Finding an address's IMAP server (docs/prior-art/flectar.md §2.10): the domain's own
+//! Finding an address's IMAP and SMTP servers (docs/prior-art/flectar.md §2.10): the domain's own
 //! configuration over HTTPS, then over plain HTTP, then Thunderbird's provider database (ISPDB),
 //! then the ISPDB entry of the provider that receives the domain's mail (its MX). The lookups
 //! run at once, and a lower-ranked answer is used only once every higher-ranked one has failed.
@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 use std::sync::mpsc;
+
+use crate::{SmtpServer, TlsMode};
 
 pub const ISPDB: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
@@ -25,13 +27,14 @@ pub enum Source {
     Mx(String),
 }
 
-/// An IMAP server for an address.
+/// An IMAP server for an address, and the SMTP server that goes with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub host: String,
     pub port: u16,
     pub starttls: bool,
     pub username: String,
+    pub smtp: SmtpServer,
     pub provider: Option<String>,
     pub source: Source,
 }
@@ -55,7 +58,7 @@ pub trait Net: Send + Sync + 'static {
     fn mx(&self, domain: &str) -> Option<String>;
 }
 
-/// The IMAP server for `email`, or `None` when no lookup found one. Blocks until it is decided.
+/// The IMAP and SMTP servers for `email`, or `None` when no lookup found an IMAP server. Blocks until it is decided.
 #[allow(clippy::needless_pass_by_value)] // guard: owned Arc keeps the engine API plain (ADR-0005)
 pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
     let email = email.trim();
@@ -151,34 +154,60 @@ fn provider_of(exchanger: &str) -> Option<String> {
     }
 }
 
-/// The IMAP server in an autoconfig or ISPDB document (they share a format): the first one over
-/// TLS, else the first over STARTTLS. Servers without encryption are never suggested.
+/// The IMAP server in an autoconfig or ISPDB document (they share a format), and its SMTP server:
+/// of each, the first one over TLS, else the first over STARTTLS. Servers without encryption are
+/// never suggested. A document without an encrypted SMTP server gets the one named like the IMAP
+/// server.
 pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
-    let imap: Vec<String> = elements(xml, "incomingServer")
-        .into_iter()
-        .filter(|(attributes, _)| attributes.contains("type=\"imap\""))
-        .map(|(_, server)| server)
-        .collect();
-    let over = |socket: &str| {
-        imap.iter().find(|server| {
-            text_in(server, "socketType").is_some_and(|value| value.eq_ignore_ascii_case(socket))
-        })
-    };
-    let (server, starttls) = match over("SSL") {
-        Some(server) => (server, false),
-        None => (over("STARTTLS")?, true),
-    };
-    let port = text_in(server, "port")
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(if starttls { 143 } else { 993 });
+    let (server, starttls) = encrypted(xml, "incomingServer", "imap")?;
+    let host = text_in(server, "hostname").filter(|host| !host.is_empty())?;
+    let username = username(text_in(server, "username").as_deref(), email);
+    let smtp = smtp_server(xml, email).unwrap_or_else(|| SmtpServer::named_like(&host, &username));
     Some(Found {
-        host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
-        port,
+        host,
+        port: port(server, if starttls { 143 } else { 993 }),
         starttls,
-        username: username(text_in(server, "username").as_deref(), email),
+        username,
+        smtp,
         provider: text_in(xml, "displayName").filter(|name| !name.is_empty()),
         source,
     })
+}
+
+fn smtp_server(xml: &str, email: &str) -> Option<SmtpServer> {
+    let (server, starttls) = encrypted(xml, "outgoingServer", "smtp")?;
+    Some(SmtpServer {
+        host: text_in(server, "hostname").filter(|host| !host.is_empty())?,
+        port: port(server, if starttls { 587 } else { 465 }),
+        tls: if starttls { TlsMode::StartTls } else { TlsMode::Implicit },
+        username: username(text_in(server, "username").as_deref(), email),
+    })
+}
+
+/// The inner text of the first `<tag type="kind">` element over TLS, else of the first over
+/// STARTTLS, and whether it is STARTTLS.
+fn encrypted<'a>(xml: &'a str, tag: &str, kind: &str) -> Option<(&'a str, bool)> {
+    let kind = format!("type=\"{kind}\"");
+    let servers: Vec<&str> = elements(xml, tag)
+        .into_iter()
+        .filter(|(attributes, _)| attributes.contains(&kind))
+        .map(|(_, server)| server)
+        .collect();
+    let over = |socket: &str| {
+        servers.iter().copied().find(|server| {
+            text_in(server, "socketType").is_some_and(|value| value.eq_ignore_ascii_case(socket))
+        })
+    };
+    match over("SSL") {
+        Some(server) => Some((server, false)),
+        None => Some((over("STARTTLS")?, true)),
+    }
+}
+
+fn port(server: &str, default: u16) -> u16 {
+    text_in(server, "port")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(default)
 }
 
 fn username(template: Option<&str>, email: &str) -> String {
@@ -190,7 +219,7 @@ fn username(template: Option<&str>, email: &str) -> String {
 }
 
 /// `(attributes, inner text)` of every `<tag …>…</tag>` element, in document order.
-fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
+fn elements<'a>(xml: &'a str, tag: &str) -> Vec<(&'a str, &'a str)> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut found = Vec::new();
@@ -202,10 +231,7 @@ fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
         let Some(end) = after[inner_start..].find(&close) else {
             break;
         };
-        found.push((
-            after[..gt].to_owned(),
-            after[inner_start..inner_start + end].to_owned(),
-        ));
+        found.push((&after[..gt], &after[inner_start..inner_start + end]));
         rest = &after[inner_start + end + close.len()..];
     }
     found
@@ -314,9 +340,108 @@ mod tests {
                 port: 993,
                 starttls: false,
                 username: "ada".into(),
+                smtp: SmtpServer {
+                    host: "smtp.example.org".into(),
+                    port: 465,
+                    tls: TlsMode::Implicit,
+                    username: "ada@example.org".into(),
+                },
                 provider: Some("Example & Co".into()),
                 source: Source::Ispdb,
             }
+        );
+    }
+
+    const OUTGOING: &str = r#"<outgoingServer type="smtp"><hostname>smtp.example.org</hostname><port>465</port><socketType>SSL</socketType></outgoingServer>"#;
+
+    /// [`CONFIG`] with `outgoing` for its outgoing servers.
+    fn sending_through(outgoing: &str) -> String {
+        CONFIG.replace(OUTGOING, outgoing)
+    }
+
+    fn smtp_in(xml: &str) -> SmtpServer {
+        parse(xml, "ada@example.org", Source::Ispdb).unwrap().smtp
+    }
+
+    #[test]
+    fn the_smtp_server_over_starttls_is_taken_when_there_is_no_tls_one() {
+        let xml = sending_through(
+            r#"<outgoingServer type="smtp"><hostname>plain.example.org</hostname><socketType>plain</socketType></outgoingServer>
+<outgoingServer type="smtp"><hostname>out.example.net</hostname><port>587</port><socketType>STARTTLS</socketType><username>%EMAILLOCALPART%</username></outgoingServer>"#,
+        );
+        assert_eq!(
+            smtp_in(&xml),
+            SmtpServer {
+                host: "out.example.net".into(),
+                port: 587,
+                tls: TlsMode::StartTls,
+                username: "ada".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_smtp_server_over_tls_is_preferred_and_its_port_defaults_to_465() {
+        let xml = sending_through(
+            r#"<outgoingServer type="smtp"><hostname>starttls.example.net</hostname><socketType>STARTTLS</socketType></outgoingServer>
+<outgoingServer type="smtp"><hostname>tls.example.net</hostname><socketType>SSL</socketType></outgoingServer>"#,
+        );
+        let smtp = smtp_in(&xml);
+        assert_eq!(
+            (smtp.host.as_str(), smtp.port, smtp.tls),
+            ("tls.example.net", 465, TlsMode::Implicit)
+        );
+    }
+
+    #[test]
+    fn a_document_without_an_encrypted_smtp_server_gets_the_smtp_server_named_like_the_imap_one() {
+        let unencrypted = sending_through(
+            r#"<outgoingServer type="smtp"><hostname>out.example.net</hostname><port>25</port><socketType>plain</socketType></outgoingServer>"#,
+        );
+        assert_eq!(
+            [smtp_in(&unencrypted), smtp_in(&sending_through(""))],
+            [
+                SmtpServer::named_like("imap.example.org", "ada"),
+                SmtpServer::named_like("imap.example.org", "ada")
+            ]
+        );
+    }
+
+    /// [`config`] whose SMTP server is `smtp_host`, a name no guess would give.
+    fn config_sending_through(host: &str, smtp_host: &str) -> String {
+        config(host).replace("smtp.example.org", smtp_host)
+    }
+
+    #[test]
+    fn the_domains_own_answer_brings_its_smtp_server() {
+        let net = FakeNet::default().page(
+            OWN,
+            config_sending_through("own.example.org", "out.own.example.net"),
+            Duration::ZERO,
+        );
+        assert_eq!(found(net).unwrap().smtp.host, "out.own.example.net");
+    }
+
+    #[test]
+    fn the_databases_answer_brings_its_smtp_server() {
+        let net = FakeNet::default().page(
+            LISTED,
+            config_sending_through("listed.example.org", "out.listed.example.net"),
+            Duration::ZERO,
+        );
+        assert_eq!(found(net).unwrap().smtp.host, "out.listed.example.net");
+    }
+
+    #[test]
+    fn an_answer_without_an_smtp_server_gets_the_guessed_one() {
+        let net = FakeNet::default().page(
+            LISTED,
+            sending_through("").replace("imap.example.org", "imap.listed.example.org"),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            found(net).unwrap().smtp,
+            SmtpServer::named_like("imap.listed.example.org", "ada")
         );
     }
 

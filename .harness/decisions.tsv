@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T14:50:36+01:00	start	new branch from origin/main	no remote branch for #256	git ls-remote exit=2	started
+2026-12-21T14:50:36+01:00	design	SmtpServer moves to engine; mail_smtp re-exports it	one owned plain type (ADR-0005), no conversion; smtp already depends on engine	crates/engine/src/types.rs	chosen
+2026-12-21T14:50:36+01:00	design	NewAccount unchanged; add/edit store SmtpServer::named_like	UI for SMTP fields is #257; keeps todays behaviour for new accounts	crates/app/src/mail.rs add_account	chosen
+2026-12-21T14:50:36+01:00	implement	engine SmtpServer + autoconfig outgoingServer parse	criterion 2	/tmp/ergane-rust-mail-256-engine.log	21 passed
