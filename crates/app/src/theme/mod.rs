@@ -474,7 +474,10 @@ mod tests {
     #[test]
     fn the_bundled_face_is_the_ui_font() {
         let (light, dark) = themes();
-        assert_eq!((light.font_family.as_ref(), dark.font_family.as_ref()), ("Inter", "Inter"));
+        assert_eq!(
+            (light.font_family.as_ref(), dark.font_family.as_ref()),
+            ("Inter", "Inter")
+        );
     }
 
     #[test]

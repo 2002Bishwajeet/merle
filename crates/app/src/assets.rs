@@ -104,8 +104,8 @@ mod tests {
                     .find(|name| name.name_id == id && name.is_unicode())
                     .and_then(|name| name.to_string())
             };
-            let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-                .or_else(|| name(ttf_parser::name_id::FAMILY));
+            let family =
+                name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY).or_else(|| name(ttf_parser::name_id::FAMILY));
             (family, face.weight().to_number())
         });
         let inter = || Some("Inter".to_owned());

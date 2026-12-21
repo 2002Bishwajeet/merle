@@ -10,9 +10,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_flex};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels, TestAppContext, Window, WindowBounds,
-    WindowOptions, actions,
+    AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels,
+    TestAppContext, Window, WindowBounds, WindowOptions, actions,
 };
 
 actions!(bench, [Archive, Delete, Unbound]);

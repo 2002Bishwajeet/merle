@@ -164,11 +164,7 @@ impl RenderOnce for ReaderHeader {
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .child(
-                        div()
-                            .text_role(TextRole::Subject)
-                            .child(self.subject),
-                    )
+                    .child(div().text_role(TextRole::Subject).child(self.subject))
                     .child(
                         h_flex()
                             .gap(space.sm)
