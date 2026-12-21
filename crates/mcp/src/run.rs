@@ -114,6 +114,7 @@ mod tests {
             port: 143,
             tls,
             username: "ada".into(),
+            smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
             identities: Identities::new(Identity {
                 name: None,
                 email: "ada@example.com".into(),
@@ -148,6 +149,7 @@ mod tests {
             host: fixture::HOST.into(),
             port: fixture::IMAPS_PORT,
             username: fixture::ALICE.email.into(),
+            smtp: engine::SmtpServer::named_like(fixture::HOST, fixture::ALICE.email),
             ..account(TlsMode::Implicit)
         }
     }
