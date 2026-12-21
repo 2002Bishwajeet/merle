@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+pub use engine::SmtpServer;
 use engine::{Address, Error, Outgoing, Result, TlsMode, Transport};
 use lettre::address::Envelope;
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
@@ -14,15 +15,6 @@ use mail_mime::{Draft, build_message};
 
 /// How long any one step of a submission may take, the server's answer to the message included.
 const TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Where and as whom to submit mail. The password lives in the OS keyring, never here.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SmtpServer {
-    pub host: String,
-    pub port: u16,
-    pub tls: TlsMode,
-    pub username: String,
-}
 
 /// An SMTP submission client. It opens a connection per message and keeps none open.
 pub struct Smtp {
