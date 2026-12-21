@@ -445,9 +445,15 @@ async fn pressing_slash_focuses_the_search_in_the_top_bar(cx: &mut TestAppContex
     press(cx, *window, "/");
     type_text(cx, *window, "dentist");
     let found = row_count(cx, inbox);
-    let (search, bar) = (bounds_of(cx, *window, "search"), bounds_of(cx, *window, "top-bar"));
+    let (search, bar) = (
+        bounds_of(cx, *window, "search"),
+        bounds_of(cx, *window, "top-bar"),
+    );
     assert_eq!(found, 1);
-    assert!(search.bottom() <= bar.bottom(), "search {search:?}, top bar {bar:?}");
+    assert!(
+        search.bottom() <= bar.bottom(),
+        "search {search:?}, top bar {bar:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -510,7 +516,10 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
         })
         .unwrap();
     assert_eq!((compose.size.height, new_folder), (px(40.), true));
-    assert!(compose.bottom() <= first.top(), "Compose {compose:?} above {first:?}");
+    assert!(
+        compose.bottom() <= first.top(),
+        "Compose {compose:?} above {first:?}"
+    );
 }
 
 #[gpui_kit::test]

@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 
 use crate::components::{
-    BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton, Trust,
-    undo_toast,
+    BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton,
+    Trust, undo_toast,
 };
 use crate::reader::Body;
 use crate::theme::{self, StyledText as _, TextRole};

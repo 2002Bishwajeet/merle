@@ -4,8 +4,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::SidebarMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
-    StyleRefinement, Window, div, prelude::FluentBuilder as _,
+    App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::theme::{self, StyledText as _, TextRole};

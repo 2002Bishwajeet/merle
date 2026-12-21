@@ -13,8 +13,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -23,9 +23,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
-    svg,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    div, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -229,7 +229,9 @@ fn sidebar_count(role: Option<MailboxRole>, unread: usize, total: usize) -> Coun
     match role {
         None | Some(MailboxRole::Inbox) => Count::Unread(unread),
         Some(MailboxRole::Drafts) => Count::Total(total),
-        Some(MailboxRole::Sent | MailboxRole::Archive | MailboxRole::Trash | MailboxRole::Junk) => Count::None,
+        Some(MailboxRole::Sent | MailboxRole::Archive | MailboxRole::Trash | MailboxRole::Junk) => {
+            Count::None
+        }
     }
 }
 
@@ -2103,7 +2105,12 @@ impl Inbox {
                 };
                 let glyph = status_glyph(&state.status);
                 let status = state.status_line().unwrap_or_else(|| "Up to date".to_owned());
-                (state.account.id, state.email(), state.label(), (glyph, status, sync))
+                (
+                    state.account.id,
+                    state.email(),
+                    state.label(),
+                    (glyph, status, sync),
+                )
             })
             .collect();
         let mut groups = Vec::new();
@@ -2234,12 +2241,13 @@ impl Inbox {
             .header(compose)
             .children(groups)
             .footer(
-                div().w_full().child(
-                    SidebarMenu::new()
-                        .child(settings)
-                        .collapsed(compact)
-                        .render("settings-menu", window, cx),
-                ),
+                div()
+                    .w_full()
+                    .child(SidebarMenu::new().child(settings).collapsed(compact).render(
+                        "settings-menu",
+                        window,
+                        cx,
+                    )),
             )
     }
 
@@ -2797,23 +2805,23 @@ impl Inbox {
     /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
     /// scheduled message or the reader.
     fn render_work(&self, cx: &mut Context<Self>) -> impl IntoElement {
-                match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
-                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
-                    (None, Some((send, draft))) => v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.render_agent_send(&send, &draft, cx)),
-                    (None, None) if self.listing == Listing::Scheduled => v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.render_toolbar(cx))
-                        .child(self.render_scheduled(cx)),
-                    (None, None) => v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.render_toolbar(cx))
-                        .child(self.reader.clone()),
-                }
+        match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
+            (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+            (None, Some((send, draft))) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_agent_send(&send, &draft, cx)),
+            (None, None) if self.listing == Listing::Scheduled => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_toolbar(cx))
+                .child(self.render_scheduled(cx)),
+            (None, None) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_toolbar(cx))
+                .child(self.reader.clone()),
+        }
     }
 }
 
@@ -2971,8 +2979,8 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], l
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::TestWindowExt as _;
     use engine::SyncEvent;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
@@ -3467,7 +3475,11 @@ mod tests {
             )
         );
         assert_eq!(line.bounds().size.height, gpui_kit::px(16.));
-        assert!(line.bounds().top() >= row.bottom(), "{:?} under {row:?}", line.bounds());
+        assert!(
+            line.bounds().top() >= row.bottom(),
+            "{:?} under {row:?}",
+            line.bounds()
+        );
         let (line, glyph, ..) = report(cx, SyncEvent::Watching);
         assert_eq!((line.is_none(), glyph.as_deref()), (true, Some("Up to date")));
     }
