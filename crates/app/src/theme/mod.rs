@@ -171,9 +171,10 @@ pub fn message_list_width() -> Rems {
     rems(24.)
 }
 
-/// Below this window width the sidebar shrinks to its icons, leaving the reader room.
+/// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
+/// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
-    rems(70.)
+    rems(1120. / BASE_FONT_SIZE)
 }
 
 /// The width of the account setup form.
@@ -204,9 +205,10 @@ pub fn reader_wrap_width() -> Rems {
     rems(10.)
 }
 
-/// The widest the reader's simplified text runs, to keep lines readable.
+/// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
+/// readable.
 pub fn reader_text_width() -> Rems {
-    rems(42.)
+    rems(660. / BASE_FONT_SIZE)
 }
 
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
@@ -704,6 +706,12 @@ mod tests {
         let (light, dark) = themes();
         assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
         assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
+    }
+
+    #[test]
+    fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
+        assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
+        assert_eq!(pixels(reader_text_width()).round(), 660.);
     }
 
     #[test]
