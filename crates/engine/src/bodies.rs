@@ -831,6 +831,95 @@ mod tests {
         message.body_html(0).map(std::borrow::Cow::into_owned)
     }
 
+    /// A store holding one message in the Inbox, and recording what is saved of it.
+    struct OneMessage {
+        mailbox: Mailbox,
+        uid: Uid,
+        saved: Option<Vec<u8>>,
+    }
+
+    impl LocalStore for OneMessage {
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
+            Ok(Some((MailboxId(1), self.mailbox.clone(), self.uid)))
+        }
+        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Ok(self.saved.clone())
+        }
+        fn save_body(&mut self, _: MessageId, raw: &[u8]) -> Result<()> {
+            self.saved = Some(raw.to_vec());
+            Ok(())
+        }
+        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn dequeue(&mut self, _: u64) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+    }
+
     #[test]
     fn message_up_to_two_mib_is_fetched_whole() {
         assert_eq!(plan(&structure(1, 2 * MIB, report())), [Section::Full]);
@@ -1284,95 +1373,6 @@ mod tests {
         let err = fetch_whole(&mut session, uid, len - 1).await.unwrap_err();
         assert!(matches!(err, Error::TooLarge));
         assert_eq!(fetch_whole(&mut session, uid, len).await.unwrap(), raw);
-    }
-
-    /// A store holding one message in the Inbox, and recording what is saved of it.
-    struct OneMessage {
-        mailbox: Mailbox,
-        uid: Uid,
-        saved: Option<Vec<u8>>,
-    }
-
-    impl LocalStore for OneMessage {
-        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
-            Ok(Some((MailboxId(1), self.mailbox.clone(), self.uid)))
-        }
-        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Ok(self.saved.clone())
-        }
-        fn save_body(&mut self, _: MessageId, raw: &[u8]) -> Result<()> {
-            self.saved = Some(raw.to_vec());
-            Ok(())
-        }
-        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn claim(&mut self, _: u64) -> Result<bool> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn dequeue(&mut self, _: u64) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
     }
 
     #[tokio::test]
