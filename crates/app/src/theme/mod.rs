@@ -1,18 +1,23 @@
-//! The product theme over GPUI Kit's (docs/DESIGN.md, "Type, colour, spacing"): cool neutrals and
-//! one blue-violet accent in light and dark, the type scale, and the window geometry. Colour and
-//! pixel literals live in this module and nowhere else in the app; a test enforces it (#18).
-//! Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`, `cx.theme().radius`.
+//! The product theme over GPUI Kit's (docs/DESIGN.md): the colour role table in [`palette`]
+//! mapped onto GPUI Kit's theme keys in light and dark, the type scale, and the window geometry.
+//! Colour and pixel literals live in this module and nowhere else in the app; a test enforces
+//! it (#18). Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`,
+//! `cx.theme().radius`.
 
 #[cfg(test)]
 mod literals;
+mod palette;
 
 use std::rc::Rc;
 
 use engine::{Accent, Appearance, Settings};
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Context, Pixels, Rems, Size, Styled, Subscription, Window, px, rems, size};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
+use gpui_kit::{
+    App, Context, Pixels, Rems, SharedString, Size, Styled, Subscription, Window, px, rems, size,
+};
 
-const THEMES: &str = include_str!("rust-mail.json");
+use palette::{PALETTE, Palette, Roles};
+
 const LIGHT: &str = "rust-mail Light";
 const DARK: &str = "rust-mail Dark";
 
@@ -44,72 +49,101 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
 }
 
 fn install(accent: Accent, cx: &mut App) {
-    let Some((light, dark)) = product_themes(ThemeRegistry::global_mut(cx), accent) else {
-        return;
-    };
+    let (light, dark) = product_themes(&PALETTE, accent);
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
 }
 
-/// The bundled themes with `accent` in place of the blue-violet, registered under names of
-/// their own the first time they are asked for.
-fn product_themes(
-    registry: &mut ThemeRegistry,
-    accent: Accent,
-) -> Option<(Rc<ThemeConfig>, Rc<ThemeConfig>)> {
-    let (light, dark) = (
-        format!("{LIGHT}{}", suffix(accent)),
-        format!("{DARK}{}", suffix(accent)),
-    );
-    if !registry.themes().contains_key(light.as_str()) {
-        registry.load_themes_from_str(&accented(accent)).ok()?;
-    }
-    let themes = registry.themes();
-    Some((
-        themes.get(light.as_str())?.clone(),
-        themes.get(dark.as_str())?.clone(),
-    ))
+/// GPUI Kit's light and dark themes for `palette` with `accent`.
+fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<ThemeConfig>) {
+    let palette = accented(palette, accent);
+    let theme = |name: &str, mode, roles: &Roles| {
+        let mut config = ThemeConfig::default();
+        config.name = SharedString::new(name);
+        config.mode = mode;
+        config.font_size = Some(16.);
+        config.radius = Some(6);
+        config.radius_lg = Some(8);
+        config.shadow = Some(false);
+        config.colors = colors(roles);
+        Rc::new(config)
+    };
+    (
+        theme(LIGHT, ThemeMode::Light, &palette.light),
+        theme(DARK, ThemeMode::Dark, &palette.dark),
+    )
 }
 
-fn suffix(accent: Accent) -> String {
-    match accent {
-        Accent::Violet => String::new(),
-        other => format!(" {}", other.key()),
+/// `palette` with `accent` in `cta` and `unread_dot`. Blue is the table's own.
+fn accented(palette: &Palette, accent: Accent) -> Palette {
+    let mut palette = *palette;
+    let colour = match accent {
+        Accent::Blue => return palette,
+        Accent::Green => "#15803d",
+        Accent::Orange => "#c2410c",
+    };
+    for roles in [&mut palette.light, &mut palette.dark] {
+        roles.cta = colour;
+        roles.unread_dot = colour;
     }
+    palette
 }
 
-/// The bundled theme file with `accent`'s colours and theme names.
-fn accented(accent: Accent) -> String {
-    let mut themes = THEMES
-        .replace(&format!("\"{LIGHT}\""), &format!("\"{LIGHT}{}\"", suffix(accent)))
-        .replace(&format!("\"{DARK}\""), &format!("\"{DARK}{}\"", suffix(accent)));
-    for (violet, colour) in VIOLET.iter().zip(accent_colours(accent)) {
-        themes = themes.replace(violet, colour);
-    }
-    themes
-}
+/// GPUI Kit's theme keys from the roles. Keys left out fall back, in GPUI Kit, to one set here:
+/// hover and pressed shades to their base, `popover`, `list` and `tab` to `background`, `input`
+/// and the other borders to `border`, `link`, `progress_bar` and `drop_target` to `primary`.
+fn colors(roles: &Roles) -> ThemeConfigColors {
+    let role = |value: &'static str| Some(SharedString::new_static(value));
+    let clear = |value: &str| Some(SharedString::from(format!("{value}00")));
+    let mut colors = ThemeConfigColors::default();
 
-/// The blue-violet in the bundled themes: light primary, hover and pressed, then dark primary,
-/// hover, pressed and focus ring. Selections and the selected row are these with an alpha.
-const VIOLET: [&str; 7] = [
-    "#5a55d8", "#514cca", "#4843bb", "#6560e0", "#5b56d4", "#524dc7", "#7a76ea",
-];
+    colors.sidebar = role(roles.frame);
+    colors.title_bar = role(roles.frame);
 
-/// Each accent in [`VIOLET`]'s order, dark enough for white text in both modes.
-fn accent_colours(accent: Accent) -> [&'static str; 7] {
-    match accent {
-        Accent::Violet => VIOLET,
-        Accent::Blue => [
-            "#2563eb", "#1d4ed8", "#1e40af", "#2563eb", "#1d4ed8", "#1e40af", "#60a5fa",
-        ],
-        Accent::Green => [
-            "#15803d", "#166534", "#14532d", "#15803d", "#166534", "#14532d", "#4ade80",
-        ],
-        Accent::Orange => [
-            "#c2410c", "#9a3412", "#7c2d12", "#c2410c", "#9a3412", "#7c2d12", "#fb923c",
-        ],
-    }
+    colors.background = role(roles.sheet);
+    colors.danger_foreground = role(roles.sheet);
+    colors.scrollbar = clear(roles.sheet);
+
+    colors.muted = role(roles.field);
+    colors.group_box = role(roles.field);
+    colors.skeleton = role(roles.field);
+
+    colors.border = role(roles.line);
+    colors.switch = role(roles.line);
+
+    colors.foreground = role(roles.ink);
+    colors.caret = role(roles.ink);
+    colors.ring = role(roles.ink);
+    colors.warning = role(roles.ink);
+
+    colors.muted_foreground = role(roles.mute);
+    colors.scrollbar_thumb = role(roles.mute);
+
+    colors.list_active = role(roles.selected);
+    colors.list_active_border = role(roles.selected);
+    colors.sidebar_accent = role(roles.selected);
+    colors.selection = role(roles.selected);
+
+    colors.accent = role(roles.active);
+    colors.list_hover = role(roles.active);
+    colors.secondary_hover = role(roles.active);
+    colors.secondary_active = role(roles.active);
+
+    colors.secondary = role(roles.chip);
+
+    colors.primary = role(roles.cta);
+    colors.primary_foreground = role(roles.cta_ink);
+
+    colors.success = role(roles.ok);
+
+    colors.chart_1 = role(roles.labels[0]);
+    colors.chart_2 = role(roles.labels[1]);
+    colors.chart_3 = role(roles.labels[2]);
+    colors.chart_4 = role(roles.labels[3]);
+
+    colors.danger = role(roles.error);
+    colors
 }
 
 /// Switches between the light and dark theme whenever the OS appearance changes, unless the
@@ -267,18 +301,101 @@ mod tests {
     use super::*;
 
     fn themes() -> (Theme, Theme) {
-        themes_with(Accent::Violet)
+        themes_with(Accent::default())
     }
 
     fn themes_with(accent: Accent) -> (Theme, Theme) {
-        let (light, dark) =
-            product_themes(&mut ThemeRegistry::default(), accent).expect("bundled themes load");
+        themes_from(&PALETTE, accent)
+    }
+
+    fn themes_from(palette: &Palette, accent: Accent) -> (Theme, Theme) {
+        let (light, dark) = product_themes(palette, accent);
         let applied = |config: Rc<ThemeConfig>| {
             let mut theme = Theme::default();
             theme.apply_config(&config);
             theme
         };
         (applied(light), applied(dark))
+    }
+
+    /// Every role's value in `roles`, by its DESIGN.md name.
+    fn named(roles: &Roles) -> [(&'static str, &'static str); 19] {
+        let [label_1, label_2, label_3, label_4] = roles.labels;
+        [
+            ("frame", roles.frame),
+            ("sheet", roles.sheet),
+            ("field", roles.field),
+            ("line", roles.line),
+            ("ink", roles.ink),
+            ("mute", roles.mute),
+            ("selected", roles.selected),
+            ("active", roles.active),
+            ("kbd", roles.kbd),
+            ("chip", roles.chip),
+            ("cta", roles.cta),
+            ("cta-ink", roles.cta_ink),
+            ("unread-dot", roles.unread_dot),
+            ("ok", roles.ok),
+            ("label-1", label_1),
+            ("label-2", label_2),
+            ("label-3", label_3),
+            ("label-4", label_4),
+            ("error", roles.error),
+        ]
+    }
+
+    fn hex(value: &str) -> Hsla {
+        Rgba::try_from(value).expect("a role is #rrggbb").into()
+    }
+
+    /// The role-to-key mapping: each GPUI Kit colour the app or its components draw, and the
+    /// role it comes from.
+    fn assert_keys_follow(theme: &Theme, roles: &Roles) {
+        let keys = [
+            ("sidebar", theme.sidebar, roles.frame),
+            ("title_bar", theme.title_bar, roles.frame),
+            ("background", theme.background, roles.sheet),
+            ("popover", theme.popover, roles.sheet),
+            ("list", theme.colors.list, roles.sheet),
+            ("danger.foreground", theme.danger_foreground, roles.sheet),
+            ("muted", theme.muted, roles.field),
+            ("group_box", theme.group_box, roles.field),
+            ("skeleton", theme.skeleton, roles.field),
+            ("muted (Kbd)", theme.muted, roles.kbd),
+            ("border", theme.border, roles.line),
+            ("input", theme.input, roles.line),
+            ("sidebar.border", theme.sidebar_border, roles.line),
+            ("switch", theme.switch, roles.line),
+            ("foreground", theme.foreground, roles.ink),
+            ("popover.foreground", theme.popover_foreground, roles.ink),
+            ("caret", theme.caret, roles.ink),
+            ("ring", theme.ring, roles.ink),
+            ("warning", theme.warning, roles.ink),
+            ("muted.foreground", theme.muted_foreground, roles.mute),
+            ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
+            ("list.active", theme.list_active, roles.selected),
+            ("list.active.border", theme.list_active_border, roles.selected),
+            ("sidebar.accent", theme.sidebar_accent, roles.selected),
+            ("selection", theme.selection, roles.selected),
+            ("accent", theme.accent, roles.active),
+            ("list.hover", theme.list_hover, roles.active),
+            ("secondary.hover", theme.secondary_hover, roles.active),
+            ("secondary.active", theme.secondary_active, roles.active),
+            ("secondary", theme.secondary, roles.chip),
+            ("primary", theme.primary, roles.cta),
+            ("primary (unread dot)", theme.primary, roles.unread_dot),
+            ("primary.foreground", theme.primary_foreground, roles.cta_ink),
+            ("success", theme.success, roles.ok),
+            ("chart.1", theme.chart_1, roles.labels[0]),
+            ("chart.2", theme.chart_2, roles.labels[1]),
+            ("chart.3", theme.chart_3, roles.labels[2]),
+            ("chart.4", theme.chart_4, roles.labels[3]),
+            ("danger", theme.danger, roles.error),
+        ];
+        for (key, colour, role) in keys {
+            assert_eq!(colour, hex(role), "{} {key}", theme.theme_name());
+        }
+        assert_eq!(theme.scrollbar, hex(roles.sheet).opacity(0.), "scrollbar track");
     }
 
     fn base_font_size() -> Pixels {
@@ -387,24 +504,116 @@ mod tests {
 
     #[test]
     fn an_accent_changes_the_primary_colour_alone() {
-        let ((violet, _), (blue, _)) = (themes(), themes_with(Accent::Blue));
-        assert!(violet.primary != blue.primary && violet.background == blue.background);
+        let ((blue, _), (green, _)) = (themes(), themes_with(Accent::Green));
+        assert!(blue.primary != green.primary && blue.background == green.background);
     }
 
     #[test]
-    fn the_accent_is_blue_violet() {
+    fn the_kit_keys_follow_the_role_table() {
         let (light, dark) = themes();
-        for accent in [light.primary, dark.primary] {
-            assert!((0.62..=0.75).contains(&accent.h), "hue {}", accent.h * 360.);
+        assert_keys_follow(&light, &PALETTE.light);
+        assert_keys_follow(&dark, &PALETTE.dark);
+    }
+
+    #[test]
+    fn a_second_table_rethemes_the_app() {
+        let roles = |ink, ground, cta| Roles {
+            frame: ground,
+            sheet: "#fbf8f3",
+            field: "#f2ede4",
+            line: "#e2dacd",
+            ink,
+            mute: "#6b6257",
+            selected: "#ebe4d8",
+            active: "#f0eadf",
+            kbd: "#f2ede4",
+            chip: "#e8e1d4",
+            cta,
+            cta_ink: "#fffdf9",
+            unread_dot: cta,
+            ok: "#2f6b3a",
+            labels: ["#f3dccb", "#dfe8d3", "#e6dcc8", "#e0d9d0"],
+            error: "#a33a2a",
+        };
+        let second = Palette {
+            light: roles("#1f1b16", "#f5f1ea", "#b4552f"),
+            dark: roles("#f1ece4", "#1c1a17", "#c4653f"),
+        };
+        let ((light, dark), (before, _)) = (themes_from(&second, Accent::default()), themes());
+        assert_keys_follow(&light, &second.light);
+        assert_keys_follow(&dark, &second.dark);
+        assert!(light.background != before.background && light.primary != before.primary);
+    }
+
+    #[test]
+    fn the_placeholder_table_takes_the_blue_accent() {
+        assert_eq!(Accent::default(), Accent::Blue);
+        for roles in [PALETTE.light, PALETTE.dark] {
+            for accent in [roles.cta, roles.unread_dot] {
+                let hue = hex(accent).h * 360.;
+                assert!((200.0..=240.0).contains(&hue), "hue {hue}");
+            }
+        }
+    }
+
+    /// GPUI Kit has no key of its own for `kbd` (its `Kbd` draws on `muted`) or `unread-dot`
+    /// (the dot draws `primary`), so each must equal the role whose key it shares.
+    #[test]
+    fn roles_without_a_kit_key_equal_the_role_they_share_one_with() {
+        for accent in Accent::ALL {
+            let palette = accented(&PALETTE, *accent);
+            for roles in [palette.light, palette.dark] {
+                assert_eq!((roles.kbd, roles.unread_dot), (roles.field, roles.cta));
+            }
         }
     }
 
     #[test]
-    fn neutrals_have_a_slight_cool_tint() {
-        let (light, dark) = themes();
-        for neutral in [light.border, light.muted_foreground, dark.background, dark.muted] {
-            assert!((0.55..=0.7).contains(&neutral.h), "hue {}", neutral.h * 360.);
-            assert!(neutral.s > 0. && neutral.s <= 0.25, "saturation {}", neutral.s);
+    fn every_text_role_reaches_4_5_to_1_on_its_roles() {
+        for (mode, roles) in [("light", PALETTE.light), ("dark", PALETTE.dark)] {
+            let mut pairs = Vec::new();
+            for ground in ["frame", "sheet", "field", "selected", "active"] {
+                pairs.push(("ink", ground));
+                pairs.push(("mute", ground));
+            }
+            pairs.extend([
+                ("mute", "kbd"),
+                ("cta-ink", "cta"),
+                ("ink", "chip"),
+                ("ink", "label-1"),
+                ("ink", "label-2"),
+                ("ink", "label-3"),
+                ("ink", "label-4"),
+                ("error", "sheet"),
+                ("ok", "sheet"),
+            ]);
+            let role = |name| {
+                let (_, value) = named(&roles)
+                    .into_iter()
+                    .find(|(role, _)| *role == name)
+                    .expect("a role DESIGN.md names");
+                hex(value)
+            };
+            for (text, ground) in pairs {
+                let ratio = contrast(role(text), role(ground), role(ground));
+                assert!(ratio >= 4.5, "{mode} {text} on {ground}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_role_is_violet_or_indigo() {
+        for accent in Accent::ALL {
+            let palette = accented(&PALETTE, *accent);
+            for (role, value) in named(&palette.light).into_iter().chain(named(&palette.dark)) {
+                let colour = hex(value);
+                let hue = colour.h * 360.;
+                assert!(
+                    !((255.0..=330.0).contains(&hue) && colour.s > 0.15),
+                    "{role} {value}: hue {hue}, saturation {}",
+                    colour.s
+                );
+            }
         }
     }
 

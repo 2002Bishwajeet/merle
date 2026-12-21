@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T14:56:30+01:00	start	new branch from origin/main; no earlier agent	ls-remote found no branch	git ls-remote exit=2	started
+2026-12-21T14:56:30+01:00	contract	verify.sh: app/store/engine tests by name plus greps; screenshots left to CI ui job (evidence/ is gitignored)	criteria as commands	0779a2d	committed
+2026-12-21T14:56:30+01:00	design	role table as Rust consts in theme/palette.rs; ThemeConfig built in code (no JSON, no registry)	type-checked keys; old JSON had dead keys drag_border and progress_bar.background	crates/app/src/theme/mod.rs	chosen
+2026-12-21T14:56:30+01:00	design	kbd shares muted.background with field; unread-dot shares primary with cta; a test holds them equal	GPUI Kit Kbd reads only muted and has no key of its own; no unread-dot key (info is a status colour per Design Guides); issue keeps accent driving both	gpui-component-0.13.0/src/kbd.rs:276	gap reported, no app-side colour code
+2026-12-21T14:56:30+01:00	design	warning -> ink; danger.foreground -> sheet; ring -> ink; selection -> selected; switch off -> line; scrollbar thumb -> mute, track sheet at alpha 0	DESIGN has no warning role and keeps hue to one accent; ring is ink per DESIGN	docs/DESIGN.md:132	chosen
+2026-12-21T14:56:30+01:00	design	Accent::Blue becomes the default; Green and Orange override cta and unread-dot	issue: Violet goes, rest of the setting stays	crates/engine/src/settings.rs:26	chosen
+2026-12-21T15:43:14+01:00	unit	theme from role table, Violet removed, store test	clippy -p app -p engine -p mail-store --all-targets clean; store test passes; app tests left to CI	/tmp/ergane-rust-mail-249-clippy.log	pass

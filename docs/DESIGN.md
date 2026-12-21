@@ -180,12 +180,12 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
 
 **Where tokens live in code.**
-- Colours: `crates/app/src/theme/rust-mail.json`, the role table mapped onto GPUI Kit's theme keys.
-- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accent_colours`).
+- Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
+- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accented`).
 - The no-literals test: `crates/app/src/theme/literals.rs`.
 - Bundled fonts and icons: `crates/app/src/assets.rs`.
 - The reader's page colours: `crates/render/src/lib.rs` (#246).
-- The stored accent setting: `crates/engine/src/settings.rs` `Accent`. Its Violet default goes. What the setting offers is decided with the palette.
+- The stored accent setting: `crates/engine/src/settings.rs` `Accent`, Blue by default. What the setting offers is decided with the palette.
 - No colour or pixel literal appears outside the theme layer: use `cx.theme()` tokens and the spacing scale.
 
 ## States

@@ -350,3 +350,28 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{KeySource, TestKey};
+
+    #[test]
+    fn a_stored_violet_accent_loads_as_the_default() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO settings (name, value) VALUES (?1, 'violet')",
+                params![ACCENT],
+            )
+            .unwrap();
+        assert_eq!(
+            (store.settings().unwrap().accent, Accent::default()),
+            (Accent::Blue, Accent::Blue)
+        );
+    }
+}

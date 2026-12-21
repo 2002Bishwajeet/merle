@@ -21,11 +21,10 @@ pub enum Density {
     Compact,
 }
 
-/// The one accent colour, for selection, focus and the primary action.
+/// The one accent colour, for the unread dot and the primary action.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Accent {
     #[default]
-    Violet,
     Blue,
     Green,
     Orange,
@@ -52,7 +51,7 @@ macro_rules! keyed {
 
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
-keyed!(Accent { Violet => "violet", Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
 
