@@ -21,6 +21,7 @@ pub struct MessageRow {
     unread: bool,
     flagged: bool,
     checked: bool,
+    cursor: bool,
     density: Density,
 }
 
@@ -38,6 +39,7 @@ impl MessageRow {
             unread: false,
             flagged: false,
             checked: false,
+            cursor: false,
             density: Density::default(),
         }
     }
@@ -63,6 +65,13 @@ impl MessageRow {
         self
     }
 
+    /// The selected row: filled with the opaque `selected` role over the list item's own hover
+    /// fill.
+    pub fn cursor(mut self, cursor: bool) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
     pub fn density(mut self, density: Density) -> Self {
         self.density = density;
         self
@@ -85,8 +94,12 @@ impl MessageRow {
     pub fn list_item(self, id: impl Into<ElementId>, cx: &App) -> ListItem {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let cursor = self.cursor;
         ListItem::new(id)
             .when(self.checked, |item| item.bg(theme.list_hover))
+            .when(cursor, |item| {
+                item.child(div().absolute().inset_0().bg(theme::selected_fill(theme)))
+            })
             .accessibility_label(self.accessibility_label())
             .py(space.sm)
             .px(space.md)
@@ -226,6 +239,12 @@ mod tests {
     fn read_rows_leave_the_state_out() {
         let row = MessageRow::new("Ada Lovelace", "Invoice 7", "Dec 8").snippet("Your invoice is ready");
         assert_eq!(row.accessibility_label(), "Ada Lovelace, Invoice 7, Dec 8");
+    }
+
+    #[test]
+    fn rows_start_without_the_cursor() {
+        assert!(!MessageRow::new("a", "b", "c").cursor);
+        assert!(MessageRow::new("a", "b", "c").cursor(true).cursor);
     }
 
     #[test]
