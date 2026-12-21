@@ -452,7 +452,16 @@ async fn watcher_finishes_a_mailbox_that_a_failed_first_sync_left_half_fetched()
         ready(Wake::Replay)
     };
     let mut pacing = Pacing::default();
-    watch_inbox(connect, |_| ready(()), wake, &mut pacing, &mut store, ACCOUNT, drop).await;
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        wake,
+        &mut pacing,
+        &mut store,
+        ACCOUNT,
+        drop,
+    )
+    .await;
     assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
 }
 
