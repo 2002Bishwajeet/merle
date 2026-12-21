@@ -64,9 +64,17 @@ fn main() {
 
 /// `html` laid out and every tile of it painted, as the reader painted it before #55.
 fn render(html: &SanitizedHtml, width: f32, scale: f32) -> (Page, Vec<Tile>) {
-    let (page, document) = open(html, &[], width, scale, Remote::Blocked, Paper::White, &Session::default())
-        .expect("renders")
-        .expect("not cancelled");
+    let (page, document) = open(
+        html,
+        &[],
+        width,
+        scale,
+        Remote::Blocked,
+        Paper::White,
+        &Session::default(),
+    )
+    .expect("renders")
+    .expect("not cancelled");
     let tiles = (0..page.tiles())
         .filter_map(|index| document.paint(index).expect("paints"))
         .collect();

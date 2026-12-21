@@ -484,7 +484,10 @@ mod tests {
     fn newsletter() -> SanitizedHtml {
         let raw = include_bytes!("../../mime/tests/corpus/01-newsletter-tables.eml");
         let message = mail_mime::parse(raw);
-        mail_mime::sanitize_html(message.html.as_deref().expect("an HTML part"), &message.attachments)
+        mail_mime::sanitize_html(
+            message.html.as_deref().expect("an HTML part"),
+            &message.attachments,
+        )
     }
 
     /// The pixels of `rect` (logical pixels at scale 1) of the page.
@@ -514,7 +517,9 @@ mod tests {
     #[test]
     fn dark_paper_paints_the_theme_background_and_text() {
         let (_, tiles) = tiles_on(
-            &sanitized(r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:50px"></div>"#),
+            &sanitized(
+                r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:50px"></div>"#,
+            ),
             200.,
             DARK,
         );
@@ -522,7 +527,8 @@ mod tests {
         assert_eq!(
             (
                 pixel(&tiles, 150, 70),
-                text.into_iter().any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240])),
+                text.into_iter()
+                    .any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240])),
             ),
             ([22, 23, 27], true)
         );
@@ -536,7 +542,10 @@ mod tests {
             DARK,
         );
         let text = (0..40).flat_map(|y| (0..120).map(move |x| (x, y)));
-        assert!(text.into_iter().any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240])));
+        assert!(
+            text.into_iter()
+                .any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240]))
+        );
     }
 
     #[test]
@@ -697,9 +706,17 @@ mod tests {
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
         let cut = |scale: f32| {
             let html = sanitized(r#"<div style="height:900000px"></div>"#);
-            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, Paper::White, &Session::default())
-                .unwrap()
-                .unwrap();
+            let (page, _) = open(
+                &html,
+                &[],
+                300.,
+                scale,
+                Remote::Blocked,
+                Paper::White,
+                &Session::default(),
+            )
+            .unwrap()
+            .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
         };
         assert_eq!((cut(1.), cut(2.)), ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS)));
@@ -753,9 +770,17 @@ mod tests {
             let html = sanitized(
                 r#"<body style="margin:0"><div style="height:500px"></div><a href="https://example.com/">x</a></body>"#,
             );
-            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, Paper::White, &Session::default())
-                .unwrap()
-                .unwrap();
+            let (page, _) = open(
+                &html,
+                &[],
+                200.,
+                scale,
+                Remote::Blocked,
+                Paper::White,
+                &Session::default(),
+            )
+            .unwrap()
+            .unwrap();
             page.links[0].rects[0].y
         };
         assert_eq!(at(1.), at(2.));

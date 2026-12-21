@@ -15,8 +15,8 @@ use mail_mime::SanitizedHtml;
 use parley::{Affinity, Cursor};
 
 use crate::{
-    Bytes, Content, Error, Page, Paper, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out,
-    paint_tile, panic_message,
+    Bytes, Content, Error, Page, Paper, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out, paint_tile,
+    panic_message,
 };
 
 /// Rows above and below a selection's end points that its highlight may reach: a line or two.

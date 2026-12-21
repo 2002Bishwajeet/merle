@@ -557,9 +557,17 @@ mod tests {
             .iter()
             .map(|image| image.map(Bytes::copy_from_slice))
             .collect();
-        let (page, document) = open(&html, &images, 100., 1., remote, Paper::White, &Session::default())
-            .expect("renders")
-            .expect("not cancelled");
+        let (page, document) = open(
+            &html,
+            &images,
+            100.,
+            1.,
+            remote,
+            Paper::White,
+            &Session::default(),
+        )
+        .expect("renders")
+        .expect("not cancelled");
         let tiles = (0..page.tiles())
             .map(|index| document.paint(index).expect("paints").expect("a tile"))
             .collect();
@@ -582,9 +590,17 @@ mod tests {
             inline: vec![0],
         };
         let images = [Some(Bytes::from_static(&GREEN_PNG))];
-        open(&html, &images, 100., 1., Remote::Blocked, Paper::White, &Session::default())
-            .expect("renders")
-            .expect("not cancelled");
+        open(
+            &html,
+            &images,
+            100.,
+            1.,
+            Remote::Blocked,
+            Paper::White,
+            &Session::default(),
+        )
+        .expect("renders")
+        .expect("not cancelled");
         assert_eq!(requests.served.load(Ordering::SeqCst), 0);
     }
 
@@ -1094,7 +1110,15 @@ mod tests {
             selection_changes.cancel();
         });
         let started = Instant::now();
-        let opened = open(&remote_images(1, &url), &[], 100., 1., Remote::Allowed, Paper::White, &session);
+        let opened = open(
+            &remote_images(1, &url),
+            &[],
+            100.,
+            1.,
+            Remote::Allowed,
+            Paper::White,
+            &session,
+        );
         assert_eq!(
             (
                 matches!(opened, Ok(None)),

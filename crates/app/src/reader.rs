@@ -31,11 +31,10 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment,
-    ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
-    RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, img, list,
-    point, prelude::FluentBuilder as _, px,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
+    Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
+    img, list, point, prelude::FluentBuilder as _, px,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
@@ -853,7 +852,15 @@ impl Reader {
             .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale } = target.viewport;
-            mail_render::open(&html, &images, width, scale, target.remote, target.paper, &session)
+            mail_render::open(
+                &html,
+                &images,
+                width,
+                scale,
+                target.remote,
+                target.paper,
+                &session,
+            )
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
@@ -3339,7 +3346,11 @@ mod tests {
         let (tile, background, text) = cx.update(|cx| {
             let page = reader.read(cx).page.as_ref().expect("a page");
             let theme = cx.theme();
-            (page.document.paint(0), rgb(theme.background), rgb(theme.foreground))
+            (
+                page.document.paint(0),
+                rgb(theme.background),
+                rgb(theme.foreground),
+            )
         });
         let tile = tile.expect("paints").expect("a tile");
         let pixel = |x: u32, y: u32| {
@@ -3517,7 +3528,15 @@ mod tests {
             html: "<p>Hello</p>".to_owned(),
             ..SanitizedHtml::default()
         };
-        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, Paper::White, &first_session);
+        let first_renders = mail_render::open(
+            &html,
+            &[],
+            100.,
+            1.,
+            Remote::Blocked,
+            Paper::White,
+            &first_session,
+        );
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),
