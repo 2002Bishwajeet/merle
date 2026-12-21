@@ -1,0 +1,1 @@
+{"sha":"f46c9a4","pass":false,"verdict":"fail","checks":[{"check":"test","exit":0},{"check":"ui","exit":0},{"check":"migrations","exit":0},{"check":"migrations-test","exit":0},{"check":"fmt","exit":0},{"check":"clippy","exit":0},{"check":"deny","exit":0},{"check":"boundaries","exit":0},{"check":"main-sync","exit":0},{"check":"diff-guard","exit":1}],"where":"ci"}
