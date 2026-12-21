@@ -17,10 +17,10 @@ use gpui_kit::component::setting::{
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
-    actions, div, prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, Axis, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
+    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
@@ -1119,7 +1119,14 @@ impl SettingsScreen {
                                 line.client,
                                 line.tool
                             )))
-                            .child(div().text_role(TextRole::Chrome).child(line.summary.clone()))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_role(TextRole::Chrome)
+                                    .child(line.summary.clone()),
+                            )
                             .children(
                                 line.linked
                                     .clone()
@@ -1128,7 +1135,7 @@ impl SettingsScreen {
                     });
                     v_flex()
                         .id("agent-activity")
-                        .items_start()
+                        .w_full()
                         .gap(space.md)
                         .when(lines.is_empty(), |list| {
                             list.child(div().text_color(muted).child("No agent has made a call yet."))
@@ -1138,7 +1145,8 @@ impl SettingsScreen {
             )
             .description(
                 "Newest first, with the draft or send each one wrote. Agents can't read or change this log.",
-            ),
+            )
+            .layout(Axis::Vertical),
         );
         SettingPage::new("Agents")
             .group(access)
