@@ -58,7 +58,8 @@ pub trait Net: Send + Sync + 'static {
     fn mx(&self, domain: &str) -> Option<String>;
 }
 
-/// The IMAP and SMTP servers for `email`, or `None` when no lookup found an IMAP server. Blocks until it is decided.
+/// The IMAP and SMTP servers for `email`, or `None` when no lookup found an IMAP server. Blocks
+/// until it is decided.
 #[allow(clippy::needless_pass_by_value)] // guard: owned Arc keeps the engine API plain (ADR-0005)
 pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
     let email = email.trim();
