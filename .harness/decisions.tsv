@@ -1,2 +1,0 @@
-ts	phase	decision	why	evidence	result
-2026-12-21T21:57:25Z	verify	tests only, no sanitiser change	mutation (drop image-set check) fails unit test and property; both pass restored	crates/mime/tests/prop_sanitize.rs	pass
