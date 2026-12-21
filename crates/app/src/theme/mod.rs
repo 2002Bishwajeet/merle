@@ -22,11 +22,12 @@ use palette::{PALETTE, Palette, Roles};
 
 const LIGHT: &str = "rust-mail Light";
 const DARK: &str = "rust-mail Dark";
+const DUSK: &str = "rust-mail Dusk";
 
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
-    install(Accent::default(), Theme::global_mut(cx));
+    install(Appearance::default(), Accent::default(), Theme::global_mut(cx));
     let mode = Theme::global(cx).mode;
     Theme::change(mode, None, cx);
 }
@@ -37,26 +38,31 @@ pub fn apply(settings: &Settings, cx: &mut App) {
     if !cx.has_global::<ThemeRegistry>() {
         return;
     }
-    install(settings.accent, Theme::global_mut(cx));
+    install(settings.appearance, settings.accent, Theme::global_mut(cx));
     show_appearance(settings.appearance, None, cx);
 }
 
-/// Shows the windows light or dark as the user chose, or as the OS has it.
+/// Shows the windows light, dark or Dusk as the user chose, or light or dark as the OS has it.
+/// [`apply`] has installed Dusk as the dark theme by then.
 pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) {
     match appearance {
         Appearance::System => Theme::sync_system_appearance(window, cx),
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+        Appearance::Dark | Appearance::Dusk => Theme::change(ThemeMode::Dark, window, cx),
     }
 }
 
 /// GPUI Kit keeps `list.active` at 20% alpha at most, so its selected list items draw `accent`
 /// in place of the active highlight. `accent` also paints Ghost button and menu item hover, so
 /// it holds `active`; the selected row draws `selected` itself (`MessageRow::cursor`).
-fn install(accent: Accent, theme: &mut Theme) {
-    let (light, dark) = product_themes(&PALETTE, accent);
+fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
+    let (light, dark, dusk) = product_themes(&PALETTE, accent);
     theme.light_theme = light;
-    theme.dark_theme = dark;
+    theme.dark_theme = if appearance == Appearance::Dusk {
+        dusk
+    } else {
+        dark
+    };
     theme.list.active_highlight = false;
 }
 
@@ -65,8 +71,8 @@ pub fn selected_fill(theme: &Theme) -> Hsla {
     theme.sidebar_accent
 }
 
-/// GPUI Kit's light and dark themes for `palette` with `accent`.
-fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<ThemeConfig>) {
+/// GPUI Kit's light, dark and Dusk themes for `palette` with `accent`.
+fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<ThemeConfig>, Rc<ThemeConfig>) {
     let palette = accented(palette, accent);
     let theme = |name: &'static str, mode, roles: &Roles| {
         let mut config = ThemeConfig::default();
@@ -83,18 +89,24 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
     (
         theme(LIGHT, ThemeMode::Light, &palette.light),
         theme(DARK, ThemeMode::Dark, &palette.dark),
+        theme(DUSK, ThemeMode::Dark, &palette.dusk),
     )
 }
 
-/// `palette` with `accent` in `cta` and `unread_dot`. Blue is the table's own.
+/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dusk, whose `cta-ink` is
+/// dark. Blue is the table's own.
 fn accented(palette: &Palette, accent: Accent) -> Palette {
     let mut palette = *palette;
-    let colour = match accent {
+    let (colour, light_colour) = match accent {
         Accent::Blue => return palette,
-        Accent::Green => "#15803d",
-        Accent::Orange => "#c2410c",
+        Accent::Green => ("#15803d", "#4ade80"),
+        Accent::Orange => ("#c2410c", "#fb923c"),
     };
-    for roles in [&mut palette.light, &mut palette.dark] {
+    for (roles, colour) in [
+        (&mut palette.light, colour),
+        (&mut palette.dark, colour),
+        (&mut palette.dusk, light_colour),
+    ] {
         roles.cta = colour;
         roles.unread_dot = colour;
     }
@@ -350,22 +362,22 @@ mod tests {
 
     use super::*;
 
-    fn themes() -> (Theme, Theme) {
+    fn themes() -> (Theme, Theme, Theme) {
         themes_with(Accent::default())
     }
 
-    fn themes_with(accent: Accent) -> (Theme, Theme) {
+    fn themes_with(accent: Accent) -> (Theme, Theme, Theme) {
         themes_from(&PALETTE, accent)
     }
 
-    fn themes_from(palette: &Palette, accent: Accent) -> (Theme, Theme) {
-        let (light, dark) = product_themes(palette, accent);
+    fn themes_from(palette: &Palette, accent: Accent) -> (Theme, Theme, Theme) {
+        let (light, dark, dusk) = product_themes(palette, accent);
         let applied = |config: Rc<ThemeConfig>| {
             let mut theme = Theme::default();
             theme.apply_config(&config);
             theme
         };
-        (applied(light), applied(dark))
+        (applied(light), applied(dark), applied(dusk))
     }
 
     /// Every role's value in `roles`, by its DESIGN.md name.
@@ -539,8 +551,11 @@ mod tests {
 
     #[test]
     fn the_bundled_themes_cover_light_and_dark() {
-        let (light, dark) = themes();
-        assert_eq!((light.is_dark(), dark.is_dark()), (false, true));
+        let (light, dark, dusk) = themes();
+        assert_eq!(
+            (light.is_dark(), dark.is_dark(), dusk.is_dark()),
+            (false, true, true)
+        );
     }
 
     #[test]
@@ -554,18 +569,28 @@ mod tests {
     }
 
     #[test]
+    fn dusk_theme_text_meets_wcag_aa() {
+        assert_readable(&themes().2);
+    }
+
+    #[test]
     fn every_accent_meets_wcag_aa_in_light_and_dark() {
         for &accent in Accent::ALL {
-            let (light, dark) = themes_with(accent);
+            let (light, dark, dusk) = themes_with(accent);
             assert_readable(&light);
             assert_readable(&dark);
+            assert_readable(&dusk);
         }
     }
 
     #[test]
     fn an_accent_changes_cta_and_the_unread_dot_alone() {
         let green = accented(&PALETTE, Accent::Green);
-        for (accented, roles) in [(green.light, PALETTE.light), (green.dark, PALETTE.dark)] {
+        for (accented, roles) in [
+            (green.light, PALETTE.light),
+            (green.dark, PALETTE.dark),
+            (green.dusk, PALETTE.dusk),
+        ] {
             let changed: Vec<&str> = named(&accented)
                 .into_iter()
                 .zip(named(&roles))
@@ -578,9 +603,10 @@ mod tests {
 
     #[test]
     fn the_kit_keys_follow_the_role_table() {
-        let (light, dark) = themes();
+        let (light, dark, dusk) = themes();
         assert_keys_follow(&light, &PALETTE.light);
         assert_keys_follow(&dark, &PALETTE.dark);
+        assert_keys_follow(&dusk, &PALETTE.dusk);
     }
 
     #[test]
@@ -606,8 +632,9 @@ mod tests {
         let second = Palette {
             light: roles("#1f1b16", "#f5f1ea", "#b4552f"),
             dark: roles("#f1ece4", "#1c1a17", "#c4653f"),
+            dusk: roles("#f1ece4", "#1a1c1f", "#c4653f"),
         };
-        let ((light, dark), (before, _)) = (themes_from(&second, Accent::default()), themes());
+        let ((light, dark, _), (before, _, _)) = (themes_from(&second, Accent::default()), themes());
         assert_keys_follow(&light, &second.light);
         assert_keys_follow(&dark, &second.dark);
         assert!(light.background != before.background && light.primary != before.primary);
@@ -616,7 +643,7 @@ mod tests {
     #[test]
     fn hover_draws_the_active_role_and_the_selected_row_stays_opaque() {
         let mut theme = Theme::default();
-        install(Accent::default(), &mut theme);
+        install(Appearance::default(), Accent::default(), &mut theme);
         for (config, roles) in [
             (theme.light_theme.clone(), PALETTE.light),
             (theme.dark_theme.clone(), PALETTE.dark),
@@ -632,7 +659,7 @@ mod tests {
     #[test]
     fn the_placeholder_table_takes_the_blue_accent() {
         assert_eq!(Accent::default(), Accent::Blue);
-        for roles in [PALETTE.light, PALETTE.dark] {
+        for roles in [PALETTE.light, PALETTE.dark, PALETTE.dusk] {
             for accent in [roles.cta, roles.unread_dot] {
                 let hue = hex(accent).h * 360.;
                 assert!((200.0..=240.0).contains(&hue), "hue {hue}");
@@ -646,7 +673,7 @@ mod tests {
     fn roles_without_a_kit_key_equal_the_role_they_share_one_with() {
         for accent in Accent::ALL {
             let palette = accented(&PALETTE, *accent);
-            for roles in [palette.light, palette.dark] {
+            for roles in [palette.light, palette.dark, palette.dusk] {
                 assert_eq!((roles.kbd, roles.unread_dot), (roles.field, roles.cta));
             }
         }
@@ -654,7 +681,11 @@ mod tests {
 
     #[test]
     fn every_text_role_reaches_4_5_to_1_on_its_roles() {
-        for (mode, roles) in [("light", PALETTE.light), ("dark", PALETTE.dark)] {
+        for (mode, roles) in [
+            ("light", PALETTE.light),
+            ("dark", PALETTE.dark),
+            ("dusk", PALETTE.dusk),
+        ] {
             let mut pairs = Vec::new();
             for ground in ["frame", "sheet", "field", "selected", "active"] {
                 pairs.push(("ink", ground));
@@ -689,7 +720,11 @@ mod tests {
     fn no_role_is_violet_or_indigo() {
         for accent in Accent::ALL {
             let palette = accented(&PALETTE, *accent);
-            for (role, value) in named(&palette.light).into_iter().chain(named(&palette.dark)) {
+            for (role, value) in named(&palette.light)
+                .into_iter()
+                .chain(named(&palette.dark))
+                .chain(named(&palette.dusk))
+            {
                 let colour = hex(value);
                 let hue = colour.h * 360.;
                 assert!(
@@ -701,10 +736,36 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn choosing_dusk_rethemes_the_app_and_system_never_picks_it(cx: &mut gpui_kit::TestAppContext) {
+        let name =
+            |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| Theme::global(cx).theme_name().to_string());
+        let choose = |appearance, cx: &mut gpui_kit::TestAppContext| {
+            let settings = Settings {
+                appearance,
+                ..Settings::default()
+            };
+            cx.update(|cx| apply(&settings, cx));
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        choose(Appearance::Dark, cx);
+        assert_eq!(name(cx), DARK);
+        choose(Appearance::Dusk, cx);
+        assert_eq!(name(cx), DUSK);
+        choose(Appearance::System, cx);
+        cx.update(|cx| {
+            assert_eq!(Theme::global(cx).dark_theme.name, DARK);
+            assert_eq!(Theme::global(cx).light_theme.name, LIGHT);
+        });
+    }
+
     #[test]
     fn overlays_alone_cast_shadows() {
-        let (light, dark) = themes();
-        assert!(!light.shadow && !dark.shadow);
+        let (light, dark, dusk) = themes();
+        assert!(!light.shadow && !dark.shadow && !dusk.shadow);
     }
 
     const ROLES: [TextRole; 7] = [
@@ -719,7 +780,7 @@ mod tests {
 
     #[test]
     fn the_base_font_size_is_14() {
-        let (light, dark) = themes();
+        let (light, dark, _) = themes();
         assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
         assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
     }
@@ -732,7 +793,7 @@ mod tests {
 
     #[test]
     fn the_bundled_face_is_the_ui_font() {
-        let (light, dark) = themes();
+        let (light, dark, _) = themes();
         assert_eq!(
             (light.font_family.as_ref(), dark.font_family.as_ref()),
             ("Inter", "Inter")

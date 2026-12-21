@@ -46,6 +46,19 @@ fn settings_survive_reopening_the_store() {
 }
 
 #[test]
+fn dusk_survives_reopening_the_store() {
+    let mut fixture = open();
+    let dusk = Settings {
+        appearance: Appearance::Dusk,
+        ..Settings::default()
+    };
+    fixture.store.save_settings(&dusk).unwrap();
+    drop(fixture.store);
+    let store = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(store.settings().unwrap().appearance, Appearance::Dusk);
+}
+
+#[test]
 fn saving_settings_again_replaces_them() {
     let mut fixture = open();
     fixture.store.save_account(&account(2)).unwrap();
