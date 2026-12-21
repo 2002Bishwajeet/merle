@@ -977,32 +977,7 @@ impl Mail {
     /// Cancels the saves of `draft` to the Drafts mailbox still queued and queues deleting the
     /// ones made.
     fn delete_saved_draft(&mut self, account: AccountId, draft: u64, cx: &mut Context<Self>) {
-        let deleting = self.store.cancel_draft(account, draft).and_then(|saved| {
-            let drafts = self
-                .store
-                .mailboxes(account)?
-                .into_iter()
-                .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts));
-            if let Some((_, mailbox)) = drafts {
-                let mut by_validity: HashMap<UidValidity, Vec<_>> = HashMap::new();
-                for version in saved {
-                    by_validity
-                        .entry(version.uid_validity)
-                        .or_default()
-                        .push(version.uid);
-                }
-                for (uid_validity, uids) in by_validity {
-                    let messages = Messages {
-                        mailbox: mailbox.name.clone(),
-                        uid_validity,
-                        uids,
-                    };
-                    self.store.queue(account, &Action::Delete { messages })?;
-                }
-            }
-            self.store.forget_draft(account, draft)
-        });
-        if let Err(error) = deleting {
+        if let Err(error) = self.store.delete_draft_saves(account, draft) {
             log::warn!("the saves of draft {draft} weren't deleted: {error}");
         }
         if let Some(worker) = self.worker(account) {

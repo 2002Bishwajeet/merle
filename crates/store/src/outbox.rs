@@ -107,6 +107,35 @@ impl Store {
         Ok(versions)
     }
 
+    /// Cancels `draft`'s saves as [`Store::cancel_draft`] does and queues deleting the versions
+    /// of it already in the account's Drafts mailbox, so it goes from the server too, offline or
+    /// not.
+    pub fn delete_draft_saves(&mut self, account: AccountId, draft: u64) -> Result<()> {
+        let saved = self.cancel_draft(account, draft)?;
+        let drafts = self
+            .mailboxes(account)?
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts));
+        if let Some((_, mailbox)) = drafts {
+            let mut by_validity: Vec<(UidValidity, Vec<Uid>)> = Vec::new();
+            for version in saved {
+                match by_validity.iter_mut().find(|(validity, _)| *validity == version.uid_validity) {
+                    Some((_, uids)) => uids.push(version.uid),
+                    None => by_validity.push((version.uid_validity, vec![version.uid])),
+                }
+            }
+            for (uid_validity, uids) in by_validity {
+                let messages = Messages {
+                    mailbox: mailbox.name.clone(),
+                    uid_validity,
+                    uids,
+                };
+                self.queue(account, &Action::Delete { messages })?;
+            }
+        }
+        self.forget_draft(account, draft)
+    }
+
     /// Forgets the versions of `draft`, once they are deleted from Drafts.
     pub fn forget_draft(&mut self, account: AccountId, draft: u64) -> Result<()> {
         let tx = self.write()?;

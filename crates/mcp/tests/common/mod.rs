@@ -1,21 +1,31 @@
 use mail_mcp::{Connect, MailServer};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::Value;
 
 pub type Client = RunningService<RoleClient, ()>;
 
 pub async fn connect<C: Connect>(server: MailServer<C>) -> Client {
+    connect_as(server, ()).await
+}
+
+/// A client that tells the server it is `client` when it connects.
+#[allow(dead_code)] // guard: shared by the test binaries, not all of which name their client
+pub async fn connect_as<C: Connect, H: ClientHandler>(server: MailServer<C>, client: H) -> RunningService<RoleClient, H> {
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         running.waiting().await.unwrap();
     });
-    ().serve(client_io).await.unwrap()
+    client.serve(client_io).await.unwrap()
 }
 
-pub async fn call(client: &Client, tool: &'static str, arguments: Value) -> CallToolResult {
+pub async fn call<H: ClientHandler>(
+    client: &RunningService<RoleClient, H>,
+    tool: &'static str,
+    arguments: Value,
+) -> CallToolResult {
     let Value::Object(arguments) = arguments else {
         panic!("arguments must be an object");
     };

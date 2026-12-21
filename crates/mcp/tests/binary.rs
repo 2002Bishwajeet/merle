@@ -57,9 +57,11 @@ async fn answers_tools_list_and_exits_cleanly_when_stdin_closes() {
         (
             [
                 "create_draft",
+                "discard_draft",
                 "list_mailboxes",
                 "read_message",
                 "read_thread",
+                "revise_draft",
                 "search"
             ]
             .map(String::from)
