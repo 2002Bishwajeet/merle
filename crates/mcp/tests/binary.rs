@@ -123,6 +123,7 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
         port: 993,
         tls: TlsMode::Implicit,
         username: "ada".into(),
+        smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
         identities: Identities::new(identity.clone()),
     };
     store.save_account(&account).unwrap();

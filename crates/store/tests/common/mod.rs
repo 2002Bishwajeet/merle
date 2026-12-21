@@ -28,6 +28,7 @@ pub fn account(id: u64) -> Account {
         port: 3143,
         tls: TlsMode::Plain,
         username: format!("user{id}"),
+        smtp: engine::SmtpServer::named_like("127.0.0.1", &format!("user{id}")),
         identities: Identities::new(Identity {
             name: Some("Alice".into()),
             email: format!("alice{id}@example.com"),
