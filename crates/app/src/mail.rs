@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
-    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing,
     PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo,
     Wake, fetch_body, fetch_part, watch_inbox,
 };
@@ -285,6 +285,15 @@ impl Bodies {
         };
         work(store)
     }
+}
+
+/// A message in the Drafts mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InDrafts {
+    /// The save of a draft kept here, which is the one to edit.
+    Kept(Box<LocalDraft>),
+    /// Written elsewhere: the message is all there is, and `Messages` names it on the server.
+    Elsewhere(Messages),
 }
 
 /// The account a user is adding, checked by `AccountForm::validate`.
@@ -765,6 +774,51 @@ impl Mail {
         self.store.draft_for(account, answers).ok().flatten()
     }
 
+    /// What the copy at `key` is, when it is in its account's Drafts mailbox.
+    pub fn in_drafts(&self, key: engine::MailKey) -> Option<InDrafts> {
+        let engine::MailKey {
+            account,
+            mailbox,
+            uid,
+        } = key;
+        let mailbox = self
+            .store
+            .mailboxes(account)
+            .ok()?
+            .into_iter()
+            .find_map(|(id, found)| (id == mailbox).then_some(found))?;
+        if mailbox.role != Some(MailboxRole::Drafts) {
+            return None;
+        }
+        let uid_validity = mailbox.sync?.uid_validity;
+        let kept = self
+            .store
+            .draft_saved_as(account, uid_validity, uid)
+            .ok()
+            .flatten();
+        Some(match kept {
+            Some(draft) => InDrafts::Kept(Box::new(draft)),
+            None => InDrafts::Elsewhere(Messages {
+                mailbox: mailbox.name,
+                uid_validity,
+                uids: vec![uid],
+            }),
+        })
+    }
+
+    /// Takes over `draft`, written from `copy` of the Drafts mailbox: keeps it here, so closing
+    /// it saves it to the server again, and deletes `copy` there.
+    pub fn adopt_draft(
+        &mut self,
+        draft: &LocalDraft,
+        copy: Messages,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.keep_draft(draft)?;
+        self.queue(draft.account, &Action::Delete { messages: copy }, cx)?;
+        Ok(())
+    }
+
     /// Keeps `draft` in the store, in place of its earlier version.
     pub fn keep_draft(&mut self, draft: &LocalDraft) -> Result<(), String> {
         self.store.put_draft(draft).map_err(|error| error.to_string())
@@ -773,14 +827,15 @@ impl Mail {
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
     /// built off the UI thread, unless it was sent, discarded or set to be encrypted meanwhile. A
     /// draft to be encrypted stays on this computer, and the saves made before it was are deleted.
-    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
+    /// The task is done once the save is queued; dropping it cancels the save.
+    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) -> Task<()> {
         // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
         if draft.encrypt {
             self.delete_saved_draft(draft.account, draft.id, cx);
-            return;
+            return Task::ready(());
         }
         let Some(account) = self.account(draft.account).cloned() else {
-            return;
+            return Task::ready(());
         };
         let building = cx.background_spawn(async move {
             let message = mime_draft(&account.identities, &draft).map(|built| build_message(&built));
@@ -804,7 +859,6 @@ impl Mail {
             .and_then(Result::err)
             .inspect(|error| log::warn!("draft {} wasn't saved to the server: {error}", draft.id));
         })
-        .detach();
     }
 
     /// Drops `draft` from the store and deletes its saves from the Drafts mailbox.
@@ -1581,6 +1635,9 @@ impl Mail {
             }
             Sending::Failed(problem) => {
                 self.announced_waiting.remove(&draft);
+                if let Ok(Some(back)) = self.store.draft(draft) {
+                    self.save_draft_to_server(back, cx).detach();
+                }
                 cx.emit(MailEvent::Problem(problem));
             }
         }
@@ -2446,7 +2503,7 @@ async fn fetch_on(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -3576,7 +3633,20 @@ mod tests {
         );
     }
 
-    fn local_draft(account: AccountId, from: &str, attachments: Vec<engine::AttachedFile>) -> LocalDraft {
+    pub(crate) fn summary(uid: u32, envelope: engine::Envelope) -> engine::MessageSummary {
+        engine::MessageSummary {
+            uid: engine::Uid::new(uid).unwrap(),
+            flags: engine::Flags::default(),
+            envelope,
+            modseq: None,
+        }
+    }
+
+    pub(crate) fn local_draft(
+        account: AccountId,
+        from: &str,
+        attachments: Vec<engine::AttachedFile>,
+    ) -> LocalDraft {
         let from = Address {
             name: None,
             email: from.into(),
@@ -3631,6 +3701,27 @@ mod tests {
                     data: b"%PDF-1.7".to_vec(),
                 }][..]
             )
+        );
+    }
+
+    #[test]
+    fn an_adopted_draft_is_sent_with_the_signature_once_above_its_quote() {
+        let identities = Identities::new(Identity {
+            name: None,
+            email: "ada@example.org".into(),
+            reply_to: None,
+            signature: "Ada".into(),
+        });
+        let saved = mail_mime::parse(
+            b"From: ada@example.org\r\nTo: grace@example.org\r\nSubject: Notes\r\n\r\nHi\r\n-- \r\nAda\r\n\r\n> quoted\r\n",
+        );
+        let edited = mail_mime::Draft::edit(&saved, &identities).unwrap();
+        let draft = crate::compose::local_draft(1, AccountId(1), None, edited);
+        let body = mime_draft(&identities, &draft).unwrap().body();
+        assert_eq!(body.matches("-- ").count(), 1);
+        assert!(
+            body.find("Ada").unwrap() < body.find("> quoted").unwrap(),
+            "{body:?}"
         );
     }
 
@@ -3750,6 +3841,42 @@ mod tests {
                 outcomes
             });
         (directory, store, outcomes, smtp.given)
+    }
+
+    /// How many messages the Sent folder holds after the [`handed_over`] draft is submitted to `host`.
+    fn sent_copies_after_submitting_to(host: &str) -> u32 {
+        let (_directory, _profile, mut store, mut submission) = handed_over();
+        submission.account.smtp.host = host.into();
+        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Sent", Some(MailboxRole::Sent));
+        let mut smtp = FakeSmtp {
+            answers: vec![Ok(())].into(),
+            ..FakeSmtp::default()
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut imap = server.session();
+                imap.login("demo1@example.org", "secret").await.unwrap();
+                let drafts = store.drafts_to_send(submission.account.id).unwrap();
+                Sender::default()
+                    .deliver(&mut store, &submission, &mut imap, &mut smtp, drafts)
+                    .await;
+                imap.status("Sent").await.unwrap().message_count
+            })
+    }
+
+    #[test]
+    fn a_sent_copy_is_appended_unless_the_configured_smtp_host_saves_one() {
+        assert_eq!(
+            (
+                sent_copies_after_submitting_to("smtp.office365.com"),
+                sent_copies_after_submitting_to("smtp.gmail.com"),
+                sent_copies_after_submitting_to("smtp.example.org")
+            ),
+            (0, 0, 1)
+        );
     }
 
     /// Whether the draft is still in the store and handed over, and who is suggested.
@@ -3995,6 +4122,125 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_refused_send_appends_the_draft_to_the_servers_drafts(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let (account, draft) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            mail.sent_or_not(account, draft.id, Sending::Failed("refused".into()), cx);
+            (account, draft.id)
+        });
+        cx.run_until_parked();
+        let queued = mail.update(cx, |mail, _| {
+            mail.store.next_action(account).unwrap().map(
+                |queued| matches!(queued.action, Action::AppendDraft { draft: saved, .. } if saved == draft),
+            )
+        });
+        assert_eq!(queued, Some(true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_message_in_drafts_is_the_draft_kept_here_or_one_written_elsewhere(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let found = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let drafts = mail
+                .store
+                .mailboxes(account)
+                .unwrap()
+                .into_iter()
+                .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+                .map(|(id, _)| id)
+                .unwrap();
+            let summary = |uid| summary(uid, engine::Envelope::default());
+            mail.store
+                .add_messages(drafts, &[summary(1), summary(2)])
+                .unwrap();
+            let draft = local_draft(account, "demo1@example.org", Vec::new());
+            mail.keep_draft(&draft).unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity: UidValidity::new(1).unwrap(),
+                uid: engine::Uid::new(1).unwrap(),
+            };
+            mail.store.draft_saved(account, 0, draft.id, &[saved]).unwrap();
+            let key = |uid| engine::MailKey {
+                account,
+                mailbox: drafts,
+                uid: engine::Uid::new(uid).unwrap(),
+            };
+            let kept = mail.in_drafts(key(1));
+            let elsewhere = mail.in_drafts(key(2));
+            (draft, kept, elsewhere)
+        });
+        let (draft, kept, elsewhere) = found;
+        assert_eq!(
+            (kept, elsewhere),
+            (
+                Some(InDrafts::Kept(Box::new(draft))),
+                Some(InDrafts::Elsewhere(Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![engine::Uid::new(2).unwrap()],
+                }))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_copy_opened_decides_whether_a_message_in_two_mailboxes_is_in_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let (found, drafts_uid) = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            let mailboxes = mail.store.mailboxes(account).unwrap();
+            let id_of = |role| {
+                mailboxes
+                    .iter()
+                    .find(|(_, mailbox)| mailbox.role == Some(role))
+                    .map(|(id, _)| *id)
+                    .unwrap()
+            };
+            let (archive, drafts) = (id_of(MailboxRole::Archive), id_of(MailboxRole::Drafts));
+            let summary = |uid| {
+                summary(
+                    uid,
+                    engine::Envelope {
+                        message_id: Some("both@example.org".into()),
+                        ..engine::Envelope::default()
+                    },
+                )
+            };
+            mail.store.add_messages(archive, &[summary(7)]).unwrap();
+            mail.store.add_messages(drafts, &[summary(9)]).unwrap();
+            let key = |mailbox, uid| engine::MailKey {
+                account,
+                mailbox,
+                uid: engine::Uid::new(uid).unwrap(),
+            };
+            (
+                (mail.in_drafts(key(archive, 7)), mail.in_drafts(key(drafts, 9))),
+                engine::Uid::new(9).unwrap(),
+            )
+        });
+        assert_eq!(
+            found,
+            (
+                None,
+                Some(InDrafts::Elsewhere(Messages {
+                    mailbox: "Drafts".into(),
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uids: vec![drafts_uid],
+                }))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
     async fn quitting_ends_every_undo_send_window(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let due = mail.update(cx, |mail, cx| {
@@ -4037,7 +4283,7 @@ mod tests {
                 encrypt: true,
                 ..draft
             };
-            mail.save_draft_to_server(encrypted, cx);
+            mail.save_draft_to_server(encrypted, cx).detach();
             mail.store
                 .next_action(account)
                 .unwrap()
@@ -4073,13 +4319,13 @@ mod tests {
                 replaces: vec![saved],
             };
             mail.store.queue(account, &save).unwrap();
-            mail.save_draft_to_server(draft.clone(), cx);
+            mail.save_draft_to_server(draft.clone(), cx).detach();
             let encrypted = LocalDraft {
                 encrypt: true,
                 ..draft
             };
             mail.keep_draft(&encrypted).unwrap();
-            mail.save_draft_to_server(encrypted, cx);
+            mail.save_draft_to_server(encrypted, cx).detach();
             account
         });
         cx.run_until_parked();

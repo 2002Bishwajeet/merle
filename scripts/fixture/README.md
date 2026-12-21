@@ -17,6 +17,7 @@ scripts/fixture/down.sh   # stop and delete all data
 |---|---|
 | IMAP, implicit TLS | `127.0.0.1:31993` |
 | SMTP submission, implicit TLS | `127.0.0.1:31465` |
+| SMTP submission, STARTTLS | `127.0.0.1:31587` |
 | Management API (JMAP) | `http://127.0.0.1:31080`, `admin` / `fixture-admin` |
 | Accounts | `alice@rust-mail.test` / `alice-fixture-pw`, `bob@rust-mail.test` / `bob-fixture-pw` |
 

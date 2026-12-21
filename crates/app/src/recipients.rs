@@ -1,5 +1,5 @@
 //! A recipient field: the addresses finished as chips, the one being typed after them, and the
-//! known addresses starting with it to pick from (SPEC §3.6). An address becomes a chip at a comma
+//! known addresses starting with it to pick from (SPEC §3.4). An address becomes a chip at a comma
 //! or semicolon, on Enter and when the field loses focus; a click on a chip takes it back for
 //! editing, and Backspace in the empty field takes back the last one.
 // Adapted from Aviary's `src/ui/addresses.rs` (`RecipientInput`, Apache-2.0), see

@@ -1,6 +1,6 @@
 //! The main window: accounts and their mailboxes, the message list with search, and the reader
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
-//! (SPEC §3.3–3.6).
+//! (SPEC §3.3–3.5).
 
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -29,7 +29,7 @@ use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
-use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -71,6 +71,8 @@ actions!(
         Reply,
         ReplyAll,
         Forward,
+        /// Opens the draft shown in Drafts for editing.
+        EditDraft,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -164,6 +166,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
@@ -1722,6 +1725,66 @@ impl Inbox {
         }));
     }
 
+    /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
+    /// else a draft made from the message, which then replaces it on the server.
+    fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return;
+        };
+        let Some(copy) = self.mail.read(cx).in_drafts(key) else {
+            window.push_notification("Only a message in Drafts can be edited.", cx);
+            return;
+        };
+        self.close_compose(cx);
+        let mail = self.mail.read(cx);
+        let copy = match copy {
+            InDrafts::Kept(draft) => {
+                self.open_compose(*draft, window, cx);
+                return;
+            }
+            InDrafts::Elsewhere(copy) => copy,
+        };
+        let Some(state) = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == key.account)
+        else {
+            return;
+        };
+        let identities = state.account.identities.clone();
+        let bodies = mail.bodies();
+        let preparing = cx.background_spawn(async move {
+            let saved = bodies
+                .open(message)?
+                .ok_or("Open the message once it has downloaded to edit it.")?;
+            if saved.trust.encrypted {
+                return Err("An encrypted draft can't be edited here.".to_owned());
+            }
+            mail_mime::Draft::edit(&saved.message, &identities)
+        });
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let prepared = preparing.await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match prepared {
+                    Ok(draft) => {
+                        let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
+                        let draft = compose::local_draft(id, key.account, None, draft);
+                        let adopted = this
+                            .mail
+                            .update(cx, |mail, cx| mail.adopt_draft(&draft, copy, cx));
+                        match adopted {
+                            Ok(()) => this.open_compose(draft, window, cx),
+                            Err(problem) => window.push_notification(problem, cx),
+                        }
+                    }
+                    Err(problem) => window.push_notification(problem, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
     /// the pane, so the draft read from the store next is the latest.
     fn close_compose(&mut self, cx: &mut Context<Self>) {
@@ -1964,6 +2027,7 @@ impl Inbox {
             Entry::action("Reply", Reply),
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
+            Entry::action("Edit draft", EditDraft),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -2624,6 +2688,7 @@ impl Render for Inbox {
                 cx.listener(|this, _: &ReplyAll, window, cx| this.answer(Answer::ReplyAll, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
+            .on_action(cx.listener(Self::edit_draft))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 this.list.update(cx, |list, cx| {
                     list.delegate_mut().clear_checked();
@@ -2949,6 +3014,131 @@ mod tests {
                 name: None,
                 email: "grace@example.org".into()
             }]
+        );
+    }
+
+    fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
+        engine::LocalDraft {
+            id,
+            subject: subject.into(),
+            ..crate::mail::tests::local_draft(account, "demo1@example.org", Vec::new())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_older_of_two_failed_drafts_opens_from_drafts_and_one_written_elsewhere_replaces_its_copy(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (drafts, mailbox) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+            .unwrap();
+        let uid_validity = mailbox.sync.unwrap().uid_validity;
+        let summary = |uid: u32, subject: &str| {
+            crate::mail::tests::summary(
+                uid,
+                engine::Envelope {
+                    subject: Some(subject.into()),
+                    date: Some(SystemTime::now()),
+                    ..engine::Envelope::default()
+                },
+            )
+        };
+        let ids = store
+            .add_messages(
+                drafts,
+                &[summary(1, "First"), summary(2, "Second"), summary(3, "Elsewhere")],
+            )
+            .unwrap();
+        for (draft, uid) in [(41, 1), (42, 2)] {
+            store
+                .put_draft(&kept_draft(draft, account, &format!("Draft {draft}")))
+                .unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity,
+                uid: Uid::new(uid).unwrap(),
+            };
+            store.draft_saved(account, 0, draft, &[saved]).unwrap();
+        }
+        store
+            .save_body(
+                ids[2],
+                b"From: demo1@example.org\r\nSubject: Elsewhere\r\n\r\nWritten in another client.\r\n",
+            )
+            .unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let edit = |cx: &mut TestAppContext, uid: u32| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    let key = MailKey {
+                        account,
+                        mailbox: drafts,
+                        uid: Uid::new(uid).unwrap(),
+                    };
+                    inbox.open_message(key, window, cx);
+                    inbox.edit_draft(&EditDraft, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                view.read(cx)
+                    .compose()
+                    .map(|compose| compose.read(cx).draft(cx).id)
+            })
+        };
+        let older = edit(cx, 1);
+        let adopted = edit(cx, 3);
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, Inbox::close_compose);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let mut queued = Vec::new();
+        mail.update(cx, |mail, _| {
+            while let Some(next) = mail.store().next_action(account).unwrap() {
+                mail.store_mut().dequeue(next.id).unwrap();
+                match next.action {
+                    engine::Action::Delete { messages } => {
+                        queued.push(format!("delete {:?}", messages.uids.len()));
+                    }
+                    engine::Action::AppendDraft { replaces, .. } => {
+                        queued.push(format!("append {}", replaces.len()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        assert_eq!(
+            (older, adopted.is_some_and(|id| id != 41 && id != 42), queued),
+            (
+                Some(41),
+                true,
+                vec![
+                    "append 1".to_owned(),
+                    "delete 1".to_owned(),
+                    "append 0".to_owned()
+                ]
+            )
         );
     }
 

@@ -19,6 +19,11 @@ type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
+click setup-smtp-host
+type 127.0.0.1
+click setup-smtp-port
+key backspace 3
+type 31465
 screenshot alice-02-filled-dark.png
 appearance light
 screenshot alice-02-filled-light.png

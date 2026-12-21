@@ -1,6 +1,6 @@
-//! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.6): To, Cc, Bcc and Subject
+//! The compose pane over the reader (docs/DESIGN.md, "Layout"; SPEC §3.4): To, Cc, Bcc and Subject
 //! collapsed into one line until focused, the user's text above the quoted original, the
-//! attached files, Encrypt and Sign, and the checks before sending. The draft is kept in the store
+//! attached files, Encrypt and Sign (§3.6), and the checks before sending. The draft is kept in the store
 //! every few seconds and saved to the server's Drafts once typing pauses and when the pane closes.
 
 use std::collections::HashSet;
@@ -365,7 +365,6 @@ pub fn local_draft(
     }
 }
 
-/// A file size as people read it.
 /// The line under `files` attachments and the `images` in the text, of `total` bytes, and
 /// whether it warns that they are too large for many servers.
 fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
@@ -388,6 +387,7 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
     }
 }
 
+/// A file size as people read it.
 // Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
 // THIRD_PARTY_NOTICES.md.
 pub(crate) fn format_size(size: u64) -> String {
@@ -508,6 +508,8 @@ impl Compose {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         ));
+        subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
+        subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
@@ -533,7 +535,7 @@ impl Compose {
             body,
             expanded: !answering,
             unkept: false,
-            unsaved_on_server: None,
+            unsaved_on_server: kept.then_some(0),
             dragged_in: None,
             over_text: false,
             keys: KeyStatus::default(),
@@ -683,12 +685,12 @@ impl Compose {
         } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
-                self.save_to_server(cx);
+                self.save_to_server(cx).detach();
             }
         }
     }
 
-    fn keep(&mut self, cx: &mut Context<Self>) {
+    fn keep(&mut self, cx: &mut App) {
         let draft = self.draft(cx);
         match self.mail.update(cx, |mail, _| mail.keep_draft(&draft)) {
             Ok(()) => {
@@ -699,21 +701,29 @@ impl Compose {
         }
     }
 
-    fn save_to_server(&mut self, cx: &mut Context<Self>) {
+    fn save_to_server(&mut self, cx: &mut App) -> Task<()> {
         self.unsaved_on_server = None;
         let draft = self.draft(cx);
         self.mail
-            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx));
+            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx))
     }
 
-    /// Keeps the draft, here and on the server, and closes the pane.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the draft here, and starts saving it to the server, as far as it isn't already: the
+    /// task is done once the save is queued.
+    fn flush(&mut self, cx: &mut App) -> Task<()> {
         if self.unkept {
             self.keep(cx);
         }
         if self.unsaved_on_server.is_some() {
-            self.save_to_server(cx);
+            self.save_to_server(cx)
+        } else {
+            Task::ready(())
         }
+    }
+
+    /// Keeps the draft, here and on the server, and closes the pane.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx).detach();
         cx.emit(Closed);
     }
 
@@ -766,6 +776,8 @@ impl Compose {
         });
         match handed_over {
             Ok(window) => {
+                self.unkept = false;
+                self.unsaved_on_server = None;
                 cx.emit(Sent {
                     draft: id,
                     window,
@@ -2134,6 +2146,53 @@ mod tests {
                 Some(1)
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_within_the_autosave_keeps_the_draft_here_and_on_the_server(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, window, compose) = typed_in(cx).await;
+        drop(compose);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
+        assert_eq!(
+            (kept.map(|kept| kept.to.len()), queued_save(&mail, account, cx)),
+            (Some(1), Some(1))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn flushing_keeps_the_draft_and_queues_its_save_to_the_server(cx: &mut TestAppContext) {
+        let (_directory, mail, account, _window, compose) = typed_in(cx).await;
+        cx.update(|cx| compose.update(cx, |compose, cx| compose.flush(cx)).detach());
+        cx.run_until_parked();
+        let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
+        assert_eq!(
+            (kept.map(|kept| kept.to.len()), queued_save(&mail, account, cx)),
+            (Some(1), Some(1))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_kept_before_a_restart_is_saved_to_the_server_when_closed_unchanged(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, window, _compose) = opened(cx, |mail, account, _| {
+            let kept = LocalDraft { account, ..draft() };
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(queued_save(&mail, account, cx), Some(draft().id));
     }
 
     #[gpui_kit::test]
