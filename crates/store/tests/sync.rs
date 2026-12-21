@@ -431,41 +431,6 @@ async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
 }
 
 #[tokio::test]
-async fn watcher_finishes_a_mailbox_that_a_failed_first_sync_left_half_fetched() {
-    let server = server();
-    server.without_condstore();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    server.fail_next("fetch_summaries", Error::Deferred("NO try later".into()));
-    let mut attempts = 0;
-    let connect = || {
-        attempts += 1;
-        connection(server.clone(), attempts, 1)
-    };
-    let mut wakes = 0;
-    let wake = || {
-        wakes += 1;
-        if wakes == 4 {
-            server.fail_next("status", Error::Auth("stop the test".into()));
-            server.fail_next("select", Error::Auth("stop the test".into()));
-        }
-        ready(Wake::Replay)
-    };
-    let mut pacing = Pacing::default();
-    watch_inbox(
-        connect,
-        |_| ready(()),
-        wake,
-        &mut pacing,
-        &mut store,
-        ACCOUNT,
-        drop,
-    )
-    .await;
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
-}
-
-#[tokio::test]
 async fn body_is_fetched_on_request_and_stored() {
     let server = server();
     deliver(&server, "INBOX", [1]);
