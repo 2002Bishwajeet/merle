@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+1797863461	start	new branch from origin/main	no remote branch	-	ok
+1797863461	codemod	codemod tools/codemods/267-rename-to-merle.py; hand edits: app [[bin]] merle, README run/MCP line, tests (window title, server name, stored names, summary text)	bin and tests are not string swaps	commit	ok
+1797863461	left	settings.rs 757,845,1007-1029 and mail.rs/smime.rs strings, .harness/config.toml post_run hook still say rust-mail	Scope is About only; owner harness config	-	note for PR
