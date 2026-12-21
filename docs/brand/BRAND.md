@@ -91,4 +91,4 @@ These rules apply to the UI. For the full method, see the `charles-design-princi
 
 ## Banner and link preview
 
-The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds and as light line on the near-black dark ground.
+The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds. The dark banner renders the same etching as a night scene: deep blue sky and river, with warm lights only in real windows and lamps of the print and their reflections. The warm amber exists in that image alone and is never a UI colour.
