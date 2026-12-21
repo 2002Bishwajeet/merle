@@ -460,15 +460,15 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
             .iter()
             .filter(|m| m.uid >= uid_next && !moved.contains(&m.uid));
         inbox.arrived.extend(new.map(|m| NewMail {
-                key: MailKey {
-                    account,
-                    mailbox,
-                    uid: m.uid,
-                },
-                from: m.envelope.from.first().cloned(),
-                subject: m.envelope.subject.clone(),
-                seen: m.flags.seen,
-            }));
+            key: MailKey {
+                account,
+                mailbox,
+                uid: m.uid,
+            },
+            from: m.envelope.from.first().cloned(),
+            subject: m.envelope.subject.clone(),
+            seen: m.flags.seen,
+        }));
         Ok(moved)
     }
 

@@ -14,8 +14,9 @@ use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
     AccountId, Action, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalStore, MailKey,
-    MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake,
-    cancel_draft, fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
+    MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent,
+    Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay, save_draft,
+    sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -628,7 +629,10 @@ async fn a_full_flag_compare_with_no_seen_or_deleted_change_reports_nothing_gone
         .await
         .unwrap();
     let unchanged = changes.take();
-    writer.store_flags(&[uid(3)], StoreMode::Add, &seen()).await.unwrap();
+    writer
+        .store_flags(&[uid(3)], StoreMode::Add, &seen())
+        .await
+        .unwrap();
     sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop)
         .await
         .unwrap();
