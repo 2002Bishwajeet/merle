@@ -38,7 +38,36 @@ pub struct Account {
     pub port: u16,
     pub tls: TlsMode,
     pub username: String,
+    /// Where the account submits mail.
+    pub smtp: SmtpServer,
     pub identities: Identities,
+}
+
+/// Where and as whom an account submits mail. The password lives in the OS keyring, never here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpServer {
+    pub host: String,
+    pub port: u16,
+    pub tls: TlsMode,
+    pub username: String,
+}
+
+impl SmtpServer {
+    /// The SMTP server named like the IMAP server `imap_host`, as providers name them:
+    /// `imap.example.org` submits to `smtp.example.org`, over implicit TLS on port 465 (RFC 8314),
+    /// with the same login.
+    pub fn named_like(imap_host: &str, username: &str) -> Self {
+        let host = match imap_host.strip_prefix("imap.") {
+            Some(domain) => format!("smtp.{domain}"),
+            None => imap_host.to_owned(),
+        };
+        Self {
+            host,
+            port: 465,
+            tls: TlsMode::Implicit,
+            username: username.to_owned(),
+        }
+    }
 }
 
 /// IMAP message UID; never zero (RFC 9051 §2.3.1.1).
@@ -358,6 +387,35 @@ mod tests {
 
     fn uid(n: u32) -> Uid {
         Uid::new(n).unwrap()
+    }
+
+    #[test]
+    fn the_guessed_smtp_server_is_named_like_the_imap_one() {
+        let servers = ["imap.example.org", "mail.example.org", "IMAP.example.org"]
+            .map(|host| SmtpServer::named_like(host, "ada"));
+        assert_eq!(
+            servers.map(|server| (server.host, server.port, server.tls, server.username)),
+            [
+                (
+                    "smtp.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "mail.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "IMAP.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+            ]
+        );
     }
 
     fn keywords(list: &[&str]) -> Flags {
