@@ -19,3 +19,11 @@ Code adapted from other projects is listed here with its licence and source.
 | `crates/app/src/mail.rs` (`content_type`), `crates/app/src/compose.rs` (`format_size`) | Aviary at 3e42bd6: `src/ui/attachments.rs` (`inferred_mime`, `format_size`) | Apache-2.0 |
 | `crates/app/src/attachments.rs` (`sanitize_filename`, `is_executable`, `staged`) | Aviary at 3e42bd6: `src/ui/attachments.rs` (`sanitize_filename_for`, `EXECUTABLE_EXTENSIONS`, `EXECUTABLE_MIMES`, `is_executable_attachment`, `stage_temporary_attachment`), staged in a `tempfile` directory instead of a shared root | Apache-2.0 |
 | `crates/smtp/src/lib.rs` (`Smtp::connect`, `submit`) | [lettre](https://github.com/lettre/lettre) 0.11.26, Copyright (c) 2014-2024 Alexis Mousset, (c) 2019-2025 Paolo Barbolini, (c) 2018 K.: `AsyncSmtpConnection::send` and `AsyncSmtpTransport::connection` (the SMTPUTF8 and 8BITMIME checks, MAIL, RCPT and DATA in turn), split so a hook runs before the end-of-data marker | MIT |
+
+## Bundled assets
+
+Fonts and other files shipped inside the app, with their licence text next to them.
+
+| Our file | Source | Licence |
+|---|---|---|
+| `crates/app/assets/fonts/Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf` | [Inter](https://github.com/rsms/inter) 4.1, Copyright (c) 2016 The Inter Project Authors: the static TrueType faces from `Inter-4.1.zip` (`extras/ttf/`), unmodified | SIL Open Font License 1.1 (OFL-1.1), `crates/app/assets/fonts/OFL.txt` |

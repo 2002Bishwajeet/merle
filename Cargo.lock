@@ -435,6 +435,7 @@ dependencies = [
  "rmcp",
  "rustls",
  "serde_json",
+ "skrifa 0.50.0",
  "tempfile",
  "tokio",
  "ureq",

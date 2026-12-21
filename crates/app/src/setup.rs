@@ -401,7 +401,7 @@ impl Render for AccountSetup {
                     .child(
                         v_flex()
                             .gap(space.xs)
-                            .child(div().text_role(TextRole::Title).child(title))
+                            .child(div().text_role(TextRole::ViewTitle).child(title))
                             .child(
                                 div()
                                     .text_role(TextRole::Chrome)

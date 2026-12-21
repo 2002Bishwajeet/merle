@@ -72,6 +72,9 @@ mail-smtp = { path = "../smtp", features = ["testing"] }
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-io"] }
 serde_json = "1"
 tempfile = "3"
+# Reads the bundled fonts' own names and advances, to check what the text system resolves; the
+# version and features Blitz already builds.
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "rt"] }
 
 [lints]
