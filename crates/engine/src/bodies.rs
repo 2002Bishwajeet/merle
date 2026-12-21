@@ -26,7 +26,7 @@ const INLINE_IMAGES_UP_TO: u64 = 2 * 1024 * 1024;
 const BODY_CHUNK: u32 = 1024 * 1024;
 /// Most bytes of one text part fetched of a message over 2 MiB; a larger one is left on the
 /// server like an attachment.
-const TEXT_PART_UP_TO: u64 = BATCH_BYTES;
+const TEXT_PART_UP_TO: u64 = 16 * 1024 * 1024;
 /// Default for the most bytes of a message [`fetch_body`] and [`fetch_source`] download whole.
 pub const DEFAULT_MAX_BODY: u64 = 50 * 1024 * 1024;
 const MIME_FIELDS: [&str; 4] = [
@@ -1168,7 +1168,7 @@ mod tests {
 
     #[test]
     fn message_over_a_batch_goes_alone() {
-        let text = |n| structure(n, 7 * MIB, leaf("text/plain", 7 * MIB));
+        let text = |n| structure(n, 9 * MIB, leaf("text/plain", 9 * MIB));
         let structures = [text(1), text(2)];
         let sizes: Vec<usize> = batches(&structures).iter().map(|b| b.messages.len()).collect();
         assert_eq!(sizes, [1, 1]);

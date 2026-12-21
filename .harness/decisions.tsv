@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1797868364	start	new branch from origin/main	no remote branch	-	ok
 1797868364	unit	bound fetch_whole by RFC822.SIZE, chunk check, DEFAULT_MAX_BODY 50MiB, text part cap 8MiB	issue 104	crates/engine/src/bodies.rs	engine tests pass
+1797868917	fix	text part cap 16MiB; restore batch test unchanged	diff-guard needs changed tests to fail on base	bodies.rs	ok
