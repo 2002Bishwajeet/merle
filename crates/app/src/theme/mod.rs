@@ -245,6 +245,12 @@ pub fn compose_label_width() -> Rems {
     rems(4.)
 }
 
+/// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
+/// forms and Compose in docs/DESIGN.md.
+pub fn compose_row_height() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
 /// The tallest the quoted message below a draft's text grows before it scrolls.
 pub fn quote_height() -> Rems {
     rems(14.)

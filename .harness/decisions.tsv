@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T20:07:19+01:00	start	new branch from origin/main	no remote branch for #262	git ls-remote exit 2	started
+2026-12-21T20:07:19+01:00	plan	reply shows the reader above the compose pane in inbox.rs; compose hides its quote then	DESIGN Compose: original visible above a reply; quote would duplicate it and starve the body	docs/DESIGN.md:99	chosen
+2026-12-21T20:07:19+01:00	plan	bottom bar: Send split with Send later, attach, formatting toggle row, encrypt and sign icon toggles, Discard far right; Close alone top right	DESIGN Compose bottom bar; icon toggles keep the bar within 500 px at 900 wide	docs/DESIGN.md:102	chosen
+2026-12-21T20:47:54+01:00	implement	suggestions as a deferred popover under the field with popover_style	GPUI Kit guide: anchored surfaces reuse the popover treatment; absolute so the rows never move	crates/app/src/recipients.rs	done
+2026-12-21T20:47:54+01:00	implement	field rows borderless with a 1 px rule that turns ink while focused	removes four bordered inputs and keeps focus visible	crates/app/src/compose.rs render_headers	done
+2026-12-21T20:47:54+01:00	blocker	local cargo check queued behind other lanes on the machine-wide lock for 30+ min	lock held by other worktrees	/tmp log	pushed to CI instead
