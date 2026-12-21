@@ -16,7 +16,7 @@ use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
     InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing,
-    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo,
+    PartBytes, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, Transport, Undo,
     Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
@@ -1512,8 +1512,8 @@ impl Mail {
                         SyncEvent::Progress { .. } => Status::Syncing,
                         SyncEvent::Watching => Status::UpToDate,
                         SyncEvent::Retrying { .. } => Status::Offline,
-                        SyncEvent::Refused { action, error, .. } => {
-                            cx.emit(MailEvent::Problem(refusal(&action, &error)));
+                        SyncEvent::Refused { summary, .. } => {
+                            cx.emit(MailEvent::Problem(summary));
                             continue;
                         }
                         SyncEvent::Failed { mailbox, error } => {
@@ -1607,41 +1607,6 @@ impl Mail {
     ) {
         self.receive(vec![Report::Body(account, message, result)], cx);
     }
-}
-
-fn refusal(action: &Action, error: &Error) -> String {
-    let count = |messages: usize| match messages {
-        1 => "1 message".to_owned(),
-        count => format!("{count} messages"),
-    };
-    let asked = match action {
-        Action::Move { messages, to } => format!("move {} to {to}", count(messages.uids.len())),
-        Action::MoveBack { message_ids, to, .. } => {
-            format!("move {} back to {to}", count(message_ids.len()))
-        }
-        Action::Delete { messages } => format!("delete {} for good", count(messages.uids.len())),
-        Action::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
-        Action::Archive { messages } => format!("archive {}", count(messages.uids.len())),
-        Action::Flag {
-            messages,
-            mode,
-            flags,
-        } => {
-            let messages = count(messages.uids.len());
-            match (mode, flags.seen, flags.flagged) {
-                (StoreMode::Add, true, false) => format!("mark {messages} as read"),
-                (StoreMode::Remove, true, false) => format!("mark {messages} as unread"),
-                (StoreMode::Add, false, true) => format!("flag {messages}"),
-                (StoreMode::Remove, false, true) => format!("unflag {messages}"),
-                _ => format!("change the flags of {messages}"),
-            }
-        }
-        Action::AppendDraft { .. } => "save a draft".to_owned(),
-        Action::CreateMailbox { name } => format!("create the folder {name}"),
-        Action::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
-        Action::DeleteMailbox { name } => format!("delete the folder {name}"),
-    };
-    format!("The server refused to {asked}: {error}")
 }
 
 fn same_login(one: &Account, other: &Account) -> bool {
@@ -2455,6 +2420,7 @@ mod tests {
     use engine::{Messages, UidValidity};
     use gpui_kit::TestAppContext;
 
+    use engine::StoreMode;
     use super::*;
 
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {
@@ -3430,7 +3396,7 @@ mod tests {
         assert_eq!(
             heard.take(),
             [
-                "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA] mailbox is full",
+                "Couldn't move 1 message to Trash: protocol error: NO [OVERQUOTA] mailbox is full",
                 "Couldn't sync Archive for demo1@example.org: protocol error: NO no such mailbox",
             ]
         );
@@ -3462,12 +3428,12 @@ mod tests {
         };
         assert_eq!(
             [
-                refusal(&flag(StoreMode::Remove, seen), &error),
-                refusal(&flag(StoreMode::Add, flagged), &error),
+                flag(StoreMode::Remove, seen).refusal(&error),
+                flag(StoreMode::Add, flagged).refusal(&error),
             ],
             [
-                "The server refused to mark 2 messages as unread: protocol error: NO",
-                "The server refused to flag 2 messages: protocol error: NO",
+                "Couldn't mark 2 messages as unread: protocol error: NO",
+                "Couldn't star 2 messages: protocol error: NO",
             ]
         );
     }

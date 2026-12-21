@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1797890126	start	new branch from origin/main	no earlier work	-	ok
+1797890126	implement	delete app refusal, emit engine summary; pure delete_folder_warning helper	issue B2/B6	crates/app/src	clippy clean

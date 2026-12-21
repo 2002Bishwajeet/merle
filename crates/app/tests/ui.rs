@@ -983,7 +983,7 @@ async fn the_only_message_an_unread_search_fully_matches_stays_shown_once_read(c
 async fn a_problem_on_the_server_is_shown_as_a_notification(cx: &mut TestAppContext) {
     let opened = open_inbox(cx).await;
     let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
-    let refused = "The server refused to move 1 message to Trash: protocol error: NO [OVERQUOTA]";
+    let refused = "Couldn't move 1 message to Trash: mailbox is over quota";
     mail.update(cx, |_, cx| cx.emit(MailEvent::Problem(refused.into())));
     let shown = cx
         .update_window(opened.window, |_, window, cx| window.notifications(cx).len())
