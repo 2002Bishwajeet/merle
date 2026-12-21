@@ -1080,7 +1080,7 @@ impl Compose {
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
-            .child(div().flex_1().text_role(TextRole::Title).child(self.title()))
+            .child(div().flex_1().text_role(TextRole::PaneTitle).child(self.title()))
             .child(
                 toggle(
                     "compose-encrypt",
@@ -1340,7 +1340,7 @@ impl Compose {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(file.name.clone()))
-                        .description(AttachmentDescription::new(format_size(file.size))),
+                        .description(AttachmentDescription::new(format_size(file.size)).tabular_figures()),
                 )
                 .tooltip(file.path.clone())
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))

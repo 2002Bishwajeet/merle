@@ -1,5 +1,6 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
+mod agents;
 mod assets;
 mod attachments;
 mod autoconfig;
@@ -50,8 +51,12 @@ pub use reader::{
     ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
 
-/// Installs the product theme and binds the app's keys. Call once after `gpui_kit::init`.
+/// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
+/// `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    if let Err(error) = assets::load_fonts(cx) {
+        log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
+    }
     theme::init(cx);
     inbox::init(cx);
     compose::init(cx);

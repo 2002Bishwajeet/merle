@@ -85,8 +85,10 @@ skills        = ["rust-best-practices", "rust-testing", "ponytail"]   # skillsFo
 default_area  = "engine"
 ui_areas      = "ui|app|render"                                       # UI_AREAS
 review_focus  = """lost or duplicated mail on reconnect or UIDVALIDITY change, blocking I/O on the UI thread, \
-the engine depending on UI, credentials outside the keyring, remote content loaded by default, and any crate edge \
-boundaries.sh would reject."""
+the engine depending on UI, credentials outside the keyring, remote content loaded by default, any crate edge \
+boundaries.sh would reject, logic that already exists in another crate or module (name the copy), and repeated UI built \
+by hand where a component exists. A finding on agent approval or permissions (ADR-0008), the HTML sanitiser, remote \
+content, attachments or the keyring is always a blocker, never a should-fix."""
 ui_notes      = """verified headlessly: GPUI/GPUI Kit test contexts for interaction, and for flows the GPUI Kit driver \
 under a virtual display (`xvfb-run -a -s '-screen 0 1280x800x24' env GPUI_KIT_DRIVER=stdin cargo run -p app --features \
 driver < <script>`, the script ends with `screenshot <path>.png`). Save screenshots under `evidence/<issue>/` and open \
@@ -115,10 +117,10 @@ fallback_dir = "docs/reports"
 
 [hooks]
 post_run = """If crates/app exists on main, build and install the app so the owner can try it: in a clean checkout of \
-origin/main, `scripts/harness/serial.sh cargo build --release -p app`, copy the binary to `~/.local/bin/rust-mail`, and \
-add `~/.local/share/applications/rust-mail.desktop` (Name=rust-mail, Exec=rust-mail). Note in the report what works in \
+origin/main, `scripts/harness/serial.sh cargo build --release -p app -p mail-mcp`, copy the `merle` and `merle-mcp` binaries to `~/.local/bin/`, and \
+add `~/.local/share/applications/merle.desktop` (Name=Merle, Exec=merle, Icon from docs/brand/icons/merle-256.png). Note in the report what works in \
 it and how to start it, or why it couldn't be built."""
-format   = { "*.rs" = "rustfmt --edition 2021 {file}" }   # PostToolUse hook: the edited file only
+format   = { "*.rs" = "rustfmt --edition 2024 {file}" }   # PostToolUse hook: the edited file only
 
 [repo_map]   # the defaults: max_tokens = 4000
 
@@ -139,7 +141,7 @@ command = "cargo build --workspace --all-targets"
 
 [flaky]   # a failing nextest test is rerun on main and once more on the branch before it costs a fix round
 rerun        = "cargo nextest run --workspace --no-fail-fast -E 'test(={test})'"
-test_pattern = '^\s+FAIL \[[^\]]*\] \S+ (\S+)'
+test_pattern = '^\s+FAIL \[ *[0-9.]+s\] (?:\( *\d+/\d+\) )?\S+ (\S+)'
 
 [postmerge]   # daily: the full gate (not --changed) on main, then bisect and revert
 command = "scripts/gate.sh"

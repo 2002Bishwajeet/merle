@@ -21,40 +21,12 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html";
 
 impl Store {
-    /// Saves `draft` in place of the version saved before.
+    /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
+    /// agent's draft is no longer the agent's to change.
     pub fn put_draft(&mut self, draft: &LocalDraft) -> Result<()> {
-        let (answers_message, answer) = match draft.answers {
-            Some((message, answer)) => (Some(message.0), Some(answer_name(answer))),
-            None => (None, None),
-        };
         let tx = self.write()?;
-        tx.prepare_cached(&format!(
-                "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
-            ))?
-            .execute(params![
-                draft.id,
-                draft.account.0,
-                answers_message,
-                answer,
-                encode_addresses(std::slice::from_ref(&draft.from)),
-                encode_addresses(&draft.to),
-                encode_addresses(&draft.cc),
-                encode_addresses(&draft.bcc),
-                draft.subject,
-                draft.text,
-                draft.quoted,
-                draft.in_reply_to,
-                draft.references.join(" "),
-                encode_files(&draft.attachments),
-                draft.sending,
-                draft.encrypt,
-                draft.sign,
-                draft.plain,
-                draft.quoted_html,
-                unix_seconds(SystemTime::now()),
-            ])?;
-        put_images(&tx, draft)?;
+        write_draft(&tx, draft)?;
+        tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
         tx.commit()?;
         Ok(())
     }
@@ -109,7 +81,10 @@ impl Store {
         };
         let sql = format!(
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0
-             AND answers_message IS ?2 AND answer IS ?3 ORDER BY saved_at DESC, id DESC LIMIT 1"
+             AND answers_message IS ?2 AND answer IS ?3
+             AND id NOT IN (SELECT draft FROM agent_drafts)
+             AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
+             ORDER BY saved_at DESC, id DESC LIMIT 1"
         );
         let found = self
             .conn
@@ -266,6 +241,41 @@ impl Store {
         self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Writes `draft`'s row and images in `tx`, in place of its earlier version.
+pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
+    let (answers_message, answer) = match draft.answers {
+        Some((message, answer)) => (Some(message.0), Some(answer_name(answer))),
+        None => (None, None),
+    };
+    tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+    ))?
+    .execute(params![
+        draft.id,
+        draft.account.0,
+        answers_message,
+        answer,
+        encode_addresses(std::slice::from_ref(&draft.from)),
+        encode_addresses(&draft.to),
+        encode_addresses(&draft.cc),
+        encode_addresses(&draft.bcc),
+        draft.subject,
+        draft.text,
+        draft.quoted,
+        draft.in_reply_to,
+        draft.references.join(" "),
+        encode_files(&draft.attachments),
+        draft.sending,
+        draft.encrypt,
+        draft.sign,
+        draft.plain,
+        draft.quoted_html,
+        unix_seconds(SystemTime::now()),
+    ])?;
+    put_images(tx, draft)
 }
 
 /// Stores the images new to `draft` and forgets those it no longer has; one kept before is
