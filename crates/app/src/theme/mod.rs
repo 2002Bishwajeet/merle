@@ -273,7 +273,7 @@ impl TextRole {
 }
 
 /// Inter's tabular figures, shared by every element that asks for them.
-pub fn tabular_figures() -> FontFeatures {
+fn tabular_figures() -> FontFeatures {
     static TABULAR: LazyLock<FontFeatures> =
         LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
     TABULAR.clone()
