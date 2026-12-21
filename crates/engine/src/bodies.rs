@@ -456,8 +456,8 @@ fn check_chunk(chunk: &[u8], uid: Uid) -> Result<()> {
 }
 
 /// The raw message, at most `up_to` bytes. Stops at the size the server reports (RFC822.SIZE)
-/// when its structure can be read; a chunk longer than asked, or bytes past that size, are a
-/// [`Error::Protocol`], as from a server that ignores `<offset.len>`.
+/// when its structure can be read; a chunk longer than asked is an [`Error::Protocol`], as from
+/// a server that ignores `<offset.len>`.
 async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
     let size = match imap.fetch_structures(&[uid]).await {
         Ok(mut structures) => structures.pop().map(|s| s.size),
@@ -474,16 +474,10 @@ async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Resul
         let last = chunk.len() < BODY_CHUNK as usize;
         raw.extend_from_slice(&chunk);
         let len = raw.len() as u64;
-        if size.is_some_and(|size| len > size) {
-            return Err(Error::Protocol(format!(
-                "UID {} has more bytes than its size",
-                uid.get()
-            )));
-        }
         if len > up_to {
             return Err(Error::TooLarge);
         }
-        if last {
+        if last || size == Some(len) {
             return Ok(raw);
         }
     }
