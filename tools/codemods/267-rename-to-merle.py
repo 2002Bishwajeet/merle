@@ -49,10 +49,6 @@ EDITS = {
     ],
     "docs/DESIGN.md": [("claude mcp add mail -- rust-mail-mcp", "claude mcp add merle -- merle-mcp")],
     "docs/FEATURES.md": [("- `rust-mail-mcp` binary", "- `merle-mcp` binary")],
-    "docs/SPEC.md": [
-        ("# rust-mail — product spec", "# Merle — product spec"),
-        ("- `rust-mail-mcp` (its", "- `merle-mcp` (its"),
-    ],
 }
 bad = 0
 for path, pairs in EDITS.items():
