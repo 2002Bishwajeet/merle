@@ -2386,7 +2386,7 @@ impl Inbox {
             .gap(space.md)
             .child(
                 div()
-                    .text_role(TextRole::Title)
+                    .text_role(TextRole::Subject)
                     .child(format!("{} asks to send this email", agents::asker(send))),
             )
             .child(div().text_role(TextRole::Chrome).text_color(muted).child(
