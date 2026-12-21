@@ -36,7 +36,9 @@ fn tint(address: &str) -> usize {
     let hash = address
         .to_lowercase()
         .bytes()
-        .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        .fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
     usize::from(hash.to_le_bytes()[0] % 4)
 }
 
@@ -64,8 +66,13 @@ mod tests {
     fn the_same_address_always_gets_the_same_tint() {
         assert_eq!(tint("ada@example.org"), tint("ada@example.org"));
         assert_eq!(tint("Ada@Example.ORG"), tint("ada@example.org"));
-        let tints = ["barbara@example.org", "ada@example.org", "bob@example.org", "hedy@example.org"]
-            .map(tint);
+        let tints = [
+            "barbara@example.org",
+            "ada@example.org",
+            "bob@example.org",
+            "hedy@example.org",
+        ]
+        .map(tint);
         assert_eq!(tints, [0, 1, 2, 3]);
     }
 

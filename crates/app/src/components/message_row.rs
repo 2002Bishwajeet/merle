@@ -272,23 +272,22 @@ impl RenderOnce for MessageRow {
                         .child(format!("— {}", self.snippet)),
                 )
             });
-        let text: AnyElement = match self.density {
-            Density::Comfortable => v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(space.xs)
-                .child(
-                    h_flex()
-                        .gap(space.sm)
-                        .child(sender.flex_1())
-                        .child(flag)
-                        .child(time),
-                )
-                .child(
-                    h_flex()
-                        .gap(space.sm)
-                        .child(summary)
-                        .when_some(self.label.clone(), |line, label| {
+        let text: AnyElement =
+            match self.density {
+                Density::Comfortable => v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space.xs)
+                    .child(
+                        h_flex()
+                            .gap(space.sm)
+                            .child(sender.flex_1())
+                            .child(flag)
+                            .child(time),
+                    )
+                    .child(h_flex().gap(space.sm).child(summary).when_some(
+                        self.label.clone(),
+                        |line, label| {
                             line.child(
                                 h_flex()
                                     .id("label-chip")
@@ -302,18 +301,18 @@ impl RenderOnce for MessageRow {
                                     .text_color(theme.foreground)
                                     .child(label),
                             )
-                        }),
-                )
-                .into_any_element(),
-            Density::Compact => h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(space.md)
-                .child(sender.w(theme::sender_column_width()).flex_shrink_0())
-                .child(summary)
-                .child(h_flex().flex_shrink_0().gap(space.sm).child(flag).child(time))
-                .into_any_element(),
-        };
+                        },
+                    ))
+                    .into_any_element(),
+                Density::Compact => h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space.md)
+                    .child(sender.w(theme::sender_column_width()).flex_shrink_0())
+                    .child(summary)
+                    .child(h_flex().flex_shrink_0().gap(space.sm).child(flag).child(time))
+                    .into_any_element(),
+            };
 
         h_flex()
             .relative()
@@ -338,16 +337,17 @@ impl RenderOnce for MessageRow {
                 )
             })
             .when(self.focused, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_2()
-                        .border_color(theme.ring),
-                )
+                row.child(div().absolute().inset_0().border_2().border_color(theme.ring))
             })
             .child(lane)
-            .child(div().id("message-text").test_support().flex_1().min_w_0().child(text))
+            .child(
+                div()
+                    .id("message-text")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text),
+            )
     }
 }
 

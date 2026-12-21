@@ -10,8 +10,8 @@ use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};

@@ -405,10 +405,22 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
         }
         let theme = cx.theme();
         let quads = window.painted_quads();
-        let filled = |colour| quads.iter().filter(|quad| quad.background == Background::from(colour)).count();
-        assert!(filled(app::theme::selected_fill(theme)) >= 2, "the cursor in each density");
+        let filled = |colour| {
+            quads
+                .iter()
+                .filter(|quad| quad.background == Background::from(colour))
+                .count()
+        };
+        assert!(
+            filled(app::theme::selected_fill(theme)) >= 2,
+            "the cursor in each density"
+        );
         assert!(filled(theme.list_hover) >= 2, "a checked row in each density");
-        assert!(filled(theme.chart_1) + filled(theme.chart_2) + filled(theme.chart_3) + filled(theme.chart_4) >= 4, "avatars");
+        assert!(
+            filled(theme.chart_1) + filled(theme.chart_2) + filled(theme.chart_3) + filled(theme.chart_4)
+                >= 4,
+            "avatars"
+        );
         let ringed = quads
             .iter()
             .filter(|quad| quad.border_color == theme.ring && quad.border_widths.left > Pixels::ZERO)
