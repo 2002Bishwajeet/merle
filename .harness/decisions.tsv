@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T19:23:48+01:00	start	new branch from origin/main	no remote branch for #116	git ls-remote exit 2	ok
+2026-12-21T19:30:19+01:00	design	full compare every 4th sweep (FULL_COMPARE_EVERY) instead of a sliding window	keeps the newest-1000 sweep tests as they are; bounded to an hour as sweeps run at least every 15 min; no per-mailbox cursor	crates/engine/src/sync.rs	chosen
+2026-12-21T19:30:19+01:00	design	persist the refusal signal as one mailboxes column full_compare_owed (migration 0022) read by update, cleared after its successful full compare	one column is within the STOP limit; replaces the in-memory owed list and failed tracking in the watcher	crates/store/migrations/0022_full_compare_owed.sql	chosen
+2026-12-21T19:30:19+01:00	design	later full sweeps keep the STATUS check for CONDSTORE mailboxes (sync_listed by_status)	with CONDSTORE the server reports flag changes; opening every mailbox hourly is not asked for	crates/engine/src/sync.rs	chosen
+2026-12-21T19:30:19+01:00	test	refusal tests flag UID 1 on the server first	give_up already undoes a refused local flag, so only a server-side change outside the window shows a missed compare; all four new tests were red before the fix	/tmp/ergane-rust-mail-116-red.log	red then green
+2026-12-21T19:30:19+01:00	verify	engine + mail-store suites, clippy engine/mail-store/mail-mcp, migrations check	unit finished	/tmp/ergane-rust-mail-116-tests.log	757 passed; clippy clean

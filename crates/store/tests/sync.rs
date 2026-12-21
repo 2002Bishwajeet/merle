@@ -2665,6 +2665,121 @@ async fn watcher_without_condstore_compares_every_flag_after_a_refused_actions_s
 }
 
 #[tokio::test]
+async fn watcher_without_condstore_compares_every_flag_after_a_reconnect_whose_compare_failed_too() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1001);
+    let fixture = open();
+    let mut app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 2)
+    };
+    let mut watching = 0;
+    let on_event = |event: SyncEvent| {
+        if event != SyncEvent::Watching {
+            return;
+        }
+        watching += 1;
+        match watching {
+            1 => {
+                flag_on_server(&server, "INBOX", &[1]);
+                app.queue(ACCOUNT, &flag_oldest_of_inbox()).unwrap();
+                server.fail_next("store_flags", refusal());
+                for _ in 0..2 {
+                    server.fail_next("list_uids", Error::Protocol("list_uids failed".into()));
+                }
+            }
+            2 | 3 => server.fail_next("idle", Error::Network("connection reset".into())),
+            _ => {}
+        }
+    };
+    let mut pacing = Pacing::default();
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        pending,
+        &mut pacing,
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    assert_eq!(flagged_in_inbox(&store, &[1]), [true]);
+}
+
+#[tokio::test]
+async fn mailbox_sync_without_condstore_after_a_refused_action_compares_every_flag() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1001);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    flag_on_server(&server, "INBOX", &[1]);
+    store.queue(ACCOUNT, &flag_oldest_of_inbox()).unwrap();
+    server.fail_next("store_flags", refusal());
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(flagged_in_inbox(&store, &[1]), [true]);
+}
+
+#[tokio::test]
+async fn refused_actions_mailbox_is_compared_in_full_until_one_compare_succeeds() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=1002);
+    let fixture = open();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    flag_on_server(&server, "INBOX", &[1]);
+    store.queue(ACCOUNT, &flag_oldest_of_inbox()).unwrap();
+    server.fail_next("store_flags", refusal());
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    server.fail_next("list_uids", Error::Protocol("list_uids failed".into()));
+    let failed = sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop).await;
+    drop(store);
+    let mut reopened = Store::open(&fixture.path, &key()).unwrap();
+    sync_mailbox(&mut session(&server).await, &mut reopened, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    let compared = flagged_in_inbox(&reopened, &[1]);
+    flag_on_server(&server, "INBOX", &[2]);
+    sync_mailbox(&mut session(&server).await, &mut reopened, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(
+        (failed.is_err(), compared, flagged_in_inbox(&reopened, &[1, 2])),
+        (true, vec![true], vec![true, false])
+    );
+}
+
+#[tokio::test]
+async fn watcher_without_condstore_compares_every_flag_of_2500_messages_on_every_fourth_sweep() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=2500);
+    let fixture = open();
+    let app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    let numbers = [1, 1500, 2500];
+    let mut before_the_fourth = Vec::new();
+    opened_per_pass(&server, &mut store, 21, |pass| match pass {
+        1 => flag_on_server(&server, "INBOX", &numbers),
+        20 => before_the_fourth = flagged_in_inbox(&app, &numbers),
+        _ => {}
+    })
+    .await;
+    assert_eq!(
+        (before_the_fourth, flagged_in_inbox(&store, &numbers)),
+        (vec![false, false, true], vec![true, true, true])
+    );
+}
+
+#[tokio::test]
 async fn watcher_sweeps_never_ask_the_status_of_the_selected_inbox() {
     let server = server();
     let mut store = open().store;

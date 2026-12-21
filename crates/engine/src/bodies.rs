@@ -1322,6 +1322,12 @@ mod tests {
         fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }
+        fn full_compare_owed(&self, _: MailboxId) -> Result<bool> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_full_compare_owed(&mut self, _: MailboxId, _: bool) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
         fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }
