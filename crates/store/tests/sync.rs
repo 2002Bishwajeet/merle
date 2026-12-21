@@ -431,6 +431,23 @@ async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
 }
 
 #[tokio::test]
+async fn mid_fetch_failure_on_first_sync_is_finished_by_the_next_non_sweep_pass() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    let interrupt = |_| server.fail_next("fetch_summaries", Error::Network("reset".into()));
+    let result = sync_account(&mut session(&server).await, &mut store, ACCOUNT, interrupt).await;
+    assert_eq!(result, Err(Error::Network("reset".into())));
+    assert_eq!(uids(&store, "INBOX").len(), 200);
+
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(uids(&store, "INBOX"), (1..=450).collect::<Vec<_>>());
+}
+
+#[tokio::test]
 async fn body_is_fetched_on_request_and_stored() {
     let server = server();
     deliver(&server, "INBOX", [1]);
