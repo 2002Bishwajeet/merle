@@ -303,6 +303,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn full_compare_owed(&self, mailbox: MailboxId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT full_compare_owed FROM mailboxes WHERE id = ?1",
+            [mailbox.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE mailboxes SET full_compare_owed = ?2 WHERE id = ?1",
+            params![mailbox.0, owed],
+        )?;
+        Ok(())
+    }
+
     /// Records whether the server keeps keywords a client makes up in `mailbox`; until told
     /// otherwise the store assumes it does.
     pub fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
