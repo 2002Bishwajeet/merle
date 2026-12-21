@@ -15,7 +15,7 @@ aes = "0.8"
 base64 = { version = "0.22", optional = true }
 cbc = { version = "0.1", features = ["alloc"] }
 cms = { version = "0.2", features = ["builder"] }
-const-oid = { version = "0.9", features = ["db"] }
+const-oid = { version = "0.10", features = ["db"] }
 der = "0.7"
 # Triple DES, still sent by older clients (RFC 8551 §2.7).
 des = "0.8"
