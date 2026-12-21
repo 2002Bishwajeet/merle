@@ -125,7 +125,10 @@ mod tests {
             .advance_width(glyph)
             .expect("an advance");
         // At one em in font units, an advance in pixels is the advance in font units.
-        let em = px(f32::from(face.metrics(Size::unscaled(), LocationRef::default()).units_per_em));
+        let em = px(f32::from(
+            face.metrics(Size::unscaled(), LocationRef::default())
+                .units_per_em,
+        ));
         let text_system = text_system();
         let advance = |weight| {
             let font_id = text_system.resolve_font(&gpui_kit::Font {
