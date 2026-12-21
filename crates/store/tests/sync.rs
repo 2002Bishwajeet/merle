@@ -839,6 +839,23 @@ async fn deferred_action_stays_queued_and_holds_back_the_later_ones_until_its_re
 }
 
 #[tokio::test]
+async fn deferred_draft_save_stays_queued_and_is_not_refused() {
+    let server = server();
+    let mut store = open().store;
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.fail_next("append", in_use());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused,
+            replayed.retry_at.is_some(),
+            queued_actions(&store)
+        ),
+        (vec![], true, Some(draft_save(1)))
+    );
+}
+
+#[tokio::test]
 async fn deferred_action_waits_a_minute_before_its_retry() {
     let server = server();
     deliver(&server, "INBOX", [1]);
