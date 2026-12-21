@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T11:29:43+01:00	implement	log crate added to engine for the skipped-UID warning	engine had no logger; log is already in Cargo.lock via app	crates/engine/Cargo.toml	ok
 2026-12-21T11:29:43+01:00	implement	two watcher tests now inject Deferred instead of Protocol for NO [UNAVAILABLE]	real imap maps a coded NO to Deferred (fetch_error); Protocol now means an unreadable answer and is isolated	crates/store/tests/sync.rs	ok
 2026-12-21T11:29:43+01:00	verify	acceptance contract and touched crates' tests and clippy	all green locally	/tmp/ergane-rust-mail-127-verify.log /tmp/ergane-rust-mail-127-tests.log /tmp/ergane-rust-mail-127-clippy.log	pass 843/843
+2026-12-21T11:39:14+01:00	gate	ci-gate on d8818bc	CI is the gate	.harness/gate.json run 50780775263	pass
