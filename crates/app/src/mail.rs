@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime};
 
 use engine::autoconfig::{self, Found};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, DEFAULT_MAX_BODY, Delivery, Error, Identities, Identity,
-    ImapSession, InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing,
-    Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
-    Undo, Wake, fetch_body_up_to, fetch_part, watch_inbox,
+    Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing,
+    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo,
+    Wake, fetch_body_up_to, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -218,11 +218,11 @@ pub enum BodyState {
     Failed(String),
 }
 
-/// A body to download, past the size limit when `anyway`.
+/// A body to download if it is at most `up_to` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BodyRequest {
     message: MessageId,
-    anyway: bool,
+    up_to: u64,
 }
 
 impl From<BodyRequest> for MessageId {
@@ -440,6 +440,9 @@ impl Mail {
         self.store
             .save_settings(&settings)
             .map_err(|error| error.to_string())?;
+        if settings.max_body != self.settings.max_body {
+            self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
+        }
         self.settings = settings;
         crate::settings::publish(&self.settings, cx);
         cx.notify();
@@ -1092,16 +1095,16 @@ impl Mail {
 
     /// Whether `message`'s body is stored, asking `account`'s worker to download it when it isn't.
     pub fn body(&mut self, account: AccountId, message: MessageId) -> BodyState {
-        self.request_body(account, message, false)
+        self.request_body(account, message, self.settings.max_body)
     }
 
     /// As [`Mail::body`] for a message over the size limit, which downloads whatever its size.
     pub fn download_anyway(&mut self, account: AccountId, message: MessageId) -> BodyState {
         self.fetches.remove(&message);
-        self.request_body(account, message, true)
+        self.request_body(account, message, u64::MAX)
     }
 
-    fn request_body(&mut self, account: AccountId, message: MessageId, anyway: bool) -> BodyState {
+    fn request_body(&mut self, account: AccountId, message: MessageId, up_to: u64) -> BodyState {
         let stored = self.store.message(message).ok().flatten();
         if stored.is_some_and(|stored| stored.body_fetched) {
             return BodyState::Downloaded;
@@ -1117,7 +1120,7 @@ impl Mail {
         let Some(worker) = self.worker(account).filter(|_| online) else {
             return BodyState::Offline;
         };
-        if worker.bodies.send(BodyRequest { message, anyway }).is_err() {
+        if worker.bodies.send(BodyRequest { message, up_to }).is_err() {
             return BodyState::Offline;
         }
         self.fetches.insert(message, Fetch::Pending);
@@ -2415,11 +2418,11 @@ async fn fetch_bodies(
     let mut store = None;
     let mut session = None;
     while let Some(first) = requests.recv().await {
-        let (BodyRequest { message, anyway }, skipped) = newest(first, &mut requests);
+        let (BodyRequest { message, up_to }, skipped) = newest(first, &mut requests);
         for message in skipped {
             drop(reports.send(Report::Skipped(message)));
         }
-        let result = fetch(login, database, key, &mut store, &mut session, message, anyway).await;
+        let result = fetch(login, database, key, &mut store, &mut session, message, up_to).await;
         drop(reports.send(Report::Body(account, message, result)));
     }
 }
@@ -2440,7 +2443,7 @@ async fn fetch(
     store: &mut Option<Store>,
     session: &mut Option<(Session, Instant)>,
     message: MessageId,
-    anyway: bool,
+    up_to: u64,
 ) -> engine::Result<()> {
     let store = match store {
         Some(store) => store,
@@ -2450,13 +2453,13 @@ async fn fetch(
         .take()
         .filter(|(_, used)| used.elapsed() < IDLE_CONNECTION);
     if let Some((imap, _)) = kept {
-        let result = fetch_on(imap, store, session, message, anyway).await;
+        let result = fetch_on(imap, store, session, message, up_to).await;
         // A server may drop a connection that sat idle between downloads.
         if !matches!(result, Err(Error::Network(_))) {
             return result;
         }
     }
-    fetch_on(login.connect().await?, store, session, message, anyway).await
+    fetch_on(login.connect().await?, store, session, message, up_to).await
 }
 
 async fn fetch_on(
@@ -2464,10 +2467,9 @@ async fn fetch_on(
     store: &mut Store,
     session: &mut Option<(Session, Instant)>,
     message: MessageId,
-    anyway: bool,
+    up_to: u64,
 ) -> engine::Result<()> {
-    let limit = if anyway { u64::MAX } else { DEFAULT_MAX_BODY };
-    let result = answer_within(BODY_TIMEOUT, fetch_body_up_to(&mut imap, store, message, limit))
+    let result = answer_within(BODY_TIMEOUT, fetch_body_up_to(&mut imap, store, message, up_to))
         .await
         .map(drop);
     if !matches!(result, Err(Error::Network(_))) {
@@ -2483,7 +2485,7 @@ mod tests {
     use std::rc::Rc;
 
     use engine::testing::{FakeServer, FakeSession};
-    use engine::{Messages, UidValidity};
+    use engine::{DEFAULT_MAX_BODY, Messages, UidValidity};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -3373,6 +3375,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_new_size_limit_asks_again_for_a_body_that_was_too_large(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let state = mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            mail.report_body(account, MessageId(997), Err(Error::TooLarge), cx);
+            mail.change_settings(|settings| settings.max_body = u64::MAX, cx)
+                .unwrap();
+            mail.body(account, MessageId(997))
+        });
+        assert_ne!(state, BodyState::TooLarge);
+    }
+
+    #[gpui_kit::test]
     async fn a_skipped_download_is_no_longer_pending_and_is_announced(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let heard = Rc::new(Cell::new(None));
@@ -3527,16 +3542,16 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_request_keeps_its_ask_to_download_anyway() {
+    fn the_newest_request_keeps_its_size_limit() {
         let (send, mut requests) = unbounded_channel();
-        let request = |message, anyway| BodyRequest {
+        let request = |message, up_to| BodyRequest {
             message: MessageId(message),
-            anyway,
+            up_to,
         };
-        send.send(request(2, true)).unwrap();
+        send.send(request(2, u64::MAX)).unwrap();
         assert_eq!(
-            newest(request(1, false), &mut requests),
-            (request(2, true), vec![MessageId(1)])
+            newest(request(1, DEFAULT_MAX_BODY), &mut requests),
+            (request(2, u64::MAX), vec![MessageId(1)])
         );
     }
 
