@@ -388,7 +388,9 @@ fn distinct(addresses: Vec<Address>, exclude: &[Address]) -> Vec<Address> {
         .collect()
 }
 
-fn prefixed(prefix: &str, existing: &[&str], subject: Option<&str>) -> String {
+/// `subject` with `prefix:` before it ("Re: Lunch"), unless it starts with one of the `existing`
+/// prefixes already, in any case.
+pub fn prefixed(prefix: &str, existing: &[&str], subject: Option<&str>) -> String {
     let subject = subject.unwrap_or_default().trim();
     let lower = subject.to_lowercase();
     if existing.iter().any(|p| lower.starts_with(&format!("{p}:"))) {

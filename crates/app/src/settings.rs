@@ -17,14 +17,15 @@ use gpui_kit::component::setting::{
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
-    actions, div, prelude::FluentBuilder as _, uniform_list,
+    AnyElement, App, AppContext as _, Axis, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
+    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task, TestSupportExt as _,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, uniform_list,
 };
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smime::Certificate;
 
+use crate::agents;
 use crate::attachments::download_dir;
 use crate::desktop;
 use crate::mail::Mail;
@@ -1099,7 +1100,57 @@ impl SettingsScreen {
                     .description("Junk and Trash are hidden unless you show them."),
                 )
         });
-        SettingPage::new("Agents").group(access).groups(accounts)
+        let lines = agents::activity(mail_state.store());
+        let activity = SettingGroup::new().title("Activity").item(
+            SettingItem::new(
+                "Every call agents made",
+                SettingField::render(move |_, _, cx| {
+                    let theme = cx.theme();
+                    let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
+                    let (now, zone) = (std::time::SystemTime::now(), jiff::tz::TimeZone::system());
+                    let rows = lines.iter().enumerate().map(|(index, line)| {
+                        v_flex()
+                            .id(("agent-call", index))
+                            .gap(space.xs)
+                            .child(div().text_role(TextRole::Chrome).text_color(muted).child(format!(
+                                "{} \u{b7} {} \u{b7} {}",
+                                crate::dates::short(line.at, now, &zone),
+                                line.client,
+                                line.tool
+                            )))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_role(TextRole::Chrome)
+                                    .child(line.summary.clone()),
+                            )
+                            .children(
+                                line.linked
+                                    .clone()
+                                    .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
+                            )
+                    });
+                    v_flex()
+                        .id("agent-activity")
+                        .w_full()
+                        .gap(space.md)
+                        .when(lines.is_empty(), |list| {
+                            list.child(div().text_color(muted).child("No agent has made a call yet."))
+                        })
+                        .children(rows)
+                }),
+            )
+            .description(
+                "Newest first, with the draft or send each one wrote. Agents can't read or change this log.",
+            )
+            .layout(Axis::Vertical),
+        );
+        SettingPage::new("Agents")
+            .group(access)
+            .groups(accounts)
+            .group(activity)
     }
 
     fn about_page(&self, cx: &App) -> SettingPage {
