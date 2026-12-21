@@ -2212,6 +2212,73 @@ mod tests {
 
     use super::*;
 
+    fn themed(mode: ThemeMode, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            Theme::change(mode, None, cx);
+        });
+    }
+
+    fn reader_showing(cx: &mut TestAppContext, html_body: &str) -> Entity<Reader> {
+        let message = html(1, html_body, Vec::new());
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message, cx);
+            reader.set_viewport(VIEWPORT, cx);
+        });
+        cx.run_until_parked();
+        reader
+    }
+
+    fn painted_on(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Option<Paper> {
+        cx.update(|cx| reader.read(cx).page.as_ref().map(|page| page.layout.paper))
+    }
+
+    #[gpui_kit::test]
+    async fn the_dark_paper_is_the_theme_background_and_text(cx: &mut TestAppContext) {
+        themed(ThemeMode::Dark, cx);
+        let reader = reader_showing(
+            cx,
+            r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:20px"></div>"#,
+        );
+        let (tile, background, text) = cx.update(|cx| {
+            let page = reader.read(cx).page.as_ref().expect("a page");
+            let theme = cx.theme();
+            (
+                page.document.paint(0),
+                channels(theme.background),
+                channels(theme.foreground),
+            )
+        });
+        let tile = tile.expect("paints").expect("a tile");
+        let pixel = |x: u32, y: u32| {
+            let at = usize::try_from((y * tile.width + x) * 4).unwrap();
+            [tile.rgba[at], tile.rgba[at + 1], tile.rgba[at + 2]]
+        };
+        let near = |rgb: [u8; 3]| rgb.iter().zip(text).all(|(&a, b)| a.abs_diff(b) <= 2);
+        let glyphs = (0..40).flat_map(|y| (0..150).map(move |x| (x, y)));
+        assert_eq!(
+            (pixel(590, 50), glyphs.into_iter().any(|(x, y)| near(pixel(x, y)))),
+            (background, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let reader = reader_showing(cx, "<p>Hello</p>");
+        let light = painted_on(cx, &reader);
+        cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
+        cx.run_until_parked();
+        let dark = painted_on(cx, &reader);
+        let expected = cx.update(|cx| Paper::Dark {
+            background: channels(cx.theme().background),
+            text: channels(cx.theme().foreground),
+        });
+        assert_eq!((light, dark), (Some(Paper::White), Some(expected)));
+    }
+
     const VIEWPORT: Viewport = Viewport {
         width: 600.,
         scale: 1.,
@@ -3305,73 +3372,6 @@ mod tests {
         );
         reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
-    }
-
-    fn themed(mode: ThemeMode, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::init(cx);
-            Theme::change(mode, None, cx);
-        });
-    }
-
-    fn reader_showing(cx: &mut TestAppContext, html_body: &str) -> Entity<Reader> {
-        let message = html(1, html_body, Vec::new());
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| {
-            reader.show(message, cx);
-            reader.set_viewport(VIEWPORT, cx);
-        });
-        cx.run_until_parked();
-        reader
-    }
-
-    fn painted_on(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Option<Paper> {
-        cx.update(|cx| reader.read(cx).page.as_ref().map(|page| page.layout.paper))
-    }
-
-    #[gpui_kit::test]
-    async fn the_dark_paper_is_the_theme_background_and_text(cx: &mut TestAppContext) {
-        themed(ThemeMode::Dark, cx);
-        let reader = reader_showing(
-            cx,
-            r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:20px"></div>"#,
-        );
-        let (tile, background, text) = cx.update(|cx| {
-            let page = reader.read(cx).page.as_ref().expect("a page");
-            let theme = cx.theme();
-            (
-                page.document.paint(0),
-                channels(theme.background),
-                channels(theme.foreground),
-            )
-        });
-        let tile = tile.expect("paints").expect("a tile");
-        let pixel = |x: u32, y: u32| {
-            let at = usize::try_from((y * tile.width + x) * 4).unwrap();
-            [tile.rgba[at], tile.rgba[at + 1], tile.rgba[at + 2]]
-        };
-        let near = |rgb: [u8; 3]| rgb.iter().zip(text).all(|(&a, b)| a.abs_diff(b) <= 2);
-        let glyphs = (0..40).flat_map(|y| (0..150).map(move |x| (x, y)));
-        assert_eq!(
-            (pixel(590, 50), glyphs.into_iter().any(|(x, y)| near(pixel(x, y)))),
-            (background, true)
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
-        themed(ThemeMode::Light, cx);
-        let reader = reader_showing(cx, "<p>Hello</p>");
-        let light = painted_on(cx, &reader);
-        cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
-        cx.run_until_parked();
-        let dark = painted_on(cx, &reader);
-        let expected = cx.update(|cx| Paper::Dark {
-            background: channels(cx.theme().background),
-            text: channels(cx.theme().foreground),
-        });
-        assert_eq!((light, dark), (Some(Paper::White), Some(expected)));
     }
 
     fn reader_with_remote_image(cx: &mut TestAppContext) -> (Entity<Reader>, Arc<AtomicUsize>) {
