@@ -382,7 +382,11 @@ mod tests {
             ("muted.foreground", theme.muted_foreground, roles.mute),
             ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
             ("accent", theme.accent, roles.active),
-            ("accent (button and menu hover)", theme.tokens.accent.color, roles.active),
+            (
+                "accent (button and menu hover)",
+                theme.tokens.accent.color,
+                roles.active,
+            ),
             ("list.active.border", theme.list_active_border, roles.selected),
             ("sidebar.accent", theme.sidebar_accent, roles.selected),
             ("selection", theme.selection, roles.selected),

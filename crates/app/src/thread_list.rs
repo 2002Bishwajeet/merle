@@ -423,7 +423,12 @@ impl ListDelegate for ThreadList {
         })
     }
 
-    fn set_selected_index(&mut self, index: Option<IndexPath>, _: &mut Window, _: &mut Context<ListState<Self>>) {
+    fn set_selected_index(
+        &mut self,
+        index: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
         self.cursor = index.map(|index| index.row);
     }
 }
