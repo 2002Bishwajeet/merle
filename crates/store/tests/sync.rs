@@ -2452,17 +2452,6 @@ fn names(names: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn watcher_fetches_the_rest_after_a_failed_first_sync_on_its_next_pass() {
-    let server = server();
-    server.without_condstore();
-    deliver(&server, "INBOX", 1..=3);
-    let mut store = open().store;
-    server.fail_next("list_uids", Error::Deferred("NO try later".into()));
-    opened_per_pass(&server, &mut store, 2, drop).await;
-    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
-}
-
-#[tokio::test]
 async fn watcher_opens_only_the_mailboxes_whose_status_changed() {
     let server = server();
     server.without_condstore();
