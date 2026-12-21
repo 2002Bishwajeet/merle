@@ -936,7 +936,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             let store = self.store();
             let refused = match store.agent_calls_since(SystemTime::now() - MINUTE) {
                 Err(error) => Some(store_failed(error)),
-                Ok((calls, _)) if calls + running.calls >= CALLS_PER_MINUTE => Some(TOO_MANY_CALLS.to_owned()),
+                Ok((calls, _)) if calls + running.calls >= CALLS_PER_MINUTE => {
+                    Some(TOO_MANY_CALLS.to_owned())
+                }
                 Ok((_, changes)) if writes && changes + running.changes >= CHANGES_PER_MINUTE => {
                     Some(TOO_MANY_CHANGES.to_owned())
                 }

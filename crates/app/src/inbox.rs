@@ -2946,7 +2946,13 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        let hidden = cx.update(|cx| mail.read(cx).store().agent_send(send).unwrap().map(|send| send.state));
+        let hidden = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.close_compose(cx);
@@ -2955,7 +2961,13 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        let shown = cx.update(|cx| mail.read(cx).store().agent_send(send).unwrap().map(|send| send.state));
+        let shown = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
         assert_eq!(
             (hidden, shown),
             (

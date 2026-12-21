@@ -296,7 +296,10 @@ fn an_undone_send_is_given_back() {
     let full = ask(&mut fixture.store, now);
     fixture.store.hand_over(drafts[0], None).unwrap();
     let undone = fixture.store.unsend(drafts[0]).unwrap();
-    assert_eq!((full, undone, ask(&mut fixture.store, now).is_ok()), (Err(SendRefused::HourlyLimit), true, true));
+    assert_eq!(
+        (full, undone, ask(&mut fixture.store, now).is_ok()),
+        (Err(SendRefused::HourlyLimit), true, true)
+    );
 }
 
 #[test]
@@ -306,7 +309,10 @@ fn a_failed_send_is_given_back() {
     let drafts = limited_after_filling_the_hour(&mut fixture.store, now);
     fixture.store.give_back_agent_send(drafts[0]).unwrap();
     let state = fixture.store.agent_send(1).unwrap().unwrap().state;
-    assert_eq!((state, ask(&mut fixture.store, now).is_ok()), (AgentSendState::Returned, true));
+    assert_eq!(
+        (state, ask(&mut fixture.store, now).is_ok()),
+        (AgentSendState::Returned, true)
+    );
 }
 
 #[test]
@@ -315,5 +321,8 @@ fn only_a_send_waiting_for_the_user_has_a_pending_id() {
     let id = ask(&mut fixture.store, SystemTime::now()).unwrap();
     let waiting = fixture.store.pending_agent_send_id().unwrap();
     fixture.store.decide_agent_send(id, true).unwrap();
-    assert_eq!((waiting, fixture.store.pending_agent_send_id().unwrap()), (Some(id), None));
+    assert_eq!(
+        (waiting, fixture.store.pending_agent_send_id().unwrap()),
+        (Some(id), None)
+    );
 }

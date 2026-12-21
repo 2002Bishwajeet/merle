@@ -921,7 +921,10 @@ impl Mail {
 
     /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.
     pub(crate) fn check_agents(&mut self, cx: &mut Context<Self>) {
-        let seen = (self.agent_log_end, self.pending_send.as_ref().map(|(send, _)| send.id));
+        let seen = (
+            self.agent_log_end,
+            self.pending_send.as_ref().map(|(send, _)| send.id),
+        );
         if let Some(activity) = agent_activity(&self.store, seen) {
             self.apply_agents(activity, cx);
         }
@@ -2320,7 +2323,11 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
         return None;
     }
     let pending = waiting.and_then(|_| store.pending_agent_send().ok().flatten());
-    Some(AgentActivity { end, waiting, pending })
+    Some(AgentActivity {
+        end,
+        waiting,
+        pending,
+    })
 }
 
 /// Looks for agent activity every [`AGENT_CHECK`] on a store connection of its own, off the UI
@@ -2345,7 +2352,10 @@ fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
     });
     cx.spawn(async move |this, cx| {
         while let Ok(activity) = changes.recv().await {
-            if this.update(cx, |mail, cx| mail.apply_agents(activity, cx)).is_err() {
+            if this
+                .update(cx, |mail, cx| mail.apply_agents(activity, cx))
+                .is_err()
+            {
                 break;
             }
         }
