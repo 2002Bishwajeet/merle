@@ -144,7 +144,7 @@ jobs:
         run: |
           if [ -x scripts/ui-check.sh ]; then scripts/ui-check.sh
           else echo "no UI yet"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: evidence
