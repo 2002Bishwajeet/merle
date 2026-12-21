@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
-pub use agent_log::AgentCall;
+pub use agent_log::{
+    AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend, AgentSendState, SendRefused,
+};
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
@@ -84,6 +86,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017_rich_drafts.sql"),
     include_str!("../migrations/0018_key_discovery.sql"),
     include_str!("../migrations/0019_smime.sql"),
+    include_str!("../migrations/0020_agent_sends.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
