@@ -4,20 +4,39 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::SidebarMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    App, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
+    StyleRefinement, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::theme::{StyledText as _, TextRole};
+use crate::theme::{self, StyledText as _, TextRole};
 
 type DropTarget = Rc<dyn Fn(&App) -> Div>;
 
-/// A mailbox in the sidebar with its unread count. Add it to a `SidebarMenu` with `.child(row)`.
+/// What a sidebar row counts beside its name (docs/DESIGN.md, "Counts").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Count {
+    #[default]
+    None,
+    Unread(usize),
+    /// Every message, as Drafts shows.
+    Total(usize),
+}
+
+impl Count {
+    fn shown(self) -> Option<usize> {
+        match self {
+            Count::Unread(count) | Count::Total(count) if count > 0 => Some(count),
+            _ => None,
+        }
+    }
+}
+
+/// A mailbox in the sidebar with its count. Add it to a `SidebarMenu` with `.child(row.item(cx))`.
 pub struct MailboxRow {
     id: ElementId,
     name: SharedString,
     icon: IconName,
-    unread: usize,
+    count: Count,
     active: bool,
     drop_target: Option<DropTarget>,
 }
@@ -30,7 +49,7 @@ impl MailboxRow {
             id: name.clone().into(),
             name,
             icon,
-            unread: 0,
+            count: Count::None,
             active: false,
             drop_target: None,
         }
@@ -42,8 +61,12 @@ impl MailboxRow {
         self
     }
 
-    pub fn unread(mut self, unread: usize) -> Self {
-        self.unread = unread;
+    pub fn unread(self, unread: usize) -> Self {
+        self.count(Count::Unread(unread))
+    }
+
+    pub fn count(mut self, count: Count) -> Self {
+        self.count = count;
         self
     }
 
@@ -64,28 +87,35 @@ impl MailboxRow {
         self
     }
 
-    /// "Inbox, 12 unread", or just the name when nothing is unread.
+    /// "Inbox, 12 unread", "Drafts, 2", or just the name when there is nothing to count.
     pub fn accessibility_label(&self) -> SharedString {
-        match self.unread {
-            0 => self.name.clone(),
-            unread => format!("{}, {unread} unread", self.name).into(),
+        match (self.count, self.count.shown()) {
+            (Count::Unread(_), Some(unread)) => format!("{}, {unread} unread", self.name).into(),
+            (_, Some(total)) => format!("{}, {total}", self.name).into(),
+            (_, None) => self.name.clone(),
         }
     }
-}
 
-impl From<MailboxRow> for SidebarMenuItem {
-    fn from(row: MailboxRow) -> Self {
-        let count: Option<SharedString> = (row.unread > 0).then(|| row.unread.to_string().into());
+    /// The sidebar item: a 36 px row with a `mute` icon and a 14/400 label, and the active row a
+    /// `selected` pill with its label at 600 in `ink`.
+    pub fn item(self, cx: &App) -> SidebarMenuItem {
+        let row = self;
+        let count: Option<SharedString> = row.count.shown().map(|count| count.to_string().into());
         let target = row.drop_target.clone();
+        let active_label = StyleRefinement::default().font_weight(FontWeight::SEMIBOLD);
         SidebarMenuItem::new(row.name.clone())
             .id(row.id.clone())
             .accessibility_label(row.accessibility_label())
-            .icon(Icon::new(row.icon))
+            .icon(Icon::new(row.icon).text_color(cx.theme().muted_foreground))
+            .min_h(theme::sidebar_row_height())
+            .text_role(TextRole::List)
             .active(row.active)
+            .when(row.active, |item| item.label_style(active_label))
             .when(count.is_some() || target.is_some(), |item| {
                 item.suffix(move |_, cx| {
                     let count = div()
                         .text_role(TextRole::Meta)
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(cx.theme().muted_foreground)
                         .children(count.clone());
                     match &target {
@@ -112,6 +142,12 @@ mod tests {
     fn unread_mail_is_part_of_the_name_read_aloud() {
         let row = MailboxRow::new("Inbox", IconName::Inbox).unread(12);
         assert_eq!(row.accessibility_label(), "Inbox, 12 unread");
+    }
+
+    #[test]
+    fn a_total_is_read_aloud_without_unread() {
+        let row = MailboxRow::new("Drafts", IconName::FilePen).count(Count::Total(2));
+        assert_eq!(row.accessibility_label(), "Drafts, 2");
     }
 
     #[test]

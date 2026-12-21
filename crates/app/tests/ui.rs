@@ -411,6 +411,139 @@ async fn the_sidebar_lists_each_accounts_mailboxes_under_its_address_with_their_
     );
 }
 
+fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Bounds<gpui_kit::Pixels> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_top_bar_holds_the_mark_the_centred_search_and_the_account_button(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let [bar, mark, search, account] =
+        ["top-bar", "mark", "search", "account"].map(|id| bounds_of(cx, *window, id));
+    let width = app::theme::window_size().width;
+    assert_eq!(
+        (bar.origin.y, bar.size.height, mark.size, search.size),
+        (px(0.), px(48.), size(px(24.), px(24.)), size(px(560.), px(32.)))
+    );
+    assert!(
+        mark.right() < search.left() && search.right() < account.left() && account.right() <= width,
+        "mark {mark:?}, search {search:?}, account {account:?}"
+    );
+    assert!(
+        (search.center().x - width / 2.).abs() < px(1.),
+        "the search is centred: {search:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_slash_focuses_the_search_in_the_top_bar(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let found = row_count(cx, inbox);
+    let (search, bar) = (bounds_of(cx, *window, "search"), bounds_of(cx, *window, "top-bar"));
+    assert_eq!(found, 1);
+    assert!(search.bottom() <= bar.bottom(), "search {search:?}, top bar {bar:?}");
+}
+
+#[gpui_kit::test]
+async fn the_sheet_butts_against_the_sidebar_and_top_bar_inset_from_the_window_edge(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let sheet = bounds_of(cx, *window, "sheet");
+    let window_size = app::theme::window_size();
+    assert_eq!(
+        (sheet.left(), sheet.top(), sheet.right(), sheet.bottom()),
+        (
+            px(232.),
+            px(48.),
+            window_size.width - px(8.),
+            window_size.height - px(8.)
+        )
+    );
+}
+
+/// The sidebar's rows top to bottom, by the name read aloud for each.
+fn sidebar_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all("sidebar-item")
+            .into_iter()
+            .map(|item| item.label().unwrap_or_default().to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_in_order(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let labels = sidebar_labels(cx, *window);
+    assert_eq!(
+        labels,
+        [
+            "Inbox, 12 unread",
+            "Snoozed",
+            "Sent",
+            "Drafts",
+            "Archive",
+            "Junk",
+            "Trash",
+            "demo1@example.org",
+            "Scheduled",
+            "Settings",
+        ]
+    );
+    let compose = bounds_of(cx, *window, "compose");
+    let (first, new_folder) = cx
+        .update_window(*window, |_, window, _| {
+            (
+                window.find_all("sidebar-item")[0].bounds(),
+                window.try_find("new-folder/demo1@example.org").is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!((compose.size.height, new_folder), (px(40.), true));
+    assert!(compose.bottom() <= first.top(), "Compose {compose:?} above {first:?}");
+}
+
+#[gpui_kit::test]
+async fn sidebar_rows_are_36_px(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let heights: Vec<_> = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all("sidebar-item")
+                .into_iter()
+                .map(|item| item.bounds().size.height)
+                .collect()
+        })
+        .unwrap();
+    assert!(
+        !heights.is_empty() && heights.iter().all(|height| *height == px(36.)),
+        "{heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_c_and_clicking_compose_open_a_new_message(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let composing = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).compose().is_some());
+    press(cx, *window, "c");
+    let pressed = composing(cx);
+    press(cx, *window, "escape");
+    let closed = composing(cx);
+    click(cx, *window, "compose");
+    assert_eq!((pressed, closed, composing(cx)), (true, false, true));
+}
+
 /// Clicks `account`'s `mailbox` in the sidebar; the mailbox listed then, its number of threads, and
 /// whether the second account's Inbox row is the active one.
 fn click_mailbox(

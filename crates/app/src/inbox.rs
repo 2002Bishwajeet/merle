@@ -14,12 +14,18 @@ use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Collapsible, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -27,9 +33,9 @@ use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
-use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
+use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
-use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::mail::{BodyState, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -215,7 +221,17 @@ impl Place {
 }
 
 /// The roles whose mailboxes the sidebar lists together across accounts, in its order.
-const UNIFIED: [MailboxRole; 3] = [MailboxRole::Inbox, MailboxRole::Drafts, MailboxRole::Sent];
+const UNIFIED: [MailboxRole; 3] = [MailboxRole::Inbox, MailboxRole::Sent, MailboxRole::Drafts];
+
+/// What a mailbox's sidebar row counts (docs/DESIGN.md, "Counts"): the unread mail of an Inbox
+/// and of the user's folders, every draft, and nothing in the mailboxes mail is only kept in.
+fn sidebar_count(role: Option<MailboxRole>, unread: usize, total: usize) -> Count {
+    match role {
+        None | Some(MailboxRole::Inbox) => Count::Unread(unread),
+        Some(MailboxRole::Drafts) => Count::Total(total),
+        Some(MailboxRole::Sent | MailboxRole::Archive | MailboxRole::Trash | MailboxRole::Junk) => Count::None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Listing {
@@ -258,6 +274,8 @@ struct MailboxEntry {
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
     unread: usize,
+    /// Every message it holds, counted for Drafts alone.
+    total: usize,
 }
 
 impl MailboxEntry {
@@ -274,8 +292,8 @@ impl MailboxEntry {
     fn order(&self) -> (usize, String) {
         let rank = match self.role {
             Some(MailboxRole::Inbox) => 0,
-            Some(MailboxRole::Drafts) => 1,
-            Some(MailboxRole::Sent) => 2,
+            Some(MailboxRole::Sent) => 1,
+            Some(MailboxRole::Drafts) => 2,
             Some(MailboxRole::Archive) => 3,
             Some(MailboxRole::Junk) => 4,
             Some(MailboxRole::Trash) => 5,
@@ -1828,9 +1846,12 @@ impl Inbox {
     }
 
     fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.sending_account(cx) else {
-            return;
-        };
+        if let Some(account) = self.sending_account(cx) {
+            self.new_folder_in(account, window, cx);
+        }
+    }
+
+    fn new_folder_in(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.folder_names(account);
         let create = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
             this.queue(
@@ -2038,122 +2059,187 @@ impl Inbox {
             .sum()
     }
 
-    fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = self.list.read(cx).delegate().searching();
-        let local = [LocalView::Snoozed, LocalView::Scheduled].map(|view| {
-            SidebarMenuItem::from(
-                MailboxRow::new(view.label(), view.icon())
-                    .id(SharedString::from(format!("local/{}", view.label())))
-                    .active(!searching && self.local == Some(view)),
-            )
+    fn count_in(&self, place: Place) -> Count {
+        let role = match place {
+            Place::Unified(role) => Some(role),
+            Place::Mailbox(id) => self.account_of(id).and_then(|mailbox| mailbox.role),
+        };
+        let listed = self.mailboxes.iter().filter(|mailbox| place.lists(mailbox));
+        let (unread, total) = listed.fold((0, 0), |(unread, total), mailbox| {
+            (unread + mailbox.unread, total + mailbox.total)
+        });
+        sidebar_count(role, unread, total)
+    }
+
+    fn local_row(&self, view: LocalView, searching: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
+        MailboxRow::new(view.label(), view.icon())
+            .id(SharedString::from(format!("local/{}", view.label())))
+            .active(!searching && self.local == Some(view))
+            .item(cx)
             .on_click(cx.listener(move |this, _, window, cx| this.show_local(Some(view), window, cx)))
-        });
-        let later = SidebarGroup::new("Later").child(SidebarMenu::new().children(local));
-        let mail = self.mail.read(cx);
-        let unified = (mail.accounts().len() > 1).then(|| {
-            let rows = self.unified_roles().map(|role| {
-                let place = Place::Unified(role);
-                let label = role_name(role);
-                SidebarMenuItem::from(
-                    MailboxRow::new(label, role_icon(Some(role)))
-                        .id(SharedString::from(format!("all/{label}")))
-                        .unread(self.unread_in(place))
-                        .active(!searching && self.local.is_none() && self.current == Some(place)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
-            });
-            SidebarGroup::new("All accounts").child(SidebarMenu::new().children(rows))
-        });
-        let groups: Vec<_> = mail
+    }
+
+    /// The Compose button, the folders (Snoozed after the first Inbox), the Accounts with their
+    /// sync state, Scheduled, and Settings at the bottom (docs/DESIGN.md, "Shell").
+    fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = self.list.read(cx).delegate().searching();
+        let shown = |place| !searching && self.local.is_none() && self.current == Some(place);
+        let mut snoozed = Some(self.local_row(LocalView::Snoozed, searching, cx));
+        let mut with_snoozed = |mut rows: Vec<SidebarMenuItem>, inbox: Option<usize>| {
+            if let Some(row) = snoozed.take() {
+                rows.insert(inbox.map_or(0, |inbox| inbox + 1).min(rows.len()), row);
+            }
+            rows
+        };
+        let accounts: Vec<_> = self
+            .mail
+            .read(cx)
             .accounts()
             .iter()
             .map(|state| {
-                let email = state.email();
-                let rows = self
-                    .mailboxes
-                    .iter()
-                    .filter(|mailbox| mailbox.account == state.account.id)
-                    .map(|mailbox| {
-                        let (id, place) = (mailbox.id, Place::Mailbox(mailbox.id));
-                        let label = mailbox.label();
-                        let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
-                            let rows = match dragged.marked {
-                                true => this
-                                    .list
-                                    .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
-                                false => vec![dragged.row.clone()],
-                            };
-                            this.move_dragged(rows, id, window, cx);
-                        });
-                        SidebarMenuItem::from(
-                            MailboxRow::new(label.clone(), mailbox.icon())
-                                .id(SharedString::from(format!("{email}/{label}")))
-                                .unread(mailbox.unread)
-                                .active(!searching && self.local.is_none() && self.current == Some(place))
-                                .on_drop(drop),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
-                    });
-                SidebarGroup::new(state.label()).child(SidebarMenu::new().children(rows))
+                let sync = match state.status {
+                    Status::Syncing => state.progress.as_ref().map(SyncProgress::line),
+                    _ => None,
+                };
+                let glyph = status_glyph(&state.status);
+                let status = state.status_line().unwrap_or_else(|| "Up to date".to_owned());
+                (state.account.id, state.email(), state.label(), (glyph, status, sync))
             })
             .collect();
-        let statuses: Vec<_> = mail
-            .accounts()
-            .iter()
-            .filter_map(|state| Some(format!("{}: {}", state.label(), state.status_line()?)))
-            .collect();
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
+        let mut groups = Vec::new();
+        if accounts.len() > 1 {
+            let roles: Vec<_> = self.unified_roles().collect();
+            let rows = roles
+                .iter()
+                .map(|&role| {
+                    let place = Place::Unified(role);
+                    let label = role_name(role);
+                    MailboxRow::new(label, role_icon(Some(role)))
+                        .id(SharedString::from(format!("all/{label}")))
+                        .count(self.count_in(place))
+                        .active(shown(place))
+                        .item(cx)
+                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
+                })
+                .collect();
+            let inbox = roles.iter().position(|&role| role == MailboxRole::Inbox);
+            let menu = SidebarMenu::new().children(with_snoozed(rows, inbox));
+            groups.push(SidebarGroup::new("All accounts").child(SidebarBlock::Menu(Box::new(menu))));
+        }
+        for (account, email, label, _) in &accounts {
+            let (account, email) = (*account, email.clone());
+            let folders: Vec<_> = self
+                .mailboxes
+                .iter()
+                .filter(|mailbox| mailbox.account == account)
+                .collect();
+            let rows = folders
+                .iter()
+                .map(|mailbox| {
+                    let (id, place) = (mailbox.id, Place::Mailbox(mailbox.id));
+                    let label = mailbox.label();
+                    let drop = cx.listener(move |this, dragged: &Dragged, window, cx| {
+                        let rows = match dragged.marked {
+                            true => this
+                                .list
+                                .update(cx, |list, cx| list.delegate_mut().checked_rows(cx)),
+                            false => vec![dragged.row.clone()],
+                        };
+                        this.move_dragged(rows, id, window, cx);
+                    });
+                    MailboxRow::new(label.clone(), mailbox.icon())
+                        .id(SharedString::from(format!("{email}/{label}")))
+                        .count(sidebar_count(mailbox.role, mailbox.unread, mailbox.total))
+                        .active(shown(place))
+                        .on_drop(drop)
+                        .item(cx)
+                        .on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
+                })
+                .collect();
+            let inbox = folders
+                .iter()
+                .position(|mailbox| mailbox.role == Some(MailboxRole::Inbox));
+            let menu = SidebarMenu::new().children(with_snoozed(rows, inbox));
+            let this = cx.entity().downgrade();
+            let new_folder = SharedString::from(format!("new-folder/{email}"));
+            groups.push(
+                SidebarGroup::new(label.clone())
+                    .suffix(move |_, _| {
+                        let this = this.clone();
+                        Button::new(new_folder.clone())
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Plus))
+                            .accessibility_label("New folder")
+                            .tooltip("New folder")
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |inbox, cx| inbox.new_folder_in(account, window, cx))
+                                    .ok();
+                            })
+                    })
+                    .child(SidebarBlock::Menu(Box::new(menu))),
+            );
+        }
+        let mut account_rows = Vec::new();
+        for (account, email, label, (glyph, status, sync)) in accounts {
+            let inbox = self
+                .mailboxes
+                .iter()
+                .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
+                .map(|mailbox| Place::Mailbox(mailbox.id));
+            let status_id = SharedString::from(format!("account-status/{email}"));
+            let row = MailboxRow::new(label, IconName::CircleUser)
+                .id(SharedString::from(format!("accounts/{email}")))
+                .item(cx)
+                .suffix(move |_, cx| {
+                    let status = SharedString::from(status.clone());
+                    div()
+                        .id(status_id.clone())
+                        .test_support()
+                        .aria_label(status.clone())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(glyph).small())
+                        .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+                })
+                .when_some(inbox, |row, place| {
+                    row.on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
+                });
+            account_rows.push(SidebarBlock::Menu(Box::new(SidebarMenu::new().child(row))));
+            account_rows.extend(sync.map(|line| SidebarBlock::Line {
+                id: format!("sync-line/{email}").into(),
+                text: line.into(),
+                collapsed: false,
+            }));
+        }
+        groups.push(SidebarGroup::new("Accounts").children(account_rows));
+        let scheduled = self.local_row(LocalView::Scheduled, searching, cx);
+        let later = SidebarMenu::new().child(scheduled);
+        groups.push(SidebarGroup::new("Later").child(SidebarBlock::Menu(Box::new(later))));
+        let settings = MailboxRow::new("Settings", IconName::Settings)
+            .id("open-settings")
+            .item(cx)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+        let compose = Button::new("compose")
+            .primary()
+            .icon(Icon::new(IconName::SquarePen))
+            .when(!compact, |button| button.label("Compose").w_full())
+            .h(theme::form_control_height())
+            .accessibility_label("Compose")
+            .tooltip_with_action("Compose", &NewMessage, Some(WINDOW_KEY_CONTEXT))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewMessage), cx));
         Sidebar::new("mailboxes")
+            .w(theme::sidebar_width())
+            .border_r_0()
             .collapsed(compact)
-            .child(later)
-            .children(unified)
+            .header(compose)
             .children(groups)
             .footer(
-                v_flex()
-                    .w_full()
-                    .gap(space.sm)
-                    .pt(space.sm)
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
-                    .when(!compact, |footer| {
-                        footer.children(statuses.into_iter().map(|status| {
-                            div()
-                                .text_role(TextRole::Meta)
-                                .text_color(theme.muted_foreground)
-                                .child(status)
-                        }))
-                    })
-                    .child(
-                        ToolbarButton::new(
-                            "new-folder",
-                            IconName::FolderPlus,
-                            "New folder",
-                            &NewFolder,
-                            WINDOW_KEY_CONTEXT,
-                        )
-                        .when(compact, ToolbarButton::icon_only),
-                    )
-                    .child(
-                        ToolbarButton::new(
-                            "add-account",
-                            IconName::Plus,
-                            "Add account",
-                            &AddAccount,
-                            WINDOW_KEY_CONTEXT,
-                        )
-                        .when(compact, ToolbarButton::icon_only),
-                    )
-                    .child(
-                        ToolbarButton::new(
-                            "open-settings",
-                            IconName::Settings,
-                            "Settings",
-                            &OpenSettings,
-                            WINDOW_KEY_CONTEXT,
-                        )
-                        .when(compact, ToolbarButton::icon_only),
-                    ),
+                div().w_full().child(
+                    SidebarMenu::new()
+                        .child(settings)
+                        .collapsed(compact)
+                        .render("settings-menu", window, cx),
+                ),
             )
     }
 
@@ -2216,18 +2302,6 @@ impl Inbox {
                                     .disabled(unread == 0),
                                 )
                             }),
-                    )
-                    .child(
-                        div()
-                            .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                                this.clear_search(window, cx);
-                            }))
-                            .child(
-                                Input::new(&self.search)
-                                    .prefix(Icon::new(IconName::Search).small())
-                                    .cleanable(true)
-                                    .aria_label("Search mail"),
-                            ),
                     )
                     .when(searching && self.any_word, |header| {
                         header.child(
@@ -2472,6 +2546,62 @@ impl Inbox {
         cx.notify();
     }
 
+    /// The mark, the search field centred, and the account button with its menu.
+    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let mark = div()
+            .id("mark")
+            .test_support()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(theme::mark_size())
+            .rounded(theme.radius)
+            .bg(theme.primary)
+            .child(
+                svg()
+                    .path(crate::assets::MARK)
+                    .size(theme::mark_size())
+                    .text_color(theme.primary_foreground),
+            );
+        let search = div()
+            .id("search")
+            .test_support()
+            .w_full()
+            .max_w(theme::search_width())
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.clear_search(window, cx)))
+            .child(
+                Input::new(&self.search)
+                    .h(theme::control_height())
+                    .bg(theme.muted)
+                    .prefix(Icon::new(IconName::Search).small())
+                    .suffix(Kbd::label("/"))
+                    .cleanable(true)
+                    .aria_label("Search mail"),
+            );
+        let account = Button::new("account")
+            .ghost()
+            .icon(Icon::new(IconName::CircleUser))
+            .accessibility_label("Accounts")
+            .tooltip("Accounts")
+            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
+                menu.menu("Add account", Box::new(AddAccount))
+                    .menu("Settings", Box::new(OpenSettings))
+            });
+        h_flex()
+            .id("top-bar")
+            .test_support()
+            .flex_shrink_0()
+            .h(theme::header_height())
+            .px(space.md)
+            .gap(space.md)
+            .child(h_flex().flex_1().min_w_0().child(mark))
+            .child(search)
+            .child(h_flex().flex_1().min_w_0().justify_end().child(account))
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = self.listing != Listing::Scheduled;
         let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
@@ -2558,7 +2688,8 @@ impl Render for Inbox {
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
-        h_flex()
+        let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
+        v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
                 this.reader
@@ -2630,13 +2761,42 @@ impl Render for Inbox {
                     list.focus(window, cx);
                 });
             }))
-            .items_stretch()
             .size_full()
-            .bg(background)
+            .bg(frame)
             .text_color(foreground)
-            .child(self.render_sidebar(compact, cx))
-            .child(self.render_list_column(cx))
+            .child(self.render_top_bar(cx))
             .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.render_sidebar(compact, window, cx))
+                    .child(
+                        h_flex()
+                            .id("sheet")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .items_stretch()
+                            .mr(inset)
+                            .mb(inset)
+                            .bg(background)
+                            .border_1()
+                            .border_color(border)
+                            .rounded(theme::sheet_radius())
+                            .overflow_hidden()
+                            .child(self.render_list_column(cx))
+                            .child(self.render_work(cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Inbox {
+    /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
+    /// scheduled message or the reader.
+    fn render_work(&self, cx: &mut Context<Self>) -> impl IntoElement {
                 match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
                     (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
                     (None, Some((send, draft))) => v_flex()
@@ -2653,9 +2813,7 @@ impl Render for Inbox {
                         .min_w_0()
                         .child(self.render_toolbar(cx))
                         .child(self.reader.clone()),
-                },
-            )
-            .into_any_element()
+                }
     }
 }
 
@@ -2705,6 +2863,66 @@ fn unified_label(role: MailboxRole) -> &'static str {
     }
 }
 
+/// The glyph the Accounts group shows for an account's sync; its tooltip says the rest.
+fn status_glyph(status: &Status) -> IconName {
+    match status {
+        Status::UpToDate => IconName::CircleCheck,
+        Status::Syncing => IconName::RefreshCw,
+        Status::Offline => IconName::CircleAlert,
+        Status::NoPassword | Status::LoginRefused => IconName::TriangleAlert,
+        Status::Stopped(_) => IconName::CircleX,
+    }
+}
+
+/// What the sidebar's groups hold: menus of rows, and the quiet line under a syncing account.
+#[derive(Clone)]
+enum SidebarBlock {
+    Menu(Box<SidebarMenu>),
+    Line {
+        id: SharedString,
+        text: SharedString,
+        collapsed: bool,
+    },
+}
+
+impl Collapsible for SidebarBlock {
+    fn collapsed(self, collapsed: bool) -> Self {
+        match self {
+            SidebarBlock::Menu(menu) => SidebarBlock::Menu(Box::new((*menu).collapsed(collapsed))),
+            SidebarBlock::Line { id, text, .. } => SidebarBlock::Line { id, text, collapsed },
+        }
+    }
+
+    fn is_collapsed(&self) -> bool {
+        match self {
+            SidebarBlock::Menu(menu) => menu.is_collapsed(),
+            SidebarBlock::Line { collapsed, .. } => *collapsed,
+        }
+    }
+}
+
+impl SidebarItem for SidebarBlock {
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self {
+            SidebarBlock::Menu(menu) => (*menu)
+                .gap(Pixels::ZERO)
+                .render(id, window, cx)
+                .into_any_element(),
+            SidebarBlock::Line { collapsed: true, .. } => div().into_any_element(),
+            SidebarBlock::Line { id, text, .. } => div()
+                .id(id)
+                .test_support()
+                .aria_label(text.clone())
+                .px(cx.theme().spacing_tokens().sm)
+                .text_role(TextRole::Meta)
+                .text_color(cx.theme().muted_foreground)
+                .truncate()
+                .child(text)
+                .into_any_element(),
+        }
+    }
+}
+
 fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
     let store = mail.store();
     let mut entries = Vec::new();
@@ -2721,6 +2939,10 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 delimiter: mailbox.delimiter,
                 uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
                 unread,
+                total: match mailbox.role {
+                    Some(MailboxRole::Drafts) => store.message_count(id).unwrap_or_default(),
+                    _ => 0,
+                },
                 name: mailbox.name,
             })
             .collect();
@@ -2750,6 +2972,7 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], l
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
+    use engine::SyncEvent;
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
@@ -3205,6 +3428,50 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    async fn a_syncing_account_shows_its_progress_under_its_name_and_no_footer_paragraph(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestQueryExt as _;
+
+        let demo = Demo::open(cx, 20).await;
+        let account = cx.update(|cx| demo.mail.read(cx).accounts()[0].account.id);
+        let report = |cx: &mut TestAppContext, event| {
+            demo.mail
+                .update(cx, |mail, cx| mail.report_sync(account, event, cx));
+            cx.run_until_parked();
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let line = window.try_find("sync-line/demo1@example.org");
+                let glyph = window.find("account-status/demo1@example.org");
+                let row = window.find_by_label("demo1@example.org").bounds();
+                let progress = "Fetching Inbox · 3,120 of 5,040";
+                let shown = window.find_all_by_label(progress).len();
+                (line, glyph.label().map(str::to_owned), row, shown)
+            })
+            .unwrap()
+        };
+        let progress = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 3120,
+            total: 5040,
+        };
+        let (line, glyph, row, shown) = report(cx, progress);
+        let line = line.expect("a line under the syncing account");
+        assert_eq!(
+            (line.label(), glyph.as_deref(), shown),
+            (
+                Some("Fetching Inbox · 3,120 of 5,040"),
+                Some("Fetching Inbox · 3,120 of 5,040"),
+                2
+            )
+        );
+        assert_eq!(line.bounds().size.height, gpui_kit::px(16.));
+        assert!(line.bounds().top() >= row.bottom(), "{:?} under {row:?}", line.bounds());
+        let (line, glyph, ..) = report(cx, SyncEvent::Watching);
+        assert_eq!((line.is_none(), glyph.as_deref()), (true, Some("Up to date")));
+    }
+
     fn select_first(inbox: &mut Inbox, window: &mut Window, cx: &mut Context<Inbox>) {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
@@ -3558,6 +3825,7 @@ mod tests {
             delimiter: Some('/'),
             uid_validity: None,
             unread: 0,
+            total: 0,
         }
     }
 
@@ -3566,12 +3834,42 @@ mod tests {
         let mut mailboxes = [
             entry("Projects", None),
             entry("Deleted Items", Some(MailboxRole::Trash)),
+            entry("Drafts", Some(MailboxRole::Drafts)),
             entry("Sent Items", Some(MailboxRole::Sent)),
+            entry("Archive", Some(MailboxRole::Archive)),
             entry("INBOX", Some(MailboxRole::Inbox)),
             entry("Lists", None),
         ];
         mailboxes.sort_by_key(MailboxEntry::order);
         let labels: Vec<_> = mailboxes.iter().map(MailboxEntry::label).collect();
-        assert_eq!(labels, ["Inbox", "Sent", "Trash", "Lists", "Projects"]);
+        assert_eq!(
+            labels,
+            ["Inbox", "Sent", "Drafts", "Archive", "Trash", "Lists", "Projects"]
+        );
+    }
+
+    #[test]
+    fn the_sidebar_counts_unread_in_inboxes_and_folders_the_total_in_drafts_and_nothing_else() {
+        let roles = [
+            None,
+            Some(MailboxRole::Inbox),
+            Some(MailboxRole::Drafts),
+            Some(MailboxRole::Sent),
+            Some(MailboxRole::Archive),
+            Some(MailboxRole::Trash),
+            Some(MailboxRole::Junk),
+        ];
+        assert_eq!(
+            roles.map(|role| sidebar_count(role, 3, 7)),
+            [
+                Count::Unread(3),
+                Count::Unread(3),
+                Count::Total(7),
+                Count::None,
+                Count::None,
+                Count::None,
+                Count::None,
+            ]
+        );
     }
 }

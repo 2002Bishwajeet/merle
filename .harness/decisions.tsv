@@ -1,0 +1,9 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T20:07:42+01:00	start	new branch from origin/main	no remote branch for #251	git ls-remote exit 2	ok
+2026-12-21T20:31:29+01:00	design	Snoozed follows the first Inbox row (All accounts group when several accounts), Scheduled in a Later group after Accounts	Sidebar children are one type; issue order Inbox Snoozed Sent Drafts Archive, then Accounts, then Scheduled	crates/app/src/inbox.rs render_sidebar	ok
+2026-12-21T20:31:29+01:00	design	Sync line via own SidebarItem enum (SidebarBlock) under the account menu	SidebarMenuItem is one line; group children must be SidebarItem	crates/app/src/inbox.rs SidebarBlock	ok
+2026-12-21T20:31:29+01:00	design	Rows 36 px via min_h on SidebarMenuItem, menu gap zero	gpui-kit sets h_7 after the item style; min-height wins	components/mailbox_row.rs item()	ok
+2026-12-21T20:31:29+01:00	design	Junk counts none like Sent/Archive/Trash	DESIGN lists Inbox, user folders, Drafts as counted only	inbox.rs sidebar_count	ok
+2026-12-21T20:31:29+01:00	design	Drafts total from new Store::message_count	unread query has no total	crates/store/src/listing.rs	store test pass
+2026-12-21T20:31:29+01:00	design	driver resize WxH reopens the inbox at that size	inbox.txt needs 900x700; no resize command existed	crates/app/src/driver.rs	ok
+2026-12-21T20:31:29+01:00	verify	clippy app+store all targets with driver	compiles clean	/tmp log clippy	exit 0

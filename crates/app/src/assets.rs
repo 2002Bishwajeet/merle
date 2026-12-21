@@ -10,6 +10,11 @@ const INTER: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
+/// The top bar's mark: the envelope-flap stroke of the monogram placeholder (docs/DESIGN.md,
+/// "Shell"), drawn in `cta-ink` over a `cta` square.
+pub const MARK: &str = "brand/mark.svg";
+const MARK_SVG: &[u8] = include_bytes!("../assets/brand/mark.svg");
+
 /// Registers the bundled faces with the text system. The system's faces stay loaded, so text in
 /// scripts Inter lacks (CJK, Arabic, Hebrew, Devanagari, Thai) falls back to them.
 pub fn load_fonts(cx: &App) -> Result<()> {
@@ -62,6 +67,9 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == MARK {
+            return Ok(Some(Cow::Borrowed(MARK_SVG)));
+        }
         match MailIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => Assets.load(path),
@@ -151,6 +159,12 @@ mod tests {
     #[test]
     fn loads_trust_icons() {
         assert!(AppAssets.load("icons/shield-check.svg").unwrap().is_some());
+    }
+
+    #[test]
+    fn loads_the_monogram_mark() {
+        let mark = AppAssets.load(MARK).unwrap().expect("the mark is bundled");
+        assert!(std::str::from_utf8(&mark).unwrap().starts_with("<svg"));
     }
 
     #[test]

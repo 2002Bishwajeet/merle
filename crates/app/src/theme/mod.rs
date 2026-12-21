@@ -183,6 +183,46 @@ pub fn compact_sidebar_below() -> Rems {
     rems(1120. / BASE_FONT_SIZE)
 }
 
+/// The height of the top bar and of every pane header, so their titles share a baseline.
+pub fn header_height() -> Rems {
+    rems(48. / BASE_FONT_SIZE)
+}
+
+/// The height of chrome controls: the top bar's search field and toolbar buttons.
+pub fn control_height() -> Rems {
+    rems(32. / BASE_FONT_SIZE)
+}
+
+/// The height of form controls, onboarding's and the sidebar's Compose button.
+pub fn form_control_height() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
+/// The widest the top bar's search field draws.
+pub fn search_width() -> Rems {
+    rems(560. / BASE_FONT_SIZE)
+}
+
+/// The side of the top bar's mark.
+pub fn mark_size() -> Rems {
+    rems(24. / BASE_FONT_SIZE)
+}
+
+/// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
+pub fn sidebar_width() -> Pixels {
+    px(232.)
+}
+
+/// The height of a sidebar row.
+pub fn sidebar_row_height() -> Rems {
+    rems(36. / BASE_FONT_SIZE)
+}
+
+/// The corner radius of the sheet the mail sits on.
+pub fn sheet_radius() -> Pixels {
+    px(16.)
+}
+
 /// The width of the account setup form.
 pub fn setup_form_width() -> Rems {
     rems(28.)
@@ -202,7 +242,7 @@ pub fn snippet_min_width() -> Rems {
 /// The height of the gallery's mailbox frame. The sidebar lists its rows virtually, so it needs
 /// a definite height to draw them.
 pub fn gallery_mailboxes_height() -> Rems {
-    rems(10.)
+    rems(13.)
 }
 
 /// The narrowest the reader header or the remote content bar's text draws before the button
@@ -728,6 +768,17 @@ mod tests {
     fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 660.);
+        let shell = [
+            header_height(),
+            control_height(),
+            form_control_height(),
+            search_width(),
+            mark_size(),
+            sidebar_row_height(),
+        ]
+        .map(|length| pixels(length).round());
+        assert_eq!(shell, [48., 32., 40., 560., 24., 36.]);
+        assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
     }
 
     #[test]
