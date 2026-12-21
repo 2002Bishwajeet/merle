@@ -2335,27 +2335,28 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
 fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
     let (database, key) = (profile.database.clone(), profile.key.clone());
     let (found, changes) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        let Ok(store) = Store::open(&database, &key) else {
-            return;
-        };
-        let mut seen = (0, None);
-        while !found.is_closed() {
-            std::thread::sleep(AGENT_CHECK);
-            if let Some(activity) = agent_activity(&store, seen) {
-                seen = (activity.end, activity.waiting);
-                if found.send_blocking(activity).is_err() {
-                    return;
+    let polling = cx.background_spawn({
+        let timers = cx.background_executor().clone();
+        async move {
+            let Ok(store) = Store::open(&database, &key) else {
+                return;
+            };
+            let mut seen = (0, None);
+            loop {
+                timers.timer(AGENT_CHECK).await;
+                if let Some(activity) = agent_activity(&store, seen) {
+                    seen = (activity.end, activity.waiting);
+                    if found.send(activity).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
     });
     cx.spawn(async move |this, cx| {
+        let _polling = polling;
         while let Ok(activity) = changes.recv().await {
-            if this
-                .update(cx, |mail, cx| mail.apply_agents(activity, cx))
-                .is_err()
-            {
+            if this.update(cx, |mail, cx| mail.apply_agents(activity, cx)).is_err() {
                 break;
             }
         }
