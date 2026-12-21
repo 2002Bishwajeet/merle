@@ -105,10 +105,12 @@ mod tests {
     fn the_bundled_fonts_load() {
         let faces = INTER.map(|bytes| {
             let face = face(bytes);
-            let family = face
-                .localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME)
-                .english_or_first()
-                .map(|name| name.to_string());
+            let name = |id| {
+                face.localized_strings(id)
+                    .english_or_first()
+                    .map(|name| name.to_string())
+            };
+            let family = name(StringId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(StringId::FAMILY_NAME));
             (family, face.attributes().weight.value())
         });
         let inter = || Some("Inter".to_owned());
