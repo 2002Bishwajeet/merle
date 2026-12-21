@@ -1,0 +1,19 @@
+# HTML mail in dark appearance (#246). A message that sets no colours of its own takes the theme's
+# background and text colour; a newsletter that sets its own keeps them, on a light card, as its
+# sender laid it out. Switching appearance paints the open message again without reopening it.
+seed 0
+deliver photos
+# The first newsletter was selected before the message arrived above it.
+key k
+wait-idle
+appearance light
+screenshot reader-dark-01-plain-light.png
+appearance dark
+wait-idle
+screenshot reader-dark-01-plain-dark.png
+key j
+wait-idle
+screenshot reader-dark-02-newsletter-dark.png
+appearance light
+wait-idle
+screenshot reader-dark-02-newsletter-light.png
