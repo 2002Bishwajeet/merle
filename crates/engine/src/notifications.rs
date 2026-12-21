@@ -201,7 +201,10 @@ impl Notifier {
             if let Some(quiet) = line.strip_prefix("quiet ") {
                 notifier.quiet = quiet == "1";
             } else if let Some(queued) = parse_queued(line) {
-                notifier.next_alert = notifier.next_alert.max(queued.alert.0 + 1);
+                let Some(next_alert) = queued.alert.0.checked_add(1) else {
+                    continue;
+                };
+                notifier.next_alert = notifier.next_alert.max(next_alert);
                 if queued.shown {
                     notifier.queue.push_back(queued);
                 } else {
@@ -443,19 +446,20 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.set_keywords_allowed(mailbox, allowed)
     }
 
-    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
-        self.store.add_messages(mailbox, messages)?;
+    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>> {
+        let moved = self.store.add_messages(mailbox, messages)?;
         let mut inboxes = self.inboxes.borrow_mut();
         let Some(inbox) = inboxes.get_mut(&mailbox) else {
-            return Ok(());
+            return Ok(moved);
         };
         let Some((_, uid_next)) = inbox.synced else {
-            return Ok(());
+            return Ok(moved);
         };
         let account = inbox.account;
-        inbox
-            .arrived
-            .extend(messages.iter().filter(|m| m.uid >= uid_next).map(|m| NewMail {
+        let new = messages
+            .iter()
+            .filter(|m| m.uid >= uid_next && !moved.contains(&m.uid));
+        inbox.arrived.extend(new.map(|m| NewMail {
                 key: MailKey {
                     account,
                     mailbox,
@@ -465,17 +469,13 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
                 subject: m.envelope.subject.clone(),
                 seen: m.flags.seen,
             }));
-        Ok(())
+        Ok(moved)
     }
 
-    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {
-        self.store.update_flags(mailbox, updates)?;
-        let read = updates
-            .iter()
-            .filter(|u| u.flags.seen || u.flags.deleted)
-            .map(|u| u.uid);
-        self.report_gone(mailbox, read);
-        Ok(())
+    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
+        let gone = self.store.update_flags(mailbox, updates)?;
+        self.report_gone(mailbox, gone.iter().copied());
+        Ok(gone)
     }
 
     fn remove_messages(&mut self, mailbox: MailboxId, uids: &[Uid]) -> Result<()> {
@@ -798,9 +798,17 @@ mod tests {
 
     #[test]
     fn a_damaged_queue_loads_what_it_can() {
-        let text = format!("{FORMAT}\nquiet 1\n1 10 0 3 1\n1 10 5 x 1\n1 10 6 4 1 9\n1 10 7 5 1\n");
+        let text = format!(
+            "{FORMAT}\nquiet 1\n1 10 0 3 1\n1 10 5 x 1\n1 10 6 4 1 9\n1 10 7 5 1\n1 10 8 {} 1\n",
+            u64::MAX
+        );
         let (mut notifier, _) = Notifier::load(&text);
-        assert_eq!(notifier.withdraw(&[key(ADA, 6), key(ADA, 7)]), [AlertId(5)]);
+        assert_eq!(
+            notifier.withdraw(&[key(ADA, 6), key(ADA, 7), key(ADA, 8)]),
+            [AlertId(5)]
+        );
+        notifier.quiet = false;
+        assert_eq!(notifier.arrived(&batch(ADA, 9..=9), &[])[0].id, AlertId(6));
     }
 
     #[test]
@@ -883,14 +891,15 @@ mod tests {
         fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Ok(())
         }
-        fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
+        fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>> {
             let uids = uids(self, mailbox);
             uids.extend(messages.iter().map(|m| m.uid));
             uids.sort_unstable();
-            Ok(())
+            Ok(Vec::new())
         }
-        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
-            Ok(())
+        fn update_flags(&mut self, _: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
+            let read = updates.iter().filter(|u| u.flags.seen || u.flags.deleted);
+            Ok(read.map(|u| u.uid).collect())
         }
         fn remove_messages(&mut self, mailbox: MailboxId, gone: &[Uid]) -> Result<()> {
             uids(self, mailbox).retain(|uid| !gone.contains(uid));
@@ -970,8 +979,8 @@ mod tests {
         }
     }
 
-    fn changes_after(
-        change: impl FnOnce(&mut InboxChanges<Memory, &mut dyn FnMut(InboxChange)>),
+    fn changes_after<R>(
+        change: impl FnOnce(&mut InboxChanges<Memory, &mut dyn FnMut(InboxChange)>) -> R,
     ) -> Vec<InboxChange> {
         let mut changes = Vec::new();
         let mut record = |c| changes.push(c);

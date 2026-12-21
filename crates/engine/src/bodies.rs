@@ -1325,10 +1325,10 @@ mod tests {
         fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
             Err(Error::NotFound("unused".into()))
         }
-        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
+        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<Vec<Uid>> {
             Err(Error::NotFound("unused".into()))
         }
-        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
+        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<Vec<Uid>> {
             Err(Error::NotFound("unused".into()))
         }
         fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {

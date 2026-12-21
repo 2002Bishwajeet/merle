@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T19:16:33Z	start	new branch from origin/main	no remote branch for #113	git ls-remote exit 2	started
+2026-12-21T19:16:33Z	design	LocalStore::add_messages returns UIDs that replaced a move placeholder; update_flags returns UIDs that became read or deleted	brief likely causes 1 and 3; owned Vec<Uid> keeps the engine API plain	crates/engine/src/sync.rs	chosen
+2026-12-21T19:16:33Z	design	Store::add_messages keeps Vec<MessageId>; pub(crate) add_copies also returns moved UIDs	~60 test call sites use the ids; avoids churn	crates/store/src/messages.rs	chosen
+2026-12-21T19:16:33Z	design	acceptance tests for moves and flag compare live in crates/store/tests/sync.rs	need the real store action queue and placeholders; engine cannot depend on store	crates/store/tests/sync.rs	chosen
+2026-12-21T19:16:33Z	risk	mail marked read locally other than by opening (mark all read) is no longer withdrawn by the next sync	stored copy is already read when the server reports it; app should withdraw on local mark-read (follow-up, app out of scope)	crates/app/src/inbox.rs:1366	open
+2026-12-21T19:28:20Z	unit	three fixes with tests; engine, store, mcp tests and clippy pass locally	acceptance tests in store sync tests and engine notifications tests	/tmp log ergane-rust-mail-113-all	pass 848/848
