@@ -7,7 +7,7 @@ cargo nextest run -p mail-store --test sync -E 'test(a_queued_move_into_the_inbo
 # "A test: a state line with alert id `u64::MAX` is skipped (`checked_add`), and
 # `a_damaged_queue_loads_what_it_can` covers it."
 cargo nextest run -p engine -E 'test(a_damaged_queue_loads_what_it_can)'
-grep -q 'u64::MAX' <(sed -n '/fn a_damaged_queue_loads_what_it_can/,/^    }/p' crates/engine/src/notifications.rs)
+grep -q 'u64::MAX' <(sed -n '/fn a_damaged_queue_loads_what_it_can/,/^}/p' crates/engine/tests/notifications.rs)
 
 # "A test: a full flag compare with no seen/deleted changes reports no `Gone` keys."
 cargo nextest run -p mail-store --test sync -E 'test(a_full_flag_compare_with_no_seen_or_deleted_change_reports_nothing_gone)'
