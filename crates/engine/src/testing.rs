@@ -58,6 +58,7 @@ struct State {
     unreadable: Vec<(String, Uid)>,
     unreadable_summaries: Vec<(String, Uid)>,
     cut: Vec<(String, Uid, usize)>,
+    whole_chunks: bool,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -105,6 +106,7 @@ impl FakeServer {
                 unreadable: Vec::new(),
                 unreadable_summaries: Vec::new(),
                 cut: Vec::new(),
+                whole_chunks: false,
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -196,6 +198,12 @@ impl FakeServer {
     /// `mailbox`, while `fetch_structures` still reports the size of all of it.
     pub fn cut_body(&self, mailbox: &str, uid: Uid, keep: usize) {
         self.lock().cut.push((mailbox.to_owned(), uid, keep));
+    }
+
+    /// Makes `fetch_body_chunk` answer the whole message whatever offset and length it is
+    /// asked for, as a server that ignores `<offset.len>` does.
+    pub fn ignore_ranges(&self) {
+        self.lock().whole_chunks = true;
     }
 
     /// The UIDs of each `fetch_sections` since the last call.
@@ -642,8 +650,12 @@ impl ImapSession for FakeSession {
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
         self.server.injected_failure("fetch_body_chunk")?;
+        let whole = self.server.lock().whole_chunks;
         self.with_selected(|mailbox| {
             mailbox.messages.iter().find(|m| m.uid == uid.get()).map(|m| {
+                if whole {
+                    return m.raw.clone();
+                }
                 let start = usize::try_from(offset).map_or(m.raw.len(), |o| o.min(m.raw.len()));
                 let end = start.saturating_add(max_len as usize).min(m.raw.len());
                 m.raw[start..end].to_vec()

@@ -24,6 +24,11 @@ const HEADER_BYTES: u64 = 2 * 1024;
 /// their transfer encoding.
 const INLINE_IMAGES_UP_TO: u64 = 2 * 1024 * 1024;
 const BODY_CHUNK: u32 = 1024 * 1024;
+/// Most bytes of one text part fetched of a message over 2 MiB; a larger one is left on the
+/// server like an attachment.
+const TEXT_PART_UP_TO: u64 = BATCH_BYTES;
+/// Default for the most bytes of a message [`fetch_body`] and [`fetch_source`] download whole.
+pub const DEFAULT_MAX_BODY: u64 = 50 * 1024 * 1024;
 const MIME_FIELDS: [&str; 4] = [
     "Content-Type",
     "Content-Transfer-Encoding",
@@ -256,7 +261,7 @@ pub async fn fetch_body(
     store: &mut impl LocalStore,
     message: MessageId,
 ) -> Result<Vec<u8>> {
-    fetch_body_up_to(imap, store, message, u64::MAX).await
+    fetch_body_up_to(imap, store, message, DEFAULT_MAX_BODY).await
 }
 
 /// [`fetch_body`], but a message it would have to fetch whole (signed or encrypted with OpenPGP,
@@ -313,7 +318,7 @@ pub async fn fetch_source(
     loop {
         let copy = select_copy(imap, store, message).await?;
         let fetched = async {
-            let raw = fetch_whole(imap, copy.1, u64::MAX).await?;
+            let raw = fetch_whole(imap, copy.1, DEFAULT_MAX_BODY).await?;
             store.save_body(message, &raw)?;
             Ok(raw)
         }
@@ -350,6 +355,12 @@ pub async fn fetch_part(
                 let chunk = imap
                     .fetch_part_chunk(copy.1, part, offset, BODY_CHUNK, bytes)
                     .await?;
+                if chunk.len() > BODY_CHUNK as usize {
+                    return Err(Error::Protocol(format!(
+                        "chunk of {} bytes, asked for {BODY_CHUNK}",
+                        chunk.len()
+                    )));
+                }
                 offset += chunk.len() as u64;
                 write(&chunk, bytes)?;
                 if chunk.len() < BODY_CHUNK as usize {
@@ -438,16 +449,41 @@ fn text_bytes(part: &BodyPart) -> u64 {
     own + part.parts.iter().map(text_bytes).sum::<u64>()
 }
 
+/// The raw message, at most `up_to` bytes. Stops at the size the server reports (RFC822.SIZE)
+/// when its structure can be read; a chunk longer than asked, or bytes past that size, are a
+/// [`Error::Protocol`], as from a server that ignores `<offset.len>`.
 async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
+    let size = match imap.fetch_structures(&[uid]).await {
+        Ok(mut structures) => structures.pop().map(|s| s.size),
+        Err(Error::Protocol(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if size.is_some_and(|size| size > up_to) {
+        return Err(Error::TooLarge);
+    }
     let mut raw = Vec::new();
     loop {
         let chunk = imap.fetch_body_chunk(uid, raw.len() as u64, BODY_CHUNK).await?;
+        if chunk.len() > BODY_CHUNK as usize {
+            return Err(Error::Protocol(format!(
+                "UID {} chunk of {} bytes, asked for {BODY_CHUNK}",
+                uid.get(),
+                chunk.len()
+            )));
+        }
         let last = chunk.len() < BODY_CHUNK as usize;
         raw.extend_from_slice(&chunk);
-        if raw.len() as u64 > up_to {
+        let len = raw.len() as u64;
+        if size.is_some_and(|size| len > size) {
+            return Err(Error::Protocol(format!(
+                "UID {} has more bytes than its size",
+                uid.get()
+            )));
+        }
+        if len > up_to {
             return Err(Error::TooLarge);
         }
-        if last {
+        if last || size == Some(len) {
             return Ok(raw);
         }
     }
@@ -547,7 +583,10 @@ fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>, 
 }
 
 fn is_text(part: &BodyPart) -> bool {
-    part.parts.is_empty() && part.content_type.starts_with("text/") && !part.attachment
+    part.parts.is_empty()
+        && part.content_type.starts_with("text/")
+        && !part.attachment
+        && part.size <= TEXT_PART_UP_TO
 }
 
 fn is_inline_image(parent: &BodyPart, child: &BodyPart) -> bool {
@@ -1129,7 +1168,7 @@ mod tests {
 
     #[test]
     fn message_over_a_batch_goes_alone() {
-        let text = |n| structure(n, 9 * MIB, leaf("text/plain", 9 * MIB));
+        let text = |n| structure(n, 7 * MIB, leaf("text/plain", 7 * MIB));
         let structures = [text(1), text(2)];
         let sizes: Vec<usize> = batches(&structures).iter().map(|b| b.messages.len()).collect();
         assert_eq!(sizes, [1, 1]);
@@ -1274,6 +1313,36 @@ mod tests {
         let err = text_parts(&mut session, uid, MIB).await.unwrap_err();
         assert!(matches!(err, Error::TooLarge));
         assert!(text_parts(&mut session, uid, 4 * MIB).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_of_a_server_that_ignores_ranges_is_a_protocol_error() {
+        let raw = mixed_with_text(2 * MIB as usize);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.ignore_ranges();
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_of_an_oversized_message_downloads_nothing() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.fail_next("fetch_body_chunk", Error::Gone);
+        let err = fetch_whole(&mut session, uid, 10).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge), "{err:?}");
+    }
+
+    #[test]
+    fn text_part_over_the_cap_is_left_on_the_server() {
+        let body = multipart(
+            "mixed",
+            vec![leaf("text/plain", 10), leaf("text/csv", TEXT_PART_UP_TO + 1)],
+        );
+        let plan = plan(&structure(1, 20 * MIB, body.clone()));
+        assert!(plan.contains(&Section::Part(vec![1])), "{plan:?}");
+        assert!(!plan.contains(&Section::Part(vec![2])), "{plan:?}");
+        assert_eq!(text_bytes(&body), 10);
     }
 
     #[tokio::test]
