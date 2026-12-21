@@ -439,6 +439,14 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.set_history_below(mailbox, below)
     }
 
+    fn full_compare_owed(&self, mailbox: MailboxId) -> Result<bool> {
+        self.store.full_compare_owed(mailbox)
+    }
+
+    fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> Result<()> {
+        self.store.set_full_compare_owed(mailbox, owed)
+    }
+
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
         self.store.set_keywords_allowed(mailbox, allowed)
     }

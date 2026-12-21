@@ -1539,7 +1539,7 @@ impl Reader {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(name))
-                        .description(AttachmentDescription::new(file.description())),
+                        .description(AttachmentDescription::new(file.description()).tabular_figures()),
                 )
                 .actions(
                     AttachmentActions::new()

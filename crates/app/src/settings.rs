@@ -778,7 +778,7 @@ impl SettingsScreen {
             .description("A larger message waits in the reader until you download it."),
         );
         SettingPage::new("Accounts")
-            .description("The accounts rust-mail syncs. Passwords stay in the system keyring.")
+            .description("The accounts Merle syncs. Passwords stay in the system keyring.")
             .groups(groups)
             .group(add)
             .group(downloads)
@@ -866,7 +866,7 @@ impl SettingsScreen {
                                 .on_click(|on, _, cx| desktop::set_keep_running(*on, cx))
                         }),
                     )
-                    .description("Closing the window leaves rust-mail syncing and notifying."),
+                    .description("Closing the window leaves Merle syncing and notifying."),
                 ),
         )
     }
@@ -1028,7 +1028,7 @@ impl SettingsScreen {
         let access = SettingGroup::new()
             .item(
                 SettingItem::new(
-                    "Let agents use rust-mail",
+                    "Let agents use Merle",
                     switch(
                         "agents-enabled".into(),
                         |settings| settings.agents.enabled,
@@ -1037,7 +1037,7 @@ impl SettingsScreen {
                     ),
                 )
                 .description(
-                    "Agents connect with rust-mail mcp and see only what you allow here. Every call is logged.",
+                    "Agents connect with merle-mcp and see only what you allow here. Every call is logged.",
                 ),
             )
             .item(
@@ -1050,7 +1050,7 @@ impl SettingsScreen {
                         |settings| settings.agents.enabled,
                     ),
                 )
-                .description("You approve each message in rust-mail before it goes."),
+                .description("You approve each message in Merle before it goes."),
             );
         let mail_state = self.mail.read(cx);
         let accounts = mail_state.accounts().iter().map(|state| {
@@ -1739,7 +1739,7 @@ impl Render for SettingsScreen {
                     .py(space.sm)
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().text_role(TextRole::Title).child("Settings"))
+                    .child(div().text_role(TextRole::ViewTitle).child("Settings"))
                     .child(
                         Button::new("close-settings")
                             .ghost()
@@ -1761,6 +1761,17 @@ impl Render for SettingsScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_text_names_merle_and_its_mcp_binary() {
+        let source = include_str!("settings.rs");
+        let old = concat!("rust", "-mail");
+        let shown = source
+            .lines()
+            .filter(|line| line.contains(old) && line.contains('"'));
+        assert_eq!(shown.count(), 0);
+        assert!(source.contains("Agents connect with merle-mcp"));
+    }
 
     #[test]
     fn a_fingerprint_reads_in_groups_of_four() {

@@ -9,11 +9,13 @@ mod literals;
 mod palette;
 
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, Pixels, Rems, SharedString, Size, Styled, Subscription, Window, px, rems, size,
+    App, Context, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription,
+    Window, px, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -48,13 +50,19 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
     }
 }
 
-/// GPUI Kit keeps `list.active` at 20% alpha at most, so selected list items draw `accent`,
-/// which holds `selected`, in place of the active highlight.
+/// GPUI Kit keeps `list.active` at 20% alpha at most, so its selected list items draw `accent`
+/// in place of the active highlight. `accent` also paints Ghost button and menu item hover, so
+/// it holds `active`; the selected row draws `selected` itself (`MessageRow::cursor`).
 fn install(accent: Accent, theme: &mut Theme) {
     let (light, dark) = product_themes(&PALETTE, accent);
     theme.light_theme = light;
     theme.dark_theme = dark;
     theme.list.active_highlight = false;
+}
+
+/// The opaque fill of the selected row (the cursor): the `selected` role.
+pub fn selected_fill(theme: &Theme) -> Hsla {
+    theme.sidebar_accent
 }
 
 /// GPUI Kit's light and dark themes for `palette` with `accent`.
@@ -64,7 +72,8 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
         let mut config = ThemeConfig::default();
         config.name = SharedString::new_static(name);
         config.mode = mode;
-        config.font_size = Some(16.);
+        config.font_size = Some(BASE_FONT_SIZE);
+        config.font_family = Some(SharedString::new_static("Inter"));
         config.radius = Some(6);
         config.radius_lg = Some(8);
         config.shadow = Some(false);
@@ -122,7 +131,7 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.muted_foreground = role(roles.mute);
     colors.scrollbar_thumb = role(roles.mute);
 
-    colors.accent = role(roles.selected);
+    colors.accent = role(roles.active);
     colors.list_active = role(roles.selected);
     colors.list_active_border = role(roles.selected);
     colors.sidebar_accent = role(roles.selected);
@@ -168,9 +177,10 @@ pub fn message_list_width() -> Rems {
     rems(24.)
 }
 
-/// Below this window width the sidebar shrinks to its icons, leaving the reader room.
+/// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
+/// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
-    rems(70.)
+    rems(1120. / BASE_FONT_SIZE)
 }
 
 /// The width of the account setup form.
@@ -201,9 +211,10 @@ pub fn reader_wrap_width() -> Rems {
     rems(10.)
 }
 
-/// The widest the reader's simplified text runs, to keep lines readable.
+/// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
+/// readable.
 pub fn reader_text_width() -> Rems {
-    rems(42.)
+    rems(660. / BASE_FONT_SIZE)
 }
 
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
@@ -250,47 +261,84 @@ pub fn preview_actions_inset() -> Pixels {
     px(2.)
 }
 
-/// A role in the type scale. Sizes are in rems of the theme's 16 px base font, so they follow
-/// interface zoom with the rest of GPUI Kit.
+/// The theme's base font size in pixels, `font_size` in `product_themes`: rems are this many
+/// pixels.
+const BASE_FONT_SIZE: f32 = 14.;
+
+/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
+/// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
-    /// Dates, counts and other metadata: 12 px.
+    /// Times, counts, group labels and chips: 12/16 at 400, with tabular figures.
     Meta,
-    /// App-owned chrome such as section labels, trust lines and notices: 13 px. GPUI Kit's own
-    /// controls draw their labels at 14 px.
+    /// App-owned chrome such as snippets, notices, the trust line and descriptions: 13/18 at 400.
     Chrome,
-    /// Message list rows: 14 px.
+    /// List rows, nav, controls and field labels: 14/20 at 400.
     List,
-    /// Message body text in the reader: 15 px with a 1.5 line height.
+    /// The reader's body: 15 with a 1.7 line height, at 400.
     Reader,
-    /// The subject at the top of the reader: 18 px.
-    Title,
+    /// Pane titles and settings section titles: 16/24 at 600.
+    PaneTitle,
+    /// The reader's subject: 22/28 at 600.
+    Subject,
+    /// Onboarding step titles and the settings view title: 24/32 at 600.
+    ViewTitle,
 }
 
 impl TextRole {
     pub fn size(self) -> Rems {
-        rems(self.metrics().0)
+        rems(self.metrics().0 / BASE_FONT_SIZE)
     }
 
     pub fn line_height(self) -> Rems {
-        rems(self.metrics().1)
+        rems(self.metrics().1 / BASE_FONT_SIZE)
     }
 
-    fn metrics(self) -> (f32, f32) {
+    pub fn weight(self) -> FontWeight {
+        self.metrics().2
+    }
+
+    /// Whether the role's digits are tabular, so times and counts line up.
+    fn tabular(self) -> bool {
+        self == Self::Meta
+    }
+
+    fn metrics(self) -> (f32, f32, FontWeight) {
         match self {
-            Self::Meta => (0.75, 1.),
-            Self::Chrome => (0.8125, 1.125),
-            Self::List => (0.875, 1.25),
-            Self::Reader => (0.9375, 0.9375 * 1.5),
-            Self::Title => (1.125, 1.5),
+            Self::Meta => (12., 16., FontWeight::NORMAL),
+            Self::Chrome => (13., 18., FontWeight::NORMAL),
+            Self::List => (14., 20., FontWeight::NORMAL),
+            Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),
+            Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
+            Self::Subject => (22., 28., FontWeight::SEMIBOLD),
+            Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
         }
     }
 }
 
-/// Sets an element's text size and line height from a [`TextRole`].
+/// Inter's tabular figures, shared by every element that asks for them.
+fn tabular_figures() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    TABULAR.clone()
+}
+
+/// Sets an element's text from a [`TextRole`], and tabular figures for times, counts and sizes.
 pub trait StyledText: Styled + Sized {
     fn text_role(self, role: TextRole) -> Self {
-        self.text_size(role.size()).line_height(role.line_height())
+        let styled = self
+            .text_size(role.size())
+            .line_height(role.line_height())
+            .font_weight(role.weight());
+        if role.tabular() {
+            styled.tabular_figures()
+        } else {
+            styled
+        }
+    }
+
+    fn tabular_figures(self) -> Self {
+        self.font_features(tabular_figures())
     }
 }
 
@@ -375,7 +423,12 @@ mod tests {
             ("warning", theme.warning, roles.ink),
             ("muted.foreground", theme.muted_foreground, roles.mute),
             ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
-            ("accent", theme.accent, roles.selected),
+            ("accent", theme.accent, roles.active),
+            (
+                "accent (button and menu hover)",
+                theme.tokens.accent.color,
+                roles.active,
+            ),
             ("list.active.border", theme.list_active_border, roles.selected),
             ("sidebar.accent", theme.sidebar_accent, roles.selected),
             ("selection", theme.selection, roles.selected),
@@ -452,15 +505,16 @@ mod tests {
             (
                 "muted text on a selected row",
                 theme.muted_foreground,
-                theme.accent,
+                theme.sidebar_accent,
                 4.5,
             ),
             (
                 "text on a selected row",
-                theme.accent_foreground,
-                theme.accent,
+                theme.sidebar_accent_foreground,
+                theme.sidebar_accent,
                 7.,
             ),
+            ("text on hover", theme.accent_foreground, theme.accent, 7.),
             (
                 "active mailbox",
                 theme.sidebar_accent_foreground,
@@ -560,15 +614,19 @@ mod tests {
     }
 
     #[test]
-    fn selected_list_items_draw_the_opaque_selected_role() {
+    fn hover_draws_the_active_role_and_the_selected_row_stays_opaque() {
         let mut theme = Theme::default();
         install(Accent::default(), &mut theme);
-        let light = theme.light_theme.clone();
-        theme.apply_config(&light);
-        assert_eq!(
-            (theme.list.active_highlight, theme.accent),
-            (false, hex(PALETTE.light.selected))
-        );
+        for (config, roles) in [
+            (theme.light_theme.clone(), PALETTE.light),
+            (theme.dark_theme.clone(), PALETTE.dark),
+        ] {
+            theme.apply_config(&config);
+            assert!(!theme.list.active_highlight);
+            assert_eq!(theme.tokens.accent.color, hex(roles.active), "{}", config.name);
+            assert_eq!(theme.accent, hex(roles.active), "{}", config.name);
+            assert_eq!(selected_fill(&theme), hex(roles.selected), "{}", config.name);
+        }
     }
 
     #[test]
@@ -649,36 +707,72 @@ mod tests {
         assert!(!light.shadow && !dark.shadow);
     }
 
+    const ROLES: [TextRole; 7] = [
+        TextRole::Meta,
+        TextRole::Chrome,
+        TextRole::List,
+        TextRole::Reader,
+        TextRole::PaneTitle,
+        TextRole::Subject,
+        TextRole::ViewTitle,
+    ];
+
     #[test]
-    fn chrome_text_is_13_to_14_px() {
-        assert!((13.0..=14.0).contains(&pixels(TextRole::Chrome.size())));
+    fn the_base_font_size_is_14() {
+        let (light, dark) = themes();
+        assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
+        assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
     }
 
     #[test]
-    fn list_text_is_14_px() {
-        assert_eq!(pixels(TextRole::List.size()), 14.);
+    fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
+        assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
+        assert_eq!(pixels(reader_text_width()).round(), 660.);
     }
 
     #[test]
-    fn reader_text_is_15_px_with_a_1_5_line_height() {
+    fn the_bundled_face_is_the_ui_font() {
+        let (light, dark) = themes();
         assert_eq!(
-            (
-                pixels(TextRole::Reader.size()),
-                pixels(TextRole::Reader.line_height())
-            ),
-            (15., 22.5)
+            (light.font_family.as_ref(), dark.font_family.as_ref()),
+            ("Inter", "Inter")
         );
     }
 
     #[test]
+    fn the_type_scale_follows_the_design_table() {
+        let scale = ROLES.map(|role| {
+            let round = |length: Rems| (pixels(length) * 100.).round() / 100.;
+            (round(role.size()), round(role.line_height()), role.weight().0)
+        });
+        assert_eq!(
+            scale,
+            [
+                (12., 16., 400.),
+                (13., 18., 400.),
+                (14., 20., 400.),
+                (15., 25.5, 400.),
+                (16., 24., 600.),
+                (22., 28., 600.),
+                (24., 32., 600.),
+            ]
+        );
+    }
+
+    #[test]
+    fn times_use_tabular_figures() {
+        assert!(TextRole::Meta.tabular());
+        assert_eq!(tabular_figures().tag_value_list(), [("tnum".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn body_text_keeps_proportional_figures() {
+        assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
+    }
+
+    #[test]
     fn every_role_has_room_for_its_text() {
-        for role in [
-            TextRole::Meta,
-            TextRole::Chrome,
-            TextRole::List,
-            TextRole::Reader,
-            TextRole::Title,
-        ] {
+        for role in ROLES {
             assert!(role.line_height().0 > role.size().0, "{role:?}");
         }
     }
