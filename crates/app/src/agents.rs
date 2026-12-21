@@ -53,6 +53,9 @@ pub(crate) struct Activity {
     pub summary: String,
     /// The draft or send the call wrote, and what became of it.
     pub linked: Option<String>,
+    /// The draft the call wrote while the user can still open it: kept, and neither sent nor
+    /// waiting for approval. Open even before it reaches the server's Drafts mailbox.
+    pub draft: Option<u64>,
 }
 
 /// The newest [`ACTIVITY_SHOWN`] calls agents made, each with the draft or send it wrote.
@@ -63,6 +66,7 @@ pub(crate) fn activity(store: &Store) -> Vec<Activity> {
         .into_iter()
         .map(|call| Activity {
             linked: linked(store, &call),
+            draft: openable(store, &call),
             at: call.at,
             client: call.client.unwrap_or_else(|| "agent".to_owned()),
             summary: match call.outcome.as_str() {
@@ -72,6 +76,11 @@ pub(crate) fn activity(store: &Store) -> Vec<Activity> {
             tool: call.tool,
         })
         .collect()
+}
+
+fn openable(store: &Store, call: &AgentCall) -> Option<u64> {
+    let draft = call.draft.filter(|_| call.send.is_none())?;
+    matches!(store.draft_state(draft), Ok(Some((false, _)))).then_some(draft)
 }
 
 fn linked(store: &Store, call: &AgentCall) -> Option<String> {
@@ -283,6 +292,53 @@ mod tests {
                 ),
                 ("search".into(), r#"{"query":"from:grace review"}"#.into(), None),
             ]
+        );
+    }
+
+    #[test]
+    fn an_agent_draft_opens_from_the_activity_view_before_it_reaches_the_server() {
+        let (_directory, mut store, account) = store();
+        ask_for_demo_send(&mut store).unwrap();
+        let mut draft = LocalDraft {
+            subject: "Lunch?".into(),
+            ..LocalDraft::new(0, account, address("demo1@example.org"))
+        };
+        store
+            .put_agent_draft(&mut draft, "claude-code", "m1@example.org")
+            .unwrap();
+        let save = engine::Action::AppendDraft {
+            draft: draft.id,
+            message: b"Subject: Lunch?\r\n\r\n".to_vec(),
+            replaces: Vec::new(),
+        };
+        store.queue(account, &save).unwrap();
+        store
+            .log_agent_call(&AgentCall {
+                at: SystemTime::now(),
+                client: Some("claude-code".into()),
+                tool: "create_draft".into(),
+                arguments: "{}".into(),
+                outcome: "ok".into(),
+                account: Some(account),
+                draft: Some(draft.id),
+                message_id: Some("m1@example.org".into()),
+                send: None,
+                uid: None,
+            })
+            .unwrap();
+        let openable = |store: &Store| -> Vec<Option<u64>> {
+            activity(store).into_iter().map(|line| line.draft).collect()
+        };
+        let before = openable(&store);
+        let opened = store.draft(draft.id).unwrap().map(|kept| kept.subject);
+        store.hand_over(draft.id, None).unwrap();
+        assert_eq!(
+            (before, opened, openable(&store)),
+            (
+                vec![Some(draft.id), None, None],
+                Some("Lunch?".to_owned()),
+                vec![None, None, None]
+            )
         );
     }
 

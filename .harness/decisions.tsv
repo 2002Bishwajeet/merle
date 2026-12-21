@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T17:41:09Z	fix	Recreated the branch from origin/main for a follow-up	PR #291 merged and its branch deleted; the unmet criterion needs a new change on top of 3084a6e	git log origin/main -1	branch at 3084a6e
+2026-12-21T17:41:09Z	fix	Agent drafts open from their activity-log entry (Open draft) instead of listing unsynced drafts in the Drafts mailbox	The Drafts list only shows synced IMAP messages, for the user drafts too; mixing local rows into the virtualised list is a separate feature. The log entry is already written when the draft is	crates/app/src/agents.rs openable	clippy -p app clean
+2026-12-21T17:41:09Z	fix	Test: queued agent draft, no IMAP, is openable; not once handed over	A bug fix comes with the test that would have caught it; app tests run on CI only	crates/app/src/agents.rs an_agent_draft_opens_from_the_activity_view_before_it_reaches_the_server	/tmp/ergane-rust-mail-27-clippy.log exit=0

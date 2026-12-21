@@ -68,6 +68,8 @@ pub enum SettingsEvent {
     Close,
     AddAccount,
     EditAccount(AccountId),
+    /// Opens the agent's draft with this id in the compose pane.
+    OpenDraft(u64),
 }
 
 enum Check {
@@ -985,7 +987,8 @@ impl SettingsScreen {
             )
     }
 
-    fn agents_page(&self, cx: &App) -> SettingPage {
+    fn agents_page(&self, cx: &Context<Self>) -> SettingPage {
+        let this = cx.entity().downgrade();
         let mail = self.mail.clone();
         let switch = |id: String,
                       on: fn(&Settings) -> bool,
@@ -1131,6 +1134,19 @@ impl SettingsScreen {
                                     .clone()
                                     .map(|linked| div().text_role(TextRole::Chrome).child(linked)),
                             )
+                            .children(line.draft.map(|draft| {
+                                let this = this.clone();
+                                h_flex().child(
+                                    Button::new(SharedString::from(format!("open-agent-draft-{index}")))
+                                        .outline()
+                                        .small()
+                                        .label("Open draft")
+                                        .on_click(move |_, _, cx| {
+                                            this.update(cx, |_, cx| cx.emit(SettingsEvent::OpenDraft(draft)))
+                                                .ok();
+                                        }),
+                                )
+                            }))
                     });
                     v_flex()
                         .id("agent-activity")

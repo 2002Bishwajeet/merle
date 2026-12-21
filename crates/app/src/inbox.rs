@@ -885,10 +885,22 @@ impl Inbox {
                 }
                 SettingsEvent::AddAccount => this.open_setup(true, window, cx),
                 SettingsEvent::EditAccount(account) => this.edit_account(account, window, cx),
+                SettingsEvent::OpenDraft(draft) => this.open_agent_draft(draft, window, cx),
             },
         ));
         self.settings = Some(settings);
         cx.notify();
+    }
+
+    /// Closes the settings and opens the agent's draft `draft` to edit or send, which makes it
+    /// the user's.
+    fn open_agent_draft(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.mail.read(cx).store().draft(draft).ok().flatten() else {
+            window.push_notification("The draft was sent or discarded.", cx);
+            return;
+        };
+        self.settings = None;
+        self.open_compose(draft, window, cx);
     }
 
     fn on_mail_event(

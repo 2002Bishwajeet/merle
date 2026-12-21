@@ -39,6 +39,8 @@ given back). Agents may make 60 calls a minute, 10 of them drafts or sends.
 
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
+An agent's draft opens from its log entry ("Open draft") as soon as it is written, before it
+reaches the server.
 
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
 on agent access and that account's decryption switch in the app's Settings; the server
