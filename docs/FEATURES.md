@@ -122,4 +122,4 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - Snooze and scheduled send (#23)
 - OpenPGP compose UI: sign/encrypt toggles, auto-encrypt (#52)
-- `rust-mail-mcp` binary as the MCP entry point; approved send (#102)
+- `merle-mcp` binary as the MCP entry point; approved send (#102)

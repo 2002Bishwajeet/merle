@@ -11,7 +11,7 @@ use rmcp::ServiceExt;
 pub use run::run_default;
 pub use server::{Connect, MailServer};
 
-/// Serves `server` over stdin and stdout (`rust-mail-mcp`) until the client disconnects.
+/// Serves `server` over stdin and stdout (`merle-mcp`) until the client disconnects.
 pub async fn serve_stdio<C: Connect>(server: MailServer<C>) -> std::io::Result<()> {
     let running = server
         .serve(rmcp::transport::stdio())

@@ -1,4 +1,4 @@
-//! The `rust-mail-mcp` binary  against a temporary store.
+//! The `merle-mcp` binary  against a temporary store.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use tokio::process::{Child, Command};
 
 fn spawn(data_home: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_rust-mail-mcp"))
+    Command::new(env!("CARGO_BIN_EXE_merle-mcp"))
         .env("RUST_MAIL_HOME", data_home)
         .env("RUST_MAIL_TEST_KEY", "1")
         .stdin(Stdio::piped())

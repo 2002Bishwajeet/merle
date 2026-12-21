@@ -46,11 +46,11 @@ struct Desktop {
 
 impl Global for Desktop {}
 
-/// Another rust-mail already holds the instance lock.
+/// Another Merle already holds the instance lock.
 #[derive(Debug)]
 pub struct AlreadyRunning;
 
-/// Takes the lock that lets one rust-mail at a time run the tray and the notifications. Keep the
+/// Takes the lock that lets one Merle at a time run the tray and the notifications. Keep the
 /// returned file for the life of the process. Without a state directory there is nothing to
 /// share, and with an unusable one nothing to lock, so it hands out no lock and lets the app start.
 pub fn claim_instance() -> Result<Option<std::fs::File>, AlreadyRunning> {
@@ -382,7 +382,7 @@ fn text(alert: &Alert) -> (String, String) {
             };
             (labels::sender(from.as_ref()), body)
         }
-        AlertKind::Summary { count, .. } => (format!("{count} new messages"), "rust-mail".into()),
+        AlertKind::Summary { count, .. } => (format!("{count} new messages"), "Merle".into()),
     }
 }
 
@@ -592,7 +592,7 @@ mod tests {
             },
             sound: false,
         };
-        assert_eq!(text(&alert).0, "5 new messages");
+        assert_eq!(text(&alert), ("5 new messages".into(), "Merle".into()));
     }
 
     struct Switches {

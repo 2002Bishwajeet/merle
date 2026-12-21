@@ -205,4 +205,12 @@ mod tests {
         let error = key_in(&entry).unwrap_err().to_string();
         assert!(!error.contains("hunter2"), "{error}");
     }
+
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
+    }
 }

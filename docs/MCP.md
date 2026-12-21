@@ -1,6 +1,6 @@
-# Using rust-mail from an agent (MCP)
+# Using Merle from an agent (MCP)
 
-`rust-mail-mcp` serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
+`merle-mcp` serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
 same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the platform's data
 directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
 stdin. Start the app and add an account first: the server refuses to create a store.
@@ -27,7 +27,7 @@ follows the change on the next call, with no restart. It also needs the account'
 ## Claude Code
 
 ```sh
-claude mcp add rust-mail -- rust-mail-mcp
+claude mcp add merle -- merle-mcp
 ```
 
 ## Claude Desktop
@@ -37,9 +37,9 @@ In `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "rust-mail": { "command": "rust-mail-mcp" }
+    "merle": { "command": "merle-mcp" }
   }
 }
 ```
 
-Use the full path to the binary as `command` when `rust-mail-mcp` is not on `PATH`.
+Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`.
