@@ -84,15 +84,20 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
     )
 }
 
-/// `palette` with `accent` in `cta` and `unread_dot`. Blue is the table's own.
+/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dusk, whose `cta-ink` is
+/// dark. Blue is the table's own.
 fn accented(palette: &Palette, accent: Accent) -> Palette {
     let mut palette = *palette;
-    let colour = match accent {
+    let (colour, light_colour) = match accent {
         Accent::Blue => return palette,
-        Accent::Green => "#15803d",
-        Accent::Orange => "#c2410c",
+        Accent::Green => ("#15803d", "#4ade80"),
+        Accent::Orange => ("#c2410c", "#fb923c"),
     };
-    for roles in [&mut palette.light, &mut palette.dark, &mut palette.dusk] {
+    for (roles, colour) in [
+        (&mut palette.light, colour),
+        (&mut palette.dark, colour),
+        (&mut palette.dusk, light_colour),
+    ] {
         roles.cta = colour;
         roles.unread_dot = colour;
     }
