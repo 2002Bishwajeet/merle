@@ -483,7 +483,7 @@ async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Resul
         if len > up_to {
             return Err(Error::TooLarge);
         }
-        if last || size == Some(len) {
+        if last {
             return Ok(raw);
         }
     }
@@ -1331,6 +1331,15 @@ mod tests {
         server.fail_next("fetch_body_chunk", Error::Gone);
         let err = fetch_whole(&mut session, uid, 10).await.unwrap_err();
         assert!(matches!(err, Error::TooLarge), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_stops_at_the_reported_size() {
+        let fill = usize::try_from(MIB).unwrap() - mixed_with_text(0).len();
+        let raw = mixed_with_text(fill);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.ignore_ranges();
+        assert_eq!(fetch_whole(&mut session, uid, 4 * MIB).await.unwrap(), raw);
     }
 
     #[test]

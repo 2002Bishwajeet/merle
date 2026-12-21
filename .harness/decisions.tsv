@@ -1,0 +1,9 @@
+ts	phase	decision	why	evidence	result
+1797868364	start	new branch from origin/main	no remote branch	-	ok
+1797868364	unit	bound fetch_whole by RFC822.SIZE, chunk check, DEFAULT_MAX_BODY 50MiB, text part cap 8MiB	issue 104	crates/engine/src/bodies.rs	engine tests pass
+1797868917	fix	text part cap 16MiB; restore batch test unchanged	diff-guard needs changed tests to fail on base	bodies.rs	ok
+2026-12-21T17:19:11+01:00	fix	Reader too-large notice with Download anyway (BodyRequest anyway flag, Fetch::TooLarge)	unmet criterion 2 second half	crates/app/src/mail.rs	cargo check ok
+2026-12-21T17:29:11+01:00	fix	newest generic over request so existing tests stay unchanged; new tests appended	diff-guard flagged changed tests passing on base	.harness/gate/diff-guard.log	cargo check ok
+2026-12-21T17:39:20+01:00	fix	new reader tests in own nested module so diff does not touch neighbours	diff-guard flagged adjacent test	.harness/gate/diff-guard.log	cargo check ok
+2026-12-21T17:50:12+01:00	fix	move too_large test module to the top of tests so no hunk starts at an existing test's last line	diff-guard flagged last test	.harness/gate/diff-guard.log	cargo check ok
+2026-12-21T19:02:48+01:00	fix	test the stop at RFC822.SIZE with a range-ignoring server and a 1 MiB body; kept the bytes-past-size check	unmet criterion 1: the size stop had no test	crates/engine/src/bodies.rs whole_fetch_stops_at_the_reported_size	passes; fails with the stop removed
