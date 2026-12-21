@@ -2366,7 +2366,12 @@ impl Inbox {
 
     /// The email an agent asks to send, whole, with Approve and Reject: one at a time, in place
     /// of the reader, until the user decides.
-    fn render_agent_send(&self, send: &AgentSend, draft: &LocalDraft, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_agent_send(
+        &self,
+        send: &AgentSend,
+        draft: &LocalDraft,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
@@ -2383,12 +2388,9 @@ impl Inbox {
                     .text_role(TextRole::Title)
                     .child(format!("{} asks to send this email", agents::asker(send))),
             )
-            .child(
-                div()
-                    .text_role(TextRole::Chrome)
-                    .text_color(muted)
-                    .child("Via agent. Nothing goes until you approve it: check every recipient and the whole text."),
-            )
+            .child(div().text_role(TextRole::Chrome).text_color(muted).child(
+                "Via agent. Nothing goes until you approve it: check every recipient and the whole text.",
+            ))
             .child(
                 v_flex()
                     .gap(space.xs)
@@ -2408,7 +2410,11 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
-                            .tooltip_with_action("Approve and send", &ApproveAgentSend, Some(WINDOW_KEY_CONTEXT))
+                            .tooltip_with_action(
+                                "Approve and send",
+                                &ApproveAgentSend,
+                                Some(WINDOW_KEY_CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.approve_agent_send(&ApproveAgentSend, window, cx);
                             })),
@@ -2629,23 +2635,25 @@ impl Render for Inbox {
             .text_color(foreground)
             .child(self.render_sidebar(compact, cx))
             .child(self.render_list_column(cx))
-            .child(match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
-                (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
-                (None, Some((send, draft))) => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_agent_send(&send, &draft, cx)),
-                (None, None) if self.listing == Listing::Scheduled => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_toolbar(cx))
-                    .child(self.render_scheduled(cx)),
-                (None, None) => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_toolbar(cx))
-                    .child(self.reader.clone()),
-            })
+            .child(
+                match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
+                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+                    (None, Some((send, draft))) => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_agent_send(&send, &draft, cx)),
+                    (None, None) if self.listing == Listing::Scheduled => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_toolbar(cx))
+                        .child(self.render_scheduled(cx)),
+                    (None, None) => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_toolbar(cx))
+                        .child(self.reader.clone()),
+                },
+            )
             .into_any_element()
     }
 }

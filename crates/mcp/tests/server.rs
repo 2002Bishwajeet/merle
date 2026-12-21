@@ -1299,7 +1299,11 @@ async fn send_email_has_no_from_or_reply_to_argument() {
     let setup = setup();
     let client = connect(sending(&setup)).await;
     let mut refused = Vec::new();
-    for (field, value) in [("from", "eve@evil.test"), ("reply_to", "eve@evil.test"), ("sender", "eve@evil.test")] {
+    for (field, value) in [
+        ("from", "eve@evil.test"),
+        ("reply_to", "eve@evil.test"),
+        ("sender", "eve@evil.test"),
+    ] {
         let mut args = lunch();
         args[field] = json!(value);
         refused.push(failed(&call(&client, "send_email", args).await));
@@ -1339,7 +1343,11 @@ async fn calls_over_the_per_minute_cap_are_refused() {
         assert!(!failed(&call(&client, "list_mailboxes", json!({})).await));
     }
     let refused = call(&client, "list_mailboxes", json!({})).await;
-    assert!(failed(&refused) && text(&refused).contains("60 a minute"), "{}", text(&refused));
+    assert!(
+        failed(&refused) && text(&refused).contains("60 a minute"),
+        "{}",
+        text(&refused)
+    );
 }
 
 #[tokio::test]
@@ -1352,7 +1360,11 @@ async fn changes_over_the_per_minute_cap_are_refused() {
     let refused = call(&client, "create_draft", lunch()).await;
     let read = call(&client, "list_mailboxes", json!({})).await;
     assert_eq!(
-        (failed(&refused), text(&refused).contains("10 drafts"), failed(&read)),
+        (
+            failed(&refused),
+            text(&refused).contains("10 drafts"),
+            failed(&read)
+        ),
         (true, true, false)
     );
 }
@@ -1419,17 +1431,28 @@ async fn agents_revise_only_their_own_drafts() {
     let theirs = reply(&call(&client, "create_draft", lunch()).await);
     let other = connect_as(
         setup.server(),
-        ClientConfig::new(ClientCapabilities::default(), Implementation::new("other-agent", "1")),
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("other-agent", "1"),
+        ),
     )
     .await;
     let results = [
         call(&client, "revise_draft", json!({"draft": mine.id, "body": "x"})).await,
         call(&client, "discard_draft", json!({"draft": mine.id})).await,
-        call(&other, "revise_draft", json!({"draft": theirs["draft"], "body": "x"})).await,
+        call(
+            &other,
+            "revise_draft",
+            json!({"draft": theirs["draft"], "body": "x"}),
+        )
+        .await,
     ];
     assert_eq!(
         (
-            results.iter().map(|r| failed(r) && text(r).contains("no such draft")).collect::<Vec<_>>(),
+            results
+                .iter()
+                .map(|r| failed(r) && text(r).contains("no such draft"))
+                .collect::<Vec<_>>(),
             setup.store().draft(mine.id).unwrap().map(|draft| draft.subject)
         ),
         (vec![true; 3], Some("Mine".to_owned()))
@@ -1497,7 +1520,11 @@ async fn a_draft_can_have_bcc() {
     let mut args = lunch();
     args["bcc"] = json!(["carol@example.com"]);
     let created = reply(&call(&client, "create_draft", args).await);
-    let kept = setup.store().draft(created["draft"].as_u64().unwrap()).unwrap().unwrap();
+    let kept = setup
+        .store()
+        .draft(created["draft"].as_u64().unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(kept.bcc, vec![address("carol@example.com")]);
 }
 
@@ -1515,7 +1542,10 @@ async fn a_reply_adds_re_and_quotes_its_parent() {
         .filter_map(|draft| draft.lines().find(|line| line.starts_with("Subject:")))
         .collect();
     assert_eq!(
-        (subjects, drafts[0].contains("wrote:") && drafts[0].contains("> Thanks!")),
+        (
+            subjects,
+            drafts[0].contains("wrote:") && drafts[0].contains("> Thanks!")
+        ),
         (vec!["Subject: Re: Quarterly report", "Subject: Re: Thanks"], true),
         "{drafts:?}"
     );
@@ -1541,7 +1571,10 @@ async fn the_log_records_the_client_account_draft_and_message_id() {
     let setup = setup();
     let client = connect_as(
         setup.server(),
-        ClientConfig::new(ClientCapabilities::default(), Implementation::new("claude-code", "1")),
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("claude-code", "1"),
+        ),
     )
     .await;
     let created = reply(&call(&client, "create_draft", lunch()).await);

@@ -1113,17 +1113,12 @@ impl SettingsScreen {
                         v_flex()
                             .id(("agent-call", index))
                             .gap(space.xs)
-                            .child(
-                                div()
-                                    .text_role(TextRole::Chrome)
-                                    .text_color(muted)
-                                    .child(format!(
-                                        "{} \u{b7} {} \u{b7} {}",
-                                        crate::dates::short(line.at, now, &zone),
-                                        line.client,
-                                        line.tool
-                                    )),
-                            )
+                            .child(div().text_role(TextRole::Chrome).text_color(muted).child(format!(
+                                "{} \u{b7} {} \u{b7} {}",
+                                crate::dates::short(line.at, now, &zone),
+                                line.client,
+                                line.tool
+                            )))
                             .child(div().text_role(TextRole::Chrome).child(line.summary.clone()))
                             .children(
                                 line.linked
@@ -1141,7 +1136,9 @@ impl SettingsScreen {
                         .children(rows)
                 }),
             )
-            .description("Newest first, with the draft or send each one wrote. Agents can't read or change this log."),
+            .description(
+                "Newest first, with the draft or send each one wrote. Agents can't read or change this log.",
+            ),
         );
         SettingPage::new("Agents")
             .group(access)

@@ -16,8 +16,8 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
@@ -434,7 +434,11 @@ impl<C: Connect> MailServer<C> {
 
     /// The message `args` describe, from the account's own identity, with at most
     /// `max_recipients` plain addresses in all, not yet saved.
-    async fn compose(&self, args: &DraftArgs, max_recipients: usize) -> Result<(Account, LocalDraft), String> {
+    async fn compose(
+        &self,
+        args: &DraftArgs,
+        max_recipients: usize,
+    ) -> Result<(Account, LocalDraft), String> {
         let lists = [
             args.to.as_slice(),
             args.cc.as_deref().unwrap_or_default(),
@@ -907,7 +911,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         };
         let (response, touched) = match refused {
             Some(why) => (
-                Ok(CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(why)]))),
+                Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                    ContentBlock::text(why),
+                ]))),
                 Touched::default(),
             ),
             None => {
@@ -1084,7 +1090,9 @@ fn summary(message: &StoredMessage, places: &Places) -> Value {
 }
 
 fn addresses(list: &[Address]) -> Vec<String> {
-    list.iter().map(|address| one_line(&display_address(address))).collect()
+    list.iter()
+        .map(|address| one_line(&display_address(address)))
+        .collect()
 }
 
 fn date(date: Option<SystemTime>) -> Option<String> {

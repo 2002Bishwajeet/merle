@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
-    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing,
-    Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
-    Undo, Wake, fetch_body, fetch_part, watch_inbox,
+    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing,
+    PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo,
+    Wake, fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -952,7 +952,11 @@ impl Mail {
 
     /// Sends the message of agent send `send`, as the user approved it: handed over as
     /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
-    pub fn approve_agent_send(&mut self, send: u64, cx: &mut Context<Self>) -> Result<(u64, Duration), String> {
+    pub fn approve_agent_send(
+        &mut self,
+        send: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(u64, Duration), String> {
         let asked = self
             .store
             .agent_send(send)

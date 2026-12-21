@@ -12,7 +12,10 @@ pub async fn connect<C: Connect>(server: MailServer<C>) -> Client {
 
 /// A client that tells the server it is `client` when it connects.
 #[allow(dead_code)] // guard: shared by the test binaries, not all of which name their client
-pub async fn connect_as<C: Connect, H: ClientHandler>(server: MailServer<C>, client: H) -> RunningService<RoleClient, H> {
+pub async fn connect_as<C: Connect, H: ClientHandler>(
+    server: MailServer<C>,
+    client: H,
+) -> RunningService<RoleClient, H> {
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();

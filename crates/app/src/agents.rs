@@ -80,7 +80,12 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
         let subject = call
             .draft
             .and_then(|draft| store.draft(draft).ok().flatten())
-            .map_or_default(|draft| format!(" \u{201c}{}\u{201d}", crate::labels::subject(Some(&draft.subject))));
+            .map_or_default(|draft| {
+                format!(
+                    " \u{201c}{}\u{201d}",
+                    crate::labels::subject(Some(&draft.subject))
+                )
+            });
         return Some(match state {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
@@ -208,7 +213,9 @@ mod tests {
             subject: "Lunch?".into(),
             ..LocalDraft::new(0, account, address("demo1@example.org"))
         };
-        store.put_agent_draft(&mut draft, "claude-code", "m1@example.org").unwrap();
+        store
+            .put_agent_draft(&mut draft, "claude-code", "m1@example.org")
+            .unwrap();
         let call = |tool: &str, outcome: &str| AgentCall {
             at: SystemTime::now(),
             client: Some("claude-code".into()),
@@ -244,7 +251,11 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("read_message".into(), "{} \u{b7} There is no message 9.".into(), None),
+                (
+                    "read_message".into(),
+                    "{} \u{b7} There is no message 9.".into(),
+                    None
+                ),
                 (
                     "send_email".into(),
                     "{}".into(),
@@ -253,7 +264,10 @@ mod tests {
                 (
                     "create_draft".into(),
                     "{}".into(),
-                    Some("Draft \u{201c}Lunch?\u{201d} waiting to be saved in Drafts \u{b7} <m1@example.org>".into())
+                    Some(
+                        "Draft \u{201c}Lunch?\u{201d} waiting to be saved in Drafts \u{b7} <m1@example.org>"
+                            .into()
+                    )
                 ),
                 ("search".into(), r#"{"query":"from:grace review"}"#.into(), None),
             ]

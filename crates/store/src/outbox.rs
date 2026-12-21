@@ -8,11 +8,11 @@ use engine::{
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use crate::agent_log::AGENT_DRAFTS;
 use crate::messages::{
     empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
     role_name, set_flags, unix_seconds,
 };
-use crate::agent_log::AGENT_DRAFTS;
 use crate::{Error, Result, Store};
 
 /// A draft save the server refused, kept so the draft isn't lost.
@@ -119,7 +119,10 @@ impl Store {
         if let Some((_, mailbox)) = drafts {
             let mut by_validity: Vec<(UidValidity, Vec<Uid>)> = Vec::new();
             for version in saved {
-                match by_validity.iter_mut().find(|(validity, _)| *validity == version.uid_validity) {
+                match by_validity
+                    .iter_mut()
+                    .find(|(validity, _)| *validity == version.uid_validity)
+                {
                     Some((_, uids)) => uids.push(version.uid),
                     None => by_validity.push((version.uid_validity, vec![version.uid])),
                 }

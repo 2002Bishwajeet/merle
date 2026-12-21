@@ -134,7 +134,12 @@ impl Store {
     /// Saves `draft` as written by agent `client`, with `message_id` as its newest version's. A
     /// new draft (id 0) gets its id here. `false`, saving nothing, when the draft is no longer
     /// the agent's: the user edited, sent or discarded it.
-    pub fn put_agent_draft(&mut self, draft: &mut LocalDraft, client: &str, message_id: &str) -> Result<bool> {
+    pub fn put_agent_draft(
+        &mut self,
+        draft: &mut LocalDraft,
+        client: &str,
+        message_id: &str,
+    ) -> Result<bool> {
         let tx = self.write()?;
         if draft.id == 0 {
             draft.id = first_free_in(&tx, AGENT_DRAFTS, DRAFT_IDS_END)?;

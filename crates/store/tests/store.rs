@@ -430,4 +430,3 @@ fn first_opens_at_once_agree_on_the_key() {
     let stored = keys.0.lock().unwrap().clone().unwrap();
     assert!(Store::open(&path, &stored).is_ok());
 }
-

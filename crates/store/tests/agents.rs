@@ -71,7 +71,11 @@ fn the_agent_log_links_drafts_and_sends() {
     let mut fixture = open();
     let store = &mut fixture.store;
     let mut draft = message("Lunch?");
-    assert!(store.put_agent_draft(&mut draft, "claude-code", "m1@example.com").unwrap());
+    assert!(
+        store
+            .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
+            .unwrap()
+    );
     let saved = SavedDraft {
         uid_validity: UidValidity::new(1).unwrap(),
         uid: Uid::new(7).unwrap(),
@@ -107,7 +111,10 @@ fn the_agent_log_links_drafts_and_sends() {
             log[1].draft,
             log[1].message_id.as_deref(),
             log[1].uid,
-            log[0].send.and_then(|send| store.agent_send(send).unwrap()).map(|send| send.state),
+            log[0]
+                .send
+                .and_then(|send| store.agent_send(send).unwrap())
+                .map(|send| send.state),
         ),
         (
             Some("claude-code"),
@@ -140,8 +147,13 @@ fn agent_drafts_are_numbered_above_the_apps() {
     let mut fixture = open();
     let app = fixture.store.next_draft_id();
     let mut draft = message("Lunch?");
-    fixture.store.put_agent_draft(&mut draft, "claude-code", "m1@example.com").unwrap();
-    let reopened = Store::open(&fixture.path, &common::key()).unwrap().next_draft_id();
+    fixture
+        .store
+        .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
+        .unwrap();
+    let reopened = Store::open(&fixture.path, &common::key())
+        .unwrap()
+        .next_draft_id();
     assert_eq!((draft.id, reopened), (AGENT_DRAFTS, app));
 }
 
@@ -150,12 +162,18 @@ fn an_agent_draft_stays_the_agents_until_the_user_saves_it() {
     let mut fixture = open();
     let store = &mut fixture.store;
     let mut draft = message("Lunch?");
-    store.put_agent_draft(&mut draft, "claude-code", "m1@example.com").unwrap();
+    store
+        .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
+        .unwrap();
     draft.text = "Shorter.".into();
-    let revised = store.put_agent_draft(&mut draft, "claude-code", "m2@example.com").unwrap();
+    let revised = store
+        .put_agent_draft(&mut draft, "claude-code", "m2@example.com")
+        .unwrap();
     let found = store.agent_draft_with("<m2@example.com>").unwrap();
     store.put_draft(&draft).unwrap();
-    let after_user = store.put_agent_draft(&mut draft, "claude-code", "m3@example.com").unwrap();
+    let after_user = store
+        .put_agent_draft(&mut draft, "claude-code", "m3@example.com")
+        .unwrap();
     assert_eq!(
         (revised, found, after_user, store.agent_draft(draft.id).unwrap()),
         (true, Some(draft.id), false, None)
@@ -166,7 +184,10 @@ fn an_agent_draft_stays_the_agents_until_the_user_saves_it() {
 fn agent_drafts_are_not_offered_to_the_compose_pane() {
     let mut fixture = open();
     let mut draft = message("Lunch?");
-    fixture.store.put_agent_draft(&mut draft, "claude-code", "m1@example.com").unwrap();
+    fixture
+        .store
+        .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
+        .unwrap();
     assert_eq!(fixture.store.draft_for(ADA, None).unwrap(), None);
 }
 
@@ -249,7 +270,10 @@ fn a_rejected_send_is_given_back() {
     }
     let draft = fixture.store.agent_send(1).unwrap().unwrap().draft;
     assert_eq!(
-        (ask(&mut fixture.store, now).is_ok(), fixture.store.draft(draft).unwrap()),
+        (
+            ask(&mut fixture.store, now).is_ok(),
+            fixture.store.draft(draft).unwrap()
+        ),
         (true, None)
     );
 }
