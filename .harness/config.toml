@@ -51,8 +51,8 @@ test_files = '(^|/)tests?/|_test\.rs$'
 test_fn    = '^\s*#\[(tokio::|gpui::|gpui_kit::)?test'
 protected  = ["docs/adr", "docs/SPEC.md"]
 
-[redgreen]   # runs in CI's gate job (diff guard). GATE_SCOPE is gate.sh's crate scope; the profile matches the test job's cache
-command = "CARGO_PROFILE_DEV_DEBUG=line-tables-only scripts/harness/serial.sh cargo nextest run ${GATE_SCOPE:---workspace} --locked -E 'test(/(^|::)({tests})$/)'"
+[redgreen]   # runs in CI's gate job (diff guard). GATE_SCOPE is gate.sh's crate scope; the profile and REDGREEN_TARGET_DIR give it the test job's cache
+command = "CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR=${REDGREEN_TARGET_DIR:-$CARGO_TARGET_DIR} scripts/harness/serial.sh cargo nextest run ${GATE_SCOPE:---workspace} --locked -E 'test(/(^|::)({tests})$/)'"
 
 [throttle]   # serial.sh stays in rust-mail: per-worktree cargo target dirs seeded by reflink, then the heavy lock
 command = "scripts/harness/serial.sh"

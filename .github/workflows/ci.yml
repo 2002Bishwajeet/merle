@@ -35,13 +35,10 @@ jobs:
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
       - uses: rui314/setup-mold@v1
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. This restores
-      # the test job's compiled dependencies for it: `test-test` and the env reproduce that job's cache key (its
-      # key `test` + job `test`). Read-only, and skipped on main, where red/green never runs.
+      # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
+      # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
+      # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
+      # `test`). Read-only, and skipped on main, where red/green never runs.
       - if: github.event_name != 'push'
         uses: Swatinem/rust-cache@v2
         env:
@@ -49,6 +46,12 @@ jobs:
         with:
           shared-key: test-test
           save-if: false
+      - if: github.event_name != 'push'
+        run: if [ -d target ]; then mv target target-redgreen; fi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-nextest
@@ -56,8 +59,8 @@ jobs:
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
         env:
-          # Absolute, so red/green's base worktree (under /tmp) builds in the cached target dir.
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
+          REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
 
   test:
     name: test
