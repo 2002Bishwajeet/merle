@@ -437,7 +437,11 @@ fn message_ids(header: &str) -> Vec<String> {
 mod tests {
     use io_imap::codec::ResponseCodec;
     use io_imap::codec::decode::Decoder;
+    use std::collections::BTreeSet;
+
+    use engine::StoreMode;
     use io_imap::types::response::{Data, Response};
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -774,5 +778,62 @@ mod tests {
         let set = uid_set(&[uid(3), uid(1), uid(7)]).unwrap();
         let listed: Vec<u32> = set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect();
         assert_eq!(listed, [1, 3, 7]);
+    }
+
+    /// A UID near either end of the range, or anywhere.
+    fn any_uid() -> impl Strategy<Value = u32> {
+        prop_oneof![1..=64u32, u32::MAX - 64..=u32::MAX, 1..=u32::MAX]
+    }
+
+    /// Flags as the engine builds them: a STORE onto no flags, which drops repeated keywords.
+    fn engine_flags() -> impl Strategy<Value = Flags> {
+        let keyword = "[!#$&'+-\\[^-z|}~]{1,16}";
+        (any::<[bool; 5]>(), prop::collection::vec(keyword, 0..6)).prop_map(
+            |([seen, answered, flagged, deleted, draft], keywords)| {
+                let mut flags = Flags::default();
+                let requested = Flags {
+                    seen,
+                    answered,
+                    flagged,
+                    deleted,
+                    draft,
+                    keywords,
+                };
+                flags.apply(StoreMode::Add, &requested);
+                flags
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn prop_uid_set_exact(spans in prop::collection::vec((any_uid(), 0..64u32), 0..8)) {
+            let positive = |n| NonZeroU32::new(n).unwrap();
+            let ranges: Vec<_> = spans
+                .iter()
+                .map(|&(start, len)| positive(start)..=positive(start.saturating_add(len)))
+                .collect();
+            let expected: BTreeSet<u32> = spans
+                .iter()
+                .flat_map(|&(start, len)| start..=start.saturating_add(len))
+                .collect();
+            let uids: Vec<Uid> = uid_ranges(&ranges)
+                .into_iter()
+                .flat_map(|range| (range.first().get()..=range.last().get()).map(uid))
+                .collect();
+            let listed: BTreeSet<u32> = uid_set(&uids)
+                .map_or_default(|set| set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect());
+            prop_assert_eq!(listed, expected);
+        }
+
+        #[test]
+        fn prop_flags_round_trip(flags in engine_flags()) {
+            let fetched: Vec<FlagFetch> = imap_flags(&flags)
+                .unwrap()
+                .into_iter()
+                .map(FlagFetch::Flag)
+                .collect();
+            prop_assert_eq!(super::flags(&fetched), flags);
+        }
     }
 }

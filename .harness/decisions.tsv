@@ -1,0 +1,12 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T07:45:31+01:00	start	new branch from origin/main	no remote branch for #227	git ls-remote exit=2	started
+2026-12-21T07:45:31+01:00	contract	IMAP props filtered with /prop_/ not /^prop_/	unit tests are named convert::tests::prop_*, so the issue filter selects none	.harness/verify.sh	committed bd300fa
+2026-12-21T07:45:31+01:00	blocker	ran throttle.sh around serial.sh: nested heavy lock deadlocked; run throttle.sh cargo directly	throttle hook is heavy and serial.sh execs heavy again	/tmp/ergane-rust-mail-227-decode.log	killed and rerun
+2026-12-21T07:45:31+01:00	design	proptest via [workspace.dependencies], proptest.workspace = true in mime and imap dev-deps	issue scope names workspace deps	Cargo.toml	done
+2026-12-21T07:45:31+01:00	design	sanitize generator has no title/alt attributes; idempotence checked only when no remote:/attachment: placeholders	title keeps any text verbatim; placeholders are resolvable only in the first pass by design	crates/mime/tests/prop_sanitize.rs	narrowed
+2026-12-21T08:25:42+01:00	narrow	round-trip text compared with CRLF turned back into LF	the wire uses CRLF (RFC 5322 2.1) and parse keeps it; not a bug	crates/mime/tests/prop_parse.rs	narrowed
+2026-12-21T08:25:42+01:00	narrow	subjects and names single-spaced, no edge white space; filed #231	mail-parser unfolds a fold inside a run of spaces to one space; fix is in mail-parser, out of scope	https://github.com/2002Bishwajeet/rust-mail/issues/231	narrowed + follow-up
+2026-12-21T08:25:42+01:00	narrow	idempotence skipped for inputs with form/object/svg/math/template/table and compared modulo attribute order; filed #230	dropped boundary elements and foster parenting give trees that reparse differently; ammonia swap_removes dropped attributes	https://github.com/2002Bishwajeet/rust-mail/issues/230	narrowed + follow-up
+2026-12-21T08:25:42+01:00	narrow	safety check is per tag and only javascript: in URL attributes or style url()	escaped noscript markup and title/align text are inert, not URLs	crates/mime/tests/prop_sanitize.rs	narrowed
+2026-12-21T08:25:42+01:00	verify	all 7 properties pass at 256 cases and at 3000/8000/20000 locally; no bug in our code found, so no proptest-regressions files	clippy clean; verify.sh exit 0	/tmp/ergane-rust-mail-227-deep2.log	pass
+2026-12-21T08:25:42+01:00	measure	property tests add about 4 s wall (13 s summed) at 256 cases	nextest Summary 3.4-4.3 s for the 7 tests	/tmp/ergane-rust-mail-227-verify.log	under 30 s
