@@ -2582,7 +2582,7 @@ impl Inbox {
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.clear_search(window, cx)))
             .child(
                 Input::new(&self.search)
-                    .h(theme::control_height())
+                    .min_h(theme::control_height())
                     .bg(theme.muted)
                     .prefix(Icon::new(IconName::Search).small())
                     .suffix(Kbd::label("/"))
