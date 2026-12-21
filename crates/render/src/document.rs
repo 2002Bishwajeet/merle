@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
 
+use blitz_dom::util::Color;
 use blitz_dom::{BaseDocument, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::AbortController;
@@ -14,8 +15,8 @@ use mail_mime::SanitizedHtml;
 use parley::{Affinity, Cursor};
 
 use crate::{
-    Bytes, Content, Error, Page, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out, paint_tile,
-    panic_message,
+    Bytes, Content, Error, Page, Paper, RENDER_STACK_BYTES, Rect, Remote, Session, Tile, lay_out,
+    paint_tile, panic_message,
 };
 
 /// Rows above and below a selection's end points that its highlight may reach: a line or two.
@@ -45,13 +46,14 @@ enum Command {
 /// Lays out and keeps `html` `width` logical pixels wide at `scale` physical pixels per logical
 /// one, or `None` once `session` is cancelled. `images` are what its `attachment:N` URLs load,
 /// by N, `None` for one the message doesn't hold. With [`Remote::Allowed`] it first waits on the
-/// network. Blocking: call it off the UI thread.
+/// network. It is painted on `paper`. Blocking: call it off the UI thread.
 pub fn open(
     html: &SanitizedHtml,
     images: &[Option<Bytes>],
     width: f32,
     scale: f32,
     remote: Remote,
+    paper: Paper,
     session: &Session,
 ) -> Result<Option<(Page, Document)>, Error> {
     let (opened, laid_out) = mpsc::channel();
@@ -68,18 +70,19 @@ pub fn open(
         .spawn(move || {
             let fetches = AbortController::default();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                lay_out(&content, width, scale, &session, &fetches.signal)
+                lay_out(&content, width, scale, paper, &session, &fetches.signal)
             }));
             fetches.abort();
             drop(content);
             let mut live = match result {
-                Ok(Some((page, doc))) => {
+                Ok(Some((page, doc, fill))) => {
                     if opened.send(Ok(Some(page.clone()))).is_err() {
                         return;
                     }
                     Live {
                         doc,
                         page,
+                        fill,
                         anchor: 0.,
                         selection: None,
                     }
@@ -146,6 +149,8 @@ impl Document {
 struct Live {
     doc: HtmlDocument,
     page: Page,
+    /// The colour under the page.
+    fill: Color,
     /// Where the pointer started the selection.
     anchor: f32,
     /// The rows the selection's highlight may cover.
@@ -156,7 +161,7 @@ impl Live {
     fn run(&mut self, command: Command) {
         match command {
             Command::Paint(index, reply) => {
-                let _ = reply.send(paint_tile(&mut self.doc, &self.page, index));
+                let _ = reply.send(paint_tile(&mut self.doc, &self.page, self.fill, index));
             }
             Command::Press(x, y, reply) => {
                 let selected = match self.doc.find_text_position(x, y) {

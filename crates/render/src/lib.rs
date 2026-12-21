@@ -44,8 +44,12 @@ const MAX_PAGE_ROWS: u32 = 1 << 18;
 const VIEWPORT_HEIGHT: f32 = 800.;
 /// How long remote resources may take, all together, before the page is laid out without them.
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Email is written for a white page; dark themes show it on white too.
+/// Email is written for a white page.
 const PAPER: Color = Color::WHITE;
+/// What marks a message that colours itself: inline colours and backgrounds, the presentational
+/// attributes for them, and stylesheets, which may set them.
+const OWN_COLOURS: &str =
+    r#"[style*="color" i], [style*="background" i], [bgcolor], [background], [color], link"#;
 /// Blitz recurses per element level. The sanitiser caps nesting, but at that cap a debug
 /// build overflows a 2 MiB thread stack, so documents live on their own thread. Untouched
 /// pages of the stack are never committed, so this costs address space, not memory.
@@ -81,6 +85,17 @@ static FONTS: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
 pub enum Remote {
     Blocked,
     Allowed,
+}
+
+/// What a page is painted on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Paper {
+    /// White, as email is written for.
+    #[default]
+    White,
+    /// A dark theme's background and text colour, as sRGB bytes. A message that sets colours
+    /// of its own keeps them on white instead, as its sender laid it out.
+    Dark { background: [u8; 3], text: [u8; 3] },
 }
 
 /// A laid-out message body; its pixels come a [`Tile`] at a time from its [`Document`].
@@ -201,15 +216,17 @@ struct Content {
     remote: Remote,
 }
 
-/// Lays `content` out `width` logical pixels wide at `scale`, after its images and its remote
-/// content, when that is allowed, arrive, or `None` once `session` is cancelled.
+/// Lays `content` out `width` logical pixels wide at `scale` for `paper`, after its images and
+/// its remote content, when that is allowed, arrive, or `None` once `session` is cancelled.
+/// Gives the colour its tiles are painted on with it.
 fn lay_out(
     content: &Content,
     width: f32,
     scale: f32,
+    paper: Paper,
     session: &Session,
     fetches: &AbortSignal,
-) -> Option<(Page, HtmlDocument)> {
+) -> Option<(Page, HtmlDocument, Color)> {
     let width_px = pixels((width * scale).ceil().max(1.));
     let loads = content.remote == Remote::Allowed || content.images.iter().any(Option::is_some);
     let net = loads.then(|| {
@@ -219,9 +236,9 @@ fn lay_out(
             fetches.clone(),
         ))
     });
-    let mut doc = {
+    let (mut doc, fill) = {
         let _styles = net.as_deref().map(net::RemoteNet::styles);
-        document(&content.html.html, width_px, scale, net.clone())
+        document(&content.html.html, width_px, scale, paper, net.clone())
     };
     if let Some(net) = &net {
         let started = Instant::now();
@@ -255,27 +272,46 @@ fn lay_out(
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
     };
-    Some((page, doc))
+    Some((page, doc, fill))
 }
 
-fn document(html: &str, width_px: u32, scale: f32, net: Option<Arc<net::RemoteNet>>) -> HtmlDocument {
+/// `html` parsed and styled for `paper`, with the colour under it.
+fn document(
+    html: &str,
+    width_px: u32,
+    scale: f32,
+    paper: Paper,
+    net: Option<Arc<net::RemoteNet>>,
+) -> (HtmlDocument, Color) {
+    let viewport = |scheme| Viewport::new(width_px, pixels(VIEWPORT_HEIGHT * scale), scale, scheme);
     let mut doc = HtmlDocument::from_html(
         html,
         DocumentConfig {
-            viewport: Some(Viewport::new(
-                width_px,
-                pixels(VIEWPORT_HEIGHT * scale),
-                scale,
-                ColorScheme::Light,
-            )),
+            viewport: Some(viewport(ColorScheme::Light)),
             net_provider: net.map(|net| net as _),
             font_ctx: Some(FONTS.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), MAIL_SHEET.clone()],
             ..Default::default()
         },
     );
+    let fill = match paper {
+        Paper::Dark { background, text } if !colours_its_own(&doc) => {
+            let [r, g, b] = text;
+            doc.set_viewport(viewport(ColorScheme::Dark));
+            doc.add_user_agent_stylesheet(UserAgentStylesheet::parse(&format!(
+                "html, a[href] {{ color: rgb({r} {g} {b}); }}"
+            )));
+            let [r, g, b] = background;
+            Color::from_rgb8(r, g, b)
+        }
+        _ => PAPER,
+    };
     doc.resolve_at_time_origin();
-    doc
+    (doc, fill)
+}
+
+fn colours_its_own(doc: &HtmlDocument) -> bool {
+    doc.query_selector(OWN_COLOURS).ok().flatten().is_some()
 }
 
 /// `value` as whole pixels, nothing below zero.
@@ -284,8 +320,8 @@ fn pixels(value: f32) -> u32 {
     value.max(0.) as u32
 }
 
-/// Paints tile `index` of `page`, or nothing past its last tile.
-fn paint_tile(doc: &mut HtmlDocument, page: &Page, index: u32) -> Option<Tile> {
+/// Paints tile `index` of `page` on `fill`, or nothing past its last tile.
+fn paint_tile(doc: &mut HtmlDocument, page: &Page, fill: Color, index: u32) -> Option<Tile> {
     let width = pixels((page.width * page.scale).ceil().max(1.));
     let top = index.checked_mul(TILE_ROWS)?;
     let rows = TILE_ROWS.min(page.height_px().checked_sub(top).filter(|&rows| rows > 0)?);
@@ -299,7 +335,7 @@ fn paint_tile(doc: &mut HtmlDocument, page: &Page, index: u32) -> Option<Tile> {
             scene.fill(
                 Fill::NonZero,
                 Default::default(),
-                PAPER,
+                fill,
                 None,
                 &KurboRect::new(0., 0., f64::from(width), f64::from(rows)),
                 AntiAliasing::Enabled,
@@ -383,7 +419,7 @@ mod tests {
         remote: Remote,
         session: &Session,
     ) -> (Page, Vec<Tile>) {
-        let (page, document) = open(html, &[], width, scale, remote, session)
+        let (page, document) = open(html, &[], width, scale, remote, Paper::White, session)
             .expect("renders")
             .expect("not cancelled");
         let tiles = (0..page.tiles())
@@ -416,6 +452,7 @@ mod tests {
             width,
             1.,
             Remote::Blocked,
+            Paper::White,
             &Session::default(),
         )
         .expect("renders")
@@ -427,6 +464,114 @@ mod tests {
         let tile = &tiles[(y / TILE_ROWS) as usize];
         let at = (((y % TILE_ROWS) * tile.width + x) * 4) as usize;
         [tile.rgba[at], tile.rgba[at + 1], tile.rgba[at + 2]]
+    }
+
+    const DARK: Paper = Paper::Dark {
+        background: [22, 23, 27],
+        text: [233, 235, 240],
+    };
+
+    fn tiles_on(html: &SanitizedHtml, width: f32, paper: Paper) -> (Document, Vec<Tile>) {
+        let (page, document) = open(html, &[], width, 1., Remote::Blocked, paper, &Session::default())
+            .expect("renders")
+            .expect("not cancelled");
+        let tiles = (0..page.tiles())
+            .map(|index| document.paint(index).expect("paints").expect("a tile"))
+            .collect();
+        (document, tiles)
+    }
+
+    fn newsletter() -> SanitizedHtml {
+        let raw = include_bytes!("../../mime/tests/corpus/01-newsletter-tables.eml");
+        let message = mail_mime::parse(raw);
+        mail_mime::sanitize_html(message.html.as_deref().expect("an HTML part"), &message.attachments)
+    }
+
+    /// The pixels of `rect` (logical pixels at scale 1) of the page.
+    fn pixels_in(tiles: &[Tile], rect: Rect) -> impl Iterator<Item = [u8; 3]> + '_ {
+        let (x, y) = (pixels(rect.x), pixels(rect.y));
+        let (width, height) = (pixels(rect.width.ceil()), pixels(rect.height.ceil()));
+        (y..y + height).flat_map(move |y| (x..x + width).map(move |x| pixel(tiles, x, y)))
+    }
+
+    /// WCAG 2.2 relative luminance.
+    fn luminance(rgb: [u8; 3]) -> f32 {
+        let linear = |channel: u8| {
+            let channel = f32::from(channel) / 255.;
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+
+    fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 2)
+    }
+
+    #[test]
+    fn dark_paper_paints_the_theme_background_and_text() {
+        let (_, tiles) = tiles_on(
+            &sanitized(r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:50px"></div>"#),
+            200.,
+            DARK,
+        );
+        let text = (0..40).flat_map(|y| (0..120).map(move |x| (x, y)));
+        assert_eq!(
+            (
+                pixel(&tiles, 150, 70),
+                text.into_iter().any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240])),
+            ),
+            ([22, 23, 27], true)
+        );
+    }
+
+    #[test]
+    fn links_on_dark_paper_take_the_text_colour() {
+        let (_, tiles) = tiles_on(
+            &sanitized(r#"<a href="https://example.com/" style="font-size:40px;line-height:40px">MMMM</a>"#),
+            200.,
+            DARK,
+        );
+        let text = (0..40).flat_map(|y| (0..120).map(move |x| (x, y)));
+        assert!(text.into_iter().any(|(x, y)| near(pixel(&tiles, x, y), [233, 235, 240])));
+    }
+
+    #[test]
+    fn messages_that_colour_themselves_are_told_apart() {
+        let colours = [
+            "<p>Plain</p>",
+            r#"<p style="font-size:20px">Sized</p>"#,
+            r#"<p style="COLOR: #333">Grey</p>"#,
+            r#"<div style="background:#fff">White</div>"#,
+            r##"<table bgcolor="#f4f4f4"><tr><td>Ground</td></tr></table>"##,
+            r#"<table background="remote:0"><tr><td>Image</td></tr></table>"#,
+            r#"<font color="red">Red</font>"#,
+            r#"<link rel="stylesheet" href="remote:0"><p>Styled</p>"#,
+        ]
+        .map(|html| colours_its_own(&super::document(html, 100, 1., Paper::White, None).0));
+        assert_eq!(colours, [false, false, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn a_newsletter_with_its_own_colours_is_kept_on_a_light_card_in_dark() {
+        let html = newsletter();
+        let ((_, light), (_, dark)) = (tiles_on(&html, 640., Paper::White), tiles_on(&html, 640., DARK));
+        assert!(light == dark, "the dark reader repainted the newsletter");
+    }
+
+    #[test]
+    fn newsletter_text_on_the_light_card_reaches_4_5_to_1() {
+        let (document, _) = tiles_on(&newsletter(), 640., DARK);
+        let (found, _) = document.find("This week in Rust mail clients", 0).unwrap();
+        document.find("not in the newsletter", 0).unwrap();
+        let tiles: Vec<_> = (0..).map_while(|index| document.paint(index).unwrap()).collect();
+        let heading = pixels_in(&tiles, found.expect("the heading").rect).map(luminance);
+        let (darkest, lightest) = heading.fold((1f32, 0f32), |(low, high), l| (low.min(l), high.max(l)));
+        let contrast = (lightest + 0.05) / (darkest + 0.05);
+        assert!(contrast >= 4.5, "{contrast:.2}");
     }
 
     #[test]
@@ -552,7 +697,7 @@ mod tests {
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
         let cut = |scale: f32| {
             let html = sanitized(r#"<div style="height:900000px"></div>"#);
-            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
+            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, Paper::White, &Session::default())
                 .unwrap()
                 .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
@@ -608,7 +753,7 @@ mod tests {
             let html = sanitized(
                 r#"<body style="margin:0"><div style="height:500px"></div><a href="https://example.com/">x</a></body>"#,
             );
-            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, &Session::default())
+            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, Paper::White, &Session::default())
                 .unwrap()
                 .unwrap();
             page.links[0].rects[0].y
@@ -652,6 +797,7 @@ mod tests {
             100.,
             1.,
             Remote::Blocked,
+            Paper::White,
             &session,
         );
         assert!(matches!(opened, Ok(None)));

@@ -26,19 +26,20 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeStyled as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment, ListState,
+    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment,
+    ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
-    RenderImage, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, img, list,
     point, prelude::FluentBuilder as _, px,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
-use mail_render::{Bytes, Document, FailedRemote, Found, Remote, Session, TILE_ROWS};
+use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
@@ -288,6 +289,7 @@ struct Target {
     viewport: Viewport,
     remote: Remote,
     quoted: bool,
+    paper: Paper,
 }
 
 type Opened = Result<Option<(mail_render::Page, Document)>, mail_render::Error>;
@@ -375,6 +377,8 @@ pub struct Reader {
     /// The find bar's input, kept to notice it was dropped while focused.
     find_focus: Option<FocusHandle>,
     session: Session,
+    /// What the page is painted on, from the theme.
+    paper: Paper,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     link_focus: Vec<FocusHandle>,
@@ -387,6 +391,7 @@ pub struct Reader {
     /// Where opened attachments are written, removed on quit.
     staging: Option<tempfile::TempDir>,
     _quitting: Subscription,
+    _theme: Subscription,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -417,6 +422,7 @@ impl Reader {
             find: None,
             find_focus: None,
             session: Session::default(),
+            paper: paper(cx),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             link_focus: Vec::new(),
@@ -429,6 +435,16 @@ impl Reader {
                 reader.staging.take();
                 async {}
             }),
+            _theme: cx.observe_global::<Theme>(Self::theme_changed),
+        }
+    }
+
+    /// Paints the page again on the paper of a theme that switched appearance.
+    fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        let paper = paper(cx);
+        if self.paper != paper {
+            self.paper = paper;
+            self.update_body(cx);
         }
     }
 
@@ -779,6 +795,7 @@ impl Reader {
             viewport: self.viewport?,
             remote: self.remote,
             quoted: self.quoted,
+            paper: self.paper,
         })
     }
 
@@ -836,7 +853,7 @@ impl Reader {
             .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale } = target.viewport;
-            mail_render::open(&html, &images, width, scale, target.remote, &session)
+            mail_render::open(&html, &images, width, scale, target.remote, target.paper, &session)
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
@@ -2144,6 +2161,23 @@ fn failed_text(failed: FailedRemote) -> String {
     }
 }
 
+/// In a dark theme the page takes its background and text colour; in a light one it stays white,
+/// as email is written for.
+fn paper(cx: &App) -> Paper {
+    match cx.try_global::<Theme>() {
+        Some(theme) if theme.is_dark() => Paper::Dark {
+            background: rgb(theme.background),
+            text: rgb(theme.foreground),
+        },
+        _ => Paper::White,
+    }
+}
+
+fn rgb(colour: Hsla) -> [u8; 3] {
+    let [r, g, b, _] = u32::from(Rgba::from(colour)).to_be_bytes();
+    [r, g, b]
+}
+
 fn render_image(tile: mail_render::Tile) -> Option<Arc<RenderImage>> {
     RgbaImage::from_raw(tile.width, tile.height, tile.rgba).map(attachments::render_image)
 }
@@ -2169,6 +2203,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use engine::{MailboxId, Uid};
+    use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext,
@@ -2959,6 +2994,7 @@ mod tests {
             viewport: VIEWPORT,
             remote: Remote::Blocked,
             quoted: false,
+            paper: Paper::White,
         };
         reader.update(cx, |reader, cx| {
             reader.rendered(target, Err(mail_render::Error("boom".into())), cx);
@@ -3255,6 +3291,7 @@ mod tests {
             viewport: VIEWPORT,
             remote: Remote::Allowed,
             quoted: false,
+            paper: Paper::White,
         };
         let html = SanitizedHtml {
             html: "<p>Hello</p>".to_owned(),
@@ -3266,10 +3303,70 @@ mod tests {
             VIEWPORT.width,
             1.,
             Remote::Allowed,
+            Paper::White,
             &Session::default(),
         );
         reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
         assert_eq!(shown(cx, &reader), None);
+    }
+
+    fn themed(mode: ThemeMode, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            Theme::change(mode, None, cx);
+        });
+    }
+
+    fn reader_showing(cx: &mut TestAppContext, html_body: &str) -> Entity<Reader> {
+        let message = html(1, html_body, Vec::new());
+        let reader = cx.new(Reader::new);
+        reader.update(cx, |reader, cx| {
+            reader.show(message, cx);
+            reader.set_viewport(VIEWPORT, cx);
+        });
+        cx.run_until_parked();
+        reader
+    }
+
+    #[gpui_kit::test]
+    async fn the_dark_paper_is_the_theme_background_and_text(cx: &mut TestAppContext) {
+        themed(ThemeMode::Dark, cx);
+        let reader = reader_showing(
+            cx,
+            r#"<p style="margin:0;font-size:40px;line-height:40px">MMMM</p><div style="height:20px"></div>"#,
+        );
+        let (tile, background, text) = cx.update(|cx| {
+            let page = reader.read(cx).page.as_ref().expect("a page");
+            let theme = cx.theme();
+            (page.document.paint(0), rgb(theme.background), rgb(theme.foreground))
+        });
+        let tile = tile.expect("paints").expect("a tile");
+        let pixel = |x: u32, y: u32| {
+            let at = usize::try_from((y * tile.width + x) * 4).unwrap();
+            [tile.rgba[at], tile.rgba[at + 1], tile.rgba[at + 2]]
+        };
+        let near = |rgb: [u8; 3]| rgb.iter().zip(text).all(|(&a, b)| a.abs_diff(b) <= 2);
+        let glyphs = (0..40).flat_map(|y| (0..150).map(move |x| (x, y)));
+        assert_eq!(
+            (pixel(590, 50), glyphs.into_iter().any(|(x, y)| near(pixel(x, y)))),
+            (background, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let reader = reader_showing(cx, "<p>Hello</p>");
+        let light = shown(cx, &reader).map(|target| target.paper);
+        cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
+        cx.run_until_parked();
+        let dark = shown(cx, &reader).map(|target| target.paper);
+        let expected = cx.update(|cx| Paper::Dark {
+            background: rgb(cx.theme().background),
+            text: rgb(cx.theme().foreground),
+        });
+        assert_eq!((light, dark), (Some(Paper::White), Some(expected)));
     }
 
     fn reader_with_remote_image(cx: &mut TestAppContext) -> (Entity<Reader>, Arc<AtomicUsize>) {
@@ -3420,7 +3517,7 @@ mod tests {
             html: "<p>Hello</p>".to_owned(),
             ..SanitizedHtml::default()
         };
-        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &first_session);
+        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, Paper::White, &first_session);
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),

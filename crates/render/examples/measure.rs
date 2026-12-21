@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use mail_mime::{SanitizedHtml, parse, sanitize_html};
-use mail_render::{Page, Remote, Session, Tile, open, to_markdown};
+use mail_render::{Page, Paper, Remote, Session, Tile, open, to_markdown};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mime/tests/corpus");
 const RUNS: usize = 5;
@@ -64,7 +64,7 @@ fn main() {
 
 /// `html` laid out and every tile of it painted, as the reader painted it before #55.
 fn render(html: &SanitizedHtml, width: f32, scale: f32) -> (Page, Vec<Tile>) {
-    let (page, document) = open(html, &[], width, scale, Remote::Blocked, &Session::default())
+    let (page, document) = open(html, &[], width, scale, Remote::Blocked, Paper::White, &Session::default())
         .expect("renders")
         .expect("not cancelled");
     let tiles = (0..page.tiles())

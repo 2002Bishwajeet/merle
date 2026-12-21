@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T15:19:53+01:00	start	new branch from origin/main	no remote branch existed	git ls-remote exit=2	ok
+2026-12-21T15:19:53+01:00	design	light card (kept as sent) for mail that sets its own colours; theme bg/text for mail with none	colour adaptation cannot guarantee 4.5:1 (Aviary adapts neutrals only: chromatic light grounds with black text become light-on-light); Apple Mail keeps styled mail as sent	crates/render/src/lib.rs OWN_COLOURS	chosen
+2026-12-21T15:19:53+01:00	design	detect sender colours with a Blitz selector over the parsed DOM, then set_viewport(Dark)+add_user_agent_stylesheet before styling	Blitz offers both hooks, so no STOP; one parse	blitz-dom document.rs:1480,2562	chosen
+2026-12-21T15:19:53+01:00	design	links on dark paper take the text colour (underline kept)	theme.link falls back to primary #6560e0, 3.75:1 on the dark background; text colour is >=7:1 and needs no new token	crates/app/src/theme/rust-mail.json	chosen
+2026-12-21T15:19:53+01:00	design	open() takes a Paper; existing tests pass Paper::White with assertions unchanged	the page colour is per render; a separate light-only open() would be a layer for tests	crates/render/src/document.rs open	chosen
+2026-12-21T15:19:53+01:00	design	reader observes the Theme global and re-renders when its paper changes	Theme::change edits the global; re-render goes through Target so a stale page is replaced	crates/app/src/reader.rs theme_changed	chosen
+2026-12-21T15:24:59+01:00	unit	render Paper + reader appearance switch implemented	clippy mail-render and app clean; GUI-crate tests run on CI	/tmp/ergane-rust-mail-246-clippy3.log	clippy ok
