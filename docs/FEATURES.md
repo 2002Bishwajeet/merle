@@ -101,7 +101,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 ## Settings & appearance
 
 - **Settings screen** — accounts, appearance, notifications, keys, agents, about; changes apply at once — `crates/app/src/settings.rs` `SettingsScreen`, `crates/engine/src/settings.rs` `Settings`, `crates/store/src/settings.rs` — `crates/store/tests/settings.rs`, `crates/engine/src/settings.rs` tests — `settings.txt`, `fixture/settings.txt`
-- **Theme, density, accent** — light/dark, comfortable/compact rows, accent colour — `crates/app/src/theme/mod.rs`, `crates/engine/src/settings.rs` `Appearance` `Density` `Accent` — `crates/app/src/theme/mod.rs` tests (WCAG), `ui.rs` `compact_rows_*` — `settings.txt`
+- **Theme, density, accent** — system/light/dark/dusk appearance, comfortable/compact rows, accent colour — `crates/app/src/theme/mod.rs`, `crates/engine/src/settings.rs` `Appearance` `Density` `Accent` — `crates/app/src/theme/mod.rs` tests (WCAG), `ui.rs` `compact_rows_*` — `settings.txt`
 - **Component gallery** — every shared component in every state — `crates/app/src/gallery.rs` `Gallery`, `crates/app/src/components/` — `crates/app/tests/components.rs` — `gallery.txt`
 
 ## Agents (MCP)
