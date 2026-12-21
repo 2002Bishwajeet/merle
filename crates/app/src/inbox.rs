@@ -30,6 +30,7 @@ use crate::bulk;
 use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::onboarding::{Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -37,7 +38,6 @@ use crate::reader::{
     ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{SettingsEvent, SettingsScreen};
-use crate::onboarding::{Welcome, WelcomeEvent};
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};

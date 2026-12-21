@@ -1096,7 +1096,11 @@ async fn enter_on_the_welcome_opens_the_account_setup(cx: &mut TestAppContext) {
     assert_eq!(
         cx.update(|cx| {
             let inbox = opened.inbox.read(cx);
-            (inbox.welcome().is_some(), inbox.setup().is_some(), setup.is_some())
+            (
+                inbox.welcome().is_some(),
+                inbox.setup().is_some(),
+                setup.is_some(),
+            )
         }),
         (false, true, true)
     );
