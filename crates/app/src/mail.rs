@@ -3168,17 +3168,6 @@ mod tests {
         drop(server);
     }
 
-    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
-        NewAccount {
-            email: "ada@example.org".into(),
-            password: password.into(),
-            host: account.host.clone(),
-            port: account.port,
-            username: username.into(),
-            smtp: None,
-        }
-    }
-
     /// Edits the [`silent_account`] saved with the password `secret`, with an INBOX and a
     /// delete queued for it, the login checked against a server that takes only `accepts`; what
     /// the edit answered, the keyring's passwords for `ada` and `grace` afterwards, and whether
@@ -3265,6 +3254,27 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, None, |account| NewAccount {
+            smtp: Some(office365()),
+            ..edited(account, "ada", "secret")
+        })
+        .await;
+        assert_eq!(smtp, office365());
+    }
+
+    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
+        NewAccount {
+            email: "ada@example.org".into(),
+            password: password.into(),
+            host: account.host.clone(),
+            port: account.port,
+            username: username.into(),
+            smtp: None,
+        }
+    }
+
     fn office365() -> SmtpServer {
         SmtpServer {
             host: "smtp.office365.com".into(),
@@ -3305,16 +3315,6 @@ mod tests {
         });
         drop(server);
         smtp
-    }
-
-    #[gpui_kit::test]
-    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
-        let smtp = saved_smtp(cx, None, |account| NewAccount {
-            smtp: Some(office365()),
-            ..edited(account, "ada", "secret")
-        })
-        .await;
-        assert_eq!(smtp, office365());
     }
 
     #[gpui_kit::test]

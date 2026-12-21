@@ -689,21 +689,6 @@ mod tests {
         );
     }
 
-    /// Sets the input `field` picks to `value`.
-    fn type_in(
-        cx: &mut TestAppContext,
-        window: AnyWindowHandle,
-        setup: &Entity<AccountSetup>,
-        field: fn(&AccountSetup) -> &Entity<InputState>,
-        value: &str,
-    ) {
-        cx.update_window(window, |_, window, cx| {
-            let input = field(setup.read(cx)).clone();
-            input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
-        })
-        .unwrap();
-    }
-
     #[gpui_kit::test]
     async fn the_smtp_server_found_goes_with_the_account(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
@@ -732,6 +717,21 @@ mod tests {
         );
     }
 
+    /// Sets the input `field` picks to `value`.
+    fn type_in(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+        field: fn(&AccountSetup) -> &Entity<InputState>,
+        value: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            let input = field(setup.read(cx)).clone();
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        })
+        .unwrap();
+    }
+
     fn alice() -> AccountForm {
         AccountForm {
             email: " alice@example.org ".into(),
@@ -756,16 +756,21 @@ mod tests {
     }
 
     #[test]
-    fn the_username_defaults_to_the_email_address() {
+    fn the_username_defaults_to_the_email_address_and_the_smtp_server_found_is_kept() {
+        let smtp = SmtpServer::named_like("imap.example.net", "alice");
+        let form = AccountForm {
+            smtp: Some(smtp.clone()),
+            ..alice()
+        };
         assert_eq!(
-            alice().validate(),
+            form.validate(),
             Ok(NewAccount {
                 email: "alice@example.org".into(),
                 password: "app password".into(),
                 host: "imap.example.org".into(),
                 port: 993,
                 username: "alice@example.org".into(),
-                smtp: None,
+                smtp: Some(smtp),
             })
         );
     }
