@@ -1742,8 +1742,8 @@ async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mu
         "compose-discard",
     ]
     .map(|id| bounds_of(cx, window, id));
-    let [send, .., discard] = bar;
-    let lefts: Vec<_> = bar.iter().map(|button| button.left()).collect();
+    let (send, discard) = (&bar[0], &bar[bar.len() - 1]);
+    let lefts: Vec<_> = bar.iter().map(Bounds::left).collect();
     let mut ordered = lefts.clone();
     ordered.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(
