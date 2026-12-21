@@ -1,4 +1,13 @@
-# rust-mail (working name)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/banner-dark.png">
+    <img alt="merle: fast, private mail for every account you have" src="docs/brand/banner-light.png" width="880">
+  </picture>
+</p>
+
+# Merle
+
+Merle is the product; `rust-mail` is the repository and crate workspace.
 
 A desktop email client written entirely in Rust: GPUI for the UI, IMAP/SMTP, OpenPGP, an encrypted local store with instant search, and a built-in MCP server so agents can use your mail with your permission. Goal: the lowest memory footprint of any desktop mail client, and a better experience than Thunderbird.
 

@@ -1,0 +1,90 @@
+# Merle brand
+
+## Name and mark
+
+A merle is a blackbird in French: a small, plain bird that is up before anyone else. The mark is the Phoenician letter mem, the ancestor of our M. Mem began as the Egyptian sign for water, so the letter is drawn as one white wave over a smaller wave, on an Aegean-blue tile. It is a letter for mail, and the water stands for a calm inbox.
+
+## Files
+
+| File | Use |
+|---|---|
+| `merle-mark.svg` | The master mark. Use it at 48 px and above, on light and dark grounds. |
+| `mark-small.svg`, `favicon.svg` | The small mark for 16 to 47 px. It drops the lower wave, enlarges the glyph and deepens its notches. |
+| `mark-mono.svg`, `mark-mono-dark.svg` | One-colour mark, with the waves cut out of the tile. Use it for print, stamps, embossing and system tray icons. |
+| `wordmark.svg`, `wordmark-dark.svg` | The name alone, as outlines. |
+| `lockup.svg`, `lockup-dark.svg` | Mark and name side by side. This is the default. |
+| `lockup-stacked.svg`, `lockup-stacked-dark.svg` | Mark above the name, for square spaces. |
+| `icons/merle-*.png`, `merle.ico` | App and web icons. The 16 and 32 px files use the small mark. |
+| `banner-light.png`, `banner-dark.png` | README banner, shown by colour scheme at 880 px. |
+| `social-preview.png` | Link preview (1280×640), set in the repo's Settings → Social preview. |
+
+The master tile works on both grounds, so there is no separate dark mark. It carries its own white strokes, and on the dark ground `#101413` the blue tile stands apart at about 2.8:1.
+
+## Palette
+
+| Name | Hex | Role |
+|---|---|---|
+| Aegean | `#1f5fa6` | The only accent: the mark tile, primary buttons, links, focus and selection. White on it is 6.4:1. |
+| Aegean on dark | `#8db8e8` | The accent on dark grounds, for text, links and focus. 8.9:1 on dark ground. |
+| Wrought-iron ink | `#1a1f1d` | Text and the wordmark on light grounds. |
+| Zinc | `#5a5f63` | Secondary text, icons and borders. |
+| Off-white | `#f6f6f4` | The light app ground. |
+| White | `#ffffff` | Raised surfaces (the message sheet) and strokes on the tile. |
+| Dark ground | `#101413` | The dark app ground. |
+| Dark ink | `#f1f1ee` | Text and the wordmark on dark grounds. |
+| Métro green | `#2e5e4e` | Success and verified signatures. |
+| Burgundy | `#7a1f2b` | Danger and destructive actions. |
+| Olive | `#6b7240` | Warnings, used where yellow would be. |
+
+The neutrals are tinted, never flat grey. Status colours always come with words, and none of them competes with Aegean.
+
+## Type
+
+- **Wordmark:** Fraunces at weight 600, optical size 72, `SOFT` 0, `WONK` 0, letter-spacing −0.02em, lowercase. It is outlined in the files. Never retype it.
+- **UI:** Inter, at regular, medium and semibold. Turn on the slashed zero (`zero`) in code, key fingerprints and message IDs.
+- Fraunces is used for the wordmark only, and never in the UI.
+
+## Clear space and minimum size
+
+- **Mark:** keep a quarter of the tile's width clear on every side (16 units on the 64 grid).
+- **Lockups:** keep clear space equal to the wordmark's x-height on every side. That is also the height of the M in the tile.
+- **Minimum sizes:** master mark 48 px; small mark 16 px; horizontal lockup 32 px tall; wordmark 16 px tall. Below 32 px, use the small mark alone.
+- **Lockup alignment:** the wordmark's x-height spans exactly the M stroke in the tile, and its baseline sits on the M's feet. That gives two shared lines and no others. Keep that relationship when you rebuild the lockup at any size.
+
+## Do and don't
+
+Do:
+- Use the files as they are, scaled proportionally.
+- Use the dark files on dark grounds and the mono mark where only one colour is possible.
+- Put the mark on off-white, white or dark ground.
+
+Don't:
+- Recolour the tile, or use the mark in Métro green, burgundy or olive.
+- Use yellow, violet or indigo anywhere in the brand.
+- Add gradients, glows, outlines or drop shadows to the mark or the wordmark.
+- Retype the wordmark, capitalise it, stretch it or change its spacing.
+- Put the mark on a photo or a busy pattern, or rotate it.
+- Use emoji alongside the mark or in product copy.
+
+## Tone of voice
+
+- Plain: say what happened and what to do next, in short sentences. "Draft by your agent. Review before sending."
+- Calm: no exclamation marks, no urgency we didn't need. "You're all caught up."
+- No hype: no "magic", no "supercharge", no "AI-powered". Say what the agent did, and stop there.
+
+## Polish rules
+
+These rules apply to the UI. For the full method, see the `charles-design-principles`, `charles-design-tips` and `charles-polish` skills.
+
+- Neutrals are tinted with the brand's hues, never flat grey.
+- No thin or small text: nothing under 12 px, and no light weights on small text.
+- Keep the focus ring visible on every control.
+- Nothing scrolls sideways.
+- Button labels fit on one line.
+- Use the slashed zero in code and key fingerprints.
+- The selection highlight must stand out clearly from hover and from the ground.
+- Overlapping elements fade as a group, never one by one.
+- Motion runs at 24 fps or more and always eases.
+- Urgency is said in words, never only in red.
+- Shadows appear only on menus and dialogs, and are tinted with the ink colour, never black. The brand assets have none.
+- Quote marks hang outside the text block.
