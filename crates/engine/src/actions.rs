@@ -254,8 +254,8 @@ impl Replay {
 ///
 /// An action the server turns away for now ([`Error::Deferred`]) stays queued, and holds back
 /// the later ones, until a replay after its retry time ([`Replay::retry_at`]), which doubles
-/// from one minute. The
-/// sixth time it is turned away, it counts as refused. A refused action is reported and given up
+/// from one minute. The sixth time it is turned away, it counts as refused. A refused action is
+/// reported and given up
 /// ([`LocalStore::give_up`]): a draft save is kept as failed, and a move's messages return to
 /// their mailbox. The store still shows the effect a refused action had there, so the mailbox
 /// needs a full compare: with CONDSTORE any later sync makes one, without it only

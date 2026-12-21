@@ -40,7 +40,12 @@ pub async fn save_draft(
         draft: true,
         ..Flags::default()
     };
-    let uid = match already_saved(imap, message, newest_replaced_uid(uid_validity, replaces)).await? {
+    let found = match already_saved(imap, message, newest_replaced_uid(uid_validity, replaces)).await {
+        Ok(found) => found,
+        Err(error @ (Error::Network(_) | Error::Auth(_))) => return Err(error),
+        Err(_) => None,
+    };
+    let uid = match found {
         Some(uid) => Some(uid),
         None => imap.append(&drafts, message, &flags).await?,
     };
