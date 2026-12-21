@@ -9,3 +9,5 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:30:09Z	gate	fix CI clippy (needless_pass_by_value, unwrap_in_result) and mark the too_many_arguments allow with guard:	CI gate run 50888238787 failed clippy and diff-guard (unguarded #[allow])	.harness/gate.json@785c049	fixed, rerun
 2026-12-21T20:30:09Z	review	leave the resume test doc comment as is	it already says a non +OK/-ERR line is a network error, which matches response::status	crates/store/tests/fixture_pop3.rs:253	no change
 2026-12-21T21:18:48Z	handoff	deadline near with ci-gate still queued on the machine-wide lock	local lock queue had 6+ verify runs ahead	.harness/progress.md	continue
+2026-12-21T22:12:50Z	start	pick up at 159a78e (handoff: ci-gate for 9ffd4a3 never ran)	progress.md says next is ci-gate then PR	origin/agent/2002Bishwajeet/77-pop3-accounts-download-into-the-local-st@159a78e	started
+2026-12-21T22:12:50Z	merge	merge origin/main (41ce388); keep moved-UID tracking in the free add_messages	main's add_copies returns moved UIDs; branch split add_messages out for the POP3 transaction	0daf19e	conflict in crates/store/src/messages.rs resolved
