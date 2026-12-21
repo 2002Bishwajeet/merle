@@ -147,8 +147,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return Err(Error::Protocol("line break in a POP3 command".into()));
         }
         let line = format!("{command}\r\n");
-        self.stream.write_all(line.as_bytes()).await.map_err(network)?;
-        self.stream.flush().await.map_err(network)?;
+        self.stream.write_all(line.as_bytes()).await.map_err(|e| network(&e))?;
+        self.stream.flush().await.map_err(|e| network(&e))?;
         self.reply().await
     }
 
@@ -185,7 +185,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             let buffered = timeout(ANSWER_TIME, self.stream.fill_buf())
                 .await
                 .map_err(|_| Error::Network("the POP3 server stopped answering".into()))?
-                .map_err(network)?;
+                .map_err(|e| network(&e))?;
             if buffered.is_empty() {
                 return Err(Error::Network("the POP3 server closed the connection".into()));
             }
@@ -203,7 +203,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 }
 
-pub(crate) fn network(error: std::io::Error) -> Error {
+pub(crate) fn network(error: &std::io::Error) -> Error {
     Error::Network(error.to_string())
 }
 

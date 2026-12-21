@@ -48,14 +48,14 @@ impl Session {
     /// Connects with TLS from the first byte (POP3S, port 995; RFC 8314 §3.3) and reads the
     /// greeting.
     pub async fn connect(host: &str, port: u16, tls: Arc<ClientConfig>) -> Result<Self> {
-        let tcp = TcpStream::connect((host, port)).await.map_err(network)?;
+        let tcp = TcpStream::connect((host, port)).await.map_err(|e| network(&e))?;
         Session::start(handshake(host, tcp, tls).await?).await
     }
 
     /// Connects in plain text and switches to TLS with STLS (RFC 2595 §4) before sending anything
     /// else. A server that refuses STLS is an error: the session never goes on in plain text.
     pub async fn connect_starttls(host: &str, port: u16, tls: Arc<ClientConfig>) -> Result<Self> {
-        let tcp = TcpStream::connect((host, port)).await.map_err(network)?;
+        let tcp = TcpStream::connect((host, port)).await.map_err(|e| network(&e))?;
         let mut plain = Connection::new(tcp);
         let greeting = plain.reply().await?.ok()?;
         if let Reply::Err(text) = plain.command("STLS").await? {
@@ -68,7 +68,7 @@ impl Session {
 
 async fn handshake(host: &str, tcp: TcpStream, tls: Arc<ClientConfig>) -> Result<TlsStream<TcpStream>> {
     let name = ServerName::try_from(host.to_owned()).map_err(|e| Error::Network(e.to_string()))?;
-    TlsConnector::from(tls).connect(name, tcp).await.map_err(network)
+    TlsConnector::from(tls).connect(name, tcp).await.map_err(|e| network(&e))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {

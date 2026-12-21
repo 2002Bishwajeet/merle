@@ -6,3 +6,5 @@ ts	phase	decision	why	evidence	result
 2026-12-21T19:42:34Z	merge	local actions go through main's queue_in, numbering moved copies, no outbox row (Undo.queued 0)	main added Trash/Archive/undo; one path keeps them all local; undo applies the reverse	crates/store/src/outbox.rs	store pop3 tests 21/21
 2026-12-21T19:42:34Z	merge	migration renumbered 0005 -> 0023	main took 0005..0022	crates/store/migrations/0023_pop3.sql	migrations: clean
 2026-12-21T19:42:34Z	verify	acceptance contract committed	one block per criterion	9e1fb3d	done
+2026-12-21T20:30:09Z	gate	fix CI clippy (needless_pass_by_value, unwrap_in_result) and mark the too_many_arguments allow with guard:	CI gate run 50888238787 failed clippy and diff-guard (unguarded #[allow])	.harness/gate.json@785c049	fixed, rerun
+2026-12-21T20:30:09Z	review	leave the resume test doc comment as is	it already says a non +OK/-ERR line is a network error, which matches response::status	crates/store/tests/fixture_pop3.rs:253	no change
