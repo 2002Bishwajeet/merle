@@ -5213,6 +5213,7 @@ dependencies = [
  "fixture",
  "io-imap",
  "mail-parser",
+ "proptest",
  "rustls",
  "tokio",
  "tokio-rustls",
@@ -6042,6 +6043,7 @@ dependencies = [
  "mail-builder",
  "mail-parser",
  "markdown",
+ "proptest",
 ]
 
 [[package]]
