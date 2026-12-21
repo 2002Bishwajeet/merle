@@ -216,18 +216,13 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     let mut profile = Profile::scratch(&directory);
     profile.tls = fixture::tls_config();
-    profile.smtp_server = |account| {
-        let server = crate::profile::submission_server(account);
-        if account.host == fixture::HOST && account.port == fixture::IMAPS_PORT {
-            mail_smtp::SmtpServer {
-                port: fixture::SMTPS_PORT,
-                ..server
-            }
-        } else {
-            server
+    profile.smtp = |server, password| {
+        let mut server = server.clone();
+        if server.host == fixture::HOST {
+            server.port = fixture::SMTPS_PORT;
         }
+        mail_smtp::Smtp::accepting_any_certificate(&server, password)
     };
-    profile.smtp = mail_smtp::Smtp::accepting_any_certificate;
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
     for account in [fixture::ALICE, fixture::BOB] {

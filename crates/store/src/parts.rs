@@ -152,6 +152,7 @@ mod tests {
             port: 993,
             tls: TlsMode::Implicit,
             username: "a".into(),
+            smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
         };
         store.save_account(&account).unwrap();
