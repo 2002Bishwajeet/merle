@@ -3779,37 +3779,41 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn a_too_large_message_says_so(cx: &mut TestAppContext) {
-        let reader = cx.new(Reader::new);
-        reader.update(cx, |reader, cx| reader.show(message(1, Body::TooLarge), cx));
-        assert_eq!(
-            cx.update(|cx| reader.read(cx).notice()),
-            Some("This message is too large to download automatically.".into())
-        );
-    }
+    mod too_large {
+        use super::*;
 
-    #[gpui_kit::test]
-    async fn a_too_large_message_is_downloaded_when_the_user_asks(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (window, reader) = open_reader(cx, message(3, Body::TooLarge)).await;
-        let asked = Rc::new(Cell::new(None));
-        cx.update(|cx| {
-            let asked = asked.clone();
-            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
-                asked.set(Some(event.clone()));
-            })
-            .detach();
-        });
-        cx.update_window(window, |_, window, cx| window.click("download-anyway", cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(
-            asked.take(),
-            Some(ReaderEvent::DownloadAnyway {
-                account: AccountId(1),
-                message: MessageId(3)
-            })
-        );
+        #[gpui_kit::test]
+        async fn a_too_large_message_says_so(cx: &mut TestAppContext) {
+            let reader = cx.new(Reader::new);
+            reader.update(cx, |reader, cx| reader.show(message(1, Body::TooLarge), cx));
+            assert_eq!(
+                cx.update(|cx| reader.read(cx).notice()),
+                Some("This message is too large to download automatically.".into())
+            );
+        }
+
+        #[gpui_kit::test]
+        async fn a_too_large_message_is_downloaded_when_the_user_asks(cx: &mut TestAppContext) {
+            cx.update(gpui_kit::init);
+            let (window, reader) = open_reader(cx, message(3, Body::TooLarge)).await;
+            let asked = Rc::new(Cell::new(None));
+            cx.update(|cx| {
+                let asked = asked.clone();
+                cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                    asked.set(Some(event.clone()));
+                })
+                .detach();
+            });
+            cx.update_window(window, |_, window, cx| window.click("download-anyway", cx))
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                asked.take(),
+                Some(ReaderEvent::DownloadAnyway {
+                    account: AccountId(1),
+                    message: MessageId(3)
+                })
+            );
+        }
     }
 }
