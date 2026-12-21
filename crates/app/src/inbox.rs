@@ -22,8 +22,9 @@ use gpui_kit::{
     Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
-use mail_store::{Order, Store, StoredMessage, ThreadRow};
+use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
 
+use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
@@ -80,7 +81,11 @@ actions!(
         /// Brings the selected snoozed thread, or the marked ones, back now.
         Unsnooze,
         ShowSnoozed,
-        ShowScheduled
+        ShowScheduled,
+        /// Sends the email an agent asks to send, as shown in its approval card.
+        ApproveAgentSend,
+        /// Drops the email an agent asks to send, and tells the agent.
+        RejectAgentSend
     ]
 );
 
@@ -114,6 +119,16 @@ const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-,"
 } else {
     "ctrl-,"
+};
+const APPROVE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-enter"
+} else {
+    "ctrl-shift-enter"
+};
+const REJECT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-backspace"
+} else {
+    "ctrl-shift-backspace"
 };
 const UNDO_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-z"
@@ -150,6 +165,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
@@ -2347,6 +2364,113 @@ impl Inbox {
             .into_any_element()
     }
 
+    /// The email an agent asks to send, whole, with Approve and Reject: one at a time, in place
+    /// of the reader, until the user decides.
+    fn render_agent_send(
+        &self,
+        send: &AgentSend,
+        draft: &LocalDraft,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let muted = theme.muted_foreground;
+        v_flex()
+            .id("agent-send")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(space.xl)
+            .py(space.lg)
+            .gap(space.md)
+            .child(
+                div()
+                    .text_role(TextRole::Title)
+                    .child(format!("{} asks to send this email", agents::asker(send))),
+            )
+            .child(div().text_role(TextRole::Chrome).text_color(muted).child(
+                "Via agent. Nothing goes until you approve it: check every recipient and the whole text.",
+            ))
+            .child(
+                v_flex()
+                    .gap(space.xs)
+                    .children(agents::approval_fields(draft).into_iter().map(|(label, value)| {
+                        h_flex()
+                            .gap(space.sm)
+                            .child(div().text_role(TextRole::Chrome).text_color(muted).child(label))
+                            .child(div().text_role(TextRole::Chrome).child(value))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap(space.sm)
+                    .child(
+                        Button::new("approve-agent-send")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::Check))
+                            .label("Approve and send")
+                            .tooltip_with_action(
+                                "Approve and send",
+                                &ApproveAgentSend,
+                                Some(WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.approve_agent_send(&ApproveAgentSend, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("reject-agent-send")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(IconName::Close))
+                            .label("Reject")
+                            .tooltip_with_action("Reject", &RejectAgentSend, Some(WINDOW_KEY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.reject_agent_send(&RejectAgentSend, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("agent-send-body")
+                    .text_role(TextRole::Reader)
+                    .child(agents::approval_body(draft)),
+            )
+            .test_support()
+    }
+
+    fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+            return;
+        };
+        match self.mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)) {
+            Ok((draft, hold)) => self.on_sent(
+                Sent {
+                    draft,
+                    window: hold,
+                    scheduled: None,
+                },
+                window,
+                cx,
+            ),
+            Err(error) => window.push_notification(format!("That didn't work: {error}."), cx),
+        }
+        cx.notify();
+    }
+
+    fn reject_agent_send(&mut self, _: &RejectAgentSend, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+            return;
+        };
+        let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
+            Ok(()) => "Rejected. The agent is told it wasn't sent.".to_owned(),
+            Err(error) => format!("That didn't work: {error}."),
+        };
+        window.push_notification(note, cx);
+        cx.notify();
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = self.listing != Listing::Scheduled;
         let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
@@ -2486,6 +2610,8 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::rename_folder))
             .on_action(cx.listener(Self::delete_folder))
             .on_action(cx.listener(Self::undo_last))
+            .on_action(cx.listener(Self::approve_agent_send))
+            .on_action(cx.listener(Self::reject_agent_send))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)))
             .on_action(cx.listener(Self::open_palette))
@@ -2509,19 +2635,25 @@ impl Render for Inbox {
             .text_color(foreground)
             .child(self.render_sidebar(compact, cx))
             .child(self.render_list_column(cx))
-            .child(match &self.compose {
-                Some(compose) => div().flex_1().min_w_0().child(compose.clone()),
-                None if self.listing == Listing::Scheduled => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_toolbar(cx))
-                    .child(self.render_scheduled(cx)),
-                None => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_toolbar(cx))
-                    .child(self.reader.clone()),
-            })
+            .child(
+                match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
+                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+                    (None, Some((send, draft))) => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_agent_send(&send, &draft, cx)),
+                    (None, None) if self.listing == Listing::Scheduled => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_toolbar(cx))
+                        .child(self.render_scheduled(cx)),
+                    (None, None) => v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_toolbar(cx))
+                        .child(self.reader.clone()),
+                },
+            )
             .into_any_element()
     }
 }

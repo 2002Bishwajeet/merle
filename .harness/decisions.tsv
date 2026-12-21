@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1797873510	start	new branch from origin/main	none existed	-	ok
 1797873510	implement	Dusk installs as the dark theme slot when chosen; kbd=field in Dusk	existing test requires kbd==field (DESIGN lists kbd #252b34)	crates/app/src/theme/palette.rs	clippy clean; store+engine tests pass; screenshots read
+1797876794	fix	merged origin/main, resolved theme/mod.rs conflict keeping Dusk install plus main active/selected roles	main-sync gate failed	crates/app/src/theme/mod.rs	clippy app clean

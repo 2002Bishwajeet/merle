@@ -13,7 +13,7 @@ use std::rc::Rc;
 use engine::{Accent, Appearance, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, Pixels, Rems, SharedString, Size, Styled, Subscription, Window, px, rems, size,
+    App, Context, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription, Window, px, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -50,8 +50,9 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
     }
 }
 
-/// GPUI Kit keeps `list.active` at 20% alpha at most, so selected list items draw `accent`,
-/// which holds `selected`, in place of the active highlight.
+/// GPUI Kit keeps `list.active` at 20% alpha at most, so its selected list items draw `accent`
+/// in place of the active highlight. `accent` also paints Ghost button and menu item hover, so
+/// it holds `active`; the selected row draws `selected` itself (`MessageRow::cursor`).
 fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
     let (light, dark, dusk) = product_themes(&PALETTE, accent);
     theme.light_theme = light;
@@ -61,6 +62,11 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
         dark
     };
     theme.list.active_highlight = false;
+}
+
+/// The opaque fill of the selected row (the cursor): the `selected` role.
+pub fn selected_fill(theme: &Theme) -> Hsla {
+    theme.sidebar_accent
 }
 
 /// GPUI Kit's light, dark and Dusk themes for `palette` with `accent`.
@@ -134,7 +140,7 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.muted_foreground = role(roles.mute);
     colors.scrollbar_thumb = role(roles.mute);
 
-    colors.accent = role(roles.selected);
+    colors.accent = role(roles.active);
     colors.list_active = role(roles.selected);
     colors.list_active_border = role(roles.selected);
     colors.sidebar_accent = role(roles.selected);
@@ -387,7 +393,12 @@ mod tests {
             ("warning", theme.warning, roles.ink),
             ("muted.foreground", theme.muted_foreground, roles.mute),
             ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
-            ("accent", theme.accent, roles.selected),
+            ("accent", theme.accent, roles.active),
+            (
+                "accent (button and menu hover)",
+                theme.tokens.accent.color,
+                roles.active,
+            ),
             ("list.active.border", theme.list_active_border, roles.selected),
             ("sidebar.accent", theme.sidebar_accent, roles.selected),
             ("selection", theme.selection, roles.selected),
@@ -464,15 +475,16 @@ mod tests {
             (
                 "muted text on a selected row",
                 theme.muted_foreground,
-                theme.accent,
+                theme.sidebar_accent,
                 4.5,
             ),
             (
                 "text on a selected row",
-                theme.accent_foreground,
-                theme.accent,
+                theme.sidebar_accent_foreground,
+                theme.sidebar_accent,
                 7.,
             ),
+            ("text on hover", theme.accent_foreground, theme.accent, 7.),
             (
                 "active mailbox",
                 theme.sidebar_accent_foreground,
@@ -587,15 +599,19 @@ mod tests {
     }
 
     #[test]
-    fn selected_list_items_draw_the_opaque_selected_role() {
+    fn hover_draws_the_active_role_and_the_selected_row_stays_opaque() {
         let mut theme = Theme::default();
         install(Appearance::default(), Accent::default(), &mut theme);
-        let light = theme.light_theme.clone();
-        theme.apply_config(&light);
-        assert_eq!(
-            (theme.list.active_highlight, theme.accent),
-            (false, hex(PALETTE.light.selected))
-        );
+        for (config, roles) in [
+            (theme.light_theme.clone(), PALETTE.light),
+            (theme.dark_theme.clone(), PALETTE.dark),
+        ] {
+            theme.apply_config(&config);
+            assert!(!theme.list.active_highlight);
+            assert_eq!(theme.tokens.accent.color, hex(roles.active), "{}", config.name);
+            assert_eq!(theme.accent, hex(roles.active), "{}", config.name);
+            assert_eq!(selected_fill(&theme), hex(roles.selected), "{}", config.name);
+        }
     }
 
     #[test]

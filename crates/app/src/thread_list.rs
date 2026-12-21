@@ -117,6 +117,7 @@ pub(crate) struct ThreadList {
     pub(crate) anchor: Option<usize>,
     zone: TimeZone,
     now: SystemTime,
+    cursor: Option<usize>,
 }
 
 impl ThreadList {
@@ -130,6 +131,7 @@ impl ThreadList {
             anchor: None,
             zone: TimeZone::system(),
             now: SystemTime::now(),
+            cursor: None,
         }
     }
 
@@ -341,7 +343,8 @@ impl ListDelegate for ThreadList {
             )
             .unread(!hit.summary.flags.seen)
             .flagged(hit.summary.flags.flagged)
-            .density(crate::settings::density(cx));
+            .density(crate::settings::density(cx))
+            .cursor(self.cursor == Some(index.row));
             return Some(message.list_item(id, cx));
         }
         if let Some((draft, at)) = self.scheduled(index.row) {
@@ -354,7 +357,8 @@ impl ListDelegate for ThreadList {
                 labels::subject(Some(draft.subject.as_str())),
                 dates::when(*at, now, &zone),
             )
-            .density(crate::settings::density(cx));
+            .density(crate::settings::density(cx))
+            .cursor(self.cursor == Some(index.row));
             return Some(message.list_item(("scheduled", draft.id), cx));
         }
         let at = index.row;
@@ -381,6 +385,7 @@ impl ListDelegate for ThreadList {
             .unread(row.unread)
             .flagged(row.flagged)
             .density(crate::settings::density(cx))
+            .cursor(self.cursor == Some(at))
             .checked(checked);
         let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
             let modifiers = event.modifiers();
@@ -418,7 +423,13 @@ impl ListDelegate for ThreadList {
         })
     }
 
-    fn set_selected_index(&mut self, _: Option<IndexPath>, _: &mut Window, _: &mut Context<ListState<Self>>) {
+    fn set_selected_index(
+        &mut self,
+        index: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+        self.cursor = index.map(|index| index.row);
     }
 }
 
