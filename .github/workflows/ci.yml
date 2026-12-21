@@ -150,3 +150,34 @@ jobs:
           name: evidence
           path: evidence/
           if-no-files-found: ignore
+
+  # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. Not a required check yet
+  # (gate.ci_jobs), so a red platform job shows up on the PR without blocking the lander, until the platform epic lands.
+  platforms:
+    name: platforms (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: platforms
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
+      # main's status ignore it. Drop the continue-on-error once #271 lands.
+      - name: Build the app
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
+        run: cargo build -p app --locked
+      - name: Test the platform-neutral crates
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
+        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp
