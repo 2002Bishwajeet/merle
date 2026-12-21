@@ -509,9 +509,17 @@ mod tests {
     }
 
     #[test]
-    fn an_accent_changes_the_primary_colour_alone() {
-        let ((blue, _), (green, _)) = (themes(), themes_with(Accent::Green));
-        assert!(blue.primary != green.primary && blue.background == green.background);
+    fn an_accent_changes_cta_and_the_unread_dot_alone() {
+        let green = accented(&PALETTE, Accent::Green);
+        for (accented, roles) in [(green.light, PALETTE.light), (green.dark, PALETTE.dark)] {
+            let changed: Vec<&str> = named(&accented)
+                .into_iter()
+                .zip(named(&roles))
+                .filter(|(accented, roles)| accented != roles)
+                .map(|((role, _), _)| role)
+                .collect();
+            assert_eq!(changed, ["cta", "unread-dot"]);
+        }
     }
 
     #[test]
