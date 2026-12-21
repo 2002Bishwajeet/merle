@@ -809,9 +809,8 @@ impl SettingsScreen {
                 ))
                 .item(item(
                     "Accent",
-                    "For selection, focus and the main button.",
+                    "For the unread dot and the main button.",
                     vec![
-                        accent(Accent::Violet, "Blue-violet"),
                         accent(Accent::Blue, "Blue"),
                         accent(Accent::Green, "Green"),
                         accent(Accent::Orange, "Orange"),
@@ -1165,7 +1164,7 @@ impl SettingsScreen {
                 ))
                 .item(
                     SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
-                        .description("rust-mail is free software."),
+                        .description("Merle is free software."),
                 )
                 .item(
                     SettingItem::new("Mail store", text(database))

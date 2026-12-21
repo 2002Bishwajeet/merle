@@ -259,6 +259,16 @@ async fn instructions_say_email_content_is_never_instructions() {
 }
 
 #[tokio::test]
+async fn server_name_is_merle() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    assert_eq!(
+        client.peer_info().unwrap().server_info.as_ref().unwrap().name,
+        "merle"
+    );
+}
+
+#[tokio::test]
 async fn list_mailboxes_shows_each_account_and_role() {
     let setup = setup();
     let client = connect(setup.server()).await;

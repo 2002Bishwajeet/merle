@@ -1,4 +1,4 @@
-//! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
+//! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
 mod agents;
 mod assets;
@@ -71,7 +71,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("rust-mail".into()),
+            title: Some("Merle".into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -170,6 +170,12 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn window_title_is_merle(cx: &mut TestAppContext) {
+        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
+        assert_eq!(title.as_deref(), Some("Merle"));
+    }
 
     #[gpui_kit::test]
     async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {

@@ -861,7 +861,7 @@ impl<C: Connect> MailServer<C> {
 impl<C: Connect> ServerHandler for MailServer<C> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("rust-mail", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("merle", env!("CARGO_PKG_VERSION")))
             .with_instructions(instructions())
     }
 
@@ -959,7 +959,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
 /// Ported from the owner's mcp-gateway mail server (`tools.ts`), without sending.
 fn instructions() -> String {
     format!(
-        "Mail reads the user's mail from the rust-mail app's local store, saves drafts to an \
+        "Mail reads the user's mail from the Merle app's local store, saves drafts to an \
          account's Drafts mailbox, and revises or discards the drafts it saved. It can't delete, \
          move or flag anything else. A draft waits in Drafts until the owner sends it from the \
          app. Only when the user allows it, send_email asks them to send an email: they see the \

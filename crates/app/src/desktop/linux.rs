@@ -10,7 +10,7 @@ use notify_rust::{Hint, Notification};
 
 use super::{Desktop, Request, target, text, update_tray};
 
-const APP_NAME: &str = "rust-mail";
+const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// The click on a notification's body; a server reports it only when it was declared as an
@@ -153,7 +153,7 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "Open rust-mail".into(),
+                label: "Open Merle".into(),
                 activate: Box::new(|tray: &mut Self| tray.request(Request::Open(None))),
                 ..StandardItem::default()
             }
