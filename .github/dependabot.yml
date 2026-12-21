@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Patch and minor updates arrive as one grouped PR a week. Major versions (and the pinned
+  # gpui-kit and blitz betas) are upgraded deliberately through an issue, since they change APIs.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: gpui-kit
+      - dependency-name: "blitz-*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
