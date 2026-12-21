@@ -355,12 +355,7 @@ pub async fn fetch_part(
                 let chunk = imap
                     .fetch_part_chunk(copy.1, part, offset, BODY_CHUNK, bytes)
                     .await?;
-                if chunk.len() > BODY_CHUNK as usize {
-                    return Err(Error::Protocol(format!(
-                        "chunk of {} bytes, asked for {BODY_CHUNK}",
-                        chunk.len()
-                    )));
-                }
+                check_chunk(&chunk, copy.1)?;
                 offset += chunk.len() as u64;
                 write(&chunk, bytes)?;
                 if chunk.len() < BODY_CHUNK as usize {
@@ -449,6 +444,17 @@ fn text_bytes(part: &BodyPart) -> u64 {
     own + part.parts.iter().map(text_bytes).sum::<u64>()
 }
 
+fn check_chunk(chunk: &[u8], uid: Uid) -> Result<()> {
+    if chunk.len() > BODY_CHUNK as usize {
+        return Err(Error::Protocol(format!(
+            "UID {} chunk of {} bytes, asked for {BODY_CHUNK}",
+            uid.get(),
+            chunk.len()
+        )));
+    }
+    Ok(())
+}
+
 /// The raw message, at most `up_to` bytes. Stops at the size the server reports (RFC822.SIZE)
 /// when its structure can be read; a chunk longer than asked, or bytes past that size, are a
 /// [`Error::Protocol`], as from a server that ignores `<offset.len>`.
@@ -464,13 +470,7 @@ async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Resul
     let mut raw = Vec::new();
     loop {
         let chunk = imap.fetch_body_chunk(uid, raw.len() as u64, BODY_CHUNK).await?;
-        if chunk.len() > BODY_CHUNK as usize {
-            return Err(Error::Protocol(format!(
-                "UID {} chunk of {} bytes, asked for {BODY_CHUNK}",
-                uid.get(),
-                chunk.len()
-            )));
-        }
+        check_chunk(&chunk, uid)?;
         let last = chunk.len() < BODY_CHUNK as usize;
         raw.extend_from_slice(&chunk);
         let len = raw.len() as u64;
