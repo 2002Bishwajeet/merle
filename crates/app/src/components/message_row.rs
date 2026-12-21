@@ -1,8 +1,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    App, ElementId, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    App, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder as _,
 };
 
@@ -10,8 +10,8 @@ use crate::theme::{self, StyledText as _, TextRole};
 
 pub use engine::Density;
 
-/// A message in a list. Unread is shown by weight and a dot in the accent colour, flagged by a
-/// flag beside the date.
+/// A message in a list. Unread is shown by weight, ink and a dot in the accent colour, flagged by
+/// a flag beside the date.
 #[derive(IntoElement)]
 pub struct MessageRow {
     sender: SharedString,
@@ -68,6 +68,16 @@ impl MessageRow {
         self
     }
 
+    /// The colour and weight of the sender and subject: `ink` at 600 when unread, `mute` at 400
+    /// once read. The date takes the colour too.
+    pub fn emphasis(&self, theme: &Theme) -> (Hsla, FontWeight) {
+        if self.unread {
+            (theme.foreground, FontWeight::SEMIBOLD)
+        } else {
+            (theme.muted_foreground, FontWeight::NORMAL)
+        }
+    }
+
     /// What assistive technology reads for the row: "Unread, Flagged, Ada Lovelace, Invoice 7,
     /// 18:00".
     pub fn accessibility_label(&self) -> SharedString {
@@ -98,11 +108,7 @@ impl RenderOnce for MessageRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let weight = if self.unread {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        };
+        let (ink, weight) = self.emphasis(theme);
         let sender = || {
             h_flex()
                 .min_w_0()
@@ -119,6 +125,7 @@ impl RenderOnce for MessageRow {
                     div()
                         .min_w_0()
                         .truncate()
+                        .text_color(ink)
                         .font_weight(weight)
                         .child(self.sender.clone()),
                 )
@@ -127,7 +134,7 @@ impl RenderOnce for MessageRow {
             .flex_shrink_0()
             .gap(space.xs)
             .text_role(TextRole::Meta)
-            .text_color(theme.muted_foreground)
+            .text_color(ink)
             .when(self.flagged, |date| {
                 date.child(Icon::new(IconName::Flag).xsmall().text_color(theme.primary))
             })
@@ -141,6 +148,7 @@ impl RenderOnce for MessageRow {
                 div()
                     .min_w_0()
                     .truncate()
+                    .text_color(ink)
                     .font_weight(weight)
                     .child(self.subject.clone()),
             )
@@ -150,6 +158,7 @@ impl RenderOnce for MessageRow {
                         .flex_1()
                         .min_w(theme::snippet_min_width())
                         .truncate()
+                        .text_role(TextRole::Chrome)
                         .text_color(theme.muted_foreground)
                         .child(self.snippet.clone()),
                 )

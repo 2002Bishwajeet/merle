@@ -4,7 +4,8 @@
     {
       "name": "rust-mail Light",
       "mode": "light",
-      "font.size": 16,
+      "font.size": 14,
+      "font.family": "Inter",
       "radius": 6,
       "radius.lg": 8,
       "shadow": false,
@@ -65,7 +66,8 @@
     {
       "name": "rust-mail Dark",
       "mode": "dark",
-      "font.size": 16,
+      "font.size": 14,
+      "font.family": "Inter",
       "radius": 6,
       "radius.lg": 8,
       "shadow": false,

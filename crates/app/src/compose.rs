@@ -1080,7 +1080,7 @@ impl Compose {
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
-            .child(div().flex_1().text_role(TextRole::Title).child(self.title()))
+            .child(div().flex_1().text_role(TextRole::PaneTitle).child(self.title()))
             .child(
                 toggle(
                     "compose-encrypt",

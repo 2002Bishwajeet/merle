@@ -2177,10 +2177,11 @@ impl Inbox {
                     .child(
                         h_flex()
                             .gap(space.sm)
-                            .child(div().text_role(TextRole::Title).child(title))
+                            .child(div().text_role(TextRole::PaneTitle).child(title))
                             .child(
                                 div()
                                     .text_role(TextRole::Chrome)
+                                    .tabular_figures()
                                     .text_color(theme.muted_foreground)
                                     .child(count),
                             )
@@ -2310,7 +2311,7 @@ impl Inbox {
             .gap(space.md)
             .child(
                 div()
-                    .text_role(TextRole::Title)
+                    .text_role(TextRole::Subject)
                     .child(labels::subject(Some(draft.subject.as_str()))),
             )
             .child(

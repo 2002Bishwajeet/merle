@@ -1665,7 +1665,7 @@ impl Render for SettingsScreen {
                     .py(space.sm)
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().text_role(TextRole::Title).child("Settings"))
+                    .child(div().text_role(TextRole::ViewTitle).child("Settings"))
                     .child(
                         Button::new("close-settings")
                             .ghost()

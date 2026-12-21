@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
@@ -166,8 +166,7 @@ impl RenderOnce for ReaderHeader {
                     .gap(space.xs)
                     .child(
                         div()
-                            .text_role(TextRole::Title)
-                            .font_semibold()
+                            .text_role(TextRole::Subject)
                             .child(self.subject),
                     )
                     .child(
@@ -178,6 +177,7 @@ impl RenderOnce for ReaderHeader {
                             .child(
                                 div()
                                     .flex_shrink_0()
+                                    .tabular_figures()
                                     .text_color(theme.muted_foreground)
                                     .child(self.date),
                             ),

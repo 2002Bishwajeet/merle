@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T14:51:20+01:00	start	new branch from origin/main	no remote branch for #250	git ls-remote exit=2	started
+2026-12-21T14:51:20+01:00	implement	bundle Inter 4.1 static TTFs (not OTF/woff2), unsubsetted	GPUI cosmic-text loads TTF; smallest static desktop format; OFL with no Reserved Font Name	crates/app/assets/fonts	chosen
+2026-12-21T15:02:52+01:00	implement	TextRole gains weight and rows PaneTitle/Subject/ViewTitle; Meta carries tnum; tabular_figures() for other times/counts	DESIGN type table; tnum only affects digits so Meta (times, counts) carries it	crates/app/src/theme/mod.rs	clippy ok
+2026-12-21T15:02:52+01:00	implement	read/unread test via MessageRow::emphasis pure fn, font test via platform text system + ttf-parser advance	GPUI test windows expose no painted text; NoopTextSystem in TestAppContext	crates/app/src/assets.rs crates/app/tests/components.rs	clippy ok; app tests run on CI only

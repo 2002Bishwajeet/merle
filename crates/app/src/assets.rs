@@ -1,7 +1,20 @@
 use std::borrow::Cow;
 
 use gpui_kit::assets::{Assets, icon_assets};
-use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::{App, AssetSource, Result, SharedString};
+
+/// Inter 4.1 at 400, 500 and 600, the theme's UI face (SIL OFL 1.1, `assets/fonts/OFL.txt`).
+const INTER: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+];
+
+/// Registers the bundled faces with the text system. The system's faces stay loaded, so text in
+/// scripts Inter lacks (CJK, Arabic, Hebrew, Devanagari, Thai) falls back to them.
+pub fn load_fonts(cx: &App) -> Result<()> {
+    cx.text_system().add_fonts(INTER.map(Cow::Borrowed).into())
+}
 
 icon_assets!(
     MailIcons,
@@ -66,7 +79,58 @@ impl AssetSource for AppAssets {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{FontWeight, TextSystem, font, px};
+
     use super::*;
+
+    const SEMIBOLD: &[u8] = INTER[2];
+
+    /// The platform's text system, with the system's faces, and the bundled ones added.
+    fn text_system() -> TextSystem {
+        let text_system = TextSystem::new(gpui_kit::platform::current_platform(true).text_system());
+        text_system
+            .add_fonts(INTER.map(Cow::Borrowed).into())
+            .expect("the bundled faces load");
+        text_system
+    }
+
+    #[test]
+    fn the_bundled_fonts_load() {
+        let faces = INTER.map(|bytes| {
+            let face = ttf_parser::Face::parse(bytes, 0).expect("a TrueType face");
+            let name = |id| {
+                face.names()
+                    .into_iter()
+                    .find(|name| name.name_id == id && name.is_unicode())
+                    .and_then(|name| name.to_string())
+            };
+            let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| name(ttf_parser::name_id::FAMILY));
+            (family, face.weight().to_number())
+        });
+        let inter = || Some("Inter".to_owned());
+        assert_eq!(faces, [(inter(), 400), (inter(), 500), (inter(), 600)]);
+        assert!(text_system().all_font_names().iter().any(|name| name == "Inter"));
+    }
+
+    #[test]
+    fn semibold_resolves_to_the_bundled_inter_semibold() {
+        let face = ttf_parser::Face::parse(SEMIBOLD, 0).expect("a TrueType face");
+        let glyph = face.glyph_index('n').expect("Inter has an n");
+        let bundled = face.glyph_hor_advance(glyph).expect("an advance");
+        // At one em in font units, an advance in pixels is the advance in font units.
+        let em = px(f32::from(face.units_per_em()));
+        let text_system = text_system();
+        let advance = |weight| {
+            let font_id = text_system.resolve_font(&gpui_kit::Font {
+                weight,
+                ..font("Inter")
+            });
+            f32::from(text_system.advance(font_id, em, 'n').expect("an advance").width).round()
+        };
+        assert_eq!(advance(FontWeight::SEMIBOLD), f32::from(bundled));
+        assert_ne!(advance(FontWeight::NORMAL), advance(FontWeight::SEMIBOLD));
+    }
 
     #[test]
     fn loads_mailbox_icons() {

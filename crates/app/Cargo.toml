@@ -62,6 +62,9 @@ gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 tempfile = "3"
+# Reads the bundled fonts' own names and advances, to check what the text system resolves; the
+# version cosmic-text's fontdb already builds.
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

@@ -2,13 +2,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use app::components::{EmptyState, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast};
+use app::components::{
+    EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
+};
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_flex};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, InteractiveElement as _,
+    AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels, TestAppContext, Window, WindowBounds,
     WindowOptions, actions,
 };
@@ -139,6 +141,27 @@ fn dark_mode_uses_the_product_dark_theme(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
     assert_eq!(cx.update(|cx| cx.theme().theme_name().clone()), "rust-mail Dark");
+}
+
+#[gpui_kit::test]
+fn read_rows_are_mute_at_400_and_unread_rows_ink_at_600(cx: &mut TestAppContext) {
+    init(cx);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| {
+            Theme::change(mode, None, cx);
+            let theme = cx.theme();
+            let row = |unread| MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").unread(unread);
+            assert_eq!(
+                row(false).emphasis(theme),
+                (theme.muted_foreground, FontWeight::NORMAL)
+            );
+            assert_eq!(
+                row(true).emphasis(theme),
+                (theme.foreground, FontWeight::SEMIBOLD)
+            );
+            assert_ne!(theme.foreground, theme.muted_foreground, "{mode:?}");
+        });
+    }
 }
 
 #[gpui_kit::test]

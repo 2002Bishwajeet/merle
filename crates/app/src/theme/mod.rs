@@ -7,10 +7,13 @@
 mod literals;
 
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Context, Pixels, Rems, Size, Styled, Subscription, Window, px, rems, size};
+use gpui_kit::{
+    App, Context, FontFeatures, FontWeight, Pixels, Rems, Size, Styled, Subscription, Window, px, rems, size,
+};
 
 const THEMES: &str = include_str!("rust-mail.json");
 const LIGHT: &str = "rust-mail Light";
@@ -214,47 +217,84 @@ pub fn preview_actions_inset() -> Pixels {
     px(2.)
 }
 
-/// A role in the type scale. Sizes are in rems of the theme's 16 px base font, so they follow
-/// interface zoom with the rest of GPUI Kit.
+/// The theme's base font size in pixels, `font.size` in `rust-mail.json`: rems are this many
+/// pixels.
+const BASE_FONT_SIZE: f32 = 14.;
+
+/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
+/// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
-    /// Dates, counts and other metadata: 12 px.
+    /// Times, counts, group labels and chips: 12/16 at 400, with tabular figures.
     Meta,
-    /// App-owned chrome such as section labels, trust lines and notices: 13 px. GPUI Kit's own
-    /// controls draw their labels at 14 px.
+    /// App-owned chrome such as snippets, notices, the trust line and descriptions: 13/18 at 400.
     Chrome,
-    /// Message list rows: 14 px.
+    /// List rows, nav, controls and field labels: 14/20 at 400.
     List,
-    /// Message body text in the reader: 15 px with a 1.5 line height.
+    /// The reader's body: 15 with a 1.7 line height, at 400.
     Reader,
-    /// The subject at the top of the reader: 18 px.
-    Title,
+    /// Pane titles and settings section titles: 16/24 at 600.
+    PaneTitle,
+    /// The reader's subject: 22/28 at 600.
+    Subject,
+    /// Onboarding step titles and the settings view title: 24/32 at 600.
+    ViewTitle,
 }
 
 impl TextRole {
     pub fn size(self) -> Rems {
-        rems(self.metrics().0)
+        rems(self.metrics().0 / BASE_FONT_SIZE)
     }
 
     pub fn line_height(self) -> Rems {
-        rems(self.metrics().1)
+        rems(self.metrics().1 / BASE_FONT_SIZE)
     }
 
-    fn metrics(self) -> (f32, f32) {
+    pub fn weight(self) -> FontWeight {
+        self.metrics().2
+    }
+
+    /// Whether the role's digits are tabular, so times and counts line up.
+    fn tabular(self) -> bool {
+        self == Self::Meta
+    }
+
+    fn metrics(self) -> (f32, f32, FontWeight) {
         match self {
-            Self::Meta => (0.75, 1.),
-            Self::Chrome => (0.8125, 1.125),
-            Self::List => (0.875, 1.25),
-            Self::Reader => (0.9375, 0.9375 * 1.5),
-            Self::Title => (1.125, 1.5),
+            Self::Meta => (12., 16., FontWeight::NORMAL),
+            Self::Chrome => (13., 18., FontWeight::NORMAL),
+            Self::List => (14., 20., FontWeight::NORMAL),
+            Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),
+            Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
+            Self::Subject => (22., 28., FontWeight::SEMIBOLD),
+            Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
         }
     }
 }
 
-/// Sets an element's text size and line height from a [`TextRole`].
+/// Inter's tabular figures, shared by every element that asks for them.
+pub fn tabular_figures() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    TABULAR.clone()
+}
+
+/// Sets an element's text from a [`TextRole`], and tabular figures for times, counts and sizes.
 pub trait StyledText: Styled + Sized {
     fn text_role(self, role: TextRole) -> Self {
-        self.text_size(role.size()).line_height(role.line_height())
+        let styled = self
+            .text_size(role.size())
+            .line_height(role.line_height())
+            .font_weight(role.weight());
+        if role.tabular() {
+            styled.tabular_figures()
+        } else {
+            styled
+        }
+    }
+
+    fn tabular_figures(self) -> Self {
+        self.font_features(tabular_figures())
     }
 }
 
@@ -414,36 +454,63 @@ mod tests {
         assert!(!light.shadow && !dark.shadow);
     }
 
+    const ROLES: [TextRole; 7] = [
+        TextRole::Meta,
+        TextRole::Chrome,
+        TextRole::List,
+        TextRole::Reader,
+        TextRole::PaneTitle,
+        TextRole::Subject,
+        TextRole::ViewTitle,
+    ];
+
     #[test]
-    fn chrome_text_is_13_to_14_px() {
-        assert!((13.0..=14.0).contains(&pixels(TextRole::Chrome.size())));
+    fn the_base_font_size_is_14() {
+        let (light, dark) = themes();
+        assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
+        assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
     }
 
     #[test]
-    fn list_text_is_14_px() {
-        assert_eq!(pixels(TextRole::List.size()), 14.);
+    fn the_bundled_face_is_the_ui_font() {
+        let (light, dark) = themes();
+        assert_eq!((light.font_family.as_ref(), dark.font_family.as_ref()), ("Inter", "Inter"));
     }
 
     #[test]
-    fn reader_text_is_15_px_with_a_1_5_line_height() {
+    fn the_type_scale_follows_the_design_table() {
+        let scale = ROLES.map(|role| {
+            let round = |length: Rems| (pixels(length) * 100.).round() / 100.;
+            (round(role.size()), round(role.line_height()), role.weight().0)
+        });
         assert_eq!(
-            (
-                pixels(TextRole::Reader.size()),
-                pixels(TextRole::Reader.line_height())
-            ),
-            (15., 22.5)
+            scale,
+            [
+                (12., 16., 400.),
+                (13., 18., 400.),
+                (14., 20., 400.),
+                (15., 25.5, 400.),
+                (16., 24., 600.),
+                (22., 28., 600.),
+                (24., 32., 600.),
+            ]
         );
     }
 
     #[test]
+    fn times_use_tabular_figures() {
+        assert!(TextRole::Meta.tabular());
+        assert_eq!(tabular_figures().tag_value_list(), [("tnum".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn body_text_keeps_proportional_figures() {
+        assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
+    }
+
+    #[test]
     fn every_role_has_room_for_its_text() {
-        for role in [
-            TextRole::Meta,
-            TextRole::Chrome,
-            TextRole::List,
-            TextRole::Reader,
-            TextRole::Title,
-        ] {
+        for role in ROLES {
             assert!(role.line_height().0 > role.size().0, "{role:?}");
         }
     }
