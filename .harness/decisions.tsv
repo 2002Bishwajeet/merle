@@ -8,3 +8,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:31:29+01:00	design	driver resize WxH reopens the inbox at that size	inbox.txt needs 900x700; no resize command existed	crates/app/src/driver.rs	ok
 2026-12-21T20:31:29+01:00	verify	clippy app+store all targets with driver	compiles clean	/tmp log clippy	exit 0
 2026-12-21T20:53:57+01:00	start	continue pushed branch at 40a7860 after merging origin/main	earlier agent pushed impl but no gate run recorded; old worktree had no unsaved work	1f7589d	ok
+2026-12-21T21:19:04+01:00	blocker	verify OOM-killed in shared heavy slot 2 (2.5G cap) while building app tests; rerun gate with HEAVY_EXCLUSIVE=1	heavy classes bash .harness/verify.sh as shareable though it builds -p app; exit 143 skips its own exclusive rerun	/tmp/ergane-rust-mail-251-gate1.log	retry
