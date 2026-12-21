@@ -4,6 +4,8 @@
 // commit. The base runs in a temporary worktree with the branch's versions of the test files that hold those
 // tests (diff_guard.test_files), so a test that only exists on the branch is judged against the old code.
 // `{tests}` in the command is the names, regex-escaped and joined with `|`. Never runs on the default branch.
+// A test-only change (every changed line in diff_guard.files is in a test file or a Rust test module) is skipped:
+// tests for existing, correct code can't fail on the base.
 //   red-green.mjs [<base>]      exits 1 when a test isn't red on base or green on HEAD
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULTS, loadConfig } from './config.mjs';
+import { addedLines } from './seed-cases.mjs';
 
 export const DEFAULT_NAME = DEFAULTS.redgreen.name;
 const LOOKAHEAD = 5;
@@ -53,6 +56,12 @@ export function changedTests(lines, read, testFn, nameRe) {
         testRanges(read(file), testFn, nameRe).filter((t) => [...set].some((n) => n >= t.start && n <= t.end)).map((t) => ({ file, name: t.name })));
 }
 
+/** True when every line added in `diff` and in `reversed` (the same diff with -R, so its added lines are the removed ones) is test code. */
+export function testOnly(diff, reversed, testFiles) {
+    const re = new RegExp(testFiles);
+    return [diff, reversed].every((d) => addedLines(d.split('\n')).every((l) => l.inTest || re.test(l.file)));
+}
+
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, '.');
 export const renderCommand = (cmd, names) => cmd.replaceAll('{tests}', names.map(escape).join('|'));
 
@@ -67,6 +76,10 @@ function main(argv) {
     const files = C.diff_guard.files.length ? C.diff_guard.files : ['.'];
     const tests = changedTests(changedLines(git('diff', '-U0', `${base}...HEAD`, '--', ...files)), (f) => git('show', `HEAD:${f}`), C.diff_guard.test_fn, C.redgreen.name);
     if (!tests.length) return console.log('red-green: no new or changed tests');
+    const range = [`${base}...HEAD`, '--', ...files];
+    if (testOnly(git('diff', ...range), git('diff', '-R', ...range), C.diff_guard.test_files)) {
+        return console.log('red-green: test-only change, new tests are not required to fail on the base (skipped)');
+    }
     const names = [...new Set(tests.map((t) => t.name))];
     const tail = (r) => `${r.stdout}${r.stderr}`.trim().split('\n').slice(-15).join('\n');
 
