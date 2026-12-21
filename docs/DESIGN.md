@@ -239,3 +239,17 @@ Plain, short, sentence case. "Archive", not "Move to archive folder". Errors say
 - Focus is visible.
 - Reduced motion is respected.
 - Idle RSS is within budget.
+- Polish (owner, 21 Dec 2026):
+  - Few alignment edges: elements share left edges and baselines instead of each starting somewhere new.
+  - Neutrals stay in the palette's hue; no stray flat or blue-black greys.
+  - No thin or small text: nothing under 12 px, and nothing under 14 px lighter than 400.
+  - Labels and buttons never wrap onto a second line; shorten the label or collapse to an icon with a tooltip.
+  - The focus ring is never removed or hidden behind a hover style.
+  - Nothing scrolls sideways at 900 px or wider, except a message body wider than the reader, and then only that body.
+  - The selection (`selected`) and the cursor bar stand out clearly from hover (`active`).
+  - Elements that overlap while animating (a toast over a row, a popover over the list) fade as one group, not one by one.
+  - Motion is eased and runs at the display's frame rate; nothing steps or stutters below 24 fps.
+  - Urgency is said in words ("The server refused the password"), never only by a red colour.
+  - Shadows appear only on what floats (menus, popovers, dialogs) and are tinted with `ink`, never pure black.
+  - Code, fingerprints, key IDs and ports use a monospace face with a slashed or dotted zero.
+  - Quoted text hangs its opening quote mark outside the text edge.
