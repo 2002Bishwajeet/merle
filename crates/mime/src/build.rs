@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use engine::{Address, Envelope, Identities, Identity, InlineImage};
+use engine::{Address, Envelope, Identities, Identity, InlineImage, LocalDraft};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
@@ -48,6 +48,32 @@ pub struct NewAttachment {
 }
 
 impl Draft {
+    /// `draft` as it goes out, from the identity of `identities` that has its From address (or the
+    /// default), with `attachments` read by the caller.
+    pub fn from_local(identities: &Identities, draft: &LocalDraft, attachments: Vec<NewAttachment>) -> Draft {
+        let identity = identities
+            .all()
+            .iter()
+            .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
+            .cloned()
+            .unwrap_or_else(|| identities.default_identity());
+        Draft {
+            from: draft.from.clone(),
+            to: draft.to.clone(),
+            cc: draft.cc.clone(),
+            subject: draft.subject.clone(),
+            text: draft.text.clone(),
+            quoted: draft.quoted.clone(),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+            attachments,
+            rich: !draft.plain,
+            quoted_html: draft.quoted_html.clone(),
+            inline: draft.inline.clone(),
+            ..Draft::new(&identity)
+        }
+    }
+
     /// A reply to `original` sent as the identity it was addressed to (or the default):
     /// threading headers, `Re:` subject and the quoted body. `all` also addresses the
     /// original's other recipients. None of `identities` is ever a recipient.
@@ -444,6 +470,22 @@ mod tests {
 
     fn me() -> Address {
         addr(Some("Me"), "me@example.com")
+    }
+
+    #[test]
+    fn a_local_draft_is_built_as_the_identity_it_is_sent_as() {
+        let mut identities = Identities::new(identity("ada@example.org", "Ada"));
+        identities.add(identity("ada@work.example", "Ada, at work"));
+        let draft = LocalDraft {
+            plain: true,
+            subject: "Hi".into(),
+            ..LocalDraft::new(0, engine::AccountId(1), addr(None, "ADA@work.example"))
+        };
+        let built = Draft::from_local(&identities, &draft, Vec::new());
+        assert_eq!(
+            (built.signature.as_str(), built.subject.as_str(), built.rich),
+            ("Ada, at work", "Hi", false)
+        );
     }
 
     fn identity(email: &str, signature: &str) -> Identity {

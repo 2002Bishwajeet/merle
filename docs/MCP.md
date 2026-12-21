@@ -23,7 +23,7 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 exits, so a stale password is tried once.
 
 `create_draft` keeps the draft in the store and queues it for the account's Drafts mailbox, so
-it works offline and the app shows it at once; the app's outbox saves it on the server. It takes
+it works offline; the app's outbox saves it on the server once it is online. It takes
 Bcc, and a reply (`in_reply_to`) or forward (`forward`) gets "Re:" or "Fwd:" and the original
 quoted below the body. It returns the `draft` and its `message_id`, which `revise_draft` and
 `discard_draft` take: they change only drafts that agent wrote, until the user edits, sends or
@@ -34,8 +34,8 @@ and never a from, reply-to or sender: mail comes from the account's own address.
 recipient must be a plain address, at most 20 in all, and Bcc goes only into the envelope. The
 app shows the whole message in an approval card; the call waits for the user. Approve sends it
 through the outbox with the usual undo window; Reject answers the agent that it was rejected.
-One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one is
-given back). Agents may make 60 calls a minute, 10 of them drafts or sends.
+One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one, or an approved one that is undone or not sent, is
+given back). Agents may make 60 calls a minute, 10 of them drafts or sends; calls still running count too.
 
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.

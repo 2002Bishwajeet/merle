@@ -1360,6 +1360,36 @@ async fn calls_over_the_per_minute_cap_are_refused() {
     );
 }
 
+#[derive(Clone)]
+struct Hangs;
+
+impl Connect for Hangs {
+    type Session = FakeSession;
+
+    async fn connect(&self, _: &Account) -> engine::Result<FakeSession> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_calls_over_the_per_minute_cap_are_refused() {
+    let setup = setup();
+    let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(&setup).await;
+    let client = Arc::new(connect(MailServer::new(setup.store(), Hangs)).await);
+    let calls: Vec<_> = (0..70)
+        .map(|_| {
+            let client = client.clone();
+            tokio::spawn(async move { call(&client, "read_message", json!({"id": id.0})).await })
+        })
+        .collect();
+    let mut refused = 0;
+    for call in calls {
+        refused += usize::from(text(&call.await.unwrap()).contains("60 a minute"));
+    }
+    assert_eq!(refused, 10);
+}
+
 #[tokio::test]
 async fn changes_over_the_per_minute_cap_are_refused() {
     let setup = setup();
