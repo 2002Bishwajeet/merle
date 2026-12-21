@@ -135,26 +135,27 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 | Role | Use | Light | Dark |
 |---|---|---|---|
-| `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0f1318` |
-| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#151a21` |
-| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1b2129` |
-| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#29303a` |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#eff2f6` |
-| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#a0a8b3` |
-| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1e3350` |
-| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1f252e` |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#252b34` |
-| `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#252b34` |
-| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#8db8e8` / `#0e1a2b` |
-| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#8db8e8` |
+| `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0b0c0e` |
+| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
+| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1a1c20` |
+| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
+| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#ececee` |
+| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
+| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
+| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#202227` |
+| `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
+| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
-| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#173029` `#3a1a20` `#2b2e1a` `#1e3350` |
+| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
 | `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | `#a8202a` | `#f2a7a7` |
 
 **Rules:**
 - Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
 - Never violet or indigo, and no gradients or glows.
-- Dark is a true neutral; only `selected` and `label-4` carry the Aegean tint.
+- Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
+- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd and chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
 - One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
 - Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
