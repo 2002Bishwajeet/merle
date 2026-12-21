@@ -183,6 +183,9 @@ async fn mailbox_bodies(
                     let (Some(message), Some(structure)) = (message, structure) else {
                         continue;
                     };
+                    if cut_short(structure, &batch.plan, &sections) {
+                        continue;
+                    }
                     match save(store, message, structure, &batch.plan, &sections) {
                         Ok(()) | Err(Error::NotFound(_)) => settled.push(uid),
                         Err(error) => return Err(error),
@@ -217,6 +220,15 @@ fn renumbered(
         .find(|(id, _)| *id == mailbox)
         .and_then(|(_, m)| m.sync);
     Ok(stored.map(|s| s.uid_validity) != Some(selected))
+}
+
+/// Whether the server sent less than all of a message fetched whole: nothing, or under half
+/// its RFC822.SIZE, which may count line ends other than the bytes sent do.
+fn cut_short(structure: &MessageStructure, plan: &[Section], sections: &[Vec<u8>]) -> bool {
+    match (plan, sections) {
+        ([Section::Full], [whole]) => whole.is_empty() || (whole.len() as u64) * 2 < structure.size,
+        _ => false,
+    }
 }
 
 fn save(
@@ -443,24 +455,27 @@ async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Resul
 
 /// The batches to fetch of some UIDs: all of them at first, then the halves of each batch whose
 /// answer can't be read, down to single messages, which are left out.
-struct Isolating<'a> {
+pub(crate) struct Isolating<'a> {
     pending: Vec<&'a [Uid]>,
 }
 
 impl<'a> Isolating<'a> {
-    fn new(uids: &'a [Uid]) -> Self {
+    pub(crate) fn new(uids: &'a [Uid]) -> Self {
         Self { pending: vec![uids] }
     }
 
-    fn next_batch(&mut self) -> Option<&'a [Uid]> {
+    pub(crate) fn next_batch(&mut self) -> Option<&'a [Uid]> {
         self.pending.pop()
     }
 
     /// What the fetch of `batch` found: nothing when its answer couldn't be read, so the halves
     /// are tried next. Any other error, a refused FETCH included, stops.
-    fn found<T>(&mut self, batch: &'a [Uid], fetched: Result<Vec<T>>) -> Result<Vec<T>> {
+    pub(crate) fn found<T>(&mut self, batch: &'a [Uid], fetched: Result<Vec<T>>) -> Result<Vec<T>> {
         match fetched {
-            Err(Error::Protocol(_)) => {
+            Err(Error::Protocol(error)) => {
+                if let [uid] = batch {
+                    log::warn!("UID {} is left out: its FETCH can't be read: {error}", uid.get());
+                }
                 if batch.len() > 1 {
                     let (first, second) = batch.split_at(batch.len() / 2);
                     self.pending.extend([second, first]);

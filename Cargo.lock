@@ -2748,6 +2748,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "jiff 1.1.1",
+ "log",
  "mail-parser",
  "thiserror 2.0.21",
  "tokio",
