@@ -74,6 +74,12 @@ const VALUES: &[&str] = &[
     "background:url(javascript:alert(1))",
     "width:expression(alert(1))",
     "\\75 rl(x)",
+    "background-image:image-set('https://example.com/p.png' 1x)",
+    "background:IMAGE-SET(url(http://example.com/p.png) 2x)",
+    "https://example.com/a.png 1x, //example.com/b.png 2x",
+    "//example.com/p.png 2x",
+    "background:url(//example.com/x)",
+    "background:url('https://example.com/x'), url(cid:img1)",
     "",
 ];
 
@@ -183,6 +189,77 @@ proptest! {
             let again = sanitize_html(&clean.html, &[]).html;
             prop_assert_eq!(sorted_attributes(&again), sorted_attributes(&clean.html));
         }
+    }
+}
+
+/// Whether a tag of ammonia's output, lower-cased and without its `<` and `>`, would fetch a
+/// URL that is neither a `remote:N` or `attachment:N` placeholder nor empty: an `img` `src`, a
+/// `link` `href`, a `background` or `srcset` attribute, or a CSS `url()` or `image-set()`.
+fn fetchable_url(tag: &str) -> bool {
+    let placeholder = |url: &str| {
+        let url = url.trim();
+        url.is_empty()
+            || ["remote:", "attachment:"].iter().any(|prefix| {
+                url.strip_prefix(prefix)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
+    let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
+    let pieces: Vec<&str> = attributes.split('"').collect();
+    pieces.chunks(2).any(|pair| {
+        let attribute = pair[0].trim().trim_end_matches('=');
+        let value = pair.get(1).copied().unwrap_or_default();
+        match attribute {
+            "src" => name == "img" && !placeholder(value),
+            "href" => name == "link" && !placeholder(value),
+            "background" | "srcset" => !placeholder(value),
+            "style" => {
+                value.contains("image-set")
+                    || value.split("url(").skip(1).any(|rest| {
+                        let url = rest.split(')').next().unwrap_or(rest);
+                        !placeholder(url.trim_matches(['"', '\'']))
+                    })
+            }
+            _ => false,
+        }
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn prop_sanitize_no_fetchable_url(html in html()) {
+        let clean = sanitize_html(&html, &[]);
+        for tag in clean.html.to_ascii_lowercase().split('<').skip(1).map(|rest| rest.split('>').next().unwrap_or(rest)) {
+            prop_assert!(!fetchable_url(tag), "{}", clean.html);
+        }
+    }
+}
+
+#[test]
+fn fetchable_url_spots_unrewritten_urls() {
+    for tag in [
+        "img src=\"http://a.example/x\"",
+        "img src=\"//a.example/x\"",
+        "link href=\"https://a.example/x.css\"",
+        "td background=\"x\"",
+        "img srcset=\"https://a.example/x 1x\"",
+        "div style=\"background:url(//a.example/x)\"",
+        "div style=\"background-image:image-set('x' 1x)\"",
+    ] {
+        assert!(fetchable_url(tag), "{tag}");
+    }
+    for tag in [
+        "img src=\"remote:0\"",
+        "img src=\"attachment:12\"",
+        "img src=\"\"",
+        "link href=\"remote:1\"",
+        "a href=\"https://a.example/\"",
+        "div style=\"background:url(remote:0), url()\"",
+        "div style=\"color:red\"",
+    ] {
+        assert!(!fetchable_url(tag), "{tag}");
     }
 }
 
