@@ -2,3 +2,6 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:08:32+01:00	start	new branch from origin/main	no remote branch for #252	git ls-remote exit 2	started
 2026-12-21T20:08:32+01:00	plan	add messages.snippet column (migration 0022) filled in write_body, carried on ThreadRow	store has no snippet; criterion needs it in real rows; brief says data may come from the store	crates/store/src/listing.rs:15	planned
 2026-12-21T20:18:08+01:00	unit	store snippet column + ThreadRow.snippet	criterion: snippet in real rows	/tmp log store; 5 passed	pass
+2026-12-21T20:45:21+01:00	unit	Avatar component, MessageRow rebuilt per DESIGN List row (lanes, fixed time and flag slots, count, chip, cursor bar, focus ring), gallery states, scripts	criteria 1-5	crates/app/src/components/message_row.rs	pending CI (local lock queue long)
+2026-12-21T20:45:21+01:00	decision	search and server-hit rows carry no snippet	StoredMessage/ServerHit have none; criterion names mailbox rows; widening StoredMessage is beyond scope	crates/app/src/thread_list.rs:found	chosen
+2026-12-21T20:45:21+01:00	decision	flag and check drawn in ink, not cta	DESIGN: unread-dot is the only accent in the list	docs/DESIGN.md colour roles	chosen

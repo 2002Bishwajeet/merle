@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::components::{
-    EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
+    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
@@ -11,8 +11,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels,
-    TestAppContext, Window, WindowBounds, WindowOptions, actions,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels,
+    SharedString, TestAppContext, Window, WindowBounds, WindowOptions, actions,
 };
 
 actions!(bench, [Archive, Delete, Unbound]);
@@ -290,4 +290,130 @@ async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppCo
         bound > unbound,
         "a tooltip with a key ({bound:?}) is wider than one without ({unbound:?})"
     );
+}
+
+/// Message rows listed one under another, the first `row-0`.
+struct Rows(Vec<MessageRow>);
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex().children(
+            self.0
+                .iter()
+                .enumerate()
+                .map(|(index, row)| row.clone().list_item(SharedString::from(format!("row-{index}")))),
+        )
+    }
+}
+
+async fn open_rows(cx: &mut TestAppContext, rows: Vec<MessageRow>) -> AnyWindowHandle {
+    init(cx);
+    let opening = cx.update(|cx| gpui_kit::open_window(options(), cx, move |_, cx| cx.new(|_| Rows(rows))));
+    let (window, _) = opening.await.expect("open the rows window");
+    render(cx, window);
+    window
+}
+
+/// Where the element `id` of the row at `index` is drawn.
+fn bounds_in_row(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    index: usize,
+    id: &'static str,
+) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| {
+        let row = SharedString::from(format!("row-{index}"));
+        window.within(row).find(id).bounds()
+    })
+    .unwrap()
+}
+
+fn row_bounds(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| {
+        window.find(SharedString::from(format!("row-{index}"))).bounds()
+    })
+    .unwrap()
+}
+
+fn row(density: Density) -> MessageRow {
+    MessageRow::new("Ada Lovelace", "Invoice 7", "18:00")
+        .address("ada@example.org")
+        .snippet("Your invoice is ready")
+        .density(density)
+}
+
+#[gpui_kit::test]
+async fn rows_are_as_tall_as_their_density(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable), row(Density::Compact)]).await;
+    let heights = [0, 1].map(|index| f32::from(row_bounds(cx, window, index).size.height).round());
+    assert_eq!(heights, [84., 36.]);
+}
+
+#[gpui_kit::test]
+async fn checked_rows_keep_the_text_where_it_was(cx: &mut TestAppContext) {
+    for density in [Density::Comfortable, Density::Compact] {
+        let rows = vec![
+            row(density),
+            row(density).checked(true),
+            row(density).unread(true).checked(true),
+            row(density).cursor(true).focused(true),
+        ];
+        let window = open_rows(cx, rows).await;
+        let x = |cx: &mut TestAppContext, index| bounds_in_row(cx, window, index, "message-text").origin.x;
+        let unchecked = x(cx, 0);
+        for index in 1..4 {
+            assert_eq!(x(cx, index), unchecked, "{density:?} row {index}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn the_flag_never_moves_the_time(cx: &mut TestAppContext) {
+    for density in [Density::Comfortable, Density::Compact] {
+        let rows = vec![row(density), row(density).flagged(true), row(density).count(12)];
+        let window = open_rows(cx, rows).await;
+        let slot = |cx: &mut TestAppContext, index| {
+            let time = bounds_in_row(cx, window, index, "message-time");
+            (time.origin.x, time.size.width)
+        };
+        let plain = slot(cx, 0);
+        for index in 1..3 {
+            assert_eq!(slot(cx, index), plain, "{density:?} row {index}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_label_chip_sits_at_the_end_of_the_second_line(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable).label("Work")]).await;
+    let chip = bounds_in_row(cx, window, 0, "label-chip");
+    let time = bounds_in_row(cx, window, 0, "message-time");
+    assert_eq!(f32::from(chip.size.height).round(), 20.);
+    assert!(chip.top() >= time.bottom(), "{chip:?} under {time:?}");
+    assert_eq!(chip.right(), time.right());
+}
+
+#[gpui_kit::test]
+async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
+    let window = open_gallery(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        for density in ["comfortable", "compact"] {
+            for index in 0..5 {
+                let id = SharedString::from(format!("{density}-row-{index}"));
+                assert!(window.try_find(id.clone()).is_some(), "{id}");
+            }
+        }
+        let theme = cx.theme();
+        let quads = window.painted_quads();
+        let filled = |colour| quads.iter().filter(|quad| quad.background == Background::from(colour)).count();
+        assert!(filled(app::theme::selected_fill(theme)) >= 2, "the cursor in each density");
+        assert!(filled(theme.list_hover) >= 2, "a checked row in each density");
+        assert!(filled(theme.chart_1) + filled(theme.chart_2) + filled(theme.chart_3) + filled(theme.chart_4) >= 4, "avatars");
+        let ringed = quads
+            .iter()
+            .filter(|quad| quad.border_color == theme.ring && quad.border_widths.left > Pixels::ZERO)
+            .count();
+        assert!(ringed >= 2, "keyboard focus in each density");
+    })
+    .unwrap();
 }

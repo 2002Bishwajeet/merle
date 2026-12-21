@@ -52,50 +52,72 @@ impl Gallery {
         }
     }
 
+    /// One row in each state: unread with a label, read in a thread of three (the one
+    /// gallery.txt hovers), the cursor on a flagged row, checked, and keyboard focus.
     fn message_rows(&self, density: Density, cx: &App) -> impl IntoElement {
+        let row = |sender: &'static str, address: &'static str, subject: &'static str, snippet, date| {
+            MessageRow::new(sender, subject, date)
+                .address(address)
+                .snippet(snippet)
+                .density(density)
+        };
         let rows = [
-            (
+            row(
                 "Ada Lovelace",
+                "ada@example.org",
                 "Invoice 10000 for your account",
                 "Your invoice for December is ready",
                 "18:00",
-                true,
-                false,
-            ),
-            (
+            )
+            .unread(true)
+            .label("Work"),
+            row(
                 "Grace Hopper",
+                "grace@example.org",
                 "Re: notes from the planning call",
                 "Thanks, the second option reads better",
                 "17:23",
-                false,
-                false,
-            ),
-            (
+            )
+            .count(3),
+            row(
                 "Mailing list: rust-users",
+                "rust-users@example.org",
                 "[rust-users] Thread 9: async traits in stable Rust, a long subject that has to truncate",
                 "The RFC landed last week",
                 "Dec 8",
-                true,
-                true,
-            ),
+            )
+            .unread(true)
+            .flagged(true)
+            .cursor(true),
+            row(
+                "Katherine Johnson",
+                "katherine@example.org",
+                "Trajectory figures",
+                "The numbers for Tuesday are attached",
+                "Dec 7",
+            )
+            .unread(true)
+            .checked(true),
+            row(
+                "Hedy Lamarr",
+                "hedy@example.org",
+                "Frequency hopping",
+                "A note on the patent drawings",
+                "Dec 5",
+            )
+            .focused(true),
         ];
         let theme = cx.theme();
         v_flex()
             .border_1()
             .border_color(theme.border)
             .rounded(theme.radius)
+            .overflow_hidden()
             .bg(theme.colors.list)
-            .children(rows.into_iter().enumerate().map(
-                |(index, (sender, subject, snippet, date, unread, selected))| {
-                    MessageRow::new(sender, subject, date)
-                        .snippet(snippet)
-                        .unread(unread)
-                        .density(density)
-                        .cursor(selected)
-                        .list_item((SharedString::from(format!("{density:?}")), index), cx)
-                        .selected(selected)
-                },
-            ))
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                let id = format!("{density:?}-row-{index}").to_lowercase();
+                row.list_item(SharedString::from(id))
+            }))
     }
 
     fn mailboxes(&self, cx: &App) -> impl IntoElement {
@@ -265,11 +287,11 @@ impl Render for Gallery {
                         "Message rows, compact",
                         self.message_rows(Density::Compact, cx),
                         cx,
-                    ))
-                    .child(section("Mailboxes", self.mailboxes(cx), cx)),
+                    )),
             )
             .child(
                 column()
+                    .child(section("Mailboxes", self.mailboxes(cx), cx))
                     .child(section("Empty states", self.empty_states(cx), cx))
                     .child(section("Toolbar", self.toolbar(cx), cx)),
             )

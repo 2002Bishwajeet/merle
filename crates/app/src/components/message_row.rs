@@ -2,26 +2,33 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    App, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
+use super::Avatar;
 use crate::theme::{self, StyledText as _, TextRole};
 
 pub use engine::Density;
 
-/// A message in a list. Unread is shown by weight, ink and a dot in the accent colour, flagged by
-/// a flag beside the date.
-#[derive(IntoElement)]
+/// A message in a list (docs/DESIGN.md, "List row"). Unread is shown by weight, ink and the
+/// unread dot; the leading lane holds the sender's avatar (comfortable) or the dot (compact), and
+/// a check in its place once the row is checked, so the text never moves.
+#[derive(IntoElement, Debug, Clone, PartialEq)]
 pub struct MessageRow {
     sender: SharedString,
+    address: SharedString,
+    count: usize,
     subject: SharedString,
     snippet: SharedString,
+    label: Option<SharedString>,
     date: SharedString,
     unread: bool,
     flagged: bool,
     checked: bool,
     cursor: bool,
+    focused: bool,
     density: Density,
 }
 
@@ -33,19 +40,42 @@ impl MessageRow {
     ) -> Self {
         Self {
             sender: sender.into(),
+            address: SharedString::default(),
+            count: 1,
             subject: subject.into(),
             snippet: SharedString::default(),
+            label: None,
             date: date.into(),
             unread: false,
             flagged: false,
             checked: false,
             cursor: false,
+            focused: false,
             density: Density::default(),
         }
     }
 
+    /// The sender's address, which picks the avatar's tint. The sender's name stands in for it
+    /// until it is set.
+    pub fn address(mut self, address: impl Into<SharedString>) -> Self {
+        self.address = address.into();
+        self
+    }
+
+    /// How many messages the row's thread holds.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+
     pub fn snippet(mut self, snippet: impl Into<SharedString>) -> Self {
         self.snippet = snippet.into();
+        self
+    }
+
+    /// A label chip at the end of a comfortable row's second line.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -65,10 +95,15 @@ impl MessageRow {
         self
     }
 
-    /// The selected row: filled with the opaque `selected` role over the list item's own hover
-    /// fill.
+    /// The selected row: the `selected` fill and an `ink` bar inside its left edge.
     pub fn cursor(mut self, cursor: bool) -> Self {
         self.cursor = cursor;
+        self
+    }
+
+    /// Whether the row carries keyboard focus, drawn as the focus ring.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -78,7 +113,7 @@ impl MessageRow {
     }
 
     /// The colour and weight of the sender and subject: `ink` at 600 when unread, `mute` at 400
-    /// once read. The date takes the colour too.
+    /// once read. The time takes the colour too.
     pub fn emphasis(&self, theme: &Theme) -> (Hsla, FontWeight) {
         if self.unread {
             (theme.foreground, FontWeight::SEMIBOLD)
@@ -87,33 +122,85 @@ impl MessageRow {
         }
     }
 
-    /// What assistive technology reads for the row: "Unread, Flagged, Ada Lovelace, Invoice 7,
-    /// 18:00".
+    /// The thread count after the sender, "· 3", or nothing for a single message.
+    fn count_label(&self) -> Option<SharedString> {
+        (self.count > 1).then(|| format!("· {}", self.count).into())
+    }
+
+    /// What assistive technology reads for the row: "Unread, Flagged, Ada Lovelace, 3 messages,
+    /// Invoice 7, 18:00".
     pub fn accessibility_label(&self) -> SharedString {
         let checked = if self.checked { "Selected, " } else { "" };
         let unread = if self.unread { "Unread, " } else { "" };
         let flagged = if self.flagged { "Flagged, " } else { "" };
+        let count = match self.count {
+            0 | 1 => String::new(),
+            count => format!("{count} messages, "),
+        };
         format!(
-            "{checked}{unread}{flagged}{}, {}, {}",
+            "{checked}{unread}{flagged}{}, {count}{}, {}",
             self.sender, self.subject, self.date
         )
         .into()
     }
 
-    /// The row inside a list item under `id`, which draws hover and selection.
-    pub fn list_item(self, id: impl Into<ElementId>, cx: &App) -> ListItem {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let cursor = self.cursor;
+    /// The row inside a list item under `id`, which draws hover.
+    pub fn list_item(self, id: impl Into<ElementId>) -> ListItem {
         ListItem::new(id)
-            .when(self.checked, |item| item.bg(theme.list_hover))
-            .when(cursor, |item| {
-                item.child(div().absolute().inset_0().bg(theme::selected_fill(theme)))
-            })
+            .p_0()
             .accessibility_label(self.accessibility_label())
-            .py(space.sm)
-            .px(space.md)
             .child(self)
+    }
+
+    /// The leading lane: the avatar with the unread dot in its corner (comfortable), or the dot
+    /// alone (compact), and the check in their place once the row is checked.
+    fn lane(&self, theme: &Theme) -> Div {
+        let dot = || {
+            div()
+                .size(theme::unread_dot_size())
+                .rounded(theme.radius_full())
+                .bg(theme.primary)
+        };
+        let address = if self.address.is_empty() {
+            &self.sender
+        } else {
+            &self.address
+        };
+        match self.density {
+            Density::Comfortable => div()
+                .relative()
+                .flex_shrink_0()
+                .size(theme::avatar_size())
+                .map(|lane| {
+                    if self.checked {
+                        lane.child(
+                            h_flex()
+                                .size_full()
+                                .justify_center()
+                                .rounded(theme.radius_full())
+                                .bg(theme.foreground)
+                                .child(Icon::new(IconName::Check).small().text_color(theme.background)),
+                        )
+                    } else {
+                        lane.child(Avatar::new(&self.sender, address))
+                    }
+                })
+                .when(self.unread, |lane| lane.child(dot().absolute().top_0().left_0())),
+            Density::Compact => h_flex()
+                .flex_shrink_0()
+                .w(theme::dot_lane_width())
+                .justify_center()
+                .map(|lane| match (self.checked, self.unread) {
+                    (true, _) => lane.child(
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(theme.foreground),
+                    ),
+                    (false, true) => lane.child(dot()),
+                    (false, false) => lane,
+                }),
+        }
     }
 }
 
@@ -122,37 +209,46 @@ impl RenderOnce for MessageRow {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let (ink, weight) = self.emphasis(theme);
-        let sender = || {
-            h_flex()
-                .min_w_0()
-                .gap(space.xs)
-                .when(self.checked, |sender| {
-                    sender.child(
-                        Icon::new(IconName::Check)
-                            .xsmall()
-                            .flex_shrink_0()
-                            .text_color(theme.primary),
-                    )
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(ink)
-                        .font_weight(weight)
-                        .child(self.sender.clone()),
-                )
-        };
-        let date = h_flex()
-            .flex_shrink_0()
+        let lane = self.lane(theme);
+        let sender = h_flex()
+            .min_w_0()
             .gap(space.xs)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ink)
+                    .font_weight(weight)
+                    .child(self.sender.clone()),
+            )
+            .when_some(self.count_label(), |sender, count| {
+                sender.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_role(TextRole::Meta)
+                        .text_color(theme.muted_foreground)
+                        .child(count),
+                )
+            });
+        let flag = h_flex()
+            .flex_shrink_0()
+            .w(theme::flag_slot_width())
+            .justify_center()
+            .when(self.flagged, |slot| {
+                slot.child(Icon::new(IconName::Flag).xsmall().text_color(theme.foreground))
+            });
+        let time = h_flex()
+            .id("message-time")
+            .test_support()
+            .flex_shrink_0()
+            .min_w(theme::time_slot_width())
+            .justify_end()
             .text_role(TextRole::Meta)
             .text_color(ink)
-            .when(self.flagged, |date| {
-                date.child(Icon::new(IconName::Flag).xsmall().text_color(theme.primary))
-            })
             .child(self.date.clone());
         let summary = h_flex()
+            .flex_1()
+            .min_w_0()
             .flex_wrap()
             .h(TextRole::List.line_height())
             .overflow_hidden()
@@ -173,41 +269,85 @@ impl RenderOnce for MessageRow {
                         .truncate()
                         .text_role(TextRole::Chrome)
                         .text_color(theme.muted_foreground)
-                        .child(self.snippet.clone()),
+                        .child(format!("— {}", self.snippet)),
                 )
             });
-        let unread_lane = h_flex()
-            .w(theme::unread_dot_size())
-            .h(TextRole::List.line_height())
-            .flex_shrink_0()
-            .when(self.unread, |lane| {
-                lane.child(
-                    div()
-                        .size(theme::unread_dot_size())
-                        .rounded(theme.radius_full())
-                        .bg(theme.primary),
+        let text: AnyElement = match self.density {
+            Density::Comfortable => v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space.xs)
+                .child(
+                    h_flex()
+                        .gap(space.sm)
+                        .child(sender.flex_1())
+                        .child(flag)
+                        .child(time),
                 )
-            });
+                .child(
+                    h_flex()
+                        .gap(space.sm)
+                        .child(summary)
+                        .when_some(self.label.clone(), |line, label| {
+                            line.child(
+                                h_flex()
+                                    .id("label-chip")
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .h(theme::chip_height())
+                                    .px(space.sm)
+                                    .rounded(theme::chip_radius())
+                                    .bg(theme.secondary)
+                                    .text_role(TextRole::Chip)
+                                    .text_color(theme.foreground)
+                                    .child(label),
+                            )
+                        }),
+                )
+                .into_any_element(),
+            Density::Compact => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space.md)
+                .child(sender.w(theme::sender_column_width()).flex_shrink_0())
+                .child(summary)
+                .child(h_flex().flex_shrink_0().gap(space.sm).child(flag).child(time))
+                .into_any_element(),
+        };
 
         h_flex()
-            .items_start()
-            .gap(space.sm)
-            .text_role(TextRole::List)
-            .child(unread_lane)
-            .child(match self.density {
-                Density::Comfortable => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(h_flex().gap(space.sm).child(sender().flex_1()).child(date))
-                    .child(summary),
-                Density::Compact => h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space.md)
-                    .child(sender().w(theme::sender_column_width()).flex_shrink_0())
-                    .child(summary.flex_1().min_w_0())
-                    .child(date),
+            .relative()
+            .w_full()
+            .h(theme::message_row_height(self.density))
+            .px(space.lg)
+            .gap(match self.density {
+                Density::Comfortable => space.md,
+                Density::Compact => space.sm,
             })
+            .text_role(TextRole::List)
+            .when(self.checked, |row| row.bg(theme.list_hover))
+            .when(self.cursor, |row| {
+                row.bg(theme::selected_fill(theme)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(theme::cursor_bar_width())
+                        .bg(theme.foreground),
+                )
+            })
+            .when(self.focused, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(theme.ring),
+                )
+            })
+            .child(lane)
+            .child(div().id("message-text").test_support().flex_1().min_w_0().child(text))
     }
 }
 
@@ -248,6 +388,22 @@ mod tests {
     fn read_rows_leave_the_state_out() {
         let row = MessageRow::new("Ada Lovelace", "Invoice 7", "Dec 8").snippet("Your invoice is ready");
         assert_eq!(row.accessibility_label(), "Ada Lovelace, Invoice 7, Dec 8");
+    }
+
+    #[test]
+    fn a_thread_count_reads_as_a_dot_and_the_count() {
+        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").count(3);
+        assert_eq!(row.count_label().as_deref(), Some("· 3"));
+        assert_eq!(
+            row.accessibility_label(),
+            "Ada Lovelace, 3 messages, Invoice 7, 18:00"
+        );
+    }
+
+    #[test]
+    fn a_single_message_has_no_count() {
+        assert_eq!(MessageRow::new("a", "b", "c").count(1).count_label(), None);
+        assert_eq!(MessageRow::new("a", "b", "c").count(0).count_label(), None);
     }
 
     #[test]
