@@ -63,8 +63,8 @@ mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 tempfile = "3"
 # Reads the bundled fonts' own names and advances, to check what the text system resolves; the
-# version cosmic-text's fontdb already builds.
-ttf-parser = "0.25"
+# version and features Blitz already builds.
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

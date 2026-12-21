@@ -432,9 +432,9 @@ dependencies = [
  "notify-rust",
  "png",
  "rustls",
+ "skrifa 0.50.0",
  "tempfile",
  "tokio",
- "ttf-parser",
  "ureq",
  "zbus 6.6.0",
 ]

@@ -80,6 +80,9 @@ impl AssetSource for AppAssets {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{FontWeight, TextSystem, font, px};
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::string::StringId;
+    use skrifa::{FontRef, MetadataProvider as _};
 
     use super::*;
 
@@ -94,32 +97,35 @@ mod tests {
         text_system
     }
 
+    fn face(bytes: &[u8]) -> FontRef<'_> {
+        FontRef::new(bytes).expect("a TrueType face")
+    }
+
     #[test]
     fn the_bundled_fonts_load() {
         let faces = INTER.map(|bytes| {
-            let face = ttf_parser::Face::parse(bytes, 0).expect("a TrueType face");
-            let name = |id| {
-                face.names()
-                    .into_iter()
-                    .find(|name| name.name_id == id && name.is_unicode())
-                    .and_then(|name| name.to_string())
-            };
-            let family =
-                name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY).or_else(|| name(ttf_parser::name_id::FAMILY));
-            (family, face.weight().to_number())
+            let face = face(bytes);
+            let family = face
+                .localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME)
+                .english_or_first()
+                .map(|name| name.to_string());
+            (family, face.attributes().weight.value())
         });
         let inter = || Some("Inter".to_owned());
-        assert_eq!(faces, [(inter(), 400), (inter(), 500), (inter(), 600)]);
+        assert_eq!(faces, [(inter(), 400.), (inter(), 500.), (inter(), 600.)]);
         assert!(text_system().all_font_names().iter().any(|name| name == "Inter"));
     }
 
     #[test]
     fn semibold_resolves_to_the_bundled_inter_semibold() {
-        let face = ttf_parser::Face::parse(SEMIBOLD, 0).expect("a TrueType face");
-        let glyph = face.glyph_index('n').expect("Inter has an n");
-        let bundled = face.glyph_hor_advance(glyph).expect("an advance");
+        let face = face(SEMIBOLD);
+        let glyph = face.charmap().map('n').expect("Inter has an n");
+        let bundled = face
+            .glyph_metrics(Size::unscaled(), LocationRef::default())
+            .advance_width(glyph)
+            .expect("an advance");
         // At one em in font units, an advance in pixels is the advance in font units.
-        let em = px(f32::from(face.units_per_em()));
+        let em = px(f32::from(face.metrics(Size::unscaled(), LocationRef::default()).units_per_em));
         let text_system = text_system();
         let advance = |weight| {
             let font_id = text_system.resolve_font(&gpui_kit::Font {
@@ -128,7 +134,7 @@ mod tests {
             });
             f32::from(text_system.advance(font_id, em, 'n').expect("an advance").width).round()
         };
-        assert_eq!(advance(FontWeight::SEMIBOLD), f32::from(bundled));
+        assert_eq!(advance(FontWeight::SEMIBOLD), bundled.round());
         assert_ne!(advance(FontWeight::NORMAL), advance(FontWeight::SEMIBOLD));
     }
 
