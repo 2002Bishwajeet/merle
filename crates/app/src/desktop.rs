@@ -592,7 +592,20 @@ mod tests {
             },
             sound: false,
         };
-        assert_eq!(text(&alert), ("5 new messages".into(), "Merle".into()));
+        assert_eq!(text(&alert).0, "5 new messages");
+    }
+
+    #[test]
+    fn a_summary_is_signed_merle() {
+        let alert = Alert {
+            id: AlertId(1),
+            kind: AlertKind::Summary {
+                account: AccountId(1),
+                count: 5,
+            },
+            sound: false,
+        };
+        assert_eq!(text(&alert).1, "Merle");
     }
 
     struct Switches {
