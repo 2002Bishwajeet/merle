@@ -55,7 +55,11 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
 fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
     let (light, dark, dusk) = product_themes(&PALETTE, accent);
     theme.light_theme = light;
-    theme.dark_theme = if appearance == Appearance::Dusk { dusk } else { dark };
+    theme.dark_theme = if appearance == Appearance::Dusk {
+        dusk
+    } else {
+        dark
+    };
     theme.list.active_highlight = false;
 }
 
@@ -489,7 +493,10 @@ mod tests {
     #[test]
     fn the_bundled_themes_cover_light_and_dark() {
         let (light, dark, dusk) = themes();
-        assert_eq!((light.is_dark(), dark.is_dark(), dusk.is_dark()), (false, true, true));
+        assert_eq!(
+            (light.is_dark(), dark.is_dark(), dusk.is_dark()),
+            (false, true, true)
+        );
     }
 
     #[test]
@@ -653,7 +660,8 @@ mod tests {
             for (role, value) in named(&palette.light)
                 .into_iter()
                 .chain(named(&palette.dark))
-                .chain(named(&palette.dusk)) {
+                .chain(named(&palette.dusk))
+            {
                 let colour = hex(value);
                 let hue = colour.h * 360.;
                 assert!(
@@ -667,9 +675,13 @@ mod tests {
 
     #[gpui_kit::test]
     fn choosing_dusk_rethemes_the_app_and_system_never_picks_it(cx: &mut gpui_kit::TestAppContext) {
-        let name = |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| Theme::global(cx).theme_name().to_string());
+        let name =
+            |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| Theme::global(cx).theme_name().to_string());
         let choose = |appearance, cx: &mut gpui_kit::TestAppContext| {
-            let settings = Settings { appearance, ..Settings::default() };
+            let settings = Settings {
+                appearance,
+                ..Settings::default()
+            };
             cx.update(|cx| apply(&settings, cx));
         };
         cx.update(|cx| {
