@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T19:30:19+01:00	test	refusal tests flag UID 1 on the server first	give_up already undoes a refused local flag, so only a server-side change outside the window shows a missed compare; all four new tests were red before the fix	/tmp/ergane-rust-mail-116-red.log	red then green
 2026-12-21T19:30:19+01:00	verify	engine + mail-store suites, clippy engine/mail-store/mail-mcp, migrations check	unit finished	/tmp/ergane-rust-mail-116-tests.log	757 passed; clippy clean
 2026-12-21T19:38:31+01:00	pivot	default no-op trait methods for full_compare_owed; test stores (bodies OneMessage, notifications Memory) left untouched	diff-guard red-green attributed those impl edits to neighbouring tests that pass on base; Store, Shared and InboxChanges still implement or forward them	.harness/gate.json diff-guard	clippy clean; 543 tests passed
+2026-12-21T19:48:37+01:00	verify	ci-gate passed	CI green on all checks	.harness/gate.json aba9860	pass
