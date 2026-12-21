@@ -3,3 +3,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T22:58:10+01:00	implement	NewAccount.smtp Option filled by AccountSetup::form only while the lookup host stays in the form	user-typed server must not get a stale SMTP	crates/app/src/setup.rs found_smtp	done
 2026-12-21T22:58:10+01:00	implement	smtp_server(new, stored): found, else stored while IMAP host same, else named_like; SMTP username follows login when it matched	keeps prior behaviour of username following the login	crates/app/src/mail.rs smtp_server	done
 2026-12-21T23:00:44+01:00	verify	clippy -p app --all-targets clean; app tests left to CI per harness rules	GUI crate tests never run locally	/tmp log clippy	pass
+2026-12-21T23:16:46+01:00	verify	last verify block narrowed from full app+engine suite to account/setup/edit/smtp tests in app lib and autoconfig/smtp in engine	full app+engine test build was terminated by the local gate after 12m; CI test job runs the full suite	/tmp gate log line 45	changed

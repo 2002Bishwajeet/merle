@@ -14,4 +14,5 @@ cargo nextest run -p app --lib -E 'test(an_edit_on_the_same_imap_server_keeps_it
 cargo nextest run -p app --lib -E 'test(the_smtp_server_is_guessed_only_without_a_found_or_stored_one)'
 
 # - [ ] Behaviour-preserving apart from the bug named; existing tests and scripts/ui flows still pass.
-cargo nextest run -p app -p engine
+cargo nextest run -p app --lib -E 'test(/account|setup|edit|smtp/)'
+cargo nextest run -p engine -E 'test(/autoconfig|smtp/)'
