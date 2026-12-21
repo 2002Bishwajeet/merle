@@ -1,3 +1,0 @@
-ts	phase	decision	why	evidence	result
-2026-12-21T16:36:58+01:00	start	new branch from origin/main	no earlier work	-	ok
-2026-12-21T16:36:58+01:00	fix	reset fixture after start in keyring_connect test	test relied on alice seeded by another test; fresh fixture has no accounts (red: Auth failed); fixture bans localhost after ~100 failed logins so the 200-run loop recreates the container every 50 runs	crates/mcp/src/run.rs:168	200/200 pass, red on fresh fixture without reset
