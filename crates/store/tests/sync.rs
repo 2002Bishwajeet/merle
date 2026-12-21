@@ -997,6 +997,24 @@ async fn action_deferred_too_often_is_refused_and_undone() {
 }
 
 #[tokio::test]
+async fn deferred_draft_save_stays_queued_and_is_not_refused() {
+    let server = server();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.fail_next("append", in_use());
+    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            replayed.refused,
+            replayed.retry_at.is_some(),
+            queued_actions(&store)
+        ),
+        (vec![], true, Some(draft_save(1)))
+    );
+}
+
+#[tokio::test]
 async fn refused_draft_save_is_kept_as_a_failed_draft() {
     let server = server();
     let mut store = open().store;

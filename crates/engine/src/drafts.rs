@@ -40,7 +40,12 @@ pub async fn save_draft(
         draft: true,
         ..Flags::default()
     };
-    let uid = match already_saved(imap, message, newest_replaced_uid(uid_validity, replaces)).await? {
+    let found = match already_saved(imap, message, newest_replaced_uid(uid_validity, replaces)).await {
+        Ok(found) => found,
+        Err(error) if matches!(error, Error::Network(_) | Error::Auth(_)) => return Err(error),
+        Err(_) => None,
+    };
+    let uid = match found {
         Some(uid) => Some(uid),
         None => imap.append(&drafts, message, &flags).await?,
     };
@@ -314,6 +319,41 @@ mod tests {
             .unwrap();
         assert!(saved.saved.is_some());
         assert_eq!(drafts(&mut imap).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn duplicate_check_failing_on_a_malformed_draft_still_saves() {
+        let server = server();
+        let mut imap = session(&server).await;
+        save_draft(&mut imap, b"Message-ID: <o@example.org>\r\n\r\nx", &[])
+            .await
+            .unwrap();
+        server.fail_next("fetch_body_chunk", Error::Protocol("malformed FETCH".into()));
+        let saved = save_draft(&mut imap, b"Message-ID: <a@example.org>\r\n\r\ny", &[])
+            .await
+            .unwrap();
+        assert!(saved.saved.is_some());
+        assert_eq!(drafts(&mut imap).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn duplicate_check_deferred_on_listing_still_saves() {
+        let server = server();
+        let mut imap = session(&server).await;
+        server.fail_next("list_uids", Error::Deferred("[INUSE] busy".into()));
+        let saved = save_draft(&mut imap, b"Message-ID: <a@example.org>\r\n\r\ny", &[])
+            .await
+            .unwrap();
+        assert!(saved.saved.is_some());
+    }
+
+    #[tokio::test]
+    async fn duplicate_check_hitting_a_dropped_connection_still_fails() {
+        let server = server();
+        let mut imap = session(&server).await;
+        server.fail_next("list_uids", Error::Network("reset".into()));
+        let result = save_draft(&mut imap, b"Message-ID: <a@example.org>\r\n\r\ny", &[]).await;
+        assert!(matches!(result, Err(Error::Network(_))));
     }
 
     #[tokio::test]
