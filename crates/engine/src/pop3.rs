@@ -818,7 +818,10 @@ mod tests {
         let mut pop3 = FakePop3::new(&log, &["a"]);
         pop3.login_delay = Some(Duration::from_secs(120));
         let watched = watch(vec![Ok(pop3)], true).await;
-        assert_eq!(watched.sleeps, [Duration::from_secs(120), Duration::from_secs(180)]);
+        assert_eq!(
+            watched.sleeps,
+            [Duration::from_secs(120), Duration::from_secs(180)]
+        );
     }
 
     #[tokio::test]
@@ -828,7 +831,10 @@ mod tests {
         pop3.login_delay = Some(Duration::from_secs(120));
         pop3.fail_retrieve = Some((1, Error::Network("connection reset".into())));
         let watched = watch(vec![Ok(pop3), busy("[LOGIN-DELAY] too soon")], true).await;
-        assert_eq!(watched.sleeps, [Duration::from_secs(120), Duration::from_secs(120)]);
+        assert_eq!(
+            watched.sleeps,
+            [Duration::from_secs(120), Duration::from_secs(120)]
+        );
     }
 
     #[tokio::test]

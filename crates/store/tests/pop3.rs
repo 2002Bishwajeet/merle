@@ -317,7 +317,8 @@ fn trashing_and_archiving_on_a_pop3_account_file_locally_and_queue_nothing() {
     };
     store.queue(ACCOUNT, &trash).unwrap();
     store.queue(ACCOUNT, &archive).unwrap();
-    let numbered = [MailboxRole::Trash, MailboxRole::Archive].map(|role| store.uids(mailbox(&store, role)).unwrap());
+    let numbered =
+        [MailboxRole::Trash, MailboxRole::Archive].map(|role| store.uids(mailbox(&store, role)).unwrap());
     assert_eq!(
         (
             subjects(&store, MailboxRole::Trash),
@@ -515,7 +516,10 @@ fn imap_accounts_still_queue_their_actions() {
     };
     store.queue(AccountId(2), &delete).unwrap();
     assert_eq!(
-        store.next_action(AccountId(2)).unwrap().map(|queued| queued.action),
+        store
+            .next_action(AccountId(2))
+            .unwrap()
+            .map(|queued| queued.action),
         Some(delete)
     );
 }
