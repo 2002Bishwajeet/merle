@@ -1,6 +1,6 @@
 //! The MCP server end to end against the local Stalwart fixture (scripts/fixture/): a store seeded
 //! from alice's mailboxes, and an MCP client that searches, reads a thread and saves a draft that
-//! then exists on the server.
+//! the outbox then puts on the server.
 
 mod common;
 
@@ -75,6 +75,10 @@ async fn seed(store: &mut Store) {
     }
 }
 
+fn reopened(dir: &TempDir) -> Store {
+    Store::open(&dir.path().join("mail.db"), &Key::from_bytes([7; 32])).unwrap()
+}
+
 fn ids(found: &Value) -> Vec<u64> {
     found["messages"]
         .as_array()
@@ -104,7 +108,7 @@ async fn agent_searches_reads_a_thread_and_saves_a_draft_on_the_server() {
     }
     fixture::reset();
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open(&dir.path().join("mail.db"), &Key::from_bytes([7; 32])).unwrap();
+    let mut store = reopened(&dir);
     seed(&mut store).await;
     let client = connect(MailServer::new(store, Alice)).await;
 
@@ -134,6 +138,9 @@ async fn agent_searches_reads_a_thread_and_saves_a_draft_on_the_server() {
     });
     let saved = call(&client, "create_draft", args).await;
     assert!(!failed(&saved), "{}", text(&saved));
+    // The app's outbox puts the draft on the server.
+    let mut session = Alice.connect(&alice()).await.unwrap();
+    engine::replay(&mut session, &mut reopened(&dir), alice().id).await;
 
     let drafts = drafts_on_server();
     assert!(
