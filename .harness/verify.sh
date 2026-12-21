@@ -11,10 +11,10 @@ scripts/harness/serial.sh cargo nextest run -p app --lib -E 'test(window_title_i
 grep -q 'name = "merle"' crates/app/Cargo.toml
 grep -q 'name = "merle-mcp"' crates/mcp/Cargo.toml
 grep -q 'claude mcp add merle -- merle-mcp' README.md docs/MCP.md
-scripts/harness/serial.sh cargo nextest run -p mcp -E 'test(server_name_is_merle)'
+scripts/harness/serial.sh cargo nextest run -p mail-mcp -E 'test(server_name_is_merle)'
 # Data dir, keyring service, notifications state file and theme names keep rust-mail values.
 grep -q 'STATE_FILE: &str = "rust-mail/notifications"' crates/app/src/desktop.rs
 grep -q '"rust-mail Light"' crates/app/src/theme/mod.rs
-scripts/harness/serial.sh cargo nextest run -p store -E 'test(stored_names_are_unchanged)'
+scripts/harness/serial.sh cargo nextest run -p mail-store -E 'test(stored_names_are_unchanged)'
 # Crate names, workspace layout and repo name unchanged.
 grep -q '^name = "app"' crates/app/Cargo.toml
