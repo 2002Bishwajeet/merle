@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T19:42:34Z	start	pick up branch at e6c278b, no progress.md or decisions.tsv	earlier agent passed the gate there; brief asks to merge main and finish criteria	origin/agent/2002Bishwajeet/77-pop3-accounts-download-into-the-local-st@e6c278b	started
+2026-12-21T19:42:34Z	merge	merge origin/main (88 commits), not rebase	branch already merged main once; keeps history	6bdfe02	done
+2026-12-21T19:42:34Z	merge	watch_pop3 takes main's Pacing instead of its own backoff	pacing.rs said no POP3 client used it yet (#77); one pacing per account and server	crates/engine/src/pop3.rs	done
+2026-12-21T19:42:34Z	merge	POP3 -ERR maps through engine::server_busy to Busy/TooManyConnections, [AUTH] stays Auth	main replaced Deferred for busy servers; too many connections is never a bad password	crates/pop3/src/response.rs	done
+2026-12-21T19:42:34Z	merge	local actions go through main's queue_in, numbering moved copies, no outbox row (Undo.queued 0)	main added Trash/Archive/undo; one path keeps them all local; undo applies the reverse	crates/store/src/outbox.rs	store pop3 tests 21/21
+2026-12-21T19:42:34Z	merge	migration renumbered 0005 -> 0023	main took 0005..0022	crates/store/migrations/0023_pop3.sql	migrations: clean
+2026-12-21T19:42:34Z	verify	acceptance contract committed	one block per criterion	9e1fb3d	done

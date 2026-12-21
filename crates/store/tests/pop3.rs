@@ -305,6 +305,58 @@ fn a_message_moved_to_the_local_trash_and_back_keeps_its_body() {
 }
 
 #[test]
+fn trashing_and_archiving_on_a_pop3_account_file_locally_and_queue_nothing() {
+    let (_dir, mut store) = open();
+    download(&mut store, "lunch");
+    download(&mut store, "dinner");
+    let trash = Action::Trash {
+        messages: in_mailbox("INBOX", &[1]),
+    };
+    let archive = Action::Archive {
+        messages: in_mailbox("INBOX", &[2]),
+    };
+    store.queue(ACCOUNT, &trash).unwrap();
+    store.queue(ACCOUNT, &archive).unwrap();
+    let numbered = [MailboxRole::Trash, MailboxRole::Archive].map(|role| store.uids(mailbox(&store, role)).unwrap());
+    assert_eq!(
+        (
+            subjects(&store, MailboxRole::Trash),
+            subjects(&store, MailboxRole::Archive),
+            numbered,
+            store.next_action(ACCOUNT).unwrap()
+        ),
+        (
+            vec!["lunch".to_owned()],
+            vec!["dinner".to_owned()],
+            [vec![uid(1)], vec![uid(1)]],
+            None
+        )
+    );
+}
+
+#[test]
+fn undoing_a_move_on_a_pop3_account_puts_the_message_back() {
+    let (_dir, mut store) = open();
+    download(&mut store, "lunch");
+    let archive = Action::Move {
+        messages: in_mailbox("INBOX", &[1]),
+        to: "Archive".into(),
+    };
+    let undo = store.queue(ACCOUNT, &archive).unwrap();
+    store.undo(&undo).unwrap();
+    let inbox = store.uids(mailbox(&store, MailboxRole::Inbox)).unwrap();
+    assert_eq!(
+        (
+            subjects(&store, MailboxRole::Inbox),
+            subjects(&store, MailboxRole::Archive),
+            inbox,
+            store.next_action(ACCOUNT).unwrap()
+        ),
+        (vec!["lunch".to_owned()], vec![], vec![uid(2)], None)
+    );
+}
+
+#[test]
 fn sent_and_drafts_of_a_pop3_account_take_local_flags_and_deletes() {
     let (_dir, mut store) = open();
     store

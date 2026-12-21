@@ -214,7 +214,7 @@ fn due_for_removal(listing: &[Listed], downloads: &[Download], days: u32, now: S
 /// without a response code, with [`Pacing::needs_password`] on: retrying a refused password risks
 /// a lockout. A first refusal without one is put off like a maildrop in use, since that is how
 /// servers without RFC 2449 response codes say so (`-ERR unable to lock maildrop`, RFC 1939 §7).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // watch_inbox's seams plus the removal rule
 pub async fn watch_pop3<S, C, Z, W>(
     mut connect: impl FnMut() -> C,
     mut sleep: impl FnMut(Duration) -> Z,
