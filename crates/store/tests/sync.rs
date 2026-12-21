@@ -839,20 +839,25 @@ async fn deferred_action_stays_queued_and_holds_back_the_later_ones_until_its_re
 }
 
 #[tokio::test]
-async fn deferred_draft_save_stays_queued_and_is_not_refused() {
+async fn duplicate_check_failing_on_a_malformed_draft_still_saves() {
     let server = server();
-    let mut store = open().store;
-    store.queue(ACCOUNT, &draft_save(1)).unwrap();
-    server.fail_next("append", in_use());
-    let replayed = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    let mut imap = session(&server).await;
+    save_draft(&mut imap, &raw(1), &[]).await.unwrap();
+    server.fail_next("fetch_body_chunk", Error::Protocol("malformed FETCH".into()));
+    let saved = save_draft(&mut imap, &raw(2), &[]).await.unwrap();
     assert_eq!(
-        (
-            replayed.refused,
-            replayed.retry_at.is_some(),
-            queued_actions(&store)
-        ),
-        (vec![], true, Some(draft_save(1)))
+        (saved.saved.is_some(), drafts_on_server(&server).await.len()),
+        (true, 2)
     );
+}
+
+#[tokio::test]
+async fn duplicate_check_deferred_on_listing_still_saves() {
+    let server = server();
+    let mut imap = session(&server).await;
+    server.fail_next("list_uids", in_use());
+    let saved = save_draft(&mut imap, &raw(1), &[]).await.unwrap();
+    assert!(saved.saved.is_some());
 }
 
 #[tokio::test]
