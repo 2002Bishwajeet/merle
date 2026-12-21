@@ -42,7 +42,7 @@ pub async fn save_draft(
     };
     let found = match already_saved(imap, message, newest_replaced_uid(uid_validity, replaces)).await {
         Ok(found) => found,
-        Err(error) if matches!(error, Error::Network(_) | Error::Auth(_)) => return Err(error),
+        Err(error @ (Error::Network(_) | Error::Auth(_))) => return Err(error),
         Err(_) => None,
     };
     let uid = match found {
