@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+1797874213	fix	accent=active; selected row paints selected overlay via MessageRow::cursor	Kit reads accent for Ghost/menu hover and for selected list rows; list_active is alpha-capped and reset on each theme change	crates/app/src/theme/mod.rs	clippy ok; dark ghost hover still kit 0.5 opacity

@@ -91,6 +91,7 @@ impl Gallery {
                         .snippet(snippet)
                         .unread(unread)
                         .density(density)
+                        .cursor(selected)
                         .list_item((SharedString::from(format!("{density:?}")), index), cx)
                         .selected(selected)
                 },
