@@ -13,7 +13,7 @@ mod unsubscribe;
 pub use agent::AgentText;
 pub use build::{
     Draft, NewAttachment, build_body, build_encrypted, build_message, build_signed, build_smime_enveloped,
-    build_smime_signed, display_address, new_content_id, references, smime_signed_entity,
+    build_smime_signed, display_address, new_content_id, prefixed, references, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use parse::{

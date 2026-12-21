@@ -8,6 +8,7 @@ use engine::{
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use crate::agent_log::AGENT_DRAFTS;
 use crate::messages::{
     empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
     role_name, set_flags, unix_seconds,
@@ -104,6 +105,38 @@ impl Store {
         let versions = draft_versions(&tx, account, draft)?;
         tx.commit()?;
         Ok(versions)
+    }
+
+    /// Cancels `draft`'s saves as [`Store::cancel_draft`] does and queues deleting the versions
+    /// of it already in the account's Drafts mailbox, so it goes from the server too, offline or
+    /// not.
+    pub fn delete_draft_saves(&mut self, account: AccountId, draft: u64) -> Result<()> {
+        let saved = self.cancel_draft(account, draft)?;
+        let drafts = self
+            .mailboxes(account)?
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts));
+        if let Some((_, mailbox)) = drafts {
+            let mut by_validity: Vec<(UidValidity, Vec<Uid>)> = Vec::new();
+            for version in saved {
+                match by_validity
+                    .iter_mut()
+                    .find(|(validity, _)| *validity == version.uid_validity)
+                {
+                    Some((_, uids)) => uids.push(version.uid),
+                    None => by_validity.push((version.uid_validity, vec![version.uid])),
+                }
+            }
+            for (uid_validity, uids) in by_validity {
+                let messages = Messages {
+                    mailbox: mailbox.name.clone(),
+                    uid_validity,
+                    uids,
+                };
+                self.queue(account, &Action::Delete { messages })?;
+            }
+        }
+        self.forget_draft(account, draft)
     }
 
     /// Forgets the versions of `draft`, once they are deleted from Drafts.
@@ -298,13 +331,21 @@ impl Store {
     }
 }
 
+/// The first draft id above every one tracked in `[from, below)`: the app's ids lie under
+/// [`AGENT_DRAFTS`], the agents' above it.
 pub(crate) fn first_free_draft_id(conn: &Connection) -> Result<u64> {
+    first_free_in(conn, 1, AGENT_DRAFTS)
+}
+
+pub(crate) fn first_free_in(conn: &Connection, from: u64, below: u64) -> Result<u64> {
     Ok(conn.query_row(
-        "SELECT 1 + MAX(0, COALESCE((SELECT MAX(draft) FROM outbox WHERE action = 'draft'), 0),
-                          COALESCE((SELECT MAX(draft) FROM draft_versions), 0),
-                          COALESCE((SELECT MAX(draft) FROM draft_cancelled), 0),
-                          COALESCE((SELECT MAX(id) FROM drafts), 0))",
-        [],
+        "SELECT 1 + MAX(?1 - 1,
+            COALESCE((SELECT MAX(draft) FROM outbox WHERE action = 'draft' AND draft >= ?1 AND draft < ?2), 0),
+            COALESCE((SELECT MAX(draft) FROM draft_versions WHERE draft >= ?1 AND draft < ?2), 0),
+            COALESCE((SELECT MAX(draft) FROM draft_cancelled WHERE draft >= ?1 AND draft < ?2), 0),
+            COALESCE((SELECT MAX(draft) FROM agent_sends WHERE draft >= ?1 AND draft < ?2), 0),
+            COALESCE((SELECT MAX(id) FROM drafts WHERE id >= ?1 AND id < ?2), 0))",
+        params![from, below],
         |row| row.get(0),
     )?)
 }
