@@ -136,6 +136,14 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
+    }
+
     fn mock_entry() -> keyring::Entry {
         let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
         keyring::Entry {

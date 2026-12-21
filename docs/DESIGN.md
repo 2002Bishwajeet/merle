@@ -118,7 +118,7 @@ The first launch is a centred 440 px card on `frame`. It has a progress line of 
 1. **Welcome.** The mark, "Your mail, fast and private." at 24/600, one `mute` sentence (all accounts in one inbox, encrypted on this device, OpenPGP built in, agents only where you let them), `Add an account` (primary) and `Import from Thunderbird` (outline, once import exists).
 2. **Add an account.** Email and app password only, both 40 px. Autoconfig's answer appears as one line: "Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit". Edit reveals the IMAP **and** SMTP fields. Errors sit under the field they concern, in one sentence, with OS detail behind "Details". `Back` / `Sign in`. While it connects the form is disabled and the button shows a spinner.
 3. **Getting your mail.** A progress bar at the true ratio, "Inbox · 3,120 of 5,040 headers". While it runs, Appearance (Light / Dark / System swatches) and Density (Comfortable / Compact), applied live.
-4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add mail -- rust-mail-mcp`).
+4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add merle -- merle-mcp`).
 5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
 
 ## Brand
@@ -127,7 +127,7 @@ The first launch is a centred 440 px card on `frame`. It has a progress line of 
 
 **Mark.** `docs/brand/merle-mark.svg`: the Phoenician letter mem, the ancestor of M, which began as the Egyptian sign for water, drawn as one white wave stroke with a small wave beneath, on an Aegean (`cta`) rounded square. It must read at 16 px. It is the app icon, the top-bar mark, the welcome mark and the rail mark; nothing else is drawn as a logo.
 
-**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
+**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Every neutral carries a trace of the Aegean hue (owner, 21 Dec 2026, over the earlier warm greys), so all greys are one colour family. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
 
 ## Colour: roles
 
@@ -135,26 +135,27 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 | Role | Use | Light | Dark |
 |---|---|---|---|
-| `frame` | top bar, sidebar, onboarding page | `#f6f6f4` | `#101413` |
-| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#161b1a` |
-| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#efefec` | `#1c2221` |
-| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e6e6e2` | `#2a302e` |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#1a1f1d` | `#f1f1ee` |
-| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#5a5f63` | `#a2a7a6` |
-| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1e3350` |
-| `active` | hover, pressed, checked rows (multi-select) | `#f1f1ee` | `#20262a` |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#ededea` | `#262c2b` |
-| `chip` | label chips, the folder chip, the thread count | `#ededea` | `#262c2b` |
-| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#8db8e8` / `#0e1a2b` |
-| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#8db8e8` |
+| `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0b0c0e` |
+| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
+| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1a1c20` |
+| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
+| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#ececee` |
+| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
+| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
+| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#202227` |
+| `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
+| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
-| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#173029` `#3a1a20` `#2b2e1a` `#1e3350` |
+| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
 | `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | `#a8202a` | `#f2a7a7` |
 
 **Rules:**
 - Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
 - Never violet or indigo, and no gradients or glows.
-- Dark is a true neutral; only `selected` and `label-4` carry the Aegean tint.
+- Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
+- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd and chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
 - One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
 - Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
@@ -185,12 +186,12 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
 
 **Where tokens live in code.**
-- Colours: `crates/app/src/theme/rust-mail.json`, the role table mapped onto GPUI Kit's theme keys.
-- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accent_colours`).
+- Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
+- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accented`).
 - The no-literals test: `crates/app/src/theme/literals.rs`.
 - Bundled fonts and icons: `crates/app/src/assets.rs`.
 - The reader's page colours: `crates/render/src/lib.rs` (#246).
-- The stored accent setting: `crates/engine/src/settings.rs` `Accent`. Its Violet default goes. What the setting offers is decided with the palette.
+- The stored accent setting: `crates/engine/src/settings.rs` `Accent`, Blue by default. What the setting offers is decided with the palette.
 - No colour or pixel literal appears outside the theme layer: use `cx.theme()` tokens and the spacing scale.
 
 ## States

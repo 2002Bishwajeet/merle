@@ -10,7 +10,7 @@ publish.workspace = true
 testing = ["mail-store/testing"]
 
 [[bin]]
-name = "rust-mail-mcp"
+name = "merle-mcp"
 path = "src/main.rs"
 
 [dependencies]

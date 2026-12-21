@@ -7,7 +7,7 @@ use rustls::ClientConfig;
 
 use crate::{Connect, MailServer, serve_stdio};
 
-/// `rust-mail-mcp`: serves MCP over stdio against the app's store, with its key from the OS
+/// `merle-mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
 pub fn run_default() -> i32 {
     #[cfg(feature = "testing")]
@@ -22,7 +22,7 @@ fn run(keys: &dyn KeySource) -> i32 {
     match serve(keys) {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("rust-mail-mcp: {error}");
+            eprintln!("merle-mcp: {error}");
             1
         }
     }
@@ -34,7 +34,7 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         .join(DATABASE);
     if !path.exists() {
         return Err(format!(
-            "there is no mail store at {}. Start rust-mail and add an account first.",
+            "there is no mail store at {}. Start Merle and add an account first.",
             path.display()
         ));
     }
@@ -168,6 +168,7 @@ mod tests {
         if !fixture::start() {
             return;
         }
+        fixture::reset();
         let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(fixture::ALICE.password.into()));
         let mut session = connect
             .connect(&alice())

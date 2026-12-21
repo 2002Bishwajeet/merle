@@ -93,7 +93,7 @@ screenshot settings-10-check-server-light.png
 click cancel-setup
 click 0-1
 click density-comfortable
-click accent-violet
+click accent-blue
 key escape
 wait-idle
 appearance light
