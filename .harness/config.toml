@@ -9,6 +9,9 @@ max_issues        = 20                           # implement.md --max default
 branch_prefix     = "agent/"                     # agent/<n>-<slug>
 worktree_dir      = ".claude/worktrees"          # cleanup.sh, ciFixPrompt
 
+[ci]
+public = true   # Ergane's helpers are fetched at run time (ci.yml "Ergane helpers"), never vendored
+
 [run]
 max_attempts = 3   # three needs-fix attempts, then blocked (publishPrompt); now within one run, not one per wave
 
@@ -129,7 +132,7 @@ log_dir      = "~/agent-work"
 path         = ["~/.local/bin", "~/.cargo/bin"]
 min_mem_gb   = 2
 max_restarts = 6
-protected_paths = [".github/workflows/**", ".claude/settings*.json", ".claude/hooks/**", ".harness/bin/**", ".harness/config.toml", "scripts/ci-*.sh"]   # agents may not edit these: the files that check them
+protected_paths = [".github/workflows/**", ".claude/settings*.json", ".claude/hooks/**", ".harness/config.toml", "scripts/ci-*.sh"]   # agents may not edit these: the files that check them
 
 [smoke]   # overnight.sh builds main before starting lanes (gate.sh has no --smoke mode)
 command = "cargo build --workspace --all-targets"

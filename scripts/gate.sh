@@ -62,8 +62,19 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
-check main-sync .harness/bin/main-sync.sh
-check diff-guard .harness/bin/diff-guard.sh
+# Main sync and the diff guard are Ergane's (private, never committed here): CI fetches them into ERGANE_BIN; locally
+# they come from the installed plugin.
+ergane_run=${XDG_DATA_HOME:-$HOME/.local/share}/ergane/bin/ergane-run
+if [ -n "${ERGANE_BIN:-}" ]; then ergane=("$ERGANE_BIN/ergane")
+elif [ -x "$ergane_run" ]; then ergane=("$ergane_run")
+elif command -v ergane >/dev/null; then ergane=(ergane)
+else ergane=(); fi
+if [ ${#ergane[@]} = 0 ]; then
+  case ${GATE_PART:-all} in test) ;; *) echo "SKIP main-sync, diff-guard (Ergane's helpers unavailable: no ERGANE_BIN, as on fork PRs, and no installed Ergane plugin)" ;; esac
+else
+  check main-sync "${ergane[@]}" main-sync
+  check diff-guard "${ergane[@]}" diff-guard
+fi
 printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json
 exit $fail
