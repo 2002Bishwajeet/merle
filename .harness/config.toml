@@ -92,8 +92,8 @@ under a virtual display (`xvfb-run -a -s '-screen 0 1280x800x24' env GPUI_KIT_DR
 driver < <script>`, the script ends with `screenshot <path>.png`). Save screenshots under `evidence/<issue>/` and open \
 every one with the Read tool: blank, clipped or overlapping output is a failure. Run only the driver flows this issue \
 adds or changes. Never run `scripts/ui-check.sh` locally: CI's ui job runs the full suite on every PR, and the lander \
-won't merge without it. Visual design is deferred until the owner's design session (docs/DESIGN.md, function first): \
-use GPUI Kit defaults and theme tokens, and don't spend time polishing looks."""
+won't merge without it. Follow docs/DESIGN.md (direction B, the Merle palette and mark) exactly, by token and role \
+name; never hard-code a colour outside the theme table. Look at every screenshot against DESIGN.md's Review checklist."""
 models = { S = "sonnet", M = "opus", L = "opus" }
 effort = { S = "medium", M = "high", L = "xhigh" }
 
@@ -108,7 +108,7 @@ review   = []
 [report]
 journal      = "Journal"      # the claude.ai Journal MCP connector
 journal_tag  = "rust-mail"
-owner_issue  = 0              # the open issue labelled owner
+owner_issue  = 1              # the open issue labelled owner
 notify       = "yantra notify"
 runs_dir     = ".harness/runs"
 fallback_dir = "docs/reports"
