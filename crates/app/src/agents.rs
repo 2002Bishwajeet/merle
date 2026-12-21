@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn the_activity_view_lists_every_call_with_its_draft_or_send() {
         let (_directory, mut store, account) = store();
-        let send = ask_for_demo_send(&mut store).unwrap();
+        ask_for_demo_send(&mut store).unwrap();
         let mut draft = LocalDraft {
             subject: "Lunch?".into(),
             ..LocalDraft::new(0, account, address("demo1@example.org"))
@@ -250,11 +250,6 @@ mod tests {
                 message_id: Some("m1@example.org".into()),
                 ..call("create_draft", "ok")
             },
-            AgentCall {
-                send: Some(send),
-                draft: store.agent_send(send).unwrap().map(|send| send.draft),
-                ..call("send_email", "ok")
-            },
             call("read_message", "There is no message 9."),
         ];
         for entry in &logged {
@@ -273,17 +268,18 @@ mod tests {
                     None
                 ),
                 (
-                    "send_email".into(),
-                    "{}".into(),
-                    Some("Send \u{201c}Notes from Tuesday\u{201d} waits for your approval".into())
-                ),
-                (
                     "create_draft".into(),
                     "{}".into(),
                     Some(
                         "Draft \u{201c}Lunch?\u{201d} waiting to be saved in Drafts \u{b7} <m1@example.org>"
                             .into()
                     )
+                ),
+                (
+                    "send_email".into(),
+                    r#"{"to":["grace@example.org"],"cc":["ada@example.org"],"subject":"Notes from Tuesday"}"#
+                        .into(),
+                    Some("Send \u{201c}Notes from Tuesday\u{201d} waits for your approval".into())
                 ),
                 ("search".into(), r#"{"query":"from:grace review"}"#.into(), None),
             ]
