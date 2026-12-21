@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::future::{pending, ready};
 use std::pin::pin;
 use std::sync::Mutex;
@@ -12,9 +13,10 @@ use std::time::{Duration, Instant};
 use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
-    AccountId, Action, Check, Error, Flags, ImapSession, LocalStore, MailboxId, MailboxRole, MessageId,
-    Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake,
-    cancel_draft, fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
+    AccountId, Action, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalStore, MailKey,
+    MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent,
+    Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay, save_draft,
+    sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -149,6 +151,16 @@ fn draft_save_of(draft: u64, n: u32) -> Action {
 
 fn refusal() -> Error {
     Error::Protocol("MOVE: NO [CANNOT] not allowed".into())
+}
+
+fn arrived(changes: &[InboxChange]) -> Vec<Vec<u32>> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            InboxChange::Arrived(mail) => Some(mail.iter().map(|m| m.key.uid.get()).collect()),
+            InboxChange::Gone(_) => None,
+        })
+        .collect()
 }
 
 async fn inbox_with_a_stored_body(server: &FakeServer) -> (Store, MessageId) {
@@ -569,6 +581,68 @@ async fn replayed_move_lands_in_the_target_with_its_body() {
             Some(raw(1))
         )
     );
+}
+
+#[tokio::test]
+async fn a_queued_move_into_the_inbox_raises_no_alert_once_replayed_and_synced() {
+    let server = server();
+    deliver(&server, "Archive", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let not_archived = Action::Move {
+        messages: Messages {
+            mailbox: "Archive".into(),
+            uid_validity: UidValidity::new(1).unwrap(),
+            uids: vec![uid(1)],
+        },
+        to: "INBOX".into(),
+    };
+    store.queue(ACCOUNT, &not_archived).unwrap();
+    deliver(&server, "INBOX", [2]);
+    let mut changes = Vec::new();
+    let mut inbox = InboxChanges::new(store, |change| changes.push(change));
+    replay(&mut session(&server).await, &mut inbox, ACCOUNT).await;
+    sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop)
+        .await
+        .unwrap();
+    drop(inbox);
+    assert_eq!(arrived(&changes), [vec![1]]);
+}
+
+#[tokio::test]
+async fn a_full_flag_compare_with_no_seen_or_deleted_change_reports_nothing_gone() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=3);
+    let mut writer = session(&server).await;
+    writer.select("INBOX").await.unwrap();
+    writer
+        .store_flags(&[uid(1), uid(2)], StoreMode::Add, &seen())
+        .await
+        .unwrap();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let inbox_id = mailbox(&store, "INBOX");
+    let changes = RefCell::new(Vec::new());
+    let mut inbox = InboxChanges::new(store, |change| changes.borrow_mut().push(change));
+    sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop)
+        .await
+        .unwrap();
+    let unchanged = changes.take();
+    writer
+        .store_flags(&[uid(3)], StoreMode::Add, &seen())
+        .await
+        .unwrap();
+    sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop)
+        .await
+        .unwrap();
+    drop(inbox);
+    let read_three = InboxChange::Gone(vec![MailKey {
+        account: ACCOUNT,
+        mailbox: inbox_id,
+        uid: uid(3),
+    }]);
+    assert_eq!((unchanged, changes.take()), (vec![], vec![read_three]));
 }
 
 #[tokio::test]
