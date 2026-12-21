@@ -6073,7 +6073,7 @@ dependencies = [
  "fixture",
  "mail-mime",
  "pgp",
- "rand 0.8.8",
+ "rand 0.10.5",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -6113,7 +6113,7 @@ dependencies = [
  "p12-keystore",
  "p256",
  "p384",
- "rand 0.8.8",
+ "rand 0.10.5",
  "rsa",
  "rustls-native-certs",
  "schannel",
