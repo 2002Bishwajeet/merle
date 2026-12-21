@@ -2356,7 +2356,10 @@ fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         let _polling = polling;
         while let Ok(activity) = changes.recv().await {
-            if this.update(cx, |mail, cx| mail.apply_agents(activity, cx)).is_err() {
+            if this
+                .update(cx, |mail, cx| mail.apply_agents(activity, cx))
+                .is_err()
+            {
                 break;
             }
         }
