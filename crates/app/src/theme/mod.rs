@@ -13,9 +13,10 @@ use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::{
-    App, Context, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription,
-    Window, px, rems, size,
+    App, Context, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Render, Rems,
+    SharedString, Size, Stateful, Styled, Subscription, Window, px, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -26,9 +27,30 @@ const DARK: &str = "rust-mail Dark";
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    Root::register_plugin::<RemSize>(cx, |_, _| RemSize);
     install(Accent::default(), Theme::global_mut(cx));
     let mode = Theme::global(cx).mode;
     Theme::change(mode, None, cx);
+}
+
+/// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`]. It is registered
+/// after Kit's own root plugin, so its `prepare` runs after Kit sets the rem to the font size.
+struct RemSize;
+
+impl Render for RemSize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+impl RootPlugin for RemSize {
+    fn prepare(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        window.set_rem_size(px(REM_SIZE));
+    }
+
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().text.font_size = Some(px(BASE_FONT_SIZE).into());
+    }
 }
 
 /// Applies the appearance and accent the user chose, in every window. Does nothing before
@@ -180,7 +202,7 @@ pub fn message_list_width() -> Rems {
 /// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
-    rems(1120. / BASE_FONT_SIZE)
+    rems(1120. / REM_SIZE)
 }
 
 /// The width of the account setup form.
@@ -214,7 +236,7 @@ pub fn reader_wrap_width() -> Rems {
 /// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
 /// readable.
 pub fn reader_text_width() -> Rems {
-    rems(660. / BASE_FONT_SIZE)
+    rems(660. / REM_SIZE)
 }
 
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
@@ -261,9 +283,15 @@ pub fn preview_actions_inset() -> Pixels {
     px(2.)
 }
 
-/// The theme's base font size in pixels, `font_size` in `product_themes`: rems are this many
-/// pixels.
+/// The base font size in pixels, `font_size` in `product_themes`. Text with no size of its own draws
+/// at this size.
 const BASE_FONT_SIZE: f32 = 14.;
+
+/// What a rem is in pixels in every window. GPUI Kit sizes its controls in rems tuned to 16 px, so
+/// its buttons and inputs draw their labels at 14 px (`text_sm`, 0.875 rem) and stand 32 px tall,
+/// the sizes docs/DESIGN.md gives. Kit sets the window's rem to the theme's font size, so
+/// [`RemSize`] sets it back and gives the root surface the base font size.
+const REM_SIZE: f32 = 16.;
 
 /// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
 /// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
@@ -287,11 +315,11 @@ pub enum TextRole {
 
 impl TextRole {
     pub fn size(self) -> Rems {
-        rems(self.metrics().0 / BASE_FONT_SIZE)
+        rems(self.metrics().0 / REM_SIZE)
     }
 
     pub fn line_height(self) -> Rems {
-        rems(self.metrics().1 / BASE_FONT_SIZE)
+        rems(self.metrics().1 / REM_SIZE)
     }
 
     pub fn weight(self) -> FontWeight {
@@ -346,7 +374,7 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Hsla, Rgba};
+    use gpui_kit::{AppContext as _, Hsla, Rgba};
 
     use super::*;
 
@@ -457,7 +485,7 @@ mod tests {
     }
 
     fn pixels(length: Rems) -> f32 {
-        f32::from(length * base_font_size())
+        f32::from(length * px(REM_SIZE))
     }
 
     fn luminance(color: Rgba) -> f32 {
@@ -725,9 +753,40 @@ mod tests {
     }
 
     #[test]
-    fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
+    fn the_pixel_widths_in_design_md_hold_at_the_rem_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 660.);
+    }
+
+    #[test]
+    fn the_setup_form_keeps_its_448_px_width() {
+        assert_eq!(pixels(setup_form_width()).round(), 448.);
+    }
+
+    #[test]
+    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
+        assert_eq!(pixels(rems(0.875)), 14.);
+        assert_eq!(base_font_size(), px(14.));
+    }
+
+    #[gpui_kit::test]
+    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+        });
+        let (window, _) = opening.await.expect("open a window");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(window.rem_size(), px(REM_SIZE));
+            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
+        })
+        .unwrap();
     }
 
     #[test]

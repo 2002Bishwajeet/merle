@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1797881501	start	new branch from origin/main	no earlier work	git log	ok
+1797881501	implement	RootPlugin RemSize sets window rem to 16 px and root text to 14 px; rem helpers divide by REM_SIZE	Kit sizes controls in rems tuned to 16 (text_sm 14 px, h_8 32 px) and gives no hook for label text size; setup form kept at rems(28.) = 448 px, assumption: DESIGN gives no px width	crates/app/src/theme/mod.rs	clippy green, tests CI only
