@@ -24,7 +24,7 @@ const DARK: &str = "rust-mail Dark";
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
-    install(Accent::default(), cx);
+    install(Accent::default(), Theme::global_mut(cx));
     let mode = Theme::global(cx).mode;
     Theme::change(mode, None, cx);
 }
@@ -35,7 +35,7 @@ pub fn apply(settings: &Settings, cx: &mut App) {
     if !cx.has_global::<ThemeRegistry>() {
         return;
     }
-    install(settings.accent, cx);
+    install(settings.accent, Theme::global_mut(cx));
     show_appearance(settings.appearance, None, cx);
 }
 
@@ -48,19 +48,21 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
     }
 }
 
-fn install(accent: Accent, cx: &mut App) {
+/// GPUI Kit keeps `list.active` at 20% alpha at most, so selected list items draw `accent`,
+/// which holds `selected`, in place of the active highlight.
+fn install(accent: Accent, theme: &mut Theme) {
     let (light, dark) = product_themes(&PALETTE, accent);
-    let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
+    theme.list.active_highlight = false;
 }
 
 /// GPUI Kit's light and dark themes for `palette` with `accent`.
 fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<ThemeConfig>) {
     let palette = accented(palette, accent);
-    let theme = |name: &str, mode, roles: &Roles| {
+    let theme = |name: &'static str, mode, roles: &Roles| {
         let mut config = ThemeConfig::default();
-        config.name = SharedString::new(name);
+        config.name = SharedString::new_static(name);
         config.mode = mode;
         config.font_size = Some(16.);
         config.radius = Some(6);
@@ -120,12 +122,12 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.muted_foreground = role(roles.mute);
     colors.scrollbar_thumb = role(roles.mute);
 
+    colors.accent = role(roles.selected);
     colors.list_active = role(roles.selected);
     colors.list_active_border = role(roles.selected);
     colors.sidebar_accent = role(roles.selected);
     colors.selection = role(roles.selected);
 
-    colors.accent = role(roles.active);
     colors.list_hover = role(roles.active);
     colors.secondary_hover = role(roles.active);
     colors.secondary_active = role(roles.active);
@@ -373,11 +375,10 @@ mod tests {
             ("warning", theme.warning, roles.ink),
             ("muted.foreground", theme.muted_foreground, roles.mute),
             ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
-            ("list.active", theme.list_active, roles.selected),
+            ("accent", theme.accent, roles.selected),
             ("list.active.border", theme.list_active_border, roles.selected),
             ("sidebar.accent", theme.sidebar_accent, roles.selected),
             ("selection", theme.selection, roles.selected),
-            ("accent", theme.accent, roles.active),
             ("list.hover", theme.list_hover, roles.active),
             ("secondary.hover", theme.secondary_hover, roles.active),
             ("secondary.active", theme.secondary_active, roles.active),
@@ -451,10 +452,15 @@ mod tests {
             (
                 "muted text on a selected row",
                 theme.muted_foreground,
-                theme.list_active,
+                theme.accent,
                 4.5,
             ),
-            ("text on a selected row", theme.foreground, theme.list_active, 7.),
+            (
+                "text on a selected row",
+                theme.accent_foreground,
+                theme.accent,
+                7.,
+            ),
             (
                 "active mailbox",
                 theme.sidebar_accent_foreground,
@@ -543,6 +549,18 @@ mod tests {
         assert_keys_follow(&light, &second.light);
         assert_keys_follow(&dark, &second.dark);
         assert!(light.background != before.background && light.primary != before.primary);
+    }
+
+    #[test]
+    fn selected_list_items_draw_the_opaque_selected_role() {
+        let mut theme = Theme::default();
+        install(Accent::default(), &mut theme);
+        let light = theme.light_theme.clone();
+        theme.apply_config(&light);
+        assert_eq!(
+            (theme.list.active_highlight, theme.accent),
+            (false, hex(PALETTE.light.selected))
+        );
     }
 
     #[test]
