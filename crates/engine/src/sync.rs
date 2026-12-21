@@ -29,6 +29,11 @@ const FLAG_WINDOW: usize = 1000;
 /// The watcher opens every mailbox on one cycle in this many, and else only the mailboxes whose
 /// STATUS changed. Without CONDSTORE, STATUS can't tell when only flags changed.
 const SWEEP_EVERY: u32 = 5;
+/// While history is left, the watcher opens the mailboxes whose STATUS changed and compares the
+/// Inbox once every this many batches.
+const CHECK_EVERY: u32 = 10;
+/// How many batches of history [`sync_mailbox`] stores at most; the watcher stores the rest.
+const HISTORY_PER_MAILBOX_SYNC: usize = 5;
 
 /// How much of a mailbox a sync compares on a server without CONDSTORE, where only a
 /// comparison finds deletions and flag changes. With CONDSTORE the server reports what changed.
@@ -260,8 +265,9 @@ pub(crate) fn report_failure(
     }
 }
 
-/// Brings one mailbox stored by [`sync_account`] up to date, history included. Without
-/// CONDSTORE, only the flags of its newest 1,000 messages are compared.
+/// Brings one mailbox stored by [`sync_account`] up to date, with up to 1,000 messages of its
+/// history; the watcher stores the rest. Without CONDSTORE, only the flags of its newest 1,000
+/// messages are compared.
 pub async fn sync_mailbox(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -277,7 +283,11 @@ pub async fn sync_mailbox(
     update(imap, store, account, id, mailbox, Compare::Recent, &mut on_event).await?;
     let (id, mailbox) = stored(store)?;
     let mut history = Vec::from_iter(plan(imap, store, id, mailbox).await?);
-    while backfill(imap, store, &mut history, &mut on_event).await? {}
+    for _ in 0..HISTORY_PER_MAILBOX_SYNC {
+        if !backfill(imap, store, &mut history, &mut on_event).await? {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -393,22 +403,34 @@ struct History {
 }
 
 impl History {
+    /// Stores the next batch below `history_below`. Everything at or above it is stored, so it
+    /// only goes down, and what another connection stored meanwhile is not fetched again.
     async fn store_batch(
         &mut self,
         imap: &mut impl ImapSession,
         store: &mut impl LocalStore,
         on_event: &mut impl FnMut(SyncEvent),
     ) -> Result<()> {
+        let Some(below) = store.history_below(self.id)? else {
+            self.newest_first.clear();
+            return Ok(());
+        };
+        self.newest_first.retain(|range| range.first() < below);
         let Some(range) = self.newest_first.pop_front() else {
             return Ok(());
         };
+        let last = Uid::new(below.get() - 1).map_or(range.last(), |last| last.min(range.last()));
+        let range = UidRange::new(range.first(), last).unwrap_or(range);
         if imap.select(&self.mailbox).await?.uid_validity != self.uid_validity {
             self.newest_first.clear();
             return Ok(());
         }
         let batch = summaries(imap, range).await?;
         store.add_messages(self.id, &batch)?;
-        let below = (!self.newest_first.is_empty()).then_some(range.first());
+        let below = match store.history_below(self.id)? {
+            Some(below) if !self.newest_first.is_empty() => Some(below.min(range.first())),
+            _ => None,
+        };
         store.set_history_below(self.id, below)?;
         self.done += batch.len();
         on_event(SyncEvent::Progress {
@@ -553,9 +575,11 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 /// A mailbox's history, the mail it held when sync first saw it, is left out of those syncs.
 /// While history is left, each pass stores one batch of it, newest first and the Inbox's first,
 /// then syncs the Inbox and goes round again without waiting, opening other mailboxes only for
-/// refused actions and wakes. New Inbox mail so waits for one batch at most. The history of the
-/// mailbox a wake names comes next. History a failed batch left is fetched again after the next
-/// wait.
+/// refused actions and wakes. New Inbox mail so waits for one batch at most. So that the other
+/// mailboxes stay current during a long history, every 10th batch also opens the mailboxes whose
+/// STATUS changed and compares the Inbox, and every mailbox is still opened 15 minutes after it
+/// last was. The history of the mailbox a wake names comes next. History a failed batch left is
+/// fetched again after the next wait.
 ///
 /// A failed connection is retried after the pause `pacing` sets for the failure, and pauses
 /// start over once a batch of history, IDLE or a poll has run. Returns only when the server
@@ -622,7 +646,7 @@ where
     W: Future<Output = Wake> + Send,
 {
     let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
-    let (mut history, mut backfilling, mut woke) = (Vec::new(), false, None);
+    let (mut history, mut backfilling, mut woke, mut batches) = (Vec::new(), false, None, 0_u32);
     let mut owed: Vec<String> = Vec::new();
     loop {
         let (refused, retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
@@ -647,10 +671,12 @@ where
             history.sort_by_key(|h: &History| h.mailbox != name);
         }
         let sweep = woke == Some(Wake::Everything)
-            || !backfilling && (pass.is_multiple_of(SWEEP_EVERY) || Clock::now() >= sweep_at);
+            || Clock::now() >= sweep_at
+            || !backfilling && pass.is_multiple_of(SWEEP_EVERY);
+        let check = backfilling && batches.is_multiple_of(CHECK_EVERY);
         let inbox = if sweep || relist {
             sweep_at = Clock::now() + SWEEP_INTERVAL;
-            let compare = if pass == 0 && sweep {
+            let compare = if pass == 0 && !backfilling {
                 Compare::All
             } else {
                 Compare::Recent
@@ -658,8 +684,8 @@ where
             sync_listed(imap, store, account, compare, &owed, &mut tracked).await?;
             Compare::IfChanged
         } else {
-            sync_changed(imap, store, account, &owed, !backfilling, &mut tracked).await?;
-            let asked = inbox_changed || opened == Some(INBOX);
+            sync_changed(imap, store, account, &owed, !backfilling || check, &mut tracked).await?;
+            let asked = inbox_changed || check || opened == Some(INBOX);
             match (owed.iter().any(|name| name == INBOX), asked) {
                 (true, _) => Compare::All,
                 (false, true) => Compare::Recent,
@@ -674,6 +700,7 @@ where
         drop(tracked);
         owed.retain(|name| failed.contains(name));
         if backfilling {
+            batches = batches.wrapping_add(1);
             pacing.succeeded();
             inbox_changed = false;
             woke = first_of(async { Some(wake().await) }, ready(None)).await;

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
-    AccountId, Action, Check, Error, Flags, ImapSession, MailboxId, MailboxRole, MessageId, Messages, Pacing,
-    Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake, cancel_draft,
-    fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
+    AccountId, Action, Check, Error, Flags, ImapSession, LocalStore, MailboxId, MailboxRole, MessageId,
+    Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake,
+    cancel_draft, fetch_body, fetch_source, replay, save_draft, sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -1891,6 +1891,127 @@ async fn watcher_restarts_history_of_a_mailbox_renumbered_while_it_backfills() {
         (uids(&store, "INBOX").len(), subjects),
         (449, vec!["Message 2".into(), "Message 450".into()])
     );
+}
+
+#[tokio::test]
+async fn watcher_stores_mail_appended_to_sent_during_a_long_history() {
+    let server = server();
+    server.add_mailbox("Sent", Some(MailboxRole::Sent));
+    deliver(&server, "INBOX", 1..=2400);
+    let mut store = open().store;
+    let mut events = Vec::new();
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 2400) {
+            deliver(&server, "Sent", [2401]);
+        }
+        events.push(event);
+    })
+    .await;
+    assert_eq!(
+        events[9..12],
+        [
+            progress("INBOX", 2000, 2400),
+            progress("Sent", 1, 1),
+            progress("INBOX", 2200, 2400)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn watcher_compares_the_inbox_flags_every_few_history_batches() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=2400);
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 2400) {
+            flag_on_server(&server, "INBOX", &[2400]);
+        }
+    })
+    .await;
+    let compared = UidRange::new(uid(1401), uid(2400)).unwrap();
+    assert_eq!(
+        (server.take_flags_fetched(), at(&store, "INBOX", 2400).flags),
+        (vec![compared], flagged())
+    );
+}
+
+#[tokio::test]
+async fn watcher_opens_every_mailbox_once_15_minutes_into_a_long_history() {
+    let server = server();
+    server.without_condstore();
+    deliver(&server, "Archive", [1001]);
+    deliver(&server, "INBOX", 1..=1000);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    server.change_uid_validity("INBOX").unwrap();
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 1000) {
+            flag_on_server(&server, "Archive", &[1]);
+            advance_clock(15 * MINUTE);
+        }
+    })
+    .await;
+    assert_eq!(at(&store, "Archive", 1).flags, flagged());
+}
+
+async fn history_left_after_one_batch(server: &FakeServer, store: &mut Store) {
+    let interrupt = |_| server.fail_next("fetch_summaries", Error::Network("reset".into()));
+    let interrupted = sync_account(&mut session(server).await, store, ACCOUNT, interrupt).await;
+    assert!(interrupted.is_err());
+}
+
+#[tokio::test]
+async fn mailbox_sync_stores_a_bounded_part_of_the_history_and_leaves_the_rest_to_the_watcher() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=1400);
+    let mut store = open().store;
+    history_left_after_one_batch(&server, &mut store).await;
+    sync_mailbox(&mut session(&server).await, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    let after_mailbox_sync = uids(&store, "INBOX").len();
+    watch_until_idle(&server, &mut store, drop).await;
+    assert_eq!((after_mailbox_sync, uids(&store, "INBOX").len()), (1200, 1400));
+}
+
+#[tokio::test]
+async fn two_connections_backfilling_one_mailbox_never_raise_history_below_or_fetch_a_range_twice() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3000);
+    let fixture = open();
+    let (path, _dir) = (fixture.path.clone(), fixture.dir);
+    let mut store = fixture.store;
+    history_left_after_one_batch(&server, &mut store).await;
+    server.take_fetched();
+    let mut other = Store::open(&path, &key()).unwrap();
+    let inbox = mailbox(&other, "INBOX");
+    let mut below = Vec::new();
+    let on_event = |_| {
+        below.push(LocalStore::history_below(&other, inbox).unwrap());
+        if below.len() == 1 {
+            at_once(async {
+                let mut imap = session(&server).await;
+                sync_mailbox(&mut imap, &mut other, ACCOUNT, "INBOX", drop)
+                    .await
+                    .unwrap();
+            });
+            below.push(LocalStore::history_below(&other, inbox).unwrap());
+        }
+    };
+    sync_mailbox(
+        &mut session(&server).await,
+        &mut store,
+        ACCOUNT,
+        "INBOX",
+        on_event,
+    )
+    .await
+    .unwrap();
+    let fetched = server.take_fetched();
+    let disjoint = fetched.windows(2).all(|w| w[1].last() < w[0].first());
+    let expected = [2601, 1601, 1401, 1201, 1001, 801].map(|n| Some(uid(n)));
+    assert_eq!((&below[..], disjoint), (&expected[..], true), "{fetched:?}");
 }
 
 #[tokio::test]
