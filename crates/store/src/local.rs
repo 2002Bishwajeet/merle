@@ -41,6 +41,14 @@ impl LocalStore for Store {
         Ok(Store::set_history_below(self, mailbox, below)?)
     }
 
+    fn full_compare_owed(&self, mailbox: MailboxId) -> engine::Result<bool> {
+        Ok(Store::full_compare_owed(self, mailbox)?)
+    }
+
+    fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> engine::Result<()> {
+        Ok(Store::set_full_compare_owed(self, mailbox, owed)?)
+    }
+
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> engine::Result<()> {
         Ok(Store::set_keywords_allowed(self, mailbox, allowed)?)
     }

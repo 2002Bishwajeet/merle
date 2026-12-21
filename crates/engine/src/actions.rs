@@ -538,12 +538,13 @@ async fn select(imap: &mut impl ImapSession, messages: &Messages) -> Result<()> 
 }
 
 fn forget_sync_state(store: &mut impl LocalStore, account: AccountId, name: &str) -> Result<()> {
-    if let Some((_, mailbox)) = stored_mailbox(store, account, name)? {
+    if let Some((id, mailbox)) = stored_mailbox(store, account, name)? {
         let sync = mailbox.sync.map(|state| SyncState {
             highest_modseq: None,
             ..state
         });
         store.save_mailbox(account, &Mailbox { sync, ..mailbox })?;
+        store.set_full_compare_owed(id, true)?;
     }
     Ok(())
 }
