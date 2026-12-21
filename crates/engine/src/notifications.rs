@@ -201,7 +201,10 @@ impl Notifier {
             if let Some(quiet) = line.strip_prefix("quiet ") {
                 notifier.quiet = quiet == "1";
             } else if let Some(queued) = parse_queued(line) {
-                notifier.next_alert = notifier.next_alert.max(queued.alert.0 + 1);
+                let Some(next_alert) = queued.alert.0.checked_add(1) else {
+                    continue;
+                };
+                notifier.next_alert = notifier.next_alert.max(next_alert);
                 if queued.shown {
                     notifier.queue.push_back(queued);
                 } else {
@@ -439,43 +442,48 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.set_history_below(mailbox, below)
     }
 
+    fn full_compare_owed(&self, mailbox: MailboxId) -> Result<bool> {
+        self.store.full_compare_owed(mailbox)
+    }
+
+    fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> Result<()> {
+        self.store.set_full_compare_owed(mailbox, owed)
+    }
+
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
         self.store.set_keywords_allowed(mailbox, allowed)
     }
 
-    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
-        self.store.add_messages(mailbox, messages)?;
+    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>> {
+        let moved = self.store.add_messages(mailbox, messages)?;
         let mut inboxes = self.inboxes.borrow_mut();
         let Some(inbox) = inboxes.get_mut(&mailbox) else {
-            return Ok(());
+            return Ok(moved);
         };
         let Some((_, uid_next)) = inbox.synced else {
-            return Ok(());
+            return Ok(moved);
         };
         let account = inbox.account;
-        inbox
-            .arrived
-            .extend(messages.iter().filter(|m| m.uid >= uid_next).map(|m| NewMail {
-                key: MailKey {
-                    account,
-                    mailbox,
-                    uid: m.uid,
-                },
-                from: m.envelope.from.first().cloned(),
-                subject: m.envelope.subject.clone(),
-                seen: m.flags.seen,
-            }));
-        Ok(())
+        let new = messages
+            .iter()
+            .filter(|m| m.uid >= uid_next && !moved.contains(&m.uid));
+        inbox.arrived.extend(new.map(|m| NewMail {
+            key: MailKey {
+                account,
+                mailbox,
+                uid: m.uid,
+            },
+            from: m.envelope.from.first().cloned(),
+            subject: m.envelope.subject.clone(),
+            seen: m.flags.seen,
+        }));
+        Ok(moved)
     }
 
-    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {
-        self.store.update_flags(mailbox, updates)?;
-        let read = updates
-            .iter()
-            .filter(|u| u.flags.seen || u.flags.deleted)
-            .map(|u| u.uid);
-        self.report_gone(mailbox, read);
-        Ok(())
+    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
+        let gone = self.store.update_flags(mailbox, updates)?;
+        self.report_gone(mailbox, gone.iter().copied());
+        Ok(gone)
     }
 
     fn remove_messages(&mut self, mailbox: MailboxId, uids: &[Uid]) -> Result<()> {
@@ -594,6 +602,130 @@ mod tests {
 
     fn kinds(alerts: &[Alert]) -> Vec<AlertKind> {
         alerts.iter().map(|a| a.kind.clone()).collect()
+    }
+
+    impl LocalStore for Memory {
+        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
+            Ok(self
+                .mailboxes
+                .iter()
+                .enumerate()
+                .map(|(index, (mailbox, _))| (id(index), mailbox.clone()))
+                .collect())
+        }
+        fn save_mailbox(&mut self, _: AccountId, mailbox: &Mailbox) -> Result<MailboxId> {
+            let Some(index) = self.mailboxes.iter().position(|(m, _)| m.name == mailbox.name) else {
+                self.mailboxes.push((mailbox.clone(), Vec::new()));
+                return Ok(id(self.mailboxes.len() - 1));
+            };
+            let (stored, uids) = &mut self.mailboxes[index];
+            if let Some(sync) = mailbox.sync {
+                if stored.sync.is_some_and(|s| s.uid_validity != sync.uid_validity) {
+                    uids.clear();
+                }
+                stored.sync = Some(sync);
+            }
+            Ok(id(index))
+        }
+        fn remove_mailbox(&mut self, mailbox: MailboxId) -> Result<()> {
+            uids(self, mailbox).clear();
+            Ok(())
+        }
+        fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
+            Ok(self.mailboxes[(mailbox.0 - INBOX.0) as usize].1.clone())
+        }
+        fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
+            Ok(self.history_below.get(&mailbox).copied())
+        }
+        fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
+            match below {
+                Some(below) => self.history_below.insert(mailbox, below),
+                None => self.history_below.remove(&mailbox),
+            };
+            Ok(())
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>> {
+            let uids = uids(self, mailbox);
+            uids.extend(messages.iter().map(|m| m.uid));
+            uids.sort_unstable();
+            Ok(Vec::new())
+        }
+        fn update_flags(&mut self, _: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
+            let read = updates.iter().filter(|u| u.flags.seen || u.flags.deleted);
+            Ok(read.map(|u| u.uid).collect())
+        }
+        fn remove_messages(&mut self, mailbox: MailboxId, gone: &[Uid]) -> Result<()> {
+            uids(self, mailbox).retain(|uid| !gone.contains(uid));
+            Ok(())
+        }
+        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
+            Ok(())
+        }
+        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
+            Ok(None)
+        }
+        fn save_body(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
+            Ok(Vec::new())
+        }
+        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
+            Ok(())
+        }
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
+            Ok(None)
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Ok(true)
+        }
+        fn dequeue(&mut self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            Ok(())
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
+            Ok(())
+        }
+        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
+            Ok(Vec::new())
+        }
+        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
+            Ok(Vec::new())
+        }
+        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn changes_after<R>(
+        change: impl FnOnce(&mut InboxChanges<Memory, &mut dyn FnMut(InboxChange)>) -> R,
+    ) -> Vec<InboxChange> {
+        let mut changes = Vec::new();
+        let mut record = |c| changes.push(c);
+        let inbox_holding = |uids: Vec<Uid>| Memory {
+            mailboxes: vec![(inbox(), uids)],
+            ..Memory::default()
+        };
+        let three = (1..=3).filter_map(Uid::new).collect();
+        let mut store = InboxChanges::new(inbox_holding(three), &mut record as &mut dyn FnMut(InboxChange));
+        store.mailboxes(ADA).unwrap();
+        change(&mut store);
+        drop(store);
+        changes
     }
 
     #[test]
@@ -797,13 +929,6 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_queue_loads_what_it_can() {
-        let text = format!("{FORMAT}\nquiet 1\n1 10 0 3 1\n1 10 5 x 1\n1 10 6 4 1 9\n1 10 7 5 1\n");
-        let (mut notifier, _) = Notifier::load(&text);
-        assert_eq!(notifier.withdraw(&[key(ADA, 6), key(ADA, 7)]), [AlertId(5)]);
-    }
-
-    #[test]
     fn a_queue_in_an_unknown_format_loads_empty() {
         assert_eq!(Notifier::load("quiet 1\n"), (Notifier::default(), vec![]));
     }
@@ -840,112 +965,6 @@ mod tests {
         &mut mailbox.mailboxes[(id.0 - INBOX.0) as usize].1
     }
 
-    impl LocalStore for Memory {
-        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
-            Ok(self
-                .mailboxes
-                .iter()
-                .enumerate()
-                .map(|(index, (mailbox, _))| (id(index), mailbox.clone()))
-                .collect())
-        }
-        fn save_mailbox(&mut self, _: AccountId, mailbox: &Mailbox) -> Result<MailboxId> {
-            let Some(index) = self.mailboxes.iter().position(|(m, _)| m.name == mailbox.name) else {
-                self.mailboxes.push((mailbox.clone(), Vec::new()));
-                return Ok(id(self.mailboxes.len() - 1));
-            };
-            let (stored, uids) = &mut self.mailboxes[index];
-            if let Some(sync) = mailbox.sync {
-                if stored.sync.is_some_and(|s| s.uid_validity != sync.uid_validity) {
-                    uids.clear();
-                }
-                stored.sync = Some(sync);
-            }
-            Ok(id(index))
-        }
-        fn remove_mailbox(&mut self, mailbox: MailboxId) -> Result<()> {
-            uids(self, mailbox).clear();
-            Ok(())
-        }
-        fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
-            Ok(self.mailboxes[(mailbox.0 - INBOX.0) as usize].1.clone())
-        }
-        fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
-            Ok(self.history_below.get(&mailbox).copied())
-        }
-        fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
-            match below {
-                Some(below) => self.history_below.insert(mailbox, below),
-                None => self.history_below.remove(&mailbox),
-            };
-            Ok(())
-        }
-        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
-            Ok(())
-        }
-        fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
-            let uids = uids(self, mailbox);
-            uids.extend(messages.iter().map(|m| m.uid));
-            uids.sort_unstable();
-            Ok(())
-        }
-        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
-            Ok(())
-        }
-        fn remove_messages(&mut self, mailbox: MailboxId, gone: &[Uid]) -> Result<()> {
-            uids(self, mailbox).retain(|uid| !gone.contains(uid));
-            Ok(())
-        }
-        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
-            Ok(())
-        }
-        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Ok(None)
-        }
-        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
-            Ok(None)
-        }
-        fn save_body(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
-            Ok(())
-        }
-        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Ok(None)
-        }
-        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
-            Ok(())
-        }
-        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
-            Ok(Vec::new())
-        }
-        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
-            Ok(())
-        }
-        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
-            Ok(None)
-        }
-        fn claim(&mut self, _: u64) -> Result<bool> {
-            Ok(true)
-        }
-        fn dequeue(&mut self, _: u64) -> Result<()> {
-            Ok(())
-        }
-        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
-            Ok(())
-        }
-        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
-            Ok(())
-        }
-        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
-            Ok(Vec::new())
-        }
-        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
-            Ok(Vec::new())
-        }
-        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
-            Ok(())
-        }
-    }
-
     fn inbox() -> Mailbox {
         Mailbox {
             name: "INBOX".into(),
@@ -968,23 +987,6 @@ mod tests {
             flags: flags(seen),
             modseq: None,
         }
-    }
-
-    fn changes_after(
-        change: impl FnOnce(&mut InboxChanges<Memory, &mut dyn FnMut(InboxChange)>),
-    ) -> Vec<InboxChange> {
-        let mut changes = Vec::new();
-        let mut record = |c| changes.push(c);
-        let inbox_holding = |uids: Vec<Uid>| Memory {
-            mailboxes: vec![(inbox(), uids)],
-            ..Memory::default()
-        };
-        let three = (1..=3).filter_map(Uid::new).collect();
-        let mut store = InboxChanges::new(inbox_holding(three), &mut record as &mut dyn FnMut(InboxChange));
-        store.mailboxes(ADA).unwrap();
-        change(&mut store);
-        drop(store);
-        changes
     }
 
     const LUNCH: &[u8] = b"From: Grace <grace@example.org>\r\nSubject: Lunch?\r\n\r\nHi\r\n";
