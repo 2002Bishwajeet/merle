@@ -99,7 +99,7 @@ effort = { S = "medium", M = "high", L = "xhigh" }
 
 [agent.area_skills]   # skillsFor(): regex on Area
 "imap|smtp|sync|mcp|fixture|engine" = ["rust-async-patterns"]
-"ui|app|render"                     = ["gpui-kit", "gpui-kit-design-guides", "docs/DESIGN.md", "accessibility"]
+"ui|app|render"                     = ["gpui-kit", "gpui-kit-design-guides", "docs/DESIGN.md", "accessibility", "charles-design-tips", "charles-polish"]
 
 [skills]   # rust-mail's own Rust skills, vendored in its .claude/skills/
 simplify = ["rust-best-practices"]   # simplifyPrompt: needless clones, Box<dyn>, single-use traits, dead code
