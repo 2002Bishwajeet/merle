@@ -1,10 +1,10 @@
 # Design direction
 
-rust-mail should feel calm, fast and quiet: a reading tool, not a dashboard. It should look familiar to anyone who has used Gmail, with the restraint of Apple Mail and Mimestream and the keyboard speed of Superhuman, on GPUI Kit's shadcn-like base.
+The product is called **Merle** (owner, 21 Dec 2026; the repo keeps its name). Merle should feel calm, fast and quiet: a reading tool, not a dashboard. It should look familiar to anyone who has used Gmail, with the restraint of Apple Mail and Mimestream and the keyboard speed of Superhuman, on GPUI Kit's shadcn-like base.
 
 **Direction B, "Familiar" (owner, 21 Dec 2026).** The design session chose a Gmail-like layout on shadcn-shaped components, in the taste skill's *framed sheet* style. The tinted frame holds the top bar and sidebar. The work sits on one sheet. This replaces the "function first" rule of 10 Dec 2026: UI work now builds to this file.
 
-**Style: shadcn (owner, 10 Dec 2026).** Quiet and content-first, built from GPUI Kit's own shadcn-style components. Not Material UI and not Material 3 Expressive: no Material shapes, elevation or ripples on desktop. **Colour is open (21 Dec 2026):** the palette is a role table whose values await the owner's pick (see Colour).
+**Style: shadcn (owner, 10 Dec 2026).** Quiet and content-first, built from GPUI Kit's own shadcn-style components. Not Material UI and not Material 3 Expressive: no Material shapes, elevation or ripples on desktop. **Colour (owner, 21 Dec 2026):** the Merle palette, a role table (see Colour).
 
 This file sets the product-level choices. Everything else follows GPUI Kit's Design Guides (`.claude/skills/gpui-kit-design-guides/`), which every UI change must read. Where they differ, this file wins. The taste skill (`~/.claude/skills/design-taste-frontend`, `references/app-screens.md`) is the bar against a template look.
 
@@ -121,41 +121,46 @@ The first launch is a centred 440 px card on `frame`. It has a progress line of 
 4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add mail -- rust-mail-mcp`).
 5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
 
-## Colour: roles, palette pending
+## Brand
 
-**The palette is not chosen (owner, 21 Dec 2026).** The owner is comparing two monotone directions:
-- **warm**, like the Claude app: ivory and beige grounds, near-black ink, one clay accent, serif subject headings;
-- **graphite**, like Superhuman: near-black and white, no hue, with keyboard hints.
+**Name.** Merle, French for blackbird. The wordmark is lowercase `merle`. Copy says Merle; crates and binaries keep their names until a rename issue says otherwise.
 
-Code and issues use **role names only**. A palette is one table of values for these roles. The light and dark sets swap as one table, so the pick changes this table and nothing else.
+**Mark.** `docs/brand/merle-mark.svg`: the Phoenician letter mem, the ancestor of M, which began as the Egyptian sign for water, drawn as one white wave stroke with a small wave beneath, on an Aegean (`cta`) rounded square. It must read at 16 px. It is the app icon, the top-bar mark, the welcome mark and the rail mark; nothing else is drawn as a logo.
+
+**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
+
+## Colour: roles
+
+Code and issues use **role names only**. A palette is one table of values for these roles. The light and dark sets swap as one table.
 
 | Role | Use | Light | Dark |
 |---|---|---|---|
-| `frame` | top bar, sidebar, onboarding page | pending owner pick | pending owner pick |
-| `sheet` | the mail sheet, popovers, dialogs | pending | pending |
-| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | pending | pending |
-| `line` | dividers, row rules, the sheet edge, input and outline-button borders | pending | pending |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | pending | pending |
-| `mute` | secondary text: read rows, snippets, meta, group labels, icons | pending | pending |
-| `selected` | the selected row (the cursor), the active nav pill | pending | pending |
-| `active` | hover, pressed, checked rows (multi-select) | pending | pending |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | pending | pending |
-| `chip` | label chips, the folder chip, the thread count | pending | pending |
-| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | pending | pending |
-| `unread-dot` | the unread dot, the only accent in the list | pending | pending |
-| `ok` | valid signature, "Saved" | pending | pending |
-| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | pending | pending |
-| `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | pending | pending |
+| `frame` | top bar, sidebar, onboarding page | `#f6f6f4` | `#101413` |
+| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#161b1a` |
+| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#efefec` | `#1c2221` |
+| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e6e6e2` | `#2a302e` |
+| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#1a1f1d` | `#f1f1ee` |
+| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#5a5f63` | `#a2a7a6` |
+| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1e3350` |
+| `active` | hover, pressed, checked rows (multi-select) | `#f1f1ee` | `#20262a` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#ededea` | `#262c2b` |
+| `chip` | label chips, the folder chip, the thread count | `#ededea` | `#262c2b` |
+| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#8db8e8` / `#0e1a2b` |
+| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#8db8e8` |
+| `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
+| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#173029` `#3a1a20` `#2b2e1a` `#1e3350` |
+| `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | `#a8202a` | `#f2a7a7` |
 
-**Rules whichever palette wins:**
+**Rules:**
 - Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
 - Never violet or indigo, and no gradients or glows.
-- Dark is a true neutral (or warm neutral for the warm direction), never navy or slate.
-- One accent at most, and it lives in `unread-dot` (and `cta` if the owner wants it there).
+- Dark is a true neutral; only `selected` and `label-4` carry the Aegean tint.
+- One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
+- Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
 ## Type, shape and space
 
-**Type.** Inter, bundled (Regular 400, Medium 500, Semibold 600; OFL-1.1), with the system face as fallback for other scripts (Noto: CJK, Arabic, Hebrew, Devanagari, Thai). The base size is 14. Tabular figures are used for times, counts and sizes. Sentence case throughout, with no tracked capitals. If the warm palette wins, subject headings (the reader subject and onboarding titles) take a serif second face; that choice is pending with the palette.
+**Type.** Inter, bundled (Regular 400, Medium 500, Semibold 600; OFL-1.1), with the system face as fallback for other scripts (Noto: CJK, Arabic, Hebrew, Devanagari, Thai). The base size is 14. Tabular figures are used for times, counts and sizes. Sentence case throughout, with no tracked capitals. No serif in the app: the Fraunces wordmark ships as the drawn mark's companion in brand assets only.
 
 | Size | Line | Weight | Role |
 |---|---|---|---|
