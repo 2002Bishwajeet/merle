@@ -16,8 +16,8 @@ use engine::autoconfig::{self, Found};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
     InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing,
-    PartBytes, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, Transport, Undo,
-    Wake, fetch_body, fetch_part, watch_inbox,
+    PartBytes, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake,
+    fetch_body, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -2420,8 +2420,8 @@ mod tests {
     use engine::{Messages, UidValidity};
     use gpui_kit::TestAppContext;
 
-    use engine::StoreMode;
     use super::*;
+    use engine::StoreMode;
 
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {
         let directory = tempfile::tempdir().unwrap();
