@@ -1691,7 +1691,9 @@ mod tests {
     fn settings_text_names_merle_and_its_mcp_binary() {
         let source = include_str!("settings.rs");
         let old = concat!("rust", "-mail");
-        let shown = source.lines().filter(|line| line.contains(old) && line.contains('"'));
+        let shown = source
+            .lines()
+            .filter(|line| line.contains(old) && line.contains('"'));
         assert_eq!(shown.count(), 0);
         assert!(source.contains("Agents connect with merle-mcp"));
     }

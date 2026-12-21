@@ -298,7 +298,10 @@ mod tests {
     #[test]
     fn unreadable_encryption_names_merle() {
         let reason = undecryptable(&Error::Unsupported("x".into()));
-        assert!(reason.contains("Merle") && !reason.contains(concat!("rust", "-mail")), "{reason}");
+        assert!(
+            reason.contains("Merle") && !reason.contains(concat!("rust", "-mail")),
+            "{reason}"
+        );
     }
 
     const ANN: &str = "ann@example.org";

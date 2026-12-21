@@ -3412,7 +3412,10 @@ mod tests {
             "The server refused the login. Check the username and app password."
         );
         let other = explain(&Error::Store("odd".into()), &account);
-        assert!(other.contains("Merle") && !other.contains(concat!("rust", "-mail")), "{other}");
+        assert!(
+            other.contains("Merle") && !other.contains(concat!("rust", "-mail")),
+            "{other}"
+        );
     }
 
     #[test]
