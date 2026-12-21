@@ -1607,7 +1607,7 @@ fn explain(error: &Error, account: &Account) -> String {
             account.host, account.port
         ),
         other => format!(
-            "{} answered in a way rust-mail doesn't understand: {other}",
+            "{} answered in a way Merle doesn't understand: {other}",
             account.host
         ),
     }
@@ -3411,6 +3411,8 @@ mod tests {
             explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &account),
             "The server refused the login. Check the username and app password."
         );
+        let other = explain(&Error::Store("odd".into()), &account);
+        assert!(other.contains("Merle") && !other.contains(concat!("rust", "-mail")), "{other}");
     }
 
     #[test]

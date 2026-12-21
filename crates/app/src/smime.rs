@@ -85,7 +85,7 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Ce
 fn undecryptable(error: &Error) -> &'static str {
     match error {
         Error::NoDecryptionKey => "none of your certificates opens it",
-        Error::Unsupported(_) => "it uses encryption rust-mail can't read",
+        Error::Unsupported(_) => "it uses encryption Merle can't read",
         _ => "it is damaged",
     }
 }
@@ -294,6 +294,12 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn unreadable_encryption_names_merle() {
+        let reason = undecryptable(&Error::Unsupported("x".into()));
+        assert!(reason.contains("Merle") && !reason.contains(concat!("rust", "-mail")), "{reason}");
+    }
 
     const ANN: &str = "ann@example.org";
     const BOB: &str = "bob@example.org";
