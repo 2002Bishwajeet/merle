@@ -6,8 +6,9 @@
 //! exits, so concurrent test runs in other worktrees on the same machine wait their turn. The ports and accounts here match `scripts/fixture/lib.sh` and `seed.sh`.
 
 mod client;
+mod http;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 pub use client::{Connection, Imap, Reply, Untagged};
+pub use http::HttpServer;
 
 /// The fixture listens on localhost only.
 pub const HOST: &str = "127.0.0.1";
@@ -47,8 +49,18 @@ pub const BOB: Account = Account {
     password: "bob-fixture-pw",
 };
 
-fn scripts() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixture")
+/// The `scripts/fixture` directory of the checkout the test runs in, found from the working
+/// directory (nextest and `cargo test` start in the package root). A compile-time path would
+/// point at a deleted worktree when a shared `CARGO_TARGET_DIR` reuses another checkout's binary.
+pub fn scripts() -> PathBuf {
+    scripts_above(&std::env::current_dir().expect("the working directory exists"))
+}
+
+fn scripts_above(cwd: &std::path::Path) -> PathBuf {
+    cwd.ancestors()
+        .map(|dir| dir.join("scripts/fixture"))
+        .find(|dir| dir.join("up.sh").is_file())
+        .unwrap_or_else(|| panic!("no scripts/fixture above {}", cwd.display()))
 }
 
 fn run(script: &str) {
@@ -61,6 +73,7 @@ fn run(script: &str) {
 
 /// Starts the fixture server if it isn't running. Returns `false`, after printing why, when
 /// podman isn't installed: the caller should return early so the test is skipped.
+#[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
 pub fn start() -> bool {
     if Command::new("podman").arg("--version").output().is_err() {
         eprintln!("SKIP: podman not found; fixture tests need it (see scripts/fixture/README.md)");
@@ -175,9 +188,28 @@ mod tests {
     use super::{ring_provider, seeded, tls_config};
 
     #[test]
-    fn corpus_holds_fifty_messages_across_three_mailboxes() {
+    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
+        let up = super::scripts().join("up.sh");
+        assert!(up.is_file(), "{}", up.display());
+    }
+
+    #[test]
+    fn scripts_resolve_to_the_checkout_of_the_working_directory_not_the_build_path() {
+        let root = std::env::temp_dir().join(format!("fixture-scripts-{}", std::process::id()));
+        let scripts = root.join("scripts/fixture");
+        let package = root.join("crates/x");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(scripts.join("up.sh"), "").unwrap();
+        let found = super::scripts_above(&package);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, scripts);
+    }
+
+    #[test]
+    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
         let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [30, 12, 8]);
+        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

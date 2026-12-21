@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use common::{account, key};
 use engine::{
-    Account, AccountId, Flags, ImapSession, MailboxRole, Pop3Session, Protocol, Result, SyncEvent, TlsMode,
-    poll_pop3, watch_pop3,
+    Account, AccountId, Flags, ImapSession, MailboxRole, Pacing, Pop3Session, Protocol, Query, Result,
+    SyncEvent, TlsMode, poll_pop3, watch_pop3,
 };
 use fixture::ALICE;
 use mail_pop3::Session;
-use mail_store::Store;
+use mail_store::{Order, Store};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
@@ -111,8 +111,10 @@ async fn downloaded_mail_is_readable_and_searchable_offline() {
     let (_dir, mut store) = open();
     poll(&mut store, None).await.unwrap();
     fixture::stop();
-    let found = store.search("Plain note", 50).unwrap();
-    let body = store.body(found[0].id).unwrap();
+    let found = store
+        .search(&Query::parse("Plain note"), Order::Newest, 50)
+        .unwrap();
+    let body = store.body(found.messages[0].id).unwrap();
     fixture::start();
     assert!(body.is_some());
 }
@@ -299,10 +301,12 @@ async fn the_watcher_downloads_new_mail_when_woken() {
     let (_dir, mut store) = open();
     let (sender, mut events) = unbounded_channel();
     let wake = Notify::new();
+    let mut pacing = Pacing::default();
     let watcher = watch_pop3(
         login,
         tokio::time::sleep,
         || wake.notified(),
+        &mut pacing,
         &mut store,
         ACCOUNT,
         None,

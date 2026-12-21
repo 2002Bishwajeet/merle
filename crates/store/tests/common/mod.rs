@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxId, MailboxRole,
-    MessageSummary, Protocol, TlsMode, Uid,
+    MessageSummary, Protocol, Query, TlsMode, Uid,
 };
-use mail_store::{Key, Store, StoredMessage};
+use mail_store::{Key, Order, Store, StoredMessage};
 use tempfile::TempDir;
 
 pub struct Fixture {
@@ -23,11 +23,13 @@ pub fn key() -> Key {
 pub fn account(id: u64) -> Account {
     Account {
         id: AccountId(id),
+        name: None,
         protocol: Protocol::Imap,
         host: "127.0.0.1".into(),
         port: 3143,
         tls: TlsMode::Plain,
         username: format!("user{id}"),
+        smtp: engine::SmtpServer::named_like("127.0.0.1", &format!("user{id}")),
         identities: Identities::new(Identity {
             name: Some("Alice".into()),
             email: format!("alice{id}@example.com"),
@@ -81,6 +83,14 @@ pub fn message(uid: u32, subject: &str) -> MessageSummary {
         },
         modseq: None,
     }
+}
+
+/// The messages `query` finds, best match first.
+pub fn search(store: &Store, query: &str, limit: usize) -> Vec<StoredMessage> {
+    store
+        .search(&Query::parse(query), Order::Relevance, limit)
+        .unwrap()
+        .messages
 }
 
 /// The stored copy as the server reported it.

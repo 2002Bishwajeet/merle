@@ -13,8 +13,10 @@ use gpui_kit::{
 };
 
 use crate::components::{
-    Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton, Trust, undo_toast,
+    BodyNotice, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton, Trust,
+    undo_toast,
 };
+use crate::reader::Body;
 use crate::theme::{self, StyledText as _, TextRole};
 
 actions!(gallery, [Archive, Delete, Reply]);
@@ -89,6 +91,7 @@ impl Gallery {
                         .snippet(snippet)
                         .unread(unread)
                         .density(density)
+                        .cursor(selected)
                         .list_item((SharedString::from(format!("{density:?}")), index), cx)
                         .selected(selected)
                 },
@@ -123,22 +126,37 @@ impl Gallery {
             Trust {
                 encrypted: true,
                 signature: Signature::Verified("Alice".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
             },
             Trust {
                 encrypted: false,
                 signature: Signature::Verified("Alice".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
             },
             Trust {
                 encrypted: false,
                 signature: Signature::UnknownKey("bob@example.org".into()),
-                remote_content_blocked: false,
+                ..Trust::default()
+            },
+            Trust {
+                encrypted: false,
+                signature: Signature::OtherSigner("eve@example.org".into()),
+                ..Trust::default()
+            },
+            Trust {
+                encrypted: false,
+                signature: Signature::Unverified("Carol".into(), "the certificate has expired".into()),
+                ..Trust::default()
             },
             Trust {
                 encrypted: true,
                 signature: Signature::Bad,
-                remote_content_blocked: false,
+                ..Trust::default()
+            },
+            Trust {
+                encrypted: true,
+                undecryptable: Some("none of your keys opens it".into()),
+                ..Trust::default()
             },
             Trust {
                 remote_content_blocked: true,
@@ -151,6 +169,25 @@ impl Gallery {
                 ReaderHeader::new("Quarterly report", "Alice Example", "Dec 9, 18:00")
                     .trust(trust)
                     .on_load_remote_content(|_, _, _| {})
+            }))
+    }
+
+    fn body_notices(&self, cx: &App) -> impl IntoElement {
+        let bodies = [
+            Body::Fetching,
+            Body::Offline,
+            Body::Failed("network error: connection reset".into()),
+            Body::Preparing,
+        ];
+        v_flex()
+            .gap(cx.theme().spacing_tokens().md)
+            .children(bodies.into_iter().enumerate().map(|(index, body)| {
+                let notice =
+                    BodyNotice::new(("gallery-body-notice", index), body.notice().unwrap_or_default());
+                match body {
+                    Body::Failed(_) => notice.on_retry(|_, _, _| {}),
+                    _ => notice,
+                }
             }))
     }
 
@@ -236,6 +273,10 @@ impl Render for Gallery {
                     .child(section("Empty states", self.empty_states(cx), cx))
                     .child(section("Toolbar", self.toolbar(cx), cx)),
             )
-            .child(column().child(section("Reader header", self.reader_headers(cx), cx)))
+            .child(
+                column()
+                    .child(section("Reader header", self.reader_headers(cx), cx))
+                    .child(section("Reader body, not shown yet", self.body_notices(cx), cx)),
+            )
     }
 }

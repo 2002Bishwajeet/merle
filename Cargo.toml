@@ -7,12 +7,62 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
+# Shared dev-dependencies only: each crate still lists its own runtime dependencies.
+[workspace.dependencies]
+proptest = "1"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Rust practices the code already meets, kept that way (a CI probe on 15 Dec 2026 found no hits).
+# The gate runs clippy with -D warnings, so each of these fails the gate.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+exit = "warn"
+mem_forget = "warn"
+rc_buffer = "warn"
+large_futures = "warn"
+let_underscore_future = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+manual_let_else = "warn"
+cloned_instead_of_copied = "warn"
+large_types_passed_by_value = "warn"
+unnecessary_box_returns = "warn"
+trivially_copy_pass_by_ref = "warn"
+if_not_else = "warn"
+semicolon_if_nothing_returned = "warn"
+map_unwrap_or = "warn"
+redundant_closure_for_method_calls = "warn"
+needless_pass_by_value = "warn"
+cast_sign_loss = "warn"
+redundant_clone = "warn"
+unnecessary_wraps = "warn"
+match_same_arms = "warn"
+str_to_string = "warn"
+unwrap_in_result = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+string_add = "warn"
+needless_collect = "warn"
 
 # Tests time FTS5 searches against the spec's 50 ms; an unoptimised SQLite has no margin on CI (#6).
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
+
+# S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+# Local UI checks (scripts/ui-check.sh off CI): release optimisation, but incremental and split into
+# many codegen units, so rebuilds take seconds instead of minutes. CI keeps the plain release profile.
+[profile.ui]
+inherits = "release"
+incremental = true
+codegen-units = 256

@@ -1,5 +1,7 @@
 /target
-/.harness/
+/target-redgreen
+/.harness/*
+!/.harness/config.toml
 /.claude/worktrees/
 /.claude/settings.local.json
 /evidence/

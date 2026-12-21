@@ -8,12 +8,13 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
-use common::{Fixture, key, open};
+use common::{Fixture, key, open, search};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, SyncEvent, Uid, fetch_bodies,
-    fetch_body, fetch_source, sync_account,
+    AccountId, ByteBudget, Error, ImapSession, MailboxId, MessageId, PartBytes, SyncEvent, Uid, fetch_bodies,
+    fetch_body, fetch_part, fetch_source, sync_account,
 };
+use mail_mime::{TransferDecoder, TransferEncoding};
 use mail_store::Store;
 use tempfile::TempDir;
 
@@ -101,7 +102,7 @@ async fn fetch_all(server: &FakeServer, store: &mut Store, now: SystemTime) -> V
     let mut events = Vec::new();
     let budget = ByteBudget::new(BUDGET);
     fetch_bodies(&mut session(server).await, store, &budget, ACCOUNT, now, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();
@@ -202,13 +203,136 @@ async fn opened_large_message_still_lists_its_attachment() {
     );
 }
 
+/// The decoded content of the attachment at `part`, streamed from the server.
+async fn streamed(server: &FakeServer, store: &mut Store, message: MessageId, part: &[u32]) -> Vec<u8> {
+    let stored = store.body(message).unwrap().unwrap();
+    let listed = mail_mime::parse(&stored).attachments;
+    let attachment = listed.iter().find(|a| a.part == part).unwrap();
+    let mut decoder = None;
+    let mut out = Vec::new();
+    fetch_part(
+        &mut session(server).await,
+        store,
+        message,
+        part,
+        |chunk, bytes| {
+            let encoding = match bytes {
+                PartBytes::Encoded => attachment.encoding,
+                PartBytes::Decoded => TransferEncoding::Plain,
+            };
+            decoder
+                .get_or_insert_with(|| TransferDecoder::new(encoding))
+                .decode(chunk, &mut out);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn attachment_left_on_the_server_streams_whole() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    let expected = mail_mime::part_content(&report(1), &[2]).unwrap();
+    assert!(
+        streamed.len() > 2 * 1024 * 1024 && streamed == expected,
+        "{}",
+        streamed.len()
+    );
+}
+
+#[tokio::test]
+async fn attachment_streams_decoded_from_a_server_offering_binary() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
+async fn attachment_the_server_will_not_decode_streams_encoded() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    server.with_binary();
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    server.fail_next(
+        "fetch_part_chunk",
+        Error::Deferred("[UNKNOWN-CTE] can't decode it".into()),
+    );
+    let streamed = streamed(&server, &mut store, message, &[2]).await;
+    assert!(streamed == mail_mime::part_content(&report(1), &[2]).unwrap());
+}
+
+#[tokio::test]
+async fn streaming_an_attachment_stores_nothing() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let message = id(&store, 1);
+    let before = store.body(message).unwrap();
+    streamed(&server, &mut store, message, &[2]).await;
+    assert_eq!(store.body(message).unwrap(), before);
+}
+
+#[tokio::test]
+async fn part_of_a_message_the_server_lost_is_gone() {
+    let (server, mut store) = synced(&[report(1)]).await;
+    let message = id(&store, 1);
+    server.fail_next("fetch_part_chunk", Error::NotFound("UID 1".into()));
+    let result = fetch_part(&mut session(&server).await, &mut store, message, &[2], |_, _| {
+        Ok(())
+    })
+    .await;
+    assert_eq!(result, Err(Error::Gone));
+}
+
+/// Over 2 MiB: HTML showing a logo it carries, and a 3 MiB PDF.
+fn newsletter(n: u32) -> Vec<u8> {
+    format!(
+        "From: Bob <bob@example.org>\r\nTo: ada@example.org\r\nSubject: Newsletter {n}\r\n\
+         Message-ID: <newsletter-{n}@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+         --m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+         --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<img src=\"cid:logo@example.org\">\r\n\
+         --r\r\nContent-Type: image/png\r\nContent-ID: <logo@example.org>\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--r--\r\n\
+         --m\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--m--\r\n",
+        three_mib_of_base64()
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn large_message_keeps_the_images_its_html_shows() {
+    let (server, mut store) = synced(&[newsletter(1)]).await;
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    let body = store.body(id(&store, 1)).unwrap().unwrap();
+    let kept: Vec<_> = mail_mime::parse(&body)
+        .attachments
+        .iter()
+        .map(|a| (a.part.clone(), a.stored))
+        .collect();
+    assert_eq!(
+        (kept, mail_mime::part_content(&body, &[1, 2])),
+        (
+            vec![(vec![1, 2], true), (vec![2], false)],
+            Some(b"\x89PNG\r\n\x1a\n".to_vec())
+        )
+    );
+}
+
 #[tokio::test]
 async fn text_of_a_large_message_is_searchable() {
     let (server, mut store) = synced(&[report(1)]).await;
     fetch_all(&server, &mut store, SystemTime::now()).await;
-    let found: Vec<MessageId> = store
-        .search("pelican", 10)
-        .unwrap()
+    let found: Vec<MessageId> = search(&store, "has:attachment pelican", 10)
         .iter()
         .map(|m| m.id)
         .collect();
@@ -338,6 +462,34 @@ async fn unreadable_message_is_retried_only_after_a_minute() {
     let after_half_a_minute = failures(&store, 2);
     fetch_all(&server, &mut store, start + MINUTE + Duration::from_secs(1)).await;
     assert_eq!((after_half_a_minute, failures(&store, 2)), (Some(1), Some(2)));
+}
+
+#[tokio::test]
+async fn empty_body_is_recorded_as_failed() {
+    let (server, mut store) = synced(&[small(1)]).await;
+    server.cut_body("INBOX", uid(1), 0);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
+}
+
+#[tokio::test]
+async fn body_far_shorter_than_its_size_is_recorded_as_failed() {
+    let (server, mut store) = synced(&[small(1)]).await;
+    server.cut_body("INBOX", uid(1), small(1).len() / 3);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
+}
+
+#[tokio::test]
+async fn body_a_little_shorter_than_its_size_is_saved() {
+    let raw = small(1);
+    let (server, mut store) = synced(std::slice::from_ref(&raw)).await;
+    server.cut_body("INBOX", uid(1), raw.len() - 4);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!(
+        store.source(id(&store, 1)).unwrap(),
+        Some(raw[..raw.len() - 4].to_vec())
+    );
 }
 
 #[tokio::test]

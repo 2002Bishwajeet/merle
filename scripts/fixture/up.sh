@@ -37,11 +37,16 @@ if ! jmap '[["x:Domain/query",{},"q"]]' | grep -q '"ids":\["'; then
   ]' >/dev/null
 fi
 restart=false
-# Stalwart's default inbound throttles (25 mails per sender domain and recipient per hour) make the
-# send tests fail once a day's runs have used them up. Destroyed throttles apply after a restart.
-if jmap '[["x:MtaInboundThrottle/query",{},"q"]]' | grep -q '"ids":\["'; then
-  jmap '[["x:MtaInboundThrottle/query",{},"q"],
-    ["x:MtaInboundThrottle/set",{"#destroy":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"d"]]' >/dev/null
+# Stalwart's default inbound throttles (5 connections per second per sender IP, 25 mails per sender
+# domain and recipient per hour) fail concurrent and repeated send tests with 452 4.4.5. Destroyed
+# defaults come back after a restart, so they are disabled instead, which is idempotent. A running
+# server may keep enforcing a throttle it loaded as enabled, so it restarts once after one was.
+throttles=$(jmap '[["x:MtaInboundThrottle/query",{},"q"],
+  ["x:MtaInboundThrottle/get",{"#ids":{"resultOf":"q","name":"x:MtaInboundThrottle/query","path":"/ids"}},"g"]]')
+if grep -q '"enable":true' <<<"$throttles"; then
+  object_ids <<<"$throttles" | while read -r id; do
+    jmap '[["x:MtaInboundThrottle/set",{"update":{"'"$id"'":{"enable":false}}},"u"]]' >/dev/null
+  done
   restart=true
 fi
 # Stalwart listens for POP3 with implicit TLS (995) only; add plain POP3 (110) for STLS tests.

@@ -148,13 +148,20 @@ pub(crate) fn is_local(conn: &Connection, account: AccountId) -> Result<bool> {
     Ok(local.unwrap_or(false))
 }
 
-pub(crate) fn move_local(tx: &Transaction, from: MailboxId, to: MailboxId, uids: &[Uid]) -> Result<()> {
-    for &uid in uids {
-        let new = next_uid(tx, to)?;
-        tx.prepare_cached(
-            "UPDATE mailbox_messages SET mailbox_id = ?2, uid = ?4 WHERE mailbox_id = ?1 AND uid = ?3",
+/// Numbers the copies a move left without a UID in the mailboxes of the local `account`, as
+/// the server would number them on an IMAP account.
+pub(crate) fn number_local_copies(tx: &Transaction, account: AccountId) -> Result<()> {
+    let unnumbered: Vec<(i64, MailboxId)> = tx
+        .prepare_cached(
+            "SELECT c.rowid, c.mailbox_id FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+             WHERE b.account_id = ?1 AND c.uid IS NULL ORDER BY c.rowid",
         )?
-        .execute(params![from.0, to.0, uid.get(), new.get()])?;
+        .query_map([account.0], |row| Ok((row.get(0)?, MailboxId(row.get(1)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (copy, mailbox) in unnumbered {
+        let uid = next_uid(tx, mailbox)?;
+        tx.prepare_cached("UPDATE mailbox_messages SET uid = ?2 WHERE rowid = ?1")?
+            .execute(params![copy, uid.get()])?;
     }
     Ok(())
 }
@@ -194,7 +201,7 @@ pub(crate) fn save_draft_local(
 fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Result<Uid> {
     let uid = next_uid(tx, mailbox)?;
     let parsed = mail_mime::parse(raw);
-    let text = parsed.plain_text();
+    let text = parsed.agent_text().text;
     let summary = MessageSummary {
         uid,
         flags,
@@ -202,7 +209,7 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
         modseq: None,
     };
     let id = add_own_message(tx, mailbox, &summary)?;
-    write_body(tx, id, raw, &text, true)?;
+    write_body(tx, id, raw, &text, &parsed.attachments, true)?;
     Ok(uid)
 }
 

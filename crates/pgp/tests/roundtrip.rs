@@ -9,7 +9,8 @@ use common::{MemoryStore, address, draft};
 use engine::Address;
 use mail_mime::{Draft, NewAttachment, Pgp, build_encrypted, build_message, parse};
 use mail_pgp::{
-    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open, protect,
+    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
+    protect, public_keys,
 };
 use pgp::composed::{ArmorOptions, MessageBuilder};
 use pgp::types::CompressionAlgorithm;
@@ -18,6 +19,13 @@ struct Person {
     address: Address,
     key: PublicKey,
     store: MemoryStore,
+}
+
+impl Person {
+    /// The key as a sender keeps it for this person's address.
+    fn kept(&self) -> (String, PublicKey) {
+        (self.address.email.clone(), self.key.clone())
+    }
 }
 
 fn person(name: &str) -> Person {
@@ -34,15 +42,15 @@ fn to(from: &Person, to: &Person) -> Draft {
 /// Ann's message to Bob, protected with `protection`.
 fn ann_to_bob(protection: Protection) -> (Person, Person, Vec<u8>) {
     let (ann, bob) = (person("Ann"), person("Bob"));
-    let raw = protect(&to(&ann, &bob), protection, slice::from_ref(&bob.key), &ann.store).unwrap();
+    let raw = protect(&to(&ann, &bob), protection, &[bob.kept()], &ann.store).unwrap();
     (ann, bob, raw)
 }
 
-fn signed_by(person: &Person) -> Option<SignatureCheck> {
-    Some(SignatureCheck {
+fn signed_by(person: &Person) -> SignatureCheck {
+    SignatureCheck {
         status: SignatureStatus::Valid,
         signer: Some(person.key.fingerprint()),
-    })
+    }
 }
 
 #[test]
@@ -67,6 +75,12 @@ fn exported_public_key_imports_again() {
 }
 
 #[test]
+fn the_public_key_of_a_stored_secret_key_is_the_one_generated() {
+    let ann = person("Ann");
+    assert_eq!(public_keys(&ann.store).unwrap(), vec![ann.key]);
+}
+
+#[test]
 fn exported_public_key_has_no_secret() {
     let armored = person("Ann").key.to_armored().unwrap();
     assert!(armored.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
@@ -78,7 +92,7 @@ fn signed_message_verifies() {
     let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
     assert_eq!(
         (opened.encrypted, opened.signature, opened.message.text.as_deref()),
-        (false, signed_by(&ann), Some("Meet at noon.\r\n"))
+        (false, Some(signed_by(&ann)), Some("Meet at noon.\r\n"))
     );
 }
 
@@ -109,8 +123,8 @@ fn encrypted_message_reaches_every_recipient() {
     let (ann, bob, cy) = (person("Ann"), person("Bob"), person("Cy"));
     let mut message = to(&ann, &bob);
     message.cc = vec![cy.address.clone()];
-    let keyring = [bob.key.clone(), cy.key.clone()];
-    let raw = protect(&message, Protection::Encrypt, &keyring, &ann.store).unwrap();
+    let keys = [bob.kept(), cy.kept()];
+    let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
     assert!(open(&raw, &[], &cy.store).is_ok());
 }
 
@@ -119,13 +133,7 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
     let (ann, bob) = (person("Ann"), person("Bob"));
     let mut message = to(&ann, &bob);
     message.cc = vec![address("Ann", "Ann@Example.org")];
-    let raw = protect(
-        &message,
-        Protection::Encrypt,
-        slice::from_ref(&bob.key),
-        &ann.store,
-    )
-    .unwrap();
+    let raw = protect(&message, Protection::Encrypt, &[bob.kept()], &ann.store).unwrap();
     assert!(open(&raw, &[], &ann.store).is_ok());
 }
 
@@ -133,7 +141,10 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
 fn signed_and_encrypted_message_verifies_after_decryption() {
     let (ann, bob, raw) = ann_to_bob(Protection::SignAndEncrypt);
     let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!((opened.encrypted, opened.signature), (true, signed_by(&ann)));
+    assert_eq!(
+        (opened.encrypted, opened.signature),
+        (true, Some(signed_by(&ann)))
+    );
 }
 
 #[test]
@@ -158,13 +169,7 @@ fn attachments_survive_encryption() {
         content_type: "text/plain".into(),
         data: b"step one".to_vec(),
     }];
-    let raw = protect(
-        &message,
-        Protection::SignAndEncrypt,
-        slice::from_ref(&bob.key),
-        &ann.store,
-    )
-    .unwrap();
+    let raw = protect(&message, Protection::SignAndEncrypt, &[bob.kept()], &ann.store).unwrap();
     let opened = open(&raw, &[], &bob.store).unwrap();
     assert_eq!(
         opened.message.attachments.first().and_then(|a| a.name.as_deref()),
@@ -268,4 +273,15 @@ fn mime_encrypted_inside_mime_encrypted_is_not_opened_again() {
         (opened.message.pgp, opened.message.text),
         (Some(Pgp::MimeEncrypted), parse(&innermost).text)
     );
+}
+
+#[test]
+fn a_generated_key_can_encrypt() {
+    assert!(person("Ann").key.can_encrypt());
+}
+
+#[test]
+fn a_key_without_an_encryption_subkey_cannot_encrypt() {
+    let key = PublicKey::from_armored(include_str!("fixtures/bob-signing-only.pub.asc")).unwrap();
+    assert!(!key.can_encrypt());
 }

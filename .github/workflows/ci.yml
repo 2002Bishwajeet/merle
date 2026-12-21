@@ -18,9 +18,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
   CARGO_TARGET_DIR: target
 
 jobs:
+  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, main sync, diff guard) and test.
   gate:
     name: gate
     runs-on: ubuntu-24.04
@@ -29,15 +31,82 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run
+      # time from the release pinned in .claude/settings.json into the runner's temp dir, with the read-only deploy
+      # key, which only this step sees. Fork PRs get no secrets, so gate.sh skips both and says so.
+      - name: Ergane helpers
+        id: ergane
+        shell: bash
+        env:
+          ERGANE_DEPLOY_KEY: ${{ secrets.ERGANE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$ERGANE_DEPLOY_KEY" ]; then
+            echo "Ergane helpers unavailable (no ERGANE_DEPLOY_KEY; fork pull requests get no secrets): skipped main sync and the diff guard." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          read -r repo ref < <(jq -r '.extraKnownMarketplaces["ergane-harness"].source | "\(.repo) \(.ref)"' .claude/settings.json)
+          dir=$(mktemp -d "$RUNNER_TEMP/ergane.XXXXXX")
+          key=$(mktemp "$RUNNER_TEMP/ergane-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$ERGANE_DEPLOY_KEY" > "$key"
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "git@github.com:$repo.git" "$dir"
+          echo "Ergane helpers: $repo $ref"
+          echo "bin=$dir/bin" >> "$GITHUB_OUTPUT"
       - name: System libraries (GPUI)
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+      - uses: rui314/setup-mold@v1
       - run: rustup show active-toolchain || rustup toolchain install
+      # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
+      # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
+      # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
+      # `test`). Read-only, and skipped on main, where red/green never runs.
+      - if: github.event_name != 'push'
+        uses: Swatinem/rust-cache@v2
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        with:
+          shared-key: test-test
+          save-if: false
+      - if: github.event_name != 'push'
+        run: if [ -d target ]; then mv target target-redgreen; fi
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny
-      # PRs check only the crates they affect (scripts/affected.sh); main gets the full gate after each merge.
-      - run: scripts/gate.sh ${{ github.event_name == 'pull_request' && '--changed' || '' }}
+          tool: cargo-deny,cargo-nextest
+      # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
+      # affect (scripts/affected.sh); main gets the full gate after each merge.
+      - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
+        env:
+          ERGANE_BIN: ${{ steps.ergane.outputs.bin }}
+          # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
+          REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Line tables are enough for backtraces; full debug info makes GPUI test binaries slow to link.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: System libraries (GPUI)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+      - uses: rui314/setup-mold@v1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
 
   ui:
     name: ui
@@ -49,18 +118,27 @@ jobs:
           fetch-depth: 0
       - name: Does this change touch the app?
         id: scope
+        # Fails closed: when the scope can't be worked out, the UI checks run. A skipped check reports green.
         run: |
-          if [ "${{ github.event_name }}" != pull_request ] || scripts/affected.sh | grep -qwE 'ALL|app'; then echo run=true >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = push ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! affected=$(scripts/affected.sh); then
+            echo "affected.sh failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)' || true)
+          if grep -qwE 'ALL|app' <<<"$affected" || [ -n "$ui_files" ]; then echo run=true >> "$GITHUB_OUTPUT"
           else echo "app not affected; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+      - if: steps.scope.outputs.run == 'true'
+        uses: rui314/setup-mold@v1
       - if: steps.scope.outputs.run == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           key: ui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: UI checks (screenshots + RSS budget)
         if: steps.scope.outputs.run == 'true'
         run: |
@@ -72,3 +150,34 @@ jobs:
           name: evidence
           path: evidence/
           if-no-files-found: ignore
+
+  # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. Not a required check yet
+  # (gate.ci_jobs), so a red platform job shows up on the PR without blocking the lander, until the platform epic lands.
+  platforms:
+    name: platforms (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: platforms
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
+      # main's status ignore it. Drop the continue-on-error once #271 lands.
+      - name: Build the app
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
+        run: cargo build -p app --locked
+      - name: Test the platform-neutral crates
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
+        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp

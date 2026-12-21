@@ -16,6 +16,7 @@ fn fresh_fixture() -> bool {
 fn pop3_account(port: u16, tls: TlsMode) -> engine::Account {
     engine::Account {
         id: AccountId(1),
+        name: None,
         protocol: Protocol::Pop3 {
             delete_after_days: None,
         },
@@ -23,6 +24,7 @@ fn pop3_account(port: u16, tls: TlsMode) -> engine::Account {
         port,
         tls,
         username: ALICE.email.into(),
+        smtp: engine::SmtpServer::named_like(fixture::HOST, ALICE.email),
         identities: Identities::new(Identity {
             name: None,
             email: ALICE.email.into(),

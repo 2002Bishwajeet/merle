@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::sync::{FIRST_RETRY, INBOX, LAST_RETRY, POLL_INTERVAL, first_of};
-use crate::{AccountId, Error, Result, SyncEvent};
+use crate::sync::{INBOX, POLL_INTERVAL, first_of, wait_out};
+use crate::{AccountId, Check, Error, Pacing, Result, SyncEvent};
 
 /// POP3 servers lock the maildrop for a session (RFC 1939 §8), so one session does at most this
 /// much, and the next takes up the rest after [`NEXT_SESSION`].
@@ -14,8 +14,6 @@ const LIMITS: Limits = Limits {
 };
 const NEXT_SESSION: Duration = Duration::from_secs(15);
 const MAX_DOWNLOAD_SIZE: u64 = 64 * 1024 * 1024;
-const FIRST_SERVER_WAIT: Duration = Duration::from_secs(60);
-const LAST_SERVER_WAIT: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Limits {
@@ -207,18 +205,21 @@ fn due_for_removal(listing: &[Listed], downloads: &[Download], days: u32, now: S
 /// and polls again. A poll that left work is followed by the next after 15 s. No wait is shorter
 /// than the server's LOGIN-DELAY, even when woken.
 ///
-/// A failed session is retried after a pause that doubles from 1 s to 5 min, or, when the server
-/// put it off ([`Error::Deferred`], such as for a maildrop in use), from 1 min to 1 h, and is never
-/// shorter than the LOGIN-DELAY of the last session that logged in.
+/// A failed session is retried after the pause `pacing` sets for the failure, such as for a
+/// maildrop in use ([`Error::Busy`]), and never sooner than the LOGIN-DELAY of the last session
+/// that logged in. A wake during a pause is a manual check ([`Check::Manual`]). Called again, it
+/// first waits out the pause `pacing` still holds.
 ///
 /// Returns only when the server refuses the login with `[AUTH]` (RFC 3206 §4), or twice in a row
-/// without a response code: retrying a refused password risks a lockout. A first refusal without
-/// one is put off like a maildrop in use, since that is how servers without RFC 2449 response
-/// codes say so (`-ERR unable to lock maildrop`, RFC 1939 §7).
+/// without a response code, with [`Pacing::needs_password`] on: retrying a refused password risks
+/// a lockout. A first refusal without one is put off like a maildrop in use, since that is how
+/// servers without RFC 2449 response codes say so (`-ERR unable to lock maildrop`, RFC 1939 §7).
+#[allow(clippy::too_many_arguments)]
 pub async fn watch_pop3<S, C, Z, W>(
     mut connect: impl FnMut() -> C,
     mut sleep: impl FnMut(Duration) -> Z,
     mut wake: impl FnMut() -> W,
+    pacing: &mut Pacing,
     store: &mut impl Pop3Store,
     account: AccountId,
     delete_after_days: Option<u32>,
@@ -230,12 +231,15 @@ where
     Z: Future<Output = ()>,
     W: Future<Output = ()>,
 {
-    let mut retry = None;
+    if let Some(pause) = pacing.wait(Instant::now(), Check::Background) {
+        wait_out(pause, pacing, &mut sleep, &mut wake).await;
+    }
     let mut login_delay = Duration::ZERO;
     let mut refused_without_code = false;
     loop {
         let polled = match connect().await {
             Ok(mut pop3) => {
+                pacing.signed_in();
                 login_delay = pop3.login_delay().unwrap_or_default();
                 poll(
                     &mut pop3,
@@ -251,7 +255,7 @@ where
         };
         match polled {
             Ok(more) => {
-                retry = None;
+                pacing.succeeded();
                 refused_without_code = false;
                 if more {
                     sleep(NEXT_SESSION.max(login_delay)).await;
@@ -264,19 +268,25 @@ where
                 first_of(sleep(POLL_INTERVAL.saturating_sub(login_delay)), wake()).await;
             }
             Err(Error::Auth(text)) if refused_without_code || text.starts_with("[AUTH]") => {
-                return Error::Auth(text);
+                let refused = Error::Auth(text);
+                pacing.failed(&refused, Instant::now());
+                return refused;
             }
             Err(error) => {
                 refused_without_code = matches!(error, Error::Auth(_));
-                let (first, last) = match error {
-                    Error::Deferred(_) | Error::Auth(_) => (FIRST_SERVER_WAIT, LAST_SERVER_WAIT),
-                    _ => (FIRST_RETRY, LAST_RETRY),
+                let error = match error {
+                    Error::Auth(reason) => Error::Busy { reason, wait: None },
+                    other => other,
                 };
-                let backoff = retry.map_or(first, |last_wait: Duration| (last_wait * 2).clamp(first, last));
-                retry = Some(backoff);
-                let after = backoff.max(login_delay);
+                let after = pacing.failed(&error, Instant::now()).max(login_delay);
                 on_event(SyncEvent::Retrying { after, error });
-                sleep(after).await;
+                if !login_delay.is_zero() {
+                    sleep(login_delay).await;
+                }
+                let rest = after.saturating_sub(login_delay);
+                if !rest.is_zero() {
+                    wait_out(rest, pacing, &mut sleep, &mut wake).await;
+                }
             }
         }
     }
@@ -728,7 +738,17 @@ mod tests {
         assert_eq!(entries(&log), ["RETR 1", "stored a", "QUIT"]);
     }
 
-    async fn watch(sessions: Vec<Result<FakePop3>>, woken: bool) -> (Vec<Duration>, Vec<SyncEvent>, Error) {
+    const SECOND: Duration = Duration::from_secs(1);
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    struct Watched {
+        sleeps: Vec<Duration>,
+        events: Vec<SyncEvent>,
+        error: Error,
+        pacing: Pacing,
+    }
+
+    async fn watch_paced(sessions: Vec<Result<FakePop3>>, woken: bool, mut pacing: Pacing) -> Watched {
         let mut sessions = sessions.into_iter();
         let mut sleeps = Vec::new();
         let mut events = Vec::new();
@@ -750,20 +770,46 @@ mod tests {
                     pending::<()>().await;
                 }
             },
+            &mut pacing,
             &mut store(&log),
             ACCOUNT,
             None,
             |e| events.push(e),
         )
         .await;
-        (sleeps, events, error)
+        Watched {
+            sleeps,
+            events,
+            error,
+            pacing,
+        }
+    }
+
+    async fn watch(sessions: Vec<Result<FakePop3>>, woken: bool) -> Watched {
+        watch_paced(sessions, woken, Pacing::default()).await
+    }
+
+    /// Whether each pause is its base plus at most the quarter [`Pacing`] adds at random.
+    fn within_jitter(pauses: &[Duration], bases: &[Duration]) -> bool {
+        pauses.len() == bases.len()
+            && pauses
+                .iter()
+                .zip(bases)
+                .all(|(pause, base)| pause >= base && *pause <= base.mul_f64(1.25))
+    }
+
+    fn busy(reason: &str) -> Result<FakePop3> {
+        Err(Error::Busy {
+            reason: reason.into(),
+            wait: None,
+        })
     }
 
     #[tokio::test]
     async fn the_watcher_polls_every_five_minutes() {
         let log = Log::default();
-        let (sleeps, ..) = watch(vec![Ok(FakePop3::new(&log, &["a"]))], false).await;
-        assert_eq!(sleeps, [POLL_INTERVAL]);
+        let watched = watch(vec![Ok(FakePop3::new(&log, &["a"]))], false).await;
+        assert_eq!(watched.sleeps, [POLL_INTERVAL]);
     }
 
     #[tokio::test]
@@ -771,8 +817,8 @@ mod tests {
         let log = Log::default();
         let mut pop3 = FakePop3::new(&log, &["a"]);
         pop3.login_delay = Some(Duration::from_secs(120));
-        let (sleeps, ..) = watch(vec![Ok(pop3)], true).await;
-        assert_eq!(sleeps, [Duration::from_secs(120), Duration::from_secs(180)]);
+        let watched = watch(vec![Ok(pop3)], true).await;
+        assert_eq!(watched.sleeps, [Duration::from_secs(120), Duration::from_secs(180)]);
     }
 
     #[tokio::test]
@@ -781,27 +827,30 @@ mod tests {
         let mut pop3 = FakePop3::new(&log, &["a"]);
         pop3.login_delay = Some(Duration::from_secs(120));
         pop3.fail_retrieve = Some((1, Error::Network("connection reset".into())));
-        let refused = Err(Error::Deferred("[LOGIN-DELAY] too soon".into()));
-        let (sleeps, ..) = watch(vec![Ok(pop3), refused], false).await;
-        assert_eq!(sleeps, [Duration::from_secs(120), Duration::from_secs(120)]);
+        let watched = watch(vec![Ok(pop3), busy("[LOGIN-DELAY] too soon")], true).await;
+        assert_eq!(watched.sleeps, [Duration::from_secs(120), Duration::from_secs(120)]);
     }
 
     #[tokio::test]
     async fn a_maildrop_in_use_is_retried_after_a_minute_then_two() {
-        let in_use = || Err(Error::Deferred("[IN-USE] locked".into()));
-        let (sleeps, ..) = watch(vec![in_use(), in_use()], false).await;
-        assert_eq!(sleeps, [Duration::from_secs(60), Duration::from_secs(120)]);
+        let watched = watch(vec![busy("[IN-USE] locked"), busy("[IN-USE] locked")], false).await;
+        assert!(
+            within_jitter(&watched.sleeps, &[MINUTE, 2 * MINUTE]),
+            "{:?}",
+            watched.sleeps
+        );
     }
 
     #[tokio::test]
     async fn a_lost_connection_is_retried_after_a_second() {
-        let (sleeps, events, _) = watch(vec![Err(Error::Network("reset".into()))], false).await;
+        let watched = watch(vec![Err(Error::Network("reset".into()))], false).await;
+        let after = watched.sleeps[0];
         assert_eq!(
-            (sleeps, events),
+            (within_jitter(&watched.sleeps, &[SECOND]), watched.events),
             (
-                vec![FIRST_RETRY],
+                true,
                 vec![SyncEvent::Retrying {
-                    after: FIRST_RETRY,
+                    after,
                     error: Error::Network("reset".into())
                 }]
             )
@@ -811,20 +860,24 @@ mod tests {
     #[tokio::test]
     async fn a_login_refused_without_a_response_code_is_retried_after_a_minute() {
         let locked = Err(Error::Auth("unable to lock maildrop".into()));
-        let (sleeps, _, error) = watch(vec![locked], false).await;
+        let watched = watch(vec![locked], false).await;
         assert_eq!(
-            (sleeps, error),
-            (vec![FIRST_SERVER_WAIT], Error::Auth("[AUTH] refused".into()))
+            (within_jitter(&watched.sleeps, &[MINUTE]), watched.error),
+            (true, Error::Auth("[AUTH] refused".into()))
         );
     }
 
     #[tokio::test]
     async fn a_second_refusal_without_a_response_code_in_a_row_stops_the_watcher() {
         let refused = || Err(Error::Auth("invalid password".into()));
-        let (sleeps, _, error) = watch(vec![refused(), refused()], false).await;
+        let watched = watch(vec![refused(), refused()], false).await;
         assert_eq!(
-            (sleeps, error),
-            (vec![FIRST_SERVER_WAIT], Error::Auth("invalid password".into()))
+            (
+                within_jitter(&watched.sleeps, &[MINUTE]),
+                watched.error,
+                watched.pacing.needs_password()
+            ),
+            (true, Error::Auth("invalid password".into()), true)
         );
     }
 
@@ -833,7 +886,33 @@ mod tests {
         let log = Log::default();
         let refused = || Err(Error::Auth("unable to lock maildrop".into()));
         let sessions = vec![refused(), Ok(FakePop3::new(&log, &["a"])), refused()];
-        let (sleeps, ..) = watch(sessions, false).await;
-        assert_eq!(sleeps, [FIRST_SERVER_WAIT, POLL_INTERVAL, FIRST_SERVER_WAIT]);
+        let watched = watch(sessions, false).await;
+        let (first, poll, last) = (watched.sleeps[0], watched.sleeps[1], watched.sleeps[2]);
+        assert!(
+            watched.sleeps.len() == 3
+                && within_jitter(&[first, last], &[MINUTE, MINUTE])
+                && poll == POLL_INTERVAL,
+            "{:?}",
+            watched.sleeps
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pause_held_from_before_is_waited_out_before_connecting() {
+        let mut pacing = Pacing::default();
+        let held = pacing.failed(
+            &Error::Busy {
+                reason: "[IN-USE] locked".into(),
+                wait: None,
+            },
+            Instant::now(),
+        );
+        let log = Log::default();
+        let watched = watch_paced(vec![Ok(FakePop3::new(&log, &["a"]))], false, pacing).await;
+        assert!(
+            watched.sleeps.len() == 2 && watched.sleeps[0] <= held && watched.sleeps[0] > held - SECOND,
+            "{:?}",
+            watched.sleeps
+        );
     }
 }

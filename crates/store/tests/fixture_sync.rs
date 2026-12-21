@@ -4,19 +4,20 @@
 
 mod common;
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{key, open};
 use engine::{
     AccountId, Action, ByteBudget, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxId,
-    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Result, Section, StoreMode, SyncEvent,
-    SyncState, Uid, UidRange, UidValidity, fetch_bodies, fetch_body, fetch_source, sync_account, watch_inbox,
+    MailboxRole, MessageStructure, MessageSummary, Messages, ModSeq, Pacing, PartBytes, Query, Result,
+    SERVER_PAGE, Section, ServerSearch, StoreMode, SyncEvent, SyncState, Uid, UidRange, UidValidity, Wake,
+    fetch_bodies, fetch_body, fetch_source, replay, sync_account, watch_inbox,
 };
 use fixture::{ALICE, Account, BOB};
 use imap::Session;
-use mail_store::{Store, StoredMessage};
-use tokio::sync::Notify;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use mail_store::{Order, Store, StoredMessage};
+use tokio::sync::Mutex;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const ACCOUNT: AccountId = AccountId(1);
 
@@ -49,10 +50,14 @@ with_and_without_condstore!(
     idle_on_the_inbox_triggers_an_incremental_sync,
     idle_on_the_inbox_brings_a_flag_change,
     watcher_syncs_another_mailbox_once_its_status_changed,
+    watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there,
     watcher_reconnects_with_backoff_when_the_server_comes_back,
     offline_actions_replay_in_order_once_the_server_is_back,
+    trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes,
+    archive_creates_its_mailbox_when_the_server_has_none,
     action_queued_while_the_watcher_idles_reaches_the_server_once_woken,
     syncing_2000_messages_grows_peak_rss_by_less_than_50_mb,
+    perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync,
 );
 
 /// Which fixture sync talks to. Stalwart can't turn CONDSTORE and QRESYNC off, so `Plain` hides
@@ -116,8 +121,7 @@ fn message(n: usize) -> Vec<u8> {
 }
 
 fn corpus(path: &str) -> Vec<u8> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixture/corpus/");
-    std::fs::read(format!("{dir}{path}")).unwrap()
+    std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
 }
 
 fn mailbox(store: &Store, name: &str) -> MailboxId {
@@ -169,14 +173,24 @@ async fn watching(
     account: Account,
     server: Server,
     store: &mut Store,
-    test: impl AsyncFnOnce(&mut UnboundedReceiver<SyncEvent>, &Notify),
+    test: impl AsyncFnOnce(&mut UnboundedReceiver<SyncEvent>, &UnboundedSender<Wake>),
 ) {
     let (sender, mut events) = unbounded_channel();
-    let wake = Notify::new();
+    let (wake, asked) = unbounded_channel();
+    let asked = Mutex::new(asked);
+    let mut pacing = Pacing::default();
     let watcher = watch_inbox(
         || connect(account, server),
         tokio::time::sleep,
-        || wake.notified(),
+        || async {
+            asked
+                .lock()
+                .await
+                .recv()
+                .await
+                .expect("the test holds the sender")
+        },
+        &mut pacing,
         store,
         ACCOUNT,
         move |event| drop(sender.send(event)),
@@ -209,6 +223,71 @@ async fn first_sync_stores_the_mailboxes_with_their_roles(server: Server) {
             ("Junk Mail".into(), Some(MailboxRole::Junk)),
             ("Sent Items".into(), Some(MailboxRole::Sent)),
         ]
+    );
+}
+
+fn server_search(store: &Store, query: &str) -> ServerSearch {
+    let mailboxes: Vec<Mailbox> = store
+        .mailboxes(ACCOUNT)
+        .unwrap()
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect();
+    ServerSearch::new(ACCOUNT, &Query::parse(query), &mailboxes)
+}
+
+#[tokio::test]
+async fn server_search_fetches_25_messages_at_a_time() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = login(ALICE).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let local = store
+        .search(&Query::parse("-is:starred"), Order::Newest, 1000)
+        .unwrap()
+        .messages
+        .len();
+    let mut search = server_search(&store, "-is:starred");
+    let mut pages = Vec::new();
+    while !search.is_done() {
+        pages.push(search.next_page(&mut imap).await.unwrap().len());
+    }
+    let mut expected = vec![SERVER_PAGE; local / SERVER_PAGE];
+    expected.extend(Some(local % SERVER_PAGE).filter(|&rest| rest > 0));
+    assert_eq!((local > SERVER_PAGE, pages), (true, expected));
+}
+
+#[tokio::test]
+async fn server_search_widens_local_results_with_body_matches() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = login(ALICE).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let mut found = store
+        .search(&Query::parse("body:plain"), Order::Relevance, 50)
+        .unwrap();
+    let local = found.messages.len();
+    let hits = server_search(&store, "body:plain")
+        .next_page(&mut imap)
+        .await
+        .unwrap();
+    let on_server = hits.len();
+    store
+        .widen(&Query::parse("body:plain"), &mut found, hits)
+        .unwrap();
+    let mut subjects: Vec<String> = found
+        .messages
+        .iter()
+        .filter_map(|m| m.envelope.subject.clone())
+        .collect();
+    subjects.sort();
+    assert_eq!(
+        (local, on_server, found.server.len(), subjects.first().cloned()),
+        (0, found.messages.len(), 0, Some("Plain note 1".to_owned()))
     );
 }
 
@@ -326,6 +405,15 @@ impl Imap {
         }
     }
 
+    fn summaries(&self, mut summaries: Vec<MessageSummary>) -> Vec<MessageSummary> {
+        if self.plain() {
+            for summary in &mut summaries {
+                summary.modseq = None;
+            }
+        }
+        summaries
+    }
+
     fn flags(&self, mut updates: Vec<FlagUpdate>) -> Vec<FlagUpdate> {
         if self.plain() {
             for update in &mut updates {
@@ -368,13 +456,17 @@ impl ImapSession for Imap {
     }
 
     async fn fetch_summaries(&mut self, uids: UidRange) -> Result<Vec<MessageSummary>> {
-        let mut summaries = self.session.fetch_summaries(uids).await?;
-        if self.plain() {
-            for summary in &mut summaries {
-                summary.modseq = None;
-            }
-        }
-        Ok(summaries)
+        let summaries = self.session.fetch_summaries(uids).await?;
+        Ok(self.summaries(summaries))
+    }
+
+    async fn fetch_summaries_of(&mut self, uids: &[Uid]) -> Result<Vec<MessageSummary>> {
+        let summaries = self.session.fetch_summaries_of(uids).await?;
+        Ok(self.summaries(summaries))
+    }
+
+    async fn search(&mut self, query: &Query) -> Result<Vec<Uid>> {
+        self.session.search(query).await
     }
 
     async fn fetch_flags(&mut self, uids: UidRange) -> Result<Vec<FlagUpdate>> {
@@ -397,6 +489,19 @@ impl ImapSession for Imap {
         self.session.fetch_body_chunk(uid, offset, max_len).await
     }
 
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+        bytes: PartBytes,
+    ) -> Result<Vec<u8>> {
+        self.session
+            .fetch_part_chunk(uid, part, offset, max_len, bytes)
+            .await
+    }
+
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.session.fetch_structures(uids).await
     }
@@ -417,6 +522,18 @@ impl ImapSession for Imap {
         self.session.move_messages(uids, to).await
     }
 
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.create_mailbox(name).await
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.session.rename_mailbox(from, to).await
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.delete_mailbox(name).await
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.session.expunge(uids).await
     }
@@ -427,6 +544,10 @@ impl ImapSession for Imap {
 
     fn can_idle(&self) -> bool {
         self.session.can_idle()
+    }
+
+    fn can_decode(&self) -> bool {
+        self.session.can_decode()
     }
 
     async fn idle(&mut self, timeout: Duration, wake: impl Future<Output = ()> + Send) -> Result<IdleEvent> {
@@ -570,7 +691,7 @@ async fn watcher_syncs_another_mailbox_once_its_status_changed(server: Server) {
             .append("Drafts", &message(1), &Flags::default())
             .await
             .unwrap();
-        wake.notify_one();
+        wake.send(Wake::Replay).unwrap();
         wait_for(
             events,
             |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "Drafts"),
@@ -579,6 +700,31 @@ async fn watcher_syncs_another_mailbox_once_its_status_changed(server: Server) {
     })
     .await;
     assert_eq!(uids(&store, "Drafts"), [1]);
+}
+
+async fn watcher_asked_for_a_mailbox_brings_mail_another_session_appended_there(server: Server) {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut appended = None;
+    watching(ALICE, server, &mut store, async |events, wake| {
+        wait_for(events, |e| *e == SyncEvent::Watching).await;
+        let mut writer = login(ALICE).await.unwrap();
+        appended = writer
+            .append("Archive", &message(1), &Flags::default())
+            .await
+            .unwrap();
+        wake.send(Wake::Mailbox("Archive".into())).unwrap();
+        wait_for(
+            events,
+            |e| matches!(e, SyncEvent::Progress { mailbox, .. } if mailbox == "Archive"),
+        )
+        .await;
+    })
+    .await;
+    let subject = at(&store, "Archive", appended.unwrap().get()).envelope.subject;
+    assert_eq!(subject.as_deref(), Some("Load 1"));
 }
 
 async fn watcher_reconnects_with_backoff_when_the_server_comes_back(server: Server) {
@@ -613,9 +759,14 @@ async fn watcher_reconnects_with_backoff_when_the_server_comes_back(server: Serv
         .await;
     })
     .await;
+    let jittered = |pause: Duration, base: u128| (base * 1000..=base * 1250).contains(&pause.as_millis());
     assert_eq!(
-        (pauses, uids(&store, "INBOX")),
-        (vec![Duration::from_secs(1), Duration::from_secs(2)], vec![1])
+        (
+            jittered(pauses[0], 1) && jittered(pauses[1], 2),
+            uids(&store, "INBOX")
+        ),
+        (true, vec![1]),
+        "{pauses:?}"
     );
 }
 
@@ -711,6 +862,99 @@ async fn offline_actions_replay_in_order_once_the_server_is_back(server: Server)
     assert_eq!((saved.len(), body), (1, draft));
 }
 
+async fn inbox_validity(store: &Store) -> UidValidity {
+    let mailboxes = store.mailboxes(ACCOUNT).unwrap();
+    mailboxes
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity
+}
+
+async fn trash_and_archive_move_to_the_role_mailboxes_and_trash_from_trash_deletes(server: Server) {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = connect(ALICE, server).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let validity = inbox_validity(&store).await;
+    let trashed = on_server(ALICE, "INBOX").await[0].uid.get();
+    let archived = on_server(ALICE, "INBOX").await[1].uid.get();
+    let trash_before = on_server(ALICE, "Deleted Items").await.len();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Trash {
+                messages: inbox_messages(validity, &[trashed]),
+            },
+        )
+        .unwrap();
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Archive {
+                messages: inbox_messages(validity, &[archived]),
+            },
+        )
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (done.refused.len(), done.stopped, done.moved_to),
+        (0, None, vec!["Deleted Items".to_owned(), "Archive".to_owned()])
+    );
+    let inbox: Vec<u32> = on_server(ALICE, "INBOX")
+        .await
+        .iter()
+        .map(|s| s.uid.get())
+        .collect();
+    assert!(!inbox.contains(&trashed) && !inbox.contains(&archived));
+    assert_eq!(on_server(ALICE, "Deleted Items").await.len(), trash_before + 1);
+    assert_eq!(
+        on_server(ALICE, "Archive").await.len(),
+        fixture::seeded("Archive") + 1
+    );
+
+    let mut trash = login(ALICE).await.unwrap();
+    let state = trash.select("Deleted Items").await.unwrap();
+    let in_trash = on_server(ALICE, "Deleted Items").await.last().unwrap().uid;
+    let from_trash = Messages {
+        mailbox: "Deleted Items".into(),
+        uid_validity: state.uid_validity,
+        uids: vec![in_trash],
+    };
+    store
+        .queue(ACCOUNT, &Action::Trash { messages: from_trash })
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!((done.refused.len(), done.stopped), (0, None));
+    assert_eq!(on_server(ALICE, "Deleted Items").await.len(), trash_before);
+}
+
+async fn archive_creates_its_mailbox_when_the_server_has_none(server: Server) {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    let mut imap = connect(ALICE, server).await.unwrap();
+    sync(&mut imap, &mut store).await;
+    let validity = inbox_validity(&store).await;
+    let uid = on_server(ALICE, "INBOX").await[0].uid.get();
+    raw_imap(&ALICE, &["DELETE Archive"]);
+    store
+        .queue(
+            ACCOUNT,
+            &Action::Archive {
+                messages: inbox_messages(validity, &[uid]),
+            },
+        )
+        .unwrap();
+    let done = replay(&mut imap, &mut store, ACCOUNT).await;
+    assert_eq!((done.refused.len(), done.stopped), (0, None));
+    assert_eq!(on_server(ALICE, "Archive").await.len(), 1);
+}
+
 async fn action_queued_while_the_watcher_idles_reaches_the_server_once_woken(server: Server) {
     if !fresh_fixture() {
         return;
@@ -728,7 +972,7 @@ async fn action_queued_while_the_watcher_idles_reaches_the_server_once_woken(ser
             flags: flagged(),
         };
         app.queue(ACCOUNT, &flag).unwrap();
-        wake.notify_one();
+        wake.send(Wake::Replay).unwrap();
         wait_for(events, |e| *e == SyncEvent::Watching).await;
     })
     .await;
@@ -770,6 +1014,40 @@ fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
     assert!(status.starts_with("OK"), "{status}");
 }
 
+async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync(server: Server) {
+    const HISTORY: usize = 10_000;
+    if !fresh_fixture() {
+        return;
+    }
+    multiappend(&BOB, (0..HISTORY).map(message));
+    let mut store = open().store;
+    let mut backfilled = 0;
+    let mut waited = Duration::MAX;
+    watching(BOB, server, &mut store, async |events, _| {
+        let progress = |e: &SyncEvent| matches!(e, SyncEvent::Progress { .. });
+        wait_for(events, progress).await;
+        let mut writer = login(BOB).await.unwrap();
+        writer
+            .append("INBOX", &message(HISTORY), &Flags::default())
+            .await
+            .unwrap();
+        let delivered = Instant::now();
+        while let SyncEvent::Progress {
+            done, total: HISTORY, ..
+        } = wait_for(events, progress).await
+        {
+            backfilled = done;
+        }
+        waited = delivered.elapsed();
+    })
+    .await;
+    assert!(
+        waited < Duration::from_secs(5) && backfilled < HISTORY,
+        "new mail took {waited:?}, after {backfilled} of {HISTORY} history messages"
+    );
+}
+
+#[allow(clippy::print_stderr)] // guard: the test reports its measured growth
 async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb(server: Server) {
     if !fresh_fixture() {
         return;
@@ -795,7 +1073,7 @@ async fn fetch_all_bodies(imap: &mut impl ImapSession, store: &mut Store) -> Vec
     let mut events = Vec::new();
     let budget = ByteBudget::new(16 * 1024 * 1024);
     fetch_bodies(imap, store, &budget, ACCOUNT, SystemTime::now(), |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();
@@ -871,4 +1149,90 @@ async fn large_message_is_fetched_without_its_attachment_until_its_source_is_ask
         (read, source == large_report()),
         ((Some("The pelican report."), true, true, true), true)
     );
+}
+
+fn message_ids(summaries: &[MessageSummary]) -> Vec<Option<String>> {
+    let mut ids: Vec<_> = summaries.iter().map(|s| s.envelope.message_id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn archive_undone_before_and_after_the_fixture_made_it_leaves_both_mailboxes_as_they_were() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
+    let validity = store.mailboxes(ACCOUNT).unwrap();
+    let validity = validity
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity;
+    let archive = Action::Move {
+        messages: inbox_messages(validity, &[8]),
+        to: "Archive".into(),
+    };
+    let (inbox, archived) = (on_server(ALICE, "INBOX").await, on_server(ALICE, "Archive").await);
+
+    let undo = store.queue(ACCOUNT, &archive).unwrap();
+    store.undo(&undo).unwrap();
+    let before = replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let untouched = (on_server(ALICE, "INBOX").await, on_server(ALICE, "Archive").await);
+
+    let undo = store.queue(ACCOUNT, &archive).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let made = message_ids(&on_server(ALICE, "Archive").await).len();
+    store.undo(&undo).unwrap();
+    let after = replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            (before.refused, untouched),
+            made,
+            after.refused,
+            message_ids(&on_server(ALICE, "INBOX").await),
+            message_ids(&on_server(ALICE, "Archive").await),
+        ),
+        (
+            (vec![], (inbox.clone(), archived.clone())),
+            archived.len() + 1,
+            vec![],
+            message_ids(&inbox),
+            message_ids(&archived),
+        )
+    );
+}
+
+#[tokio::test]
+async fn flag_undone_after_the_fixture_made_it_is_taken_back_there() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut store = open().store;
+    sync(&mut login(ALICE).await.unwrap(), &mut store).await;
+    let validity = store.mailboxes(ACCOUNT).unwrap();
+    let validity = validity
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync)
+        .unwrap()
+        .uid_validity;
+    let flags = |summaries: Vec<MessageSummary>| -> Vec<(Uid, Flags)> {
+        summaries.into_iter().map(|s| (s.uid, s.flags)).collect()
+    };
+    let inbox = flags(on_server(ALICE, "INBOX").await);
+    let star = Action::Flag {
+        messages: inbox_messages(validity, &[4, 5, 6]),
+        mode: StoreMode::Add,
+        flags: flagged(),
+    };
+    let undo = store.queue(ACCOUNT, &star).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    let starred = flags(on_server(ALICE, "INBOX").await);
+    store.undo(&undo).unwrap();
+    replay(&mut login(ALICE).await.unwrap(), &mut store, ACCOUNT).await;
+    assert_ne!(starred, inbox);
+    assert_eq!(flags(on_server(ALICE, "INBOX").await), inbox);
 }

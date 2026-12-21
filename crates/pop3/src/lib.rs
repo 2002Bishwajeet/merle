@@ -99,7 +99,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         match apop {
             Some(Reply::Ok(_)) => {}
             Some(Reply::Err(text)) => match refusal(text) {
-                error @ Error::Deferred(_) => return Err(error),
+                error @ (Error::Busy { .. } | Error::TooManyConnections(_)) => return Err(error),
                 _ => self.user_pass(username, password).await?,
             },
             None => self.user_pass(username, password).await?,
@@ -194,6 +194,7 @@ mod tests {
     async fn a_plain_text_account_is_refused_before_connecting() {
         let account = engine::Account {
             id: engine::AccountId(1),
+            name: None,
             protocol: engine::Protocol::Pop3 {
                 delete_after_days: None,
             },
@@ -201,6 +202,7 @@ mod tests {
             port: 110,
             tls: TlsMode::Plain,
             username: "alice".into(),
+            smtp: engine::SmtpServer::named_like("pop3.invalid", "alice"),
             identities: engine::Identities::new(engine::Identity {
                 name: None,
                 email: "alice@example.com".into(),
@@ -258,11 +260,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_maildrop_in_use_is_deferred_not_a_bad_password() {
+    async fn a_maildrop_in_use_is_a_busy_server_not_a_bad_password() {
         let mut session = scripted("+OK\r\n+OK\r\n-ERR [IN-USE] mailbox locked\r\n").await;
         assert!(matches!(
             session.login("alice", "secret").await,
-            Err(Error::Deferred(_))
+            Err(Error::Busy { .. })
         ));
     }
 

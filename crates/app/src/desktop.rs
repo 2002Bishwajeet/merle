@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use engine::{Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
 use gpui_kit::{App, AppContext as _, Global};
 
+use crate::labels;
+
 /// More notifications than this on screen close the oldest: each one holds a D-Bus connection.
 const MAX_SHOWN: usize = 5;
 const STATE_FILE: &str = "rust-mail/notifications";
@@ -33,9 +35,8 @@ enum Request {
 struct Desktop {
     notifier: Notifier,
     keep_running: bool,
-    viewing: Option<MailboxId>,
+    viewing: Vec<MailboxId>,
     unread: usize,
-    /// Hands the state file's text to the thread that writes it.
     saves: Option<async_channel::Sender<String>>,
     shown: BTreeMap<AlertId, u32>,
     requests: async_channel::Sender<Request>,
@@ -44,6 +45,36 @@ struct Desktop {
 }
 
 impl Global for Desktop {}
+
+/// Another Merle already holds the instance lock.
+#[derive(Debug)]
+pub struct AlreadyRunning;
+
+/// Takes the lock that lets one Merle at a time run the tray and the notifications. Keep the
+/// returned file for the life of the process. Without a state directory there is nothing to
+/// share, and with an unusable one nothing to lock, so it hands out no lock and lets the app start.
+pub fn claim_instance() -> Result<Option<std::fs::File>, AlreadyRunning> {
+    match state_file() {
+        Some(path) => lock(&path.with_extension("lock")),
+        None => Ok(None),
+    }
+}
+
+fn lock(path: &Path) -> Result<Option<std::fs::File>, AlreadyRunning> {
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        return Ok(None);
+    }
+    let Ok(file) = std::fs::File::create(path) else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(AlreadyRunning),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
 
 /// Starts the notifications and the tray. Call once, from `main`, after [`crate::init`]; the
 /// headless driver and the tests leave it out, so they touch neither D-Bus nor the state file.
@@ -58,7 +89,7 @@ pub fn start(cx: &mut App) {
     cx.set_global(Desktop {
         notifier,
         keep_running,
-        viewing: None,
+        viewing: Vec::new(),
         unread: 0,
         saves: state_file.map(|path| spawn_writer(path, cx)),
         shown: BTreeMap::new(),
@@ -68,7 +99,7 @@ pub fn start(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while let Ok(request) = received.recv().await {
-            cx.update(|cx| handle(request, cx));
+            cx.update(|cx| handle(&request, cx));
         }
     })
     .detach();
@@ -89,17 +120,19 @@ pub fn start(cx: &mut App) {
     show(recovered, cx);
 }
 
-/// Reports what sync changed in an Inbox: new mail notifies, and mail read, moved or deleted
-/// anywhere withdraws its notification. Feed it from [`engine::InboxChanges`] once the app
-/// syncs (#13); until then only `--demo-mail`, in debug builds, calls it.
+/// Reports what sync changed in an Inbox, as [`engine::InboxChanges`] tells it: new mail
+/// notifies, and mail read, moved or deleted anywhere withdraws its notification.
 pub fn mail_changed(change: InboxChange, cx: &mut App) {
     let Some(desktop) = cx.try_global::<Desktop>() else {
         return;
     };
-    let viewing = desktop.viewing.filter(|_| cx.active_window().is_some());
+    let viewing = match cx.active_window() {
+        Some(_) => desktop.viewing.clone(),
+        None => Vec::new(),
+    };
     match change {
         InboxChange::Arrived(mail) => {
-            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&mail, viewing);
+            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&mail, &viewing);
             if !alerts.is_empty() {
                 save(cx);
                 show(alerts, cx);
@@ -114,18 +147,45 @@ pub fn read(key: MailKey, cx: &mut App) {
     withdraw(&[key], cx);
 }
 
-/// The mailbox whose list is on screen; its new mail doesn't notify while a window has focus.
-pub fn set_viewing(mailbox: Option<MailboxId>, cx: &mut App) {
+/// The mailboxes whose list is on screen; their new mail doesn't notify while a window has focus.
+pub fn set_viewing(mailboxes: Vec<MailboxId>, cx: &mut App) {
     if cx.has_global::<Desktop>() {
-        cx.global_mut::<Desktop>().viewing = mailbox;
+        cx.global_mut::<Desktop>().viewing = mailboxes;
     }
 }
 
 /// The unread count the tray shows.
 pub fn set_unread(count: usize, cx: &mut App) {
-    if cx.has_global::<Desktop>() {
+    if cx
+        .try_global::<Desktop>()
+        .is_some_and(|desktop| desktop.unread != count)
+    {
         cx.global_mut::<Desktop>().unread = count;
         update_tray(cx);
+    }
+}
+
+/// Whether new Inbox mail shows a notification, as the tray menu and Settings set it.
+pub fn notifies(cx: &App) -> bool {
+    cx.try_global::<Desktop>()
+        .is_none_or(|desktop| !desktop.notifier.quiet)
+}
+
+pub fn set_notifies(notifies: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        handle(&Request::SetQuiet(!notifies), cx);
+    }
+}
+
+/// Whether the user wants closing the last window to leave the app in the tray.
+pub fn wants_to_keep_running(cx: &App) -> bool {
+    cx.try_global::<Desktop>()
+        .is_none_or(|desktop| desktop.keep_running)
+}
+
+pub fn set_keep_running(keep_running: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        handle(&Request::SetKeepRunning(keep_running), cx);
     }
 }
 
@@ -146,8 +206,7 @@ impl Desktop {
         false
     }
 
-    /// Records that the server shows `alert` under `id`. Returns the ids to close: this one when
-    /// its mail went while it was on its way, else the oldest beyond [`MAX_SHOWN`].
+    /// Returns the ids to close: `id` when its mail is gone, else the oldest beyond [`MAX_SHOWN`].
     fn record_shown(&mut self, alert: AlertId, id: u32) -> Vec<u32> {
         if !self.notifier.shown(alert) {
             return vec![id];
@@ -160,26 +219,26 @@ impl Desktop {
             .collect()
     }
 
-    /// The ids of the notifications on screen, which the app closes as it quits: the threads
-    /// that wait for their clicks, and the ids that withdraw them, end with the process.
     fn take_on_screen(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.shown).into_values().collect()
     }
 }
 
-fn handle(request: Request, cx: &mut App) {
-    match request {
+fn handle(request: &Request, cx: &mut App) {
+    match *request {
         Request::Open(key) => crate::open_inbox(key, cx),
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
             cx.global_mut::<Desktop>().notifier.quiet = quiet;
             save(cx);
             update_tray(cx);
+            cx.refresh_windows();
         }
         Request::SetKeepRunning(keep_running) => {
             cx.global_mut::<Desktop>().keep_running = keep_running;
             save(cx);
             update_tray(cx);
+            cx.refresh_windows();
         }
         Request::Shown(alert, id) => {
             let unwanted = cx.global_mut::<Desktop>().record_shown(alert, id);
@@ -214,7 +273,7 @@ fn show(alerts: Vec<Alert>, cx: &mut App) {
     {
         let requests = cx.global::<Desktop>().requests.clone();
         for alert in alerts {
-            linux::show(alert, requests.clone());
+            linux::show(&alert, requests.clone());
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -289,7 +348,6 @@ fn spawn_writer(path: PathBuf, cx: &App) -> async_channel::Sender<String> {
     saves
 }
 
-/// Writes a sibling file and renames it over `path`, so a crash leaves the old state or the new.
 fn write_replacing(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -317,23 +375,14 @@ fn text(alert: &Alert) -> (String, String) {
             encrypted,
             ..
         } => {
-            let sender = from
-                .as_ref()
-                .map(|from| {
-                    from.name
-                        .clone()
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| from.email.clone())
-                })
-                .unwrap_or_else(|| "Unknown sender".into());
-            let body = match (encrypted, subject) {
-                (true, _) => "Encrypted message".into(),
-                (false, Some(subject)) if !subject.trim().is_empty() => subject.clone(),
-                (false, _) => "(no subject)".into(),
+            let body = if *encrypted {
+                "Encrypted message".into()
+            } else {
+                labels::subject(subject.as_deref())
             };
-            (sender, body)
+            (labels::sender(from.as_ref()), body)
         }
-        AlertKind::Summary { count, .. } => (format!("{count} new messages"), "rust-mail".into()),
+        AlertKind::Summary { count, .. } => (format!("{count} new messages"), "Merle".into()),
     }
 }
 
@@ -343,17 +392,6 @@ fn target(alert: &Alert) -> Option<MailKey> {
         AlertKind::Message { key, .. } => Some(key),
         AlertKind::Summary { .. } => None,
     }
-}
-
-/// Feeds two messages of the fake Inbox through the notifications after `delay`, so the owner
-/// can check them on a real desktop before sync reaches the app (#13).
-#[cfg(debug_assertions)]
-pub fn demo(delay: std::time::Duration, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(delay).await;
-        cx.update(|cx| mail_changed(crate::messages::demo_mail(), cx));
-    })
-    .detach();
 }
 
 #[cfg(test)]
@@ -379,28 +417,28 @@ mod tests {
         }
     }
 
-    fn grace(name: Option<&str>) -> Option<Address> {
-        Some(Address {
+    fn grace(name: Option<&str>) -> Address {
+        Address {
             name: name.map(Into::into),
             email: "grace@example.org".into(),
-        })
+        }
     }
 
     #[test]
     fn a_message_shows_its_sender_name_and_subject() {
-        let alert = message(grace(Some("Grace Hopper")), Some("Lunch?"), false);
+        let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
         assert_eq!(text(&alert), ("Grace Hopper".into(), "Lunch?".into()));
     }
 
     #[test]
     fn a_sender_without_a_name_shows_the_address() {
-        let alert = message(grace(None), Some("Lunch?"), false);
+        let alert = message(Some(grace(None)), Some("Lunch?"), false);
         assert_eq!(text(&alert).0, "grace@example.org");
     }
 
     #[test]
     fn an_encrypted_message_says_so_instead_of_a_subject() {
-        let alert = message(grace(None), None, true);
+        let alert = message(Some(grace(None)), None, true);
         assert_eq!(text(&alert).1, "Encrypted message");
     }
 
@@ -435,11 +473,30 @@ mod tests {
         assert_eq!((text.as_str(), entries), ("new", 1));
     }
 
+    #[test]
+    fn a_second_instance_cannot_take_the_lock_while_the_first_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state/notifications.lock");
+        let first = lock(&path).unwrap();
+        assert!(lock(&path).is_err());
+        drop(first);
+        assert!(lock(&path).is_ok());
+    }
+
+    #[test]
+    fn an_unusable_state_directory_still_lets_the_app_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "").unwrap();
+        let held = lock(&blocker.join("state/notifications.lock"));
+        assert!(matches!(held, Ok(None)));
+    }
+
     fn desktop() -> Desktop {
         Desktop {
             notifier: Notifier::default(),
             keep_running: true,
-            viewing: None,
+            viewing: Vec::new(),
             unread: 0,
             saves: None,
             shown: BTreeMap::new(),
@@ -456,7 +513,7 @@ mod tests {
                 mailbox: MailboxId(1),
                 uid: Uid::new(uid).unwrap(),
             },
-            from: grace(None),
+            from: Some(grace(None)),
             subject: Some("Lunch?".into()),
             seen: false,
         }
@@ -465,7 +522,7 @@ mod tests {
     #[test]
     fn quitting_closes_every_notification_the_server_shows() {
         let mut desktop = desktop();
-        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2)], None);
+        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2)], &[]);
         let unwanted: Vec<u32> = alerts
             .iter()
             .zip([7, 9])
@@ -479,10 +536,50 @@ mod tests {
     #[test]
     fn a_notification_whose_mail_went_on_its_way_is_closed_at_once() {
         let mut desktop = desktop();
-        let alerts = desktop.notifier.arrived(&[new_mail(1)], None);
+        let alerts = desktop.notifier.arrived(&[new_mail(1)], &[]);
         desktop.notifier.withdraw(&[new_mail(1).key]);
         assert_eq!(desktop.record_shown(alerts[0].id, 7), [7]);
         assert!(desktop.take_on_screen().is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn the_tray_count_follows_the_unread_inbox_mail_in_the_store(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mail = cx.update(|cx| {
+            cx.set_global(desktop());
+            let mail = crate::Mail::open(profile, cx).unwrap();
+            crate::keep_mail(mail.clone(), cx);
+            mail
+        });
+        let unread = |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| cx.global::<Desktop>().unread);
+        let mut counts = vec![unread(cx)];
+        for _ in 0..2 {
+            mail.update(cx, |mail, cx| {
+                crate::demo::seed(mail.store_mut(), 0).unwrap();
+                mail.reload(cx);
+            });
+            counts.push(unread(cx));
+        }
+        let newsletters = crate::demo::NEWSLETTERS.len();
+        assert_eq!(counts, [0, newsletters, 2 * newsletters]);
+    }
+
+    #[gpui_kit::test]
+    async fn mail_read_elsewhere_withdraws_its_notification(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let (mail, alert) = cx.update(|cx| {
+            cx.set_global(desktop());
+            let mail = crate::Mail::open(profile, cx).unwrap();
+            crate::keep_mail(mail.clone(), cx);
+            let alerts = cx.global_mut::<Desktop>().notifier.arrived(&[new_mail(1)], &[]);
+            (mail, alerts[0].id)
+        });
+        let gone = InboxChange::Gone(vec![new_mail(1).key]);
+        mail.update(cx, |_, cx| cx.emit(crate::MailEvent::Inbox(gone)));
+        let still_wanted = cx.update(|cx| cx.global_mut::<Desktop>().notifier.shown(alert));
+        assert!(!still_wanted);
     }
 
     #[test]
@@ -496,5 +593,56 @@ mod tests {
             sound: false,
         };
         assert_eq!(text(&alert).0, "5 new messages");
+    }
+
+    #[test]
+    fn a_summary_is_signed_merle() {
+        let alert = Alert {
+            id: AlertId(1),
+            kind: AlertKind::Summary {
+                account: AccountId(1),
+                count: 5,
+            },
+            sound: false,
+        };
+        assert_eq!(text(&alert).1, "Merle");
+    }
+
+    struct Switches {
+        seen: std::rc::Rc<std::cell::Cell<(bool, bool)>>,
+    }
+
+    impl gpui_kit::Render for Switches {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            self.seen.set((notifies(cx), wants_to_keep_running(cx)));
+            gpui_kit::div()
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_notification_switches_redraw_when_changed(cx: &mut gpui_kit::TestAppContext) {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((true, true)));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(desktop());
+        });
+        let opening = cx.update(|cx| {
+            let seen = seen.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|_| Switches { seen })
+            })
+        });
+        opening.await.expect("open the window");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            set_notifies(false, cx);
+            set_keep_running(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.get(), (false, false));
     }
 }

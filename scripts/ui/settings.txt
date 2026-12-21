@@ -1,0 +1,112 @@
+# Settings (#26) on a demo account, which never syncs: open Settings from the sidebar and go
+# through each section. Pick compact rows and a green accent and see the list change at once
+# behind the screen; write new messages in plain text and switch back (#56); generate a key,
+# find a contact's key online and accept it, and open the import form; turn agents on and look
+# at what they may see. Then add an account whose server the provider database knows, and one
+# whose server was guessed from DNS, which asks to be
+# checked first. Light and dark at each step.
+seed 30
+wait-idle
+appearance light
+click open-settings
+wait-idle
+screenshot settings-01-accounts-light.png
+appearance dark
+screenshot settings-01-accounts-dark.png
+click 0-1
+click density-compact
+click accent-green
+wait 400
+appearance dark
+screenshot settings-02-appearance-dark.png
+appearance light
+screenshot settings-02-appearance-light.png
+key escape
+wait-idle
+screenshot settings-03-compact-green-light.png
+appearance dark
+screenshot settings-03-compact-green-dark.png
+key ctrl-,
+click 0-2
+screenshot settings-04-notifications-dark.png
+appearance light
+screenshot settings-04-notifications-light.png
+click 0-3
+click plain-text-default
+screenshot settings-04b-compose-light.png
+appearance dark
+screenshot settings-04b-compose-dark.png
+click plain-text-default
+appearance light
+click 0-4
+click generate-key-demo1@example.org
+screenshot settings-05-encryption-light.png
+appearance dark
+screenshot settings-05-encryption-dark.png
+# Find a contact's key online: it is kept undecided, then accepted.
+click find-key-address
+type alice@example.org
+click find-key
+wait-idle
+screenshot settings-05-found-key-dark.png
+click accepted-alice@example.org
+wait-idle
+appearance light
+screenshot settings-05-accepted-key-light.png
+appearance dark
+click import-key
+screenshot settings-06-import-dark.png
+appearance light
+screenshot settings-06-import-light.png
+click cancel-import
+click 0-5
+click agents-enabled
+wait 400
+appearance light
+screenshot settings-07-agents-light.png
+appearance dark
+screenshot settings-07-agents-dark.png
+click 0-6
+screenshot settings-08-about-dark.png
+appearance light
+screenshot settings-08-about-light.png
+click 0-0
+click settings-add-account
+click setup-email
+type ada@example.com
+click setup-password
+wait-idle
+screenshot settings-09-found-light.png
+appearance dark
+screenshot settings-09-found-dark.png
+click cancel-setup
+click settings-add-account
+click setup-email
+type grace@example.net
+click setup-password
+type app password
+wait-idle
+click add-account
+screenshot settings-10-check-server-dark.png
+appearance light
+screenshot settings-10-check-server-light.png
+click cancel-setup
+click 0-1
+click density-comfortable
+click accent-blue
+key escape
+wait-idle
+appearance light
+screenshot settings-11-restored-light.png
+# Removing the only account asks first, then leaves the setup screen.
+key ctrl-,
+click remove-account-1
+wait 500
+screenshot settings-12-remove-light.png
+appearance dark
+screenshot settings-12-remove-dark.png
+key enter
+wait 500
+wait-idle
+appearance dark
+screenshot settings-13-removed-dark.png

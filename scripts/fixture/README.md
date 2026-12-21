@@ -26,7 +26,7 @@ The TLS certificate is self-signed (`CN=rcgen self signed cert`, SAN `localhost`
 
 ## Corpus
 
-`seed.sh` appends `corpus/<mailbox>/*.eml` to alice's mailboxes: 30 in `INBOX`, 12 in `Archive` (special-use `\Archive`), 8 in `Sent` (Stalwart's `Sent Items`). Bob starts empty. The corpus has plain text, HTML (with and without a text alternative), multipart with PDF/PNG/CSV attachments, a five-message thread across INBOX and Sent, non-ASCII subjects, and a PGP/MIME encrypted message (RFC 3156 structure; the ciphertext is filler, not decryptable).
+`seed.sh` appends `corpus/<mailbox>/*.eml` to alice's mailboxes: 38 in `INBOX`, 12 in `Archive` (special-use `\Archive`), 8 in `Sent` (Stalwart's `Sent Items`). Bob starts empty. The corpus has plain text, HTML (with and without a text alternative), multipart with PDF/PNG/CSV attachments, a five-message thread across INBOX and Sent, a three-message thread whose replies quote the message before (the last in HTML with a Gmail quote), a newsletter with a remote image and one-click List-Unsubscribe, non-ASCII subjects (including Arabic, Hebrew and Devanagari), a PGP/MIME encrypted message (RFC 3156 structure; the ciphertext is filler, not decryptable), and a PGP/MIME signed message from Carol whose Autocrypt header offers the key it verifies with.
 
 The `.eml` files are generated; edit `gen-corpus.py` and rerun it, don't edit them by hand:
 

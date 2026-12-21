@@ -44,6 +44,17 @@ impl PublicKey {
         Ok(self.0.to_armored_string(ArmorOptions::default())?)
     }
 
+    /// Parses one binary public key, as [`PublicKey::to_bytes`] writes it.
+    pub fn from_bytes(bytes: &[u8]) -> Result<PublicKey> {
+        let key = SignedPublicKey::from_bytes(bytes)?;
+        key.verify_bindings()?;
+        Ok(PublicKey(key))
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        Ok(self.0.to_bytes()?)
+    }
+
     pub fn fingerprint(&self) -> Fingerprint {
         self.0.fingerprint().into()
     }
@@ -53,8 +64,13 @@ impl PublicKey {
         emails(&self.0.details)
     }
 
-    pub(crate) fn has_email(&self, email: &str) -> bool {
+    pub fn has_email(&self, email: &str) -> bool {
         self.emails().contains(&email.to_lowercase())
+    }
+
+    /// Whether the key has an unrevoked subkey that mail can be encrypted to.
+    pub fn can_encrypt(&self) -> bool {
+        !encryption_subkeys(&self.0).is_empty()
     }
 }
 
@@ -90,7 +106,7 @@ pub fn generate_key(owner: &Address, store: &mut dyn SecretKeyStore) -> Result<P
         .build()
         .map_err(|e| Error::Pgp(e.to_string()))?
         .generate(rand::thread_rng())?;
-    save(key, store)
+    save(&key, store)
 }
 
 /// Imports an armored secret key, removing its `passphrase` (empty for none), saves it in
@@ -107,12 +123,40 @@ pub fn import_secret_key(
     for subkey in &mut key.secret_subkeys {
         subkey.key.remove_password(&passphrase)?;
     }
-    save(key, store)
+    save(&key, store)
 }
 
-fn save(key: SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
+fn save(key: &SignedSecretKey, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
     store.save_secret_key(&key.fingerprint().into(), key.to_bytes()?)?;
     Ok(PublicKey(key.to_public_key()))
+}
+
+/// The secret key in `store` with `fingerprint`, armored and protected with `passphrase`, to move
+/// to another device or keep as a backup.
+pub fn export_secret_key(
+    fingerprint: &Fingerprint,
+    passphrase: &str,
+    store: &dyn SecretKeyStore,
+) -> Result<String> {
+    let mut key = secret_keys(store)?
+        .into_iter()
+        .find(|key| Fingerprint::from(key.fingerprint()) == *fingerprint)
+        .ok_or_else(|| Error::NoSecretKey(fingerprint.0.clone()))?;
+    let passphrase = Password::from(passphrase);
+    let mut rng = rand::thread_rng();
+    key.primary_key.set_password(&mut rng, &passphrase)?;
+    for subkey in &mut key.secret_subkeys {
+        subkey.key.set_password(&mut rng, &passphrase)?;
+    }
+    Ok(key.to_armored_string(ArmorOptions::default())?)
+}
+
+/// The public keys of the secret keys in `store`, to show and to publish.
+pub fn public_keys(store: &dyn SecretKeyStore) -> Result<Vec<PublicKey>> {
+    Ok(secret_keys(store)?
+        .into_iter()
+        .map(|key| PublicKey(key.to_public_key()))
+        .collect())
 }
 
 pub(crate) fn secret_keys(store: &dyn SecretKeyStore) -> Result<Vec<SignedSecretKey>> {

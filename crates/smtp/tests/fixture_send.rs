@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use engine::{
     Address, Delivery, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, Outbox, Result, Section, StoreMode, SyncState, TlsMode, Uid,
-    UidRange, UidValidity, save_draft,
+    MessageStructure, MessageSummary, ModSeq, Outbox, PartBytes, Query, Result, Section, StoreMode,
+    SyncState, TlsMode, Uid, UidRange, UidValidity, save_draft,
 };
 use fixture::{ALICE, Account, BOB, HOST, SMTPS_PORT, Untagged};
 use mail_mime::{Draft, NewAttachment, ParsedMessage, build_message, parse};
@@ -144,6 +144,14 @@ impl ImapSession for Imap {
         not_needed()
     }
 
+    async fn fetch_summaries_of(&mut self, _uids: &[Uid]) -> Result<Vec<MessageSummary>> {
+        not_needed()
+    }
+
+    async fn search(&mut self, _query: &Query) -> Result<Vec<Uid>> {
+        not_needed()
+    }
+
     async fn fetch_flags(&mut self, _uids: UidRange) -> Result<Vec<FlagUpdate>> {
         not_needed()
     }
@@ -168,6 +176,10 @@ impl ImapSession for Imap {
             .iter_mut()
             .find_map(|u| u.literals.pop())
             .unwrap_or_default())
+    }
+
+    async fn fetch_part_chunk(&mut self, _: Uid, _: &[u32], _: u64, _: u32, _: PartBytes) -> Result<Vec<u8>> {
+        not_needed()
     }
 
     async fn fetch_structures(&mut self, _uids: &[Uid]) -> Result<Vec<MessageStructure>> {
@@ -200,6 +212,18 @@ impl ImapSession for Imap {
         not_needed()
     }
 
+    async fn create_mailbox(&mut self, _name: &str) -> Result<()> {
+        not_needed()
+    }
+
+    async fn rename_mailbox(&mut self, _from: &str, _to: &str) -> Result<()> {
+        not_needed()
+    }
+
+    async fn delete_mailbox(&mut self, _name: &str) -> Result<()> {
+        not_needed()
+    }
+
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
         self.run(&format!("UID EXPUNGE {}", uid_set(uids)), None)
             .map(drop)
@@ -216,6 +240,10 @@ impl ImapSession for Imap {
     }
 
     fn can_idle(&self) -> bool {
+        false
+    }
+
+    fn can_decode(&self) -> bool {
         false
     }
 
@@ -257,6 +285,9 @@ fn letter(subject: &str) -> Draft {
         in_reply_to: None,
         references: Vec::new(),
         reply_to: None,
+        rich: false,
+        quoted_html: String::new(),
+        inline: Vec::new(),
         attachments: vec![NewAttachment {
             name: "figures.csv".into(),
             content_type: "text/csv".into(),
@@ -315,6 +346,7 @@ async fn fixture_bob_receives_alices_message_with_its_attachment() {
             &mut alice,
             &mut smtp(&ALICE, SMTPS_PORT),
             outgoing(&letter("Quarterly figures"), &[]),
+            &mut |_| {},
         )
         .await
         .expect("send");
@@ -336,7 +368,7 @@ async fn fixture_sent_message_is_copied_to_alices_sent() {
     let mut alice = Imap::connect(&ALICE);
     let message = outgoing(&letter("Quarterly figures"), &[]);
     Outbox::new(false)
-        .send(&mut alice, &mut smtp(&ALICE, SMTPS_PORT), message)
+        .send(&mut alice, &mut smtp(&ALICE, SMTPS_PORT), message, &mut |_| {})
         .await
         .expect("send");
     let copy = find(&mut alice, "Sent Items", "Quarterly figures")
@@ -362,6 +394,7 @@ async fn fixture_mail_queued_offline_is_sent_on_reconnect() {
             &mut alice,
             &mut smtp(&ALICE, unreachable),
             outgoing(&letter("Written offline"), &[]),
+            &mut |_| {},
         )
         .await
         .expect("queued");

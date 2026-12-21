@@ -1,19 +1,26 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::future::poll_fn;
+use std::future::{poll_fn, ready};
 use std::pin::pin;
 use std::task::Poll;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::bodies::Isolating;
 use crate::{
-    AccountId, Action, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole, MessageId,
-    MessageSummary, Result, SavedDraft, SyncState, Uid, UidRange, WantedBody, replay,
+    AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
+    MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
+    WantedBody, replay,
 };
 
+#[cfg(any(test, feature = "testing"))]
+use crate::testing::Clock;
+#[cfg(not(any(test, feature = "testing")))]
+use std::time::Instant as Clock;
+
 const UIDS_PER_FETCH: usize = 200;
-/// Under the 29 minutes after which RFC 2177 lets a server log out an idle client.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(25 * 60);
-pub(crate) const FIRST_RETRY: Duration = Duration::from_secs(1);
-pub(crate) const LAST_RETRY: Duration = Duration::from_secs(5 * 60);
+/// How long the watcher goes at most between syncs of every mailbox, which also bounds IDLE:
+/// under the 29 minutes after which RFC 2177 lets a server log out an idle client.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub(crate) const INBOX: &str = "INBOX";
 /// Without CONDSTORE, how many of the newest messages a sync compares flags of, unless it
@@ -22,6 +29,11 @@ const FLAG_WINDOW: usize = 1000;
 /// The watcher opens every mailbox on one cycle in this many, and else only the mailboxes whose
 /// STATUS changed. Without CONDSTORE, STATUS can't tell when only flags changed.
 const SWEEP_EVERY: u32 = 5;
+/// While history is left, the watcher opens the mailboxes whose STATUS changed and compares the
+/// Inbox once every this many batches.
+const CHECK_EVERY: u32 = 10;
+/// How many batches of history [`sync_mailbox`] stores at most; the watcher stores the rest.
+const HISTORY_PER_MAILBOX_SYNC: usize = 5;
 
 /// How much of a mailbox a sync compares on a server without CONDSTORE, where only a
 /// comparison finds deletions and flag changes. With CONDSTORE the server reports what changed.
@@ -52,6 +64,16 @@ pub trait LocalStore {
     /// queued move or delete took out of it.
     fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>>;
 
+    /// The UID below which `mailbox` still holds history for sync to store: the mail that was
+    /// there when sync first saw the mailbox under its UIDVALIDITY. `None` once all of it is
+    /// stored, and for a mailbox sync has not seen.
+    fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>>;
+
+    fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()>;
+
+    /// Records whether the server keeps keywords a client makes up in `mailbox`.
+    fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()>;
+
     fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()>;
 
     /// Sets the flags of the stored messages among `updates`, with the queued flag changes to
@@ -63,7 +85,7 @@ pub trait LocalStore {
 
     /// Drops the copies that queued moves put in `mailbox` ahead of the server, unless a move to
     /// it is still queued. Called once `mailbox` is in step with the server, which by then holds
-    /// the moved messages.
+    /// the moved messages; the store notes the time as the mailbox's last sync.
     fn settle_moves(&mut self, mailbox: MailboxId) -> Result<()>;
 
     /// The stored message to read: the raw message, or what [`save_text_parts`] stored.
@@ -75,7 +97,7 @@ pub trait LocalStore {
     fn source(&self, message: MessageId) -> Result<Option<Vec<u8>>>;
 
     /// A mailbox holding `message`, and its UID there.
-    fn copy_of(&self, message: MessageId) -> Result<Option<(Mailbox, Uid)>>;
+    fn copy_of(&self, message: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>>;
 
     /// Stores the raw message and makes its text searchable; [`Error::NotFound`] when `message`
     /// is no longer stored.
@@ -94,20 +116,47 @@ pub trait LocalStore {
     /// off the next attempt until `retry_at`.
     fn body_failed(&mut self, message: MessageId, failures: u32, retry_at: SystemTime) -> Result<()>;
 
-    /// The oldest action queued for `account`, with its queue id.
-    fn next_action(&self, account: AccountId) -> Result<Option<(u64, Action)>>;
+    /// The oldest action queued for `account`, leaving out draft saves kept as failed.
+    fn next_action(&self, account: AccountId) -> Result<Option<Queued>>;
+
+    /// Marks `id` as being made on the server, so an undo reverses it from then on rather than
+    /// dropping it. `false` when it is no longer queued: it was undone.
+    fn claim(&mut self, id: u64) -> Result<bool>;
 
     fn dequeue(&mut self, id: u64) -> Result<()>;
 
+    /// Records that the server turned `id` away for now `deferrals` times, and holds it back
+    /// until `retry_at`.
+    fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()>;
+
+    /// Takes `id`, which the server refused for `error`, off the queue. A draft save stays, kept
+    /// as failed with its message and `error` so the draft isn't lost. A move's messages return
+    /// from its target to their mailbox and UIDs.
+    fn give_up(&mut self, id: u64, error: &Error) -> Result<()>;
+
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
-    /// them as the versions the next save of `draft` replaces.
-    fn draft_saved(&mut self, account: AccountId, id: u64, draft: u64, versions: &[SavedDraft])
-    -> Result<()>;
+    /// them as the versions the next save of `draft` replaces. If `draft` was cancelled
+    /// meanwhile, returns `versions`, which the caller should delete, then `forget_draft`.
+    fn draft_saved(
+        &mut self,
+        account: AccountId,
+        id: u64,
+        draft: u64,
+        versions: &[SavedDraft],
+    ) -> Result<Vec<SavedDraft>>;
+
+    /// Drops the saves queued for `draft` and returns the versions known to be on the server.
+    /// They stay recorded until `forget_draft`.
+    fn cancel_draft(&mut self, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>>;
+
+    /// Forgets the versions of `draft`, once they are deleted from the server.
+    fn forget_draft(&mut self, account: AccountId, draft: u64) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncEvent {
-    /// `done` of the `total` new messages of `mailbox` are stored, newest first.
+    /// `done` of the `total` messages of `mailbox` being fetched are stored, newest first:
+    /// either its new mail, or its history, the mail it held when sync first saw it.
     Progress {
         mailbox: String,
         done: usize,
@@ -115,9 +164,14 @@ pub enum SyncEvent {
     },
     /// `mailbox` could not be synced and was skipped.
     Failed { mailbox: String, error: Error },
-    /// The server refused a queued action, which is dropped.
-    Refused { action: Action, error: Error },
-    /// The Inbox watcher is in step with the server and waits for news.
+    /// The server refused a queued action, or turned it away for now too often, and it was given
+    /// up ([`LocalStore::give_up`]). `summary` says so for the user ([`Action::refusal`]).
+    Refused {
+        action: Action,
+        error: Error,
+        summary: String,
+    },
+    /// The Inbox watcher is in step with the server, history included, and waits for news.
     Watching,
     /// The Inbox watcher lost its connection, or could not open one, and tries again `after`.
     Retrying { after: Duration, error: Error },
@@ -126,24 +180,38 @@ pub enum SyncEvent {
     TooLarge { uidl: String, size: u64 },
 }
 
+/// What a wake of [`watch_inbox`] asks for. Every wake replays the queued actions first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wake {
+    /// Replay the queued actions.
+    Replay,
+    /// Sync this mailbox now, such as the one the user opened, and fetch its history next.
+    Mailbox(String),
+    /// Sync every mailbox now, as a manual refresh.
+    Everything,
+}
+
 /// Brings every mailbox of `account` into the store, the Inbox first, with the envelopes and
 /// flags of its messages, newest first, and drops the stored mailboxes the server no longer
 /// lists. After the first sync only changes are fetched: with CONDSTORE/QRESYNC (RFC 7162) when
 /// the server has them, else by comparing every UID and flag. A mailbox that can't be selected,
 /// such as a `\Noselect` parent, is skipped; one that fails otherwise is reported as
-/// [`SyncEvent::Failed`]. Only a lost connection or a refused login stops the sync.
+/// [`SyncEvent::Failed`]. Only a lost connection, a refused login or a busy server stops the sync.
+///
+/// The new mail of every mailbox comes first, then the history, Inbox first. A sync that was
+/// interrupted picks the history up where it stopped.
 pub async fn sync_account(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
     account: AccountId,
     mut on_event: impl FnMut(SyncEvent),
 ) -> Result<()> {
-    sync_listed(imap, store, account, Compare::All, &[], &mut on_event).await
+    sync_listed(imap, store, account, Compare::All, &[], &mut on_event).await?;
+    let mut history = plan_history(imap, store, account, &mut on_event).await?;
+    while backfill(imap, store, &mut history, &mut on_event).await? {}
+    Ok(())
 }
 
-/// Syncs every listed mailbox as [`sync_account`] does, comparing as much as `compare` says,
-/// and those named in `refused` in full. Short of a full compare, a mailbox with CONDSTORE is
-/// opened only when its STATUS changed, as that reports flag changes too.
 async fn sync_listed(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -172,7 +240,11 @@ async fn sync_listed(
         let result = if compare == Compare::All || refused.contains(&name) {
             update(imap, store, account, id, mailbox, Compare::All, on_event).await
         } else if sync.is_some_and(|s| s.highest_modseq.is_some()) {
-            update_if_status_changed(imap, store, account, id, mailbox, on_event).await
+            if name == INBOX {
+                Ok(())
+            } else {
+                update_if_status_changed(imap, store, account, id, mailbox, on_event).await
+            }
         } else {
             update(imap, store, account, id, mailbox, compare, on_event).await
         };
@@ -187,7 +259,7 @@ pub(crate) fn report_failure(
     on_event: &mut impl FnMut(SyncEvent),
 ) -> Result<()> {
     match result {
-        Err(error @ (Error::Network(_) | Error::Auth(_))) => Err(error),
+        Err(error) if error.ends_session() => Err(error),
         Ok(()) | Err(Error::NotFound(_)) => Ok(()),
         Err(error) => {
             on_event(SyncEvent::Failed { mailbox, error });
@@ -196,8 +268,9 @@ pub(crate) fn report_failure(
     }
 }
 
-/// Brings one mailbox stored by [`sync_account`] up to date. Without CONDSTORE, only the flags
-/// of its newest 1,000 messages are compared.
+/// Brings one mailbox stored by [`sync_account`] up to date, with up to 1,000 messages of its
+/// history; the watcher stores the rest. Without CONDSTORE, only the flags of its newest 1,000
+/// messages are compared.
 pub async fn sync_mailbox(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -205,9 +278,20 @@ pub async fn sync_mailbox(
     name: &str,
     mut on_event: impl FnMut(SyncEvent),
 ) -> Result<()> {
-    let (id, mailbox) = stored_mailbox(store, account, name)?
-        .ok_or_else(|| Error::NotFound(format!("mailbox {name} is not stored")))?;
-    update(imap, store, account, id, mailbox, Compare::Recent, &mut on_event).await
+    let stored = |store: &_| {
+        stored_mailbox(store, account, name)?
+            .ok_or_else(|| Error::NotFound(format!("mailbox {name} is not stored")))
+    };
+    let (id, mailbox) = stored(store)?;
+    update(imap, store, account, id, mailbox, Compare::Recent, &mut on_event).await?;
+    let (id, mailbox) = stored(store)?;
+    let mut history = Vec::from_iter(plan(imap, store, id, mailbox).await?);
+    for _ in 0..HISTORY_PER_MAILBOX_SYNC {
+        if !backfill(imap, store, &mut history, &mut on_event).await? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn stored_mailbox(
@@ -235,11 +319,14 @@ async fn update(
         Some((uid_validity, modseq)) => imap.select_qresync(&mailbox.name, uid_validity, modseq).await?,
         None => (imap.select(&mailbox.name).await?, None),
     };
+    store.set_keywords_allowed(id, imap.keywords_allowed())?;
     if cached == Some(state) && (state.highest_modseq.is_some() || compare == Compare::IfChanged) {
         return store.settle_moves(id);
     }
     let cached = cached.filter(|c| c.uid_validity == state.uid_validity);
     if cached.is_none() {
+        let history_below = (state.message_count > 0).then_some(state.uid_next);
+        store.set_history_below(id, history_below)?;
         mailbox.sync = Some(SyncState {
             highest_modseq: None,
             ..state
@@ -259,14 +346,19 @@ async fn update(
                 .filter(|&uid| vanished.iter().any(|range| range.contains(uid)))
                 .collect();
             let left = local.len() - gone.len();
-            let total = usize::try_from(state.message_count).map_or(0, |n| n.saturating_sub(left));
-            (gone, new_uid_batches(uid_next, state.uid_next), total)
+            let unstored = usize::try_from(state.message_count).map_or(0, |n| n.saturating_sub(left));
+            let arrived = state.uid_next.get().saturating_sub(uid_next.get()) as usize;
+            let new = new_uid_batches(uid_next, state.uid_next);
+            (gone, new, unstored.min(arrived))
         }
         _ => {
             let server = imap.list_uids().await?;
             let gone = missing_from(&server, &local);
-            let total = server.len().saturating_sub(local.len() - gone.len());
-            (gone, unstored_batches(&server, &local), total)
+            let history_below = store.history_below(id)?;
+            let above = history_below.map_or(0, |below| server.partition_point(|&uid| uid < below));
+            let new_uids = &server[above..];
+            let total = missing_from(&local, new_uids).len();
+            (gone, unstored_batches(new_uids, &local), total)
         }
     };
     store.remove_messages(id, &gone)?;
@@ -288,7 +380,7 @@ async fn update(
 
     let mut done = 0;
     for range in new {
-        let mut batch = imap.fetch_summaries(range).await?;
+        let mut batch = summaries(imap, range).await?;
         batch.retain(|summary| local.binary_search(&summary.uid).is_err());
         store.add_messages(id, &batch)?;
         done += batch.len();
@@ -302,6 +394,139 @@ async fn update(
     mailbox.sync = Some(state);
     store.save_mailbox(account, &mailbox)?;
     store.settle_moves(id)
+}
+
+struct History {
+    mailbox: String,
+    id: MailboxId,
+    uid_validity: UidValidity,
+    newest_first: VecDeque<UidRange>,
+    done: usize,
+    total: usize,
+}
+
+impl History {
+    /// Stores the next batch below `history_below`. Everything at or above it is stored, so it
+    /// only goes down, and what another connection stored meanwhile is not fetched again.
+    async fn store_batch(
+        &mut self,
+        imap: &mut impl ImapSession,
+        store: &mut impl LocalStore,
+        on_event: &mut impl FnMut(SyncEvent),
+    ) -> Result<()> {
+        let Some(below) = store.history_below(self.id)? else {
+            self.newest_first.clear();
+            return Ok(());
+        };
+        self.newest_first.retain(|range| range.first() < below);
+        let Some(range) = self.newest_first.pop_front() else {
+            return Ok(());
+        };
+        let last = Uid::new(below.get() - 1).map_or(range.last(), |last| last.min(range.last()));
+        let range = UidRange::new(range.first(), last).unwrap_or(range);
+        if imap.select(&self.mailbox).await?.uid_validity != self.uid_validity {
+            self.newest_first.clear();
+            return Ok(());
+        }
+        let batch = summaries(imap, range).await?;
+        store.add_messages(self.id, &batch)?;
+        let below = match store.history_below(self.id)? {
+            Some(below) if !self.newest_first.is_empty() => Some(below.min(range.first())),
+            _ => None,
+        };
+        store.set_history_below(self.id, below)?;
+        self.done += batch.len();
+        on_event(SyncEvent::Progress {
+            mailbox: self.mailbox.clone(),
+            done: self.done,
+            total: self.total,
+        });
+        Ok(())
+    }
+}
+
+/// The summaries of the messages in `range`. When the answer can't be read, those of the UIDs the
+/// server lists in `range` are fetched through [`Isolating`], which leaves out each message whose
+/// own answer can't be read.
+async fn summaries(imap: &mut impl ImapSession, range: UidRange) -> Result<Vec<MessageSummary>> {
+    match imap.fetch_summaries(range).await {
+        Err(Error::Protocol(_)) => {}
+        fetched => return fetched,
+    }
+    let mut uids = imap.list_uids().await?;
+    uids.retain(|&uid| range.contains(uid));
+    let mut isolating = Isolating::new(&uids);
+    let mut summaries = Vec::new();
+    while let Some(part) = isolating.next_batch() {
+        let fetched = imap.fetch_summaries_of(part).await;
+        summaries.extend(isolating.found(part, fetched)?);
+    }
+    Ok(summaries)
+}
+
+async fn plan_history(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    account: AccountId,
+    on_event: &mut impl FnMut(SyncEvent),
+) -> Result<Vec<History>> {
+    let mut mailboxes = store.mailboxes(account)?;
+    mailboxes.sort_by_key(|(_, m)| m.role != Some(MailboxRole::Inbox));
+    let mut history = Vec::new();
+    for (id, mailbox) in mailboxes {
+        let name = mailbox.name.clone();
+        let planned = plan(imap, store, id, mailbox).await;
+        report_failure(planned.map(|left| history.extend(left)), name, on_event)?;
+    }
+    Ok(history)
+}
+
+async fn plan(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    id: MailboxId,
+    mailbox: Mailbox,
+) -> Result<Option<History>> {
+    let (Some(below), Some(sync)) = (store.history_below(id)?, mailbox.sync) else {
+        return Ok(None);
+    };
+    if imap.select(&mailbox.name).await?.uid_validity != sync.uid_validity {
+        return Ok(None);
+    }
+    let mut server = imap.list_uids().await?;
+    server.retain(|&uid| uid < below);
+    let local = store.known_uids(id)?;
+    let newest_first = VecDeque::from(unstored_batches(&server, &local));
+    if newest_first.is_empty() {
+        store.set_history_below(id, None)?;
+        return Ok(None);
+    }
+    Ok(Some(History {
+        mailbox: mailbox.name,
+        id,
+        uid_validity: sync.uid_validity,
+        total: missing_from(&local, &server).len(),
+        newest_first,
+        done: 0,
+    }))
+}
+
+async fn backfill(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    history: &mut Vec<History>,
+    on_event: &mut impl FnMut(SyncEvent),
+) -> Result<bool> {
+    let Some(first) = history.first_mut() else {
+        return Ok(false);
+    };
+    let result = first.store_batch(imap, store, on_event).await;
+    let stored = result.is_ok();
+    if !stored || first.newest_first.is_empty() {
+        let first = history.remove(0);
+        report_failure(result, first.mailbox, on_event)?;
+    }
+    Ok(stored || !history.is_empty())
 }
 
 fn missing_from(sorted: &[Uid], uids: &[Uid]) -> Vec<Uid> {
@@ -336,24 +561,40 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 
 /// Keeps `account` in step on a connection of its own, opened by `connect`. Over and over, it
 /// replays the queued actions, syncs the mailboxes, and waits on the Inbox with IDLE (RFC 2177),
-/// or for 5 min on a server without IDLE, until it changes or the future from `wake` completes.
-/// Queue an action, then wake the watcher, e.g. with a `tokio::sync::Notify` and
-/// `|| notify.notified()`.
+/// or for 5 min on a server without IDLE, until it changes or the future from `wake` completes
+/// with what it asks for. Queue an action, then wake the watcher with [`Wake::Replay`], e.g. from
+/// a channel. An action the server turned away for now cuts the wait short, so that it is tried
+/// again when due.
 ///
-/// After each (re)connect it syncs every mailbox as [`sync_account`] does. On every 5th pass
-/// after that it opens every mailbox again, but compares flags as [`sync_mailbox`] does, and
+/// After each (re)connect it syncs every mailbox as [`sync_account`] does. It lists and opens
+/// every mailbox again on every 5th pass after that, 15 minutes after it last did at the latest,
+/// and when woken with [`Wake::Everything`], but compares flags as [`sync_mailbox`] does, and
 /// opens a mailbox with CONDSTORE only when its STATUS changed. On the passes between, it opens
-/// only the mailboxes whose STATUS changed, and the Inbox, which it compares when IDLE reported
-/// a change, like [`sync_mailbox`]. The mailboxes of actions the server refused are compared in
-/// full on the next pass.
+/// only the mailboxes whose STATUS changed, the one a [`Wake::Mailbox`] names, and the Inbox;
+/// those two it compares like [`sync_mailbox`], the Inbox only when IDLE reported a change or a
+/// wake named it. The mailboxes of actions the server refused are compared in full on the next
+/// pass.
 ///
-/// A failed connection is retried after a pause that doubles from 1 s to 5 min, and starts
-/// again from 1 s once IDLE or a poll has run. Returns only when the server refuses the login:
-/// retrying a refused password risks a lockout.
+/// A mailbox's history, the mail it held when sync first saw it, is left out of those syncs.
+/// While history is left, each pass stores one batch of it, newest first and the Inbox's first,
+/// then syncs the Inbox and goes round again without waiting, opening other mailboxes only for
+/// refused actions and wakes. New Inbox mail so waits for one batch at most. So that the other
+/// mailboxes stay current during a long history, every 10th batch also opens the mailboxes whose
+/// STATUS changed and compares the Inbox, and every mailbox is still opened 15 minutes after it
+/// last was. The history of the mailbox a wake names comes next. History a failed batch left is
+/// fetched again after the next wait.
+///
+/// A failed connection is retried after the pause `pacing` sets for the failure, and pauses
+/// start over once a batch of history, IDLE or a poll has run. Returns only when the server
+/// refuses the login, with [`Pacing::needs_password`] on: retrying a refused password risks a
+/// lockout. Called again, it first waits out the pause `pacing` still holds. A wake during a
+/// pause is a manual check ([`Check::Manual`]): it reconnects at once after a network failure,
+/// and otherwise waits out the rest of the pause.
 pub async fn watch_inbox<S, C, Z, W>(
     mut connect: impl FnMut() -> C,
     mut sleep: impl FnMut(Duration) -> Z,
     mut wake: impl FnMut() -> W,
+    pacing: &mut Pacing,
     store: &mut impl LocalStore,
     account: AccountId,
     mut on_event: impl FnMut(SyncEvent),
@@ -362,33 +603,35 @@ where
     S: ImapSession,
     C: Future<Output = Result<S>>,
     Z: Future<Output = ()>,
-    W: Future<Output = ()> + Send,
+    W: Future<Output = Wake> + Send,
 {
-    let mut retry = None;
+    if let Some(pause) = pacing.wait(Instant::now(), Check::Background) {
+        wait_out(pause, pacing, &mut sleep, &mut wake).await;
+    }
     loop {
         let error = match connect().await {
             Ok(mut imap) => {
+                pacing.signed_in();
                 let Err(error) = watch(
                     &mut imap,
                     &mut sleep,
                     &mut wake,
+                    pacing,
                     store,
                     account,
                     &mut on_event,
-                    &mut retry,
                 )
                 .await;
                 error
             }
             Err(error) => error,
         };
+        let after = pacing.failed(&error, Instant::now());
         if matches!(error, Error::Auth(_)) {
             return error;
         }
-        let after = retry.map_or(FIRST_RETRY, |last: Duration| (last * 2).min(LAST_RETRY));
-        retry = Some(after);
         on_event(SyncEvent::Retrying { after, error });
-        sleep(after).await;
+        wait_out(after, pacing, &mut sleep, &mut wake).await;
     }
 }
 
@@ -396,55 +639,155 @@ async fn watch<Z, W>(
     imap: &mut impl ImapSession,
     sleep: &mut impl FnMut(Duration) -> Z,
     wake: &mut impl FnMut() -> W,
+    pacing: &mut Pacing,
     store: &mut impl LocalStore,
     account: AccountId,
     on_event: &mut impl FnMut(SyncEvent),
-    retry: &mut Option<Duration>,
 ) -> Result<Infallible>
 where
     Z: Future<Output = ()>,
-    W: Future<Output = ()> + Send,
+    W: Future<Output = Wake> + Send,
 {
-    let (mut pass, mut inbox_changed) = (0_u32, false);
+    let (mut pass, mut inbox_changed, mut sweep_at) = (0_u32, false, Clock::now() + SWEEP_INTERVAL);
+    let (mut history, mut backfilling, mut woke, mut batches) = (Vec::new(), false, None, 0_u32);
+    let mut owed: Vec<String> = Vec::new();
     loop {
-        let refused = replay_reporting(imap, store, account, on_event).await?;
-        let inbox = if pass.is_multiple_of(SWEEP_EVERY) {
-            let compare = if pass == 0 { Compare::All } else { Compare::Recent };
-            sync_listed(imap, store, account, compare, &refused, on_event).await?;
+        let (refused, retry_at, relist) = replay_reporting(imap, store, account, on_event).await?;
+        for name in refused {
+            if !owed.contains(&name) {
+                owed.push(name);
+            }
+        }
+        let mut failed = Vec::new();
+        let mut tracked = |event: SyncEvent| {
+            if let SyncEvent::Failed { mailbox, .. } = &event {
+                failed.push(mailbox.clone());
+            }
+            on_event(event);
+        };
+        let opened = match &woke {
+            Some(Wake::Mailbox(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = opened.filter(|&name| name != INBOX) {
+            update_stored(imap, store, account, name, Compare::Recent, &mut tracked).await?;
+            history.sort_by_key(|h: &History| h.mailbox != name);
+        }
+        let sweep = woke == Some(Wake::Everything)
+            || Clock::now() >= sweep_at
+            || !backfilling && pass.is_multiple_of(SWEEP_EVERY);
+        let check = backfilling && batches.is_multiple_of(CHECK_EVERY);
+        let inbox = if sweep || relist {
+            sweep_at = Clock::now() + SWEEP_INTERVAL;
+            let compare = if pass == 0 && !backfilling {
+                Compare::All
+            } else {
+                Compare::Recent
+            };
+            sync_listed(imap, store, account, compare, &owed, &mut tracked).await?;
             Compare::IfChanged
         } else {
-            sync_changed(imap, store, account, &refused, on_event).await?;
-            match (refused.iter().any(|name| name == INBOX), inbox_changed) {
+            sync_changed(imap, store, account, &owed, !backfilling || check, &mut tracked).await?;
+            let asked = inbox_changed || check || opened == Some(INBOX);
+            match (owed.iter().any(|name| name == INBOX), asked) {
                 (true, _) => Compare::All,
                 (false, true) => Compare::Recent,
                 (false, false) => Compare::IfChanged,
             }
         };
-        let result = match stored_mailbox(store, account, INBOX)? {
-            Some((id, mailbox)) => update(imap, store, account, id, mailbox, inbox, on_event).await,
-            None => Ok(()),
-        };
-        report_failure(result, INBOX.to_owned(), on_event)?;
+        if history.is_empty() {
+            history = plan_history(imap, store, account, &mut tracked).await?;
+        }
+        backfilling = backfill(imap, store, &mut history, &mut tracked).await?;
+        update_stored(imap, store, account, INBOX, inbox, &mut tracked).await?;
+        drop(tracked);
+        owed.retain(|name| failed.contains(name));
+        if backfilling {
+            batches = batches.wrapping_add(1);
+            pacing.succeeded();
+            inbox_changed = false;
+            woke = first_of(async { Some(wake().await) }, ready(None)).await;
+            continue;
+        }
         on_event(SyncEvent::Watching);
-        inbox_changed = match imap.can_idle() {
-            true => imap.idle(IDLE_TIMEOUT, wake()).await? == IdleEvent::Changed,
-            false => {
-                first_of(sleep(POLL_INTERVAL), wake()).await;
-                false
-            }
-        };
-        *retry = None;
+        let mut timeout = sweep_at.saturating_duration_since(Clock::now());
+        if let Some(at) = retry_at {
+            timeout = timeout.min(at.duration_since(SystemTime::now()).unwrap_or_default());
+        }
+        (inbox_changed, woke) = wait(imap, sleep, wake, timeout).await?;
+        pacing.succeeded();
         pass = pass.wrapping_add(1);
     }
 }
 
-/// Syncs the stored mailboxes other than the Inbox: in full those named in `refused`, the
-/// others only when their STATUS changed since their last sync.
+async fn wait<Z, W>(
+    imap: &mut impl ImapSession,
+    sleep: &mut impl FnMut(Duration) -> Z,
+    wake: &mut impl FnMut() -> W,
+    timeout: Duration,
+) -> Result<(bool, Option<Wake>)>
+where
+    Z: Future<Output = ()>,
+    W: Future<Output = Wake> + Send,
+{
+    if !imap.can_idle() {
+        let polled = async {
+            sleep(POLL_INTERVAL.min(timeout)).await;
+            None
+        };
+        return Ok((false, first_of(polled, async { Some(wake().await) }).await));
+    }
+    let mut woke = None;
+    let woken = wake();
+    let event = imap.idle(timeout, async { woke = Some(woken.await) }).await?;
+    Ok((event == IdleEvent::Changed, woke))
+}
+
+async fn update_stored(
+    imap: &mut impl ImapSession,
+    store: &mut impl LocalStore,
+    account: AccountId,
+    name: &str,
+    compare: Compare,
+    on_event: &mut impl FnMut(SyncEvent),
+) -> Result<()> {
+    let result = match stored_mailbox(store, account, name)? {
+        Some((id, mailbox)) => update(imap, store, account, id, mailbox, compare, on_event).await,
+        None => Ok(()),
+    };
+    report_failure(result, name.to_owned(), on_event)
+}
+
+pub(crate) async fn wait_out<Z, W>(
+    pause: Duration,
+    pacing: &Pacing,
+    sleep: &mut impl FnMut(Duration) -> Z,
+    wake: &mut impl FnMut() -> W,
+) where
+    Z: Future<Output = ()>,
+    W: Future,
+{
+    let slept = async {
+        sleep(pause).await;
+        false
+    };
+    let woken = async {
+        wake().await;
+        true
+    };
+    if first_of(slept, woken).await
+        && let Some(left) = pacing.wait(Instant::now(), Check::Manual)
+    {
+        sleep(left).await;
+    }
+}
+
 async fn sync_changed(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
     account: AccountId,
     refused: &[String],
+    by_status: bool,
     on_event: &mut impl FnMut(SyncEvent),
 ) -> Result<()> {
     for (id, mailbox) in store.mailboxes(account)? {
@@ -452,9 +795,10 @@ async fn sync_changed(
             continue;
         }
         let name = mailbox.name.clone();
-        let result = match refused.contains(&name) {
-            true => update(imap, store, account, id, mailbox, Compare::All, on_event).await,
-            false => update_if_status_changed(imap, store, account, id, mailbox, on_event).await,
+        let result = match (refused.contains(&name), by_status) {
+            (true, _) => update(imap, store, account, id, mailbox, Compare::All, on_event).await,
+            (false, true) => update_if_status_changed(imap, store, account, id, mailbox, on_event).await,
+            (false, false) => continue,
         };
         report_failure(result, name, on_event)?;
     }
@@ -475,30 +819,34 @@ async fn update_if_status_changed(
     update(imap, store, account, id, mailbox, Compare::IfChanged, on_event).await
 }
 
-/// Replays the queue, reporting refused actions, and returns the mailboxes of those actions.
 async fn replay_reporting(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
     account: AccountId,
     on_event: &mut impl FnMut(SyncEvent),
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<SystemTime>, bool)> {
     let replayed = replay(imap, store, account).await;
     let mut mailboxes = Vec::new();
     for (action, error) in replayed.refused {
-        mailboxes.extend(action.messages().map(|m| m.mailbox.clone()));
-        on_event(SyncEvent::Refused { action, error });
+        mailboxes.extend(action.mailboxes().into_iter().map(str::to_owned));
+        let summary = action.refusal(&error);
+        on_event(SyncEvent::Refused {
+            action,
+            error,
+            summary,
+        });
     }
     match replayed.stopped {
         Some(error) => Err(error),
-        None => Ok(mailboxes),
+        None => Ok((mailboxes, replayed.retry_at, replayed.relist)),
     }
 }
 
-pub(crate) async fn first_of(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
+pub(crate) async fn first_of<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
     let (mut a, mut b) = (pin!(a), pin!(b));
     poll_fn(|cx| match a.as_mut().poll(cx) {
-        Poll::Ready(()) => Poll::Ready(()),
+        Poll::Ready(out) => Poll::Ready(out),
         Poll::Pending => b.as_mut().poll(cx),
     })
-    .await;
+    .await
 }

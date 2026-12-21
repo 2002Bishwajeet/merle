@@ -1,11 +1,11 @@
 mod common;
 
 use std::fs;
-use std::sync::{Barrier, Mutex};
+use std::sync::{Barrier, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::{account, address, mailbox, message, open, summary};
+use common::{account, address, mailbox, message, open, search, summary};
 use engine::{AccountId, Address, Flags, Identity, MessageId, ModSeq, SyncState, ThreadId, Uid, UidValidity};
 use mail_store::{Error, Key, KeySource, Store};
 use tempfile::TempDir;
@@ -56,6 +56,16 @@ fn saving_an_account_again_replaces_it() {
     changed.host = "imap.example.com".into();
     fixture.store.save_account(&changed).unwrap();
     assert_eq!(fixture.store.accounts().unwrap(), [changed]);
+}
+
+#[test]
+fn an_account_keeps_the_name_it_was_given() {
+    let mut fixture = open();
+    let mut named = account(1);
+    named.name = Some("Work".into());
+    fixture.store.save_account(&named).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(reopened.accounts().unwrap(), [named]);
 }
 
 #[test]
@@ -117,7 +127,7 @@ fn new_uid_validity_drops_the_old_copies() {
         .store
         .add_messages(fixture.inbox, &[replacement.clone()])
         .unwrap()[0];
-    assert!(fixture.store.search("old", 10).unwrap().is_empty());
+    assert!(search(&fixture.store, "old", 10).is_empty());
     assert_eq!(
         summary(&fixture.store.message(new).unwrap().unwrap()),
         replacement
@@ -141,7 +151,7 @@ fn listing_a_mailbox_between_selects_keeps_its_uid_validity() {
     let mut replacement = message(5, "New");
     replacement.envelope.message_id = Some("new@example.com".into());
     fixture.store.add_messages(fixture.inbox, &[replacement]).unwrap();
-    assert!(fixture.store.search("old", 10).unwrap().is_empty());
+    assert!(search(&fixture.store, "old", 10).is_empty());
 }
 
 #[test]
@@ -264,12 +274,18 @@ fn removed_message_is_gone_with_its_body() {
 }
 
 #[test]
-fn same_uid_twice_in_a_mailbox_is_rejected() {
+fn adding_a_uid_the_mailbox_has_keeps_the_first_copy() {
     let mut fixture = open();
-    let result = fixture
+    let first = fixture
         .store
-        .add_messages(fixture.inbox, &[message(1, "a"), message(1, "b")]);
-    assert!(matches!(result, Err(Error::Database(_))));
+        .add_messages(fixture.inbox, &[message(1, "a")])
+        .unwrap();
+    let again = fixture
+        .store
+        .add_messages(fixture.inbox, &[message(1, "a"), message(2, "b")])
+        .unwrap();
+    assert_eq!(again[0], first[0]);
+    assert_eq!(fixture.store.uids(fixture.inbox).unwrap().len(), 2);
 }
 
 #[test]
@@ -378,7 +394,7 @@ fn two_stores_on_one_new_file_write_at_once() {
         }
     });
     let store = Store::open(&path, &common::key()).unwrap();
-    assert_eq!(store.search("shared", 100).unwrap().len(), 50);
+    assert_eq!(search(&store, "shared", 100).len(), 50);
 }
 
 /// Creates its key on first use with a gap between the check and the write, as the keyring does.
@@ -386,12 +402,12 @@ struct CreatedOnFirstUse(Mutex<Option<Key>>);
 
 impl KeySource for CreatedOnFirstUse {
     fn key(&self) -> mail_store::Result<Key> {
-        if let Some(key) = self.0.lock().unwrap().clone() {
+        if let Some(key) = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return Ok(key);
         }
         thread::sleep(Duration::from_millis(50));
         let key = Key::generate()?;
-        *self.0.lock().unwrap() = Some(key.clone());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key.clone());
         Ok(key)
     }
 }
@@ -413,58 +429,4 @@ fn first_opens_at_once_agree_on_the_key() {
     });
     let stored = keys.0.lock().unwrap().clone().unwrap();
     assert!(Store::open(&path, &stored).is_ok());
-}
-
-#[test]
-fn agent_log_shows_the_newest_calls_first() {
-    let mut fixture = open();
-    fixture
-        .store
-        .log_agent_call("search", r#"{"query":"x"}"#, "ok")
-        .unwrap();
-    fixture
-        .store
-        .log_agent_call("read_message", r#"{"id":1}"#, "not found")
-        .unwrap();
-    let log: Vec<(String, String, String)> = fixture
-        .store
-        .agent_log(10)
-        .unwrap()
-        .into_iter()
-        .map(|call| (call.tool, call.arguments, call.outcome))
-        .collect();
-    assert_eq!(
-        log,
-        [
-            ("read_message".into(), r#"{"id":1}"#.into(), "not found".into()),
-            ("search".into(), r#"{"query":"x"}"#.into(), "ok".into()),
-        ]
-    );
-}
-
-#[test]
-fn agent_log_returns_at_most_the_limit() {
-    let mut fixture = open();
-    for id in 0..3 {
-        fixture
-            .store
-            .log_agent_call("read_message", &format!(r#"{{"id":{id}}}"#), "ok")
-            .unwrap();
-    }
-    let log: Vec<String> = fixture
-        .store
-        .agent_log(2)
-        .unwrap()
-        .into_iter()
-        .map(|call| call.arguments)
-        .collect();
-    assert_eq!(log, [r#"{"id":2}"#, r#"{"id":1}"#]);
-}
-
-#[test]
-fn agent_call_records_when_it_happened() {
-    let mut fixture = open();
-    let before = std::time::SystemTime::now() - Duration::from_secs(1);
-    fixture.store.log_agent_call("search", "{}", "ok").unwrap();
-    assert!(fixture.store.agent_log(1).unwrap()[0].at >= before);
 }

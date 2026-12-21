@@ -1,9 +1,12 @@
+use std::borrow::Cow;
+use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{Address, Envelope};
-use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
+use engine::{Address, Envelope, header_fields, sent_in_bulk};
+use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
 
-use crate::html_to_text;
+use crate::rich::escape_html;
+use crate::{TransferEncoding, Unsubscribe, html_to_text};
 
 /// A received message, decoded for the reader, search and the MCP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +20,8 @@ pub struct ParsedMessage {
     pub html: Option<String>,
     pub attachments: Vec<Attachment>,
     pub pgp: Option<Pgp>,
+    /// How to leave the mailing list it came from, when its header says.
+    pub unsubscribe: Option<Unsubscribe>,
 }
 
 impl ParsedMessage {
@@ -42,6 +47,16 @@ pub struct Attachment {
     pub size: usize,
     /// Content-ID without angle brackets: what `cid:` URLs point at.
     pub content_id: Option<String>,
+    /// Where the part sits, numbered from 1 as IMAP numbers sections (RFC 9051 §6.4.5).
+    pub part: Vec<u32>,
+    /// How the part's content is encoded for transfer.
+    pub encoding: TransferEncoding,
+    /// Whether the parsed message holds the content, unlike a part the engine left on the
+    /// server.
+    pub stored: bool,
+    /// Where the part's content, still transfer-encoded, sits in the raw message it was parsed
+    /// from.
+    pub body: Range<usize>,
 }
 
 /// How a message is protected with OpenPGP.
@@ -73,6 +88,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     let pgp = pgp_mime(message.root_part())
         .map(|(kind, _)| kind)
         .or_else(|| text.as_deref().and_then(inline_pgp));
+    let fields = header_fields(raw);
     ParsedMessage {
         envelope: Envelope {
             from: addresses(message.from()),
@@ -81,7 +97,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
             subject: message.subject().map(str::to_owned),
             date: message
                 .date()
-                .filter(|date| date.is_valid())
+                .filter(mail_parser::DateTime::is_valid)
                 .and_then(|date| u64::try_from(date.to_timestamp()).ok())
                 .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             message_id: message.message_id().map(str::to_owned),
@@ -91,14 +107,15 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
                 .map(str::to_owned),
             references: message
                 .references()
-                .map(|ids| ids.iter().map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.iter().map(str::to_owned).collect()),
+            bulk: sent_in_bulk(&fields),
         },
         reply_to: addresses(message.reply_to()),
         text,
         html,
         attachments: attachments.into_iter().map(attachment).collect(),
         pgp,
+        unsubscribe: Unsubscribe::from_fields(&fields),
     }
 }
 
@@ -128,12 +145,6 @@ fn merged_body<'m>(
     has_wanted |= !extra.is_empty();
     bodies.extend(extra);
     has_wanted.then(|| bodies.join("\n"))
-}
-
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Every leaf part that is not a text or HTML body part, in document order. mail-parser follows
@@ -172,20 +183,76 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<Address> {
 fn attachment(part: MessagePart<'_>) -> Attachment {
     let content_type = part
         .content_type()
-        .map(|ct| match ct.subtype() {
-            Some(subtype) => format!("{}/{subtype}", ct.ctype()),
-            None => ct.ctype().to_owned(),
-        })
-        .unwrap_or_else(|| "application/octet-stream".to_owned())
+        .map_or_else(
+            || "application/octet-stream".to_owned(),
+            |ct| match ct.subtype() {
+                Some(subtype) => format!("{}/{subtype}", ct.ctype()),
+                None => ct.ctype().to_owned(),
+            },
+        )
         .to_ascii_lowercase();
+    let announced = announced_size(&part);
+    let decoded = part.decoded_len();
     Attachment {
         name: part.attachment_name().map(str::to_owned),
         content_type,
-        size: match part.decoded_len() {
-            0 => announced_size(&part).unwrap_or(0),
+        size: match decoded {
+            0 => announced.unwrap_or(0),
             decoded => decoded,
         },
         content_id: part.content_id().map(str::to_owned),
+        part: path(&part),
+        encoding: match part.encoding() {
+            Encoding::Base64 => TransferEncoding::Base64,
+            Encoding::QuotedPrintable => TransferEncoding::QuotedPrintable,
+            Encoding::None => TransferEncoding::Plain,
+        },
+        stored: decoded > 0 || announced.is_none(),
+        body: offset(part.offset_body())..offset(part.offset_end()),
+    }
+}
+
+fn offset(at: impl TryInto<usize>) -> usize {
+    at.try_into().unwrap_or(usize::MAX)
+}
+
+/// The IMAP section path of `part`: its position in each enclosing multipart, and `[1]` for
+/// the body of a message that isn't multipart.
+fn path(part: &MessagePart<'_>) -> Vec<u32> {
+    let mut path = Vec::new();
+    let mut child = *part;
+    while let Some(parent) = child.parent() {
+        let at = parent.children().position(|sibling| sibling.id() == child.id());
+        path.push(at.map_or(0, |at| at as u32 + 1));
+        child = parent;
+    }
+    if path.is_empty() {
+        path.push(1);
+    }
+    path.reverse();
+    path
+}
+
+/// The decoded content of the part at `path` of a raw message, as [`Attachment::part`] names it.
+pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
+    let mut content = None;
+    with_part_contents(raw, &[path], |part| content = part.map(Cow::into_owned));
+    content
+}
+
+/// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
+/// `None` for a part it lacks, parsing the message once.
+pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<Cow<'_, [u8]>>)) {
+    let message = MessageParser::new().parse(raw);
+    let root = message.as_ref().map(Message::root_part);
+    for path in paths {
+        let part = root.and_then(|root| match (root.is_multipart(), path) {
+            (false, [1]) => Some(root),
+            _ => path.iter().try_fold(root, |part, &n| {
+                part.children().nth(usize::try_from(n).ok()?.checked_sub(1)?)
+            }),
+        });
+        each(part.as_ref().map(MessagePart::decoded));
     }
 }
 
@@ -210,18 +277,66 @@ pub enum PgpPayload {
 pub fn pgp_payload(raw: &[u8]) -> Option<PgpPayload> {
     let message = MessageParser::new().parse(raw)?;
     let (kind, part) = pgp_mime(message.root_part())?;
-    let mut children = part.children();
-    let (first, second) = (children.next()?, children.next()?);
-    let payload = second.decoded().into_owned();
+    let (content, payload) = two_parts(raw, &part)?;
     Some(match kind {
         Pgp::MimeEncrypted => PgpPayload::Encrypted(payload),
         _ => PgpPayload::Signed {
-            content: raw
-                .get(first.offset_header() as usize..first.offset_end() as usize)?
-                .to_vec(),
+            content,
             signature: payload,
         },
     })
+}
+
+/// The first part of a two-part multipart, headers included, exactly as sent, and the decoded
+/// content of the second.
+fn two_parts(raw: &[u8], part: &MessagePart<'_>) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut children = part.children();
+    let (first, second) = (children.next()?, children.next()?);
+    let content = raw.get(first.offset_header() as usize..first.offset_end() as usize)?;
+    Some((content.to_vec(), second.decoded().into_owned()))
+}
+
+/// What S/MIME needs from a message (RFC 8551).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmimePayload {
+    /// The DER CMS object of an `application/pkcs7-mime` part: enveloped data, or signed data
+    /// carrying the entity it signs (§3.3, §3.5.2).
+    Opaque(Vec<u8>),
+    /// The first part of a `multipart/signed` part, headers included, exactly as sent, and the
+    /// detached CMS signature over it (§3.5.3).
+    Signed { content: Vec<u8>, signature: Vec<u8> },
+}
+
+/// The S/MIME payload of a raw message: the whole message when it is an `application/pkcs7-mime`
+/// object (RFC 8551 §3.3), else its first `multipart/signed` part with an S/MIME signature.
+/// `None` when there is neither; a `.p7m` attachment isn't the message's protection.
+pub fn smime_payload(raw: &[u8]) -> Option<SmimePayload> {
+    let message = MessageParser::new().parse(raw)?;
+    let root = message.root_part();
+    if root.is_content_type("application", "pkcs7-mime")
+        || root.is_content_type("application", "x-pkcs7-mime")
+    {
+        return Some(SmimePayload::Opaque(root.decoded().into_owned()));
+    }
+    let part = smime_signed(root)?;
+    let (content, signature) = two_parts(raw, &part)?;
+    Some(SmimePayload::Signed { content, signature })
+}
+
+fn smime_signed(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
+    let signed = part.is_content_type("multipart", "signed")
+        && part
+            .content_type()
+            .and_then(|ct| ct.attribute("protocol"))
+            .is_some_and(|protocol| {
+                let protocol = protocol.trim();
+                protocol.eq_ignore_ascii_case("application/pkcs7-signature")
+                    || protocol.eq_ignore_ascii_case("application/x-pkcs7-signature")
+            });
+    if signed {
+        return Some(part);
+    }
+    part.children().find_map(smime_signed)
 }
 
 fn pgp_mime(part: MessagePart<'_>) -> Option<(Pgp, MessagePart<'_>)> {
@@ -300,9 +415,21 @@ mod tests {
             message_id: Some("m2@example.com".into()),
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
+            bulk: false,
         };
         assert_eq!(msg.envelope, expected);
         assert_eq!(msg.reply_to[0].email, "list@example.com");
+    }
+
+    #[test]
+    fn a_list_message_is_sent_in_bulk() {
+        let msg = parse(&crlf(&[
+            "From: list@example.com",
+            "List-Id: <users.example.com>",
+            "",
+            "hi",
+        ]));
+        assert!(msg.envelope.bulk);
     }
 
     #[test]
@@ -414,8 +541,137 @@ mod tests {
             content_type: "image/png".into(),
             size: 6,
             content_id: Some("dot@example".into()),
+            part: vec![2],
+            encoding: TransferEncoding::Base64,
+            stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(msg.attachments, expected);
+    }
+
+    #[test]
+    fn an_attachment_names_where_its_encoded_content_sits() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: image/png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let msg = parse(&raw);
+        let body = msg.attachments[0].body.clone();
+        assert_eq!(raw[body].trim_ascii(), b"AAECAwQF");
+    }
+
+    #[test]
+    fn attachments_in_nested_multiparts_name_their_imap_section() {
+        let msg = parse(&crlf(&[
+            "Content-Type: multipart/mixed; boundary=outer",
+            "",
+            "--outer",
+            "Content-Type: multipart/related; boundary=inner",
+            "",
+            "--inner",
+            "Content-Type: text/html",
+            "",
+            "<img src=\"cid:logo\">",
+            "--inner",
+            "Content-Type: image/png",
+            "Content-ID: <logo>",
+            "",
+            "png",
+            "--inner--",
+            "--outer",
+            "Content-Type: application/pdf; name=a.pdf",
+            "Content-Transfer-Encoding: quoted-printable",
+            "",
+            "pdf",
+            "--outer--",
+        ]));
+        let parts: Vec<_> = msg
+            .attachments
+            .iter()
+            .map(|a| (a.part.clone(), a.encoding))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (vec![1, 2], TransferEncoding::Plain),
+                (vec![2], TransferEncoding::QuotedPrintable)
+            ]
+        );
+    }
+
+    #[test]
+    fn part_content_decodes_the_part_at_a_path() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        assert_eq!(part_content(&raw, &[2]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_content_of_a_single_part_message_is_its_body() {
+        let raw = crlf(&[
+            "Content-Type: image/png; name=dot.png",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+        ]);
+        assert_eq!(part_content(&raw, &[1]), Some(vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn part_contents_are_handed_over_in_the_order_asked() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AAECAwQF",
+            "--b--",
+        ]);
+        let mut contents = Vec::new();
+        with_part_contents(&raw, &[&[2], &[3], &[1]], |part| {
+            contents.push(part.map(Cow::into_owned));
+        });
+        assert_eq!(
+            contents,
+            [Some(vec![0, 1, 2, 3, 4, 5]), None, Some(b"see attached".to_vec())]
+        );
+    }
+
+    #[test]
+    fn part_content_of_a_missing_part_is_none() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "",
+            "x",
+            "--b--",
+        ]);
+        assert_eq!(part_content(&raw, &[3]), None);
     }
 
     #[test]
@@ -436,8 +692,8 @@ mod tests {
             "",
             "--b--",
         ]));
-        let sizes: Vec<usize> = msg.attachments.iter().map(|a| a.size).collect();
-        assert_eq!(sizes, [3_145_728]);
+        let sizes: Vec<_> = msg.attachments.iter().map(|a| (a.size, a.stored)).collect();
+        assert_eq!(sizes, [(3_145_728, false)]);
     }
 
     #[test]
@@ -467,6 +723,10 @@ mod tests {
             content_type: "image/jpeg".into(),
             size: 6,
             content_id: Some("x".into()),
+            part: vec![2],
+            encoding: TransferEncoding::Base64,
+            stored: true,
+            body: msg.attachments[0].body.clone(),
         }];
         assert_eq!(
             (msg.text.as_deref(), msg.attachments),
@@ -483,8 +743,12 @@ mod tests {
             "AAECAwQF",
         ]));
         assert_eq!(
-            (msg.attachments.len(), msg.attachments[0].name.as_deref()),
-            (1, Some("dot.png"))
+            (
+                msg.attachments.len(),
+                msg.attachments[0].name.as_deref(),
+                &msg.attachments[0].part[..]
+            ),
+            (1, Some("dot.png"), &[1][..])
         );
     }
 
@@ -573,6 +837,75 @@ mod tests {
     }
 
     #[test]
+    fn smime_signed_payload_is_the_first_part_and_the_decoded_signature() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "hi",
+            "--b",
+            "Content-Type: application/pkcs7-signature",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+            "--b--",
+        ]));
+        assert_eq!(
+            payload,
+            Some(SmimePayload::Signed {
+                content: b"Content-Type: text/plain\r\n\r\nhi".to_vec(),
+                signature: vec![1, 2, 3],
+            })
+        );
+    }
+
+    #[test]
+    fn smime_opaque_payload_is_the_decoded_cms_object() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: application/x-pkcs7-mime; smime-type=enveloped-data; name=smime.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+        ]));
+        assert_eq!(payload, Some(SmimePayload::Opaque(vec![1, 2, 3])));
+    }
+
+    #[test]
+    fn a_p7m_attachment_is_not_the_message_s_protection() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "Invoice attached",
+            "--b",
+            "Content-Type: application/pkcs7-mime; name=IT0123_001.xml.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+            "--b--",
+        ]));
+        assert_eq!(payload, None);
+    }
+
+    #[test]
+    fn pgp_signed_has_no_smime_payload() {
+        let payload = smime_payload(&crlf(&[
+            "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "hi",
+            "--b--",
+        ]));
+        assert_eq!(payload, None);
+    }
+
+    #[test]
     fn smime_signed_is_not_pgp() {
         let msg = parse(&crlf(&[
             "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b",
@@ -608,5 +941,17 @@ mod tests {
     fn rfc822_date_formats_utc() {
         let date = rfc822_date(UNIX_EPOCH + Duration::from_secs(1_637_446_921));
         assert_eq!(date, "Sat, 20 Nov 2021 22:22:01 +0000");
+    }
+
+    #[test]
+    fn a_deeply_nested_html_only_message_parses_to_text() {
+        let depth = 10_000;
+        let raw = format!(
+            "Content-Type: text/html\r\n\r\n{}deep{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let msg = parse(raw.as_bytes());
+        assert_eq!((msg.text.as_deref(), msg.plain_text().trim()), (None, "deep"));
     }
 }

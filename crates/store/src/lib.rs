@@ -2,11 +2,17 @@
 
 mod agent_log;
 mod contacts;
+mod drafts;
 mod key;
+mod listing;
 mod local;
 mod messages;
 mod outbox;
+mod parts;
 mod pop3;
+mod search;
+mod settings;
+mod snooze;
 mod thread;
 
 use std::fs::File;
@@ -15,11 +21,23 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
-pub use agent_log::AgentCall;
+pub use agent_log::{
+    AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
+    AgentSendState, SendRefused,
+};
+pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
-pub use key::{Key, KeySource, KeyringKey};
+pub use key::{
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    password_login, profile_directory,
+};
+pub use listing::ThreadRow;
 pub use messages::StoredMessage;
+pub use outbox::FailedDraft;
+pub use parts::KEPT_PARTS_LIMIT;
+pub use search::{Found, Order};
+pub use settings::KeptKey;
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -34,6 +52,12 @@ pub enum Error {
     NoSuchMessage(u64),
     #[error("no stored mailbox {0:?}")]
     NoSuchMailbox(String),
+    #[error("a mailbox named {0:?} exists already")]
+    MailboxExists(String),
+    #[error("UIDVALIDITY of {0:?} is not the one the action was made under")]
+    StaleUidValidity(String),
+    #[error("the server made that change already, and it can't be taken back")]
+    Irreversible,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -49,12 +73,34 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_contacts.sql"),
     include_str!("../migrations/0003_outbox_actions.sql"),
     include_str!("../migrations/0004_body_fetch.sql"),
-    include_str!("../migrations/0005_pop3.sql"),
+    include_str!("../migrations/0005_draft_cancelled.sql"),
+    include_str!("../migrations/0006_history_below.sql"),
+    include_str!("../migrations/0007_synced_at.sql"),
+    include_str!("../migrations/0008_outbox_refusals.sql"),
+    include_str!("../migrations/0009_drafts_and_contacts.sql"),
+    include_str!("../migrations/0010_undo.sql"),
+    include_str!("../migrations/0011_settings.sql"),
+    include_str!("../migrations/0012_remote_content.sql"),
+    include_str!("../migrations/0013_cached_parts.sql"),
+    include_str!("../migrations/0014_account_name.sql"),
+    include_str!("../migrations/0015_openpgp.sql"),
+    include_str!("../migrations/0016_snooze_and_schedule.sql"),
+    include_str!("../migrations/0017_rich_drafts.sql"),
+    include_str!("../migrations/0018_key_discovery.sql"),
+    include_str!("../migrations/0019_smime.sql"),
+    include_str!("../migrations/0020_smtp_server.sql"),
+    include_str!("../migrations/0021_agent_sends.sql"),
+    include_str!("../migrations/0022_pop3.sql"),
 ];
+
+/// Stores older than this schema version hold messages whose senders and recipients were never
+/// counted as contacts.
+const CONTACTS_BACKFILLED: usize = 9;
 
 /// One profile's database. Not `Sync`: give each thread its own `Store`.
 pub struct Store {
     conn: Connection,
+    next_draft: u64,
 }
 
 /// Page cache per connection, in KiB. SQLite's default (about 2 MB) is smaller than the
@@ -80,8 +126,9 @@ impl Store {
         conn.execute_batch(&format!(
             "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -{PAGE_CACHE_KIB};"
         ))?;
-        let mut store = Store { conn };
+        let mut store = Store { conn, next_draft: 1 };
         store.migrate()?;
+        store.next_draft = outbox::first_free_draft_id(&store.conn)?;
         Ok(store)
     }
 
@@ -106,6 +153,9 @@ impl Store {
             }
             tx.pragma_update(None, "user_version", MIGRATIONS.len())?;
         }
+        if applied < CONTACTS_BACKFILLED {
+            contacts::backfill(&tx)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -119,6 +169,7 @@ impl Store {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn lock_error(error: std::io::Error) -> Error {
     Error::Database(format!("cannot lock the database: {error}"))
 }
@@ -229,7 +280,7 @@ mod tests {
             .map(|name| fs::read_to_string(format!("{dir}/{name}")).unwrap())
             .collect();
         let expected: Vec<String> = (1..=MIGRATIONS.len()).map(|n| format!("{n:04}")).collect();
-        let migrations: Vec<String> = MIGRATIONS.iter().map(|sql| sql.to_string()).collect();
+        let migrations: Vec<String> = MIGRATIONS.iter().map(std::string::ToString::to_string).collect();
         assert_eq!((numbers, contents), (expected, migrations));
     }
 
@@ -261,6 +312,166 @@ mod tests {
     }
 
     #[test]
+    fn an_account_from_before_smtp_servers_submits_where_it_did() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN smtp_host"))
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        let logins = [
+            ("imap.example.org", "ada"),
+            ("mail.example.org", "grace@example.org"),
+            ("IMAP.example.net", "alan"),
+            ("imap.", "edsger"),
+        ];
+        for (id, (host, username)) in logins.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (?1, ?2, 993, 'implicit', ?3)",
+                rusqlite::params![id, host, username],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO identities (account_id, position, email, signature, is_default)
+                 VALUES (?1, 0, 'me@example.org', '', 1)",
+                [id],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let servers: Vec<_> = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|account| account.smtp)
+            .collect();
+        let guessed: Vec<_> = logins
+            .iter()
+            .map(|(host, username)| engine::SmtpServer::named_like(host, username))
+            .collect();
+        let hosts: Vec<_> = servers.iter().map(|server| server.host.as_str()).collect();
+        assert_eq!(
+            (&servers, hosts),
+            (
+                &guessed,
+                vec![
+                    "smtp.example.org",
+                    "mail.example.org",
+                    "IMAP.example.net",
+                    "smtp."
+                ]
+            )
+        );
+    }
+
+    /// A store from before contacts were ranked, holding `sql`'s rows, opened and upgraded.
+    fn upgraded_from_before_contact_ranking(dir: &TempDir, sql: &str) -> Store {
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..CONTACTS_BACKFILLED - 1] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", CONTACTS_BACKFILLED - 1)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO mailboxes (id, account_id, name, role) VALUES (1, 1, 'INBOX', 'inbox');",
+        )
+        .unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        drop(Store::open(&path, &test_key()).unwrap());
+        Store::open(&path, &test_key()).unwrap()
+    }
+
+    fn suggested(store: &Store, prefix: &str) -> Vec<(Option<String>, String)> {
+        let found = store.suggest(prefix, 5).unwrap();
+        found
+            .into_iter()
+            .map(|address| (address.name, address.email))
+            .collect()
+    }
+
+    #[test]
+    fn a_store_from_before_contact_counting_counts_its_messages_on_upgrade() {
+        let dir = TempDir::new().unwrap();
+        let store = upgraded_from_before_contact_ranking(
+            &dir,
+            "INSERT INTO messages (id, account_id, sender, recipients, cc, refs, date, message_id)
+                 VALUES (1, 1, 'Sam\u{1f}sam@example.com', '', '', '', 10, 'm@example.com');
+             INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
+                 VALUES (1, 1, 7, 0, '');",
+        );
+        let counted: u32 = store
+            .conn
+            .query_row("SELECT received_count FROM contacts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((store.suggest("sam", 5).unwrap().len(), counted), (1, 1));
+    }
+
+    #[test]
+    fn a_contact_seen_in_the_future_before_the_upgrade_takes_the_name_of_later_mail() {
+        let dir = TempDir::new().unwrap();
+        let mut store = upgraded_from_before_contact_ranking(
+            &dir,
+            "INSERT INTO contacts (address, name, words, last_seen, sent_count, received_count)
+                 VALUES ('sam@example.com', 'Spoofed', ' spoofed sam@example.com', 4102444800, 0, 1);",
+        );
+        let real = engine::Address {
+            name: Some("Sam Real".into()),
+            email: "sam@example.com".into(),
+        };
+        store
+            .record_sent("m@example.com", &[real], std::time::SystemTime::now())
+            .unwrap();
+        assert_eq!(
+            suggested(&store, "sam"),
+            [(Some("Sam Real".into()), "sam@example.com".into())]
+        );
+    }
+
+    #[test]
+    fn a_contact_only_received_from_before_the_upgrade_is_hidden_by_its_next_list_mail() {
+        let dir = TempDir::new().unwrap();
+        let mut store = upgraded_from_before_contact_ranking(
+            &dir,
+            "INSERT INTO contacts (address, name, words, last_seen, sent_count, received_count) VALUES
+                 ('rust-users@lists.example.org', NULL, ' rust-users@lists.example.org', 10, 0, 3),
+                 ('rusty@example.org', NULL, ' rusty@example.org', 10, 0, 3);",
+        );
+        let before = suggested(&store, "rust").len();
+        let list_mail = engine::MessageSummary {
+            uid: Uid::new(8).unwrap(),
+            flags: engine::Flags::default(),
+            envelope: engine::Envelope {
+                from: vec![engine::Address {
+                    name: None,
+                    email: "rust-users@lists.example.org".into(),
+                }],
+                message_id: Some("list@example.org".into()),
+                bulk: true,
+                ..engine::Envelope::default()
+            },
+            modseq: None,
+        };
+        store.add_messages(MailboxId(1), &[list_mail]).unwrap();
+        assert_eq!(
+            (before, suggested(&store, "rust")),
+            (2, vec![(None, "rusty@example.org".into())])
+        );
+    }
+
+    #[test]
     fn schema_has_every_table() {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &test_key()).unwrap();
@@ -280,6 +491,9 @@ mod tests {
             "bodies",
             "contacts",
             "counted_messages",
+            "draft_images",
+            "drafts",
+            "forgotten_contacts",
             "identities",
             "mailbox_messages",
             "mailboxes",
@@ -288,6 +502,11 @@ mod tests {
             "outbox",
             "pop3_downloads",
             "search",
+            "secret_keys",
+            "settings",
+            "smime_certificates",
+            "smime_identities",
+            "snoozed",
         ];
         assert!(
             expected.iter().all(|t| tables.iter().any(|n| n == t)),

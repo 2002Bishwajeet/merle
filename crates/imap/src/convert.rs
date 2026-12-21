@@ -3,16 +3,19 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Address, BodyPart, Envelope, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure,
-    MessageSummary, ModSeq, Result, Section, SyncState, Uid, UidRange, UidValidity,
+    Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure,
+    MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange, UidValidity,
+    header_fields, sent_in_bulk,
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
-use io_imap::types::core::{Atom, IString, NString, QuotedChar, Vec1};
+use io_imap::types::core::{AString, Atom, IString, NString, NString8, QuotedChar, Vec1};
+use io_imap::types::datetime::NaiveDate;
 use io_imap::types::envelope::{Address as ImapAddress, Envelope as ImapEnvelope};
 use io_imap::types::fetch::{MessageDataItem, Part, Section as ImapSection};
-use io_imap::types::flag::{Flag, FlagFetch, FlagNameAttribute};
+use io_imap::types::flag::{Flag, FlagFetch, FlagNameAttribute, FlagPerm};
 use io_imap::types::mailbox::Mailbox as ImapMailbox;
+use io_imap::types::search::SearchKey;
 use io_imap::types::sequence::{SeqOrUid, Sequence, SequenceSet};
 use io_imap::types::status::StatusDataItem;
 use mail_parser::{DateTime, HeaderForm};
@@ -75,6 +78,14 @@ pub(crate) fn sync_state(data: &ImapMailboxSelectData) -> Result<SyncState> {
     })
 }
 
+/// Whether the selected mailbox keeps keywords a client makes up: PERMANENTFLAGS lists `\*`, or
+/// is missing, which means every flag is kept (RFC 3501 §7.1).
+pub(crate) fn keywords_allowed(data: &ImapMailboxSelectData) -> bool {
+    data.permanent_flags
+        .as_ref()
+        .is_none_or(|flags| flags.contains(&FlagPerm::Asterisk))
+}
+
 pub(crate) fn status(items: &[StatusDataItem]) -> Result<SyncState> {
     let missing = |what: &str| Error::Protocol(format!("STATUS response lacks {what}"));
     let (mut uid_validity, mut uid_next, mut message_count, mut highest_modseq) = (None, None, None, None);
@@ -131,6 +142,51 @@ pub(crate) fn imap_flags(flags: &Flags) -> Result<Vec<Flag<'static>>> {
     Ok(out)
 }
 
+/// The SEARCH key for `query`, every term as it is: give it a [`Query::for_server`], which leaves
+/// out `has:attachment`, a criterion IMAP lacks.
+pub(crate) fn search_key(query: &Query) -> Result<SearchKey<'static>> {
+    let keys = |parts: &[Query]| parts.iter().map(search_key).collect::<Result<Vec<_>>>();
+    Ok(match query {
+        Query::And(parts) => Vec1::try_from(keys(parts)?).map_or(SearchKey::All, SearchKey::And),
+        Query::Or(parts) => keys(parts)?
+            .into_iter()
+            .reduce(|a, b| SearchKey::Or(Box::new(a), Box::new(b)))
+            .unwrap_or_else(|| SearchKey::Not(Box::new(SearchKey::All))),
+        Query::Not(inner) => SearchKey::Not(Box::new(search_key(inner)?)),
+        Query::Term(term) => match term {
+            Term::Text(text) => SearchKey::Text(astring(text)?),
+            Term::From(text) => SearchKey::From(astring(text)?),
+            Term::To(text) => SearchKey::Or(
+                Box::new(SearchKey::To(astring(text)?)),
+                Box::new(SearchKey::Cc(astring(text)?)),
+            ),
+            Term::Subject(text) => SearchKey::Subject(astring(text)?),
+            Term::Body(text) => SearchKey::Body(astring(text)?),
+            Term::HasAttachment => SearchKey::All,
+            Term::Unread => SearchKey::Unseen,
+            Term::Read => SearchKey::Seen,
+            Term::Starred => SearchKey::Flagged,
+            Term::Before(day) => SearchKey::SentBefore(imap_date(*day)?),
+            Term::After(day) => SearchKey::SentSince(imap_date(*day)?),
+        },
+    })
+}
+
+pub(crate) fn header_key(name: &str, value: &str) -> Result<SearchKey<'static>> {
+    Ok(SearchKey::Header(astring(name)?, astring(value)?))
+}
+
+fn astring(text: &str) -> Result<AString<'static>> {
+    AString::try_from(text.to_owned()).map_err(|e| Error::Protocol(format!("search for {text:?}: {e}")))
+}
+
+fn imap_date(day: Day) -> Result<NaiveDate> {
+    let (month, day_of_month) = (day.month().unsigned_abs(), day.day().unsigned_abs());
+    chrono::NaiveDate::from_ymd_opt(day.year().into(), month.into(), day_of_month.into())
+        .and_then(|date| NaiveDate::try_from(date).ok())
+        .ok_or_else(|| Error::Protocol(format!("{day:?} is not an IMAP date")))
+}
+
 pub(crate) fn uid_range(range: UidRange) -> SequenceSet {
     let first = SeqOrUid::Value(non_zero(range.first()));
     let last = SeqOrUid::Value(non_zero(range.last()));
@@ -154,14 +210,21 @@ fn non_zero(uid: Uid) -> NonZeroU32 {
     NonZeroU32::new(uid.get()).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The section numbers of the part at `path`, as BINARY names a part.
+pub(crate) fn part_numbers(path: &[u32]) -> Result<Vec<NonZeroU32>> {
+    let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
+    numbers
+        .filter(|numbers| !numbers.is_empty())
+        .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+}
+
 /// The `BODY.PEEK[...]` section that fetches `section`; `None` for the whole message.
 pub(crate) fn imap_section(section: &Section) -> Result<Option<ImapSection<'static>>> {
     let part = |path: &[u32]| {
-        let numbers: Option<Vec<NonZeroU32>> = path.iter().map(|&n| NonZeroU32::new(n)).collect();
-        numbers
-            .and_then(|numbers| Vec1::try_from(numbers).ok())
+        let numbers = part_numbers(path)?;
+        Vec1::try_from(numbers)
             .map(Part)
-            .ok_or_else(|| Error::Protocol(format!("no MIME part at {path:?}")))
+            .map_err(|_| Error::Protocol(format!("no MIME part at {path:?}")))
     };
     Ok(match section {
         Section::Full => None,
@@ -220,8 +283,8 @@ pub(crate) struct Fetched<'a> {
     pub modseq: Option<ModSeq>,
     /// The `BODY[...]` item: a header section or a body chunk, whichever was asked for.
     pub body: Option<&'a [u8]>,
-    /// Every `BODY[...]` item, by section.
-    pub sections: Vec<(Option<&'a ImapSection<'a>>, &'a [u8])>,
+    /// Every `BODY[...]` item, by section: `None` for NIL.
+    pub sections: Vec<(Option<&'a ImapSection<'a>>, Option<&'a [u8]>)>,
     pub size: Option<u32>,
     pub structure: Option<&'a BodyStructure<'a>>,
 }
@@ -236,9 +299,15 @@ impl<'a> Fetched<'a> {
                 MessageDataItem::Envelope(envelope) => fetched.envelope = Some(envelope),
                 MessageDataItem::ModSeq(modseq) => fetched.modseq = ModSeq::new(modseq.get()),
                 MessageDataItem::BodyExt { section, data, .. } => {
-                    let data = bytes(data).unwrap_or_default();
-                    fetched.body = Some(data);
+                    let data = bytes(data);
+                    fetched.body = Some(data.unwrap_or_default());
                     fetched.sections.push((section.as_ref(), data));
+                }
+                MessageDataItem::Binary { value, .. } => {
+                    fetched.body = Some(match value {
+                        NString8::NString(value) => bytes(value).unwrap_or_default(),
+                        NString8::Literal8(literal) => literal.data.as_ref(),
+                    });
                 }
                 MessageDataItem::Rfc822Size(size) => fetched.size = Some(*size),
                 MessageDataItem::BodyStructure(structure) => fetched.structure = Some(structure),
@@ -248,13 +317,13 @@ impl<'a> Fetched<'a> {
         fetched
     }
 
-    /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (REFERENCES)]`, is the
-    /// References header.
+    /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (...)]` of
+    /// [`SUMMARY_FIELDS`], holds the References header and those that mark bulk mail.
     pub fn summary(self) -> Option<MessageSummary> {
         Some(MessageSummary {
             uid: self.uid?,
             flags: self.flags.unwrap_or_default(),
-            envelope: self.envelope.map(|e| envelope(e, self.body)).unwrap_or_default(),
+            envelope: self.envelope.map_or_default(|e| envelope(e, self.body)),
             modseq: self.modseq,
         })
     }
@@ -267,8 +336,8 @@ impl<'a> Fetched<'a> {
         })
     }
 
-    /// The content of `section`, when the response has it.
-    pub fn section(&self, section: Option<&ImapSection<'_>>) -> Option<&'a [u8]> {
+    /// The content of `section`, when the response has it: `None` within for NIL.
+    pub fn section(&self, section: Option<&ImapSection<'_>>) -> Option<Option<&'a [u8]>> {
         self.sections
             .iter()
             .find(|(s, _)| *s == section)
@@ -284,7 +353,18 @@ impl<'a> Fetched<'a> {
     }
 }
 
-pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, references: Option<&[u8]>) -> Envelope {
+/// The header fields a summary fetches besides the ENVELOPE: References, and those that mark
+/// mail sent to a list or in bulk ([`sent_in_bulk`]).
+pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
+    "REFERENCES",
+    "LIST-ID",
+    "LIST-UNSUBSCRIBE",
+    "PRECEDENCE",
+    "AUTO-SUBMITTED",
+];
+
+pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
+    let fields = header.map_or_default(header_fields);
     Envelope {
         from: addresses(&envelope.from),
         to: addresses(&envelope.to),
@@ -293,7 +373,12 @@ pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, references: Option<&[u8]>) -
         date: bytes(&envelope.date).and_then(date),
         message_id: bytes(&envelope.message_id).map(lossy),
         in_reply_to: bytes(&envelope.in_reply_to).map(lossy),
-        references: references.map(message_ids).unwrap_or_default(),
+        references: fields
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("references"))
+            .flat_map(|(_, ids)| message_ids(ids))
+            .collect(),
+        bulk: sent_in_bulk(&fields),
     }
 }
 
@@ -339,8 +424,8 @@ fn date(raw: &[u8]) -> Option<SystemTime> {
 }
 
 /// The `<id>` tokens of a References header (RFC 5322 §3.6.4).
-fn message_ids(header: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(header)
+fn message_ids(header: &str) -> Vec<String> {
+    header
         .split('<')
         .skip(1)
         .filter_map(|rest| rest.split_once('>'))
@@ -352,7 +437,11 @@ fn message_ids(header: &[u8]) -> Vec<String> {
 mod tests {
     use io_imap::codec::ResponseCodec;
     use io_imap::codec::decode::Decoder;
+    use std::collections::BTreeSet;
+
+    use engine::StoreMode;
     use io_imap::types::response::{Data, Response};
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -383,6 +472,30 @@ mod tests {
 
     fn uid(n: u32) -> Uid {
         Uid::new(n).unwrap()
+    }
+
+    fn search_command(query: &str) -> String {
+        use io_imap::codec::CommandCodec;
+        use io_imap::codec::encode::Encoder;
+        use io_imap::types::command::{Command, CommandBody};
+
+        let key = search_key(&Query::parse(query).for_server()).unwrap();
+        let command = Command::new("A", CommandBody::search(None, Vec1::from(key), true)).unwrap();
+        String::from_utf8(CommandCodec::default().encode(&command).dump()).unwrap()
+    }
+
+    #[test]
+    fn search_sends_operators_or_groups_and_negation() {
+        assert_eq!(
+            search_command("from:ada (invoice OR receipt) -is:unread to:bob before:2026-03-15"),
+            "A UID SEARCH (FROM ada OR TEXT invoice TEXT receipt NOT UNSEEN OR TO bob CC bob \
+             SENTBEFORE \"16-Mar-2026\")\r\n"
+        );
+    }
+
+    #[test]
+    fn search_for_what_imap_cannot_express_is_all() {
+        assert_eq!(search_command("has:attachment"), "A UID SEARCH ALL\r\n");
     }
 
     const ENVELOPE: &str = r#"("Wed, 11 Nov 2026 17:00:00 +0000" "=?utf-8?q?Gr=C3=BC=C3=9Fe_aus_M=C3=BCnchen?=" (("=?utf-8?B?RGF2ZSBNw7xsbGVy?=" NIL "dave" "example.net")) NIL NIL (("Alice Example" NIL "alice" "rust-mail.test")("Team" NIL NIL NIL)("Carol" NIL "carol" "example.org")(NIL NIL NIL NIL)) (("Bob" NIL "bob" "rust-mail.test")) NIL "<31@corpus.rust-mail.test>" "<32@corpus.rust-mail.test>")"#;
@@ -444,6 +557,20 @@ mod tests {
                 highest_modseq: ModSeq::new(53),
             }
         );
+    }
+
+    #[test]
+    fn new_keywords_are_allowed_unless_permanentflags_leaves_out_the_asterisk() {
+        let with = |permanent_flags| ImapMailboxSelectData {
+            permanent_flags,
+            ..Default::default()
+        };
+        assert!(keywords_allowed(&with(None)));
+        assert!(keywords_allowed(&with(Some(vec![
+            FlagPerm::Flag(Flag::Seen),
+            FlagPerm::Asterisk
+        ]))));
+        assert!(!keywords_allowed(&with(Some(vec![FlagPerm::Flag(Flag::Seen)]))));
     }
 
     #[test]
@@ -546,6 +673,21 @@ mod tests {
     }
 
     #[test]
+    fn a_list_id_among_the_fields_marks_bulk_mail_and_is_no_reference() {
+        let header =
+            "References: <30@corpus.rust-mail.test>\r\nList-Id: Users <users.rust-mail.test>\r\n\r\n";
+        let line = format!(
+            "* 29 FETCH (UID 29 FLAGS () ENVELOPE {ENVELOPE} BODY[HEADER.FIELDS (REFERENCES LIST-ID)] {{{}}}\r\n{header})\r\n",
+            header.len()
+        );
+        let envelope = Fetched::new(&fetch_items(&line)).summary().unwrap().envelope;
+        assert_eq!(
+            (envelope.references, envelope.bulk),
+            (vec!["<30@corpus.rust-mail.test>".to_owned()], true)
+        );
+    }
+
+    #[test]
     fn fetch_without_uid_is_no_summary() {
         let items = fetch_items("* 1 FETCH (FLAGS (\\Seen))\r\n");
         assert!(Fetched::new(&items).summary().is_none());
@@ -577,6 +719,19 @@ mod tests {
     fn nil_body_is_empty() {
         let items = fetch_items("* 3 FETCH (UID 3 BODY[]<900> NIL)\r\n");
         assert_eq!(Fetched::new(&items).body, Some(&b""[..]));
+    }
+
+    #[test]
+    fn nil_section_is_told_apart_from_an_empty_literal() {
+        let nil = fetch_items("* 3 FETCH (UID 3 BODY[] NIL)\r\n");
+        let empty = fetch_items("* 3 FETCH (UID 3 BODY[] {0}\r\n)\r\n");
+        assert_eq!(
+            (
+                Fetched::new(&nil).section(None),
+                Fetched::new(&empty).section(None)
+            ),
+            (Some(None), Some(Some(&b""[..])))
+        );
     }
 
     #[test]
@@ -636,5 +791,62 @@ mod tests {
         let set = uid_set(&[uid(3), uid(1), uid(7)]).unwrap();
         let listed: Vec<u32> = set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect();
         assert_eq!(listed, [1, 3, 7]);
+    }
+
+    /// A UID near either end of the range, or anywhere.
+    fn any_uid() -> impl Strategy<Value = u32> {
+        prop_oneof![1..=64u32, u32::MAX - 64..=u32::MAX, 1..=u32::MAX]
+    }
+
+    /// Flags as the engine builds them: a STORE onto no flags, which drops repeated keywords.
+    fn engine_flags() -> impl Strategy<Value = Flags> {
+        let keyword = "[!#$&'+-\\[^-z|}~]{1,16}";
+        (any::<[bool; 5]>(), prop::collection::vec(keyword, 0..6)).prop_map(
+            |([seen, answered, flagged, deleted, draft], keywords)| {
+                let mut flags = Flags::default();
+                let requested = Flags {
+                    seen,
+                    answered,
+                    flagged,
+                    deleted,
+                    draft,
+                    keywords,
+                };
+                flags.apply(StoreMode::Add, &requested);
+                flags
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn prop_uid_set_exact(spans in prop::collection::vec((any_uid(), 0..64u32), 0..8)) {
+            let positive = |n| NonZeroU32::new(n).unwrap();
+            let ranges: Vec<_> = spans
+                .iter()
+                .map(|&(start, len)| positive(start)..=positive(start.saturating_add(len)))
+                .collect();
+            let expected: BTreeSet<u32> = spans
+                .iter()
+                .flat_map(|&(start, len)| start..=start.saturating_add(len))
+                .collect();
+            let uids: Vec<Uid> = uid_ranges(&ranges)
+                .into_iter()
+                .flat_map(|range| (range.first().get()..=range.last().get()).map(uid))
+                .collect();
+            let listed: BTreeSet<u32> = uid_set(&uids)
+                .map_or_default(|set| set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect());
+            prop_assert_eq!(listed, expected);
+        }
+
+        #[test]
+        fn prop_flags_round_trip(flags in engine_flags()) {
+            let fetched: Vec<FlagFetch> = imap_flags(&flags)
+                .unwrap()
+                .into_iter()
+                .map(FlagFetch::Flag)
+                .collect();
+            prop_assert_eq!(super::flags(&fetched), flags);
+        }
     }
 }

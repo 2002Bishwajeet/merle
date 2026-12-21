@@ -33,11 +33,15 @@ pub enum TlsMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
+    /// What the user calls the account, such as "Work"; `None` names it by its address.
+    pub name: Option<String>,
     pub protocol: Protocol,
     pub host: String,
     pub port: u16,
     pub tls: TlsMode,
     pub username: String,
+    /// Where the account submits mail.
+    pub smtp: SmtpServer,
     pub identities: Identities,
 }
 
@@ -53,6 +57,33 @@ pub enum Protocol {
         /// it there (the default); `Some(0)` deletes it as soon as it is stored.
         delete_after_days: Option<u32>,
     },
+}
+
+/// Where and as whom an account submits mail. The password lives in the OS keyring, never here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpServer {
+    pub host: String,
+    pub port: u16,
+    pub tls: TlsMode,
+    pub username: String,
+}
+
+impl SmtpServer {
+    /// The SMTP server named like the IMAP server `imap_host`, as providers name them:
+    /// `imap.example.org` submits to `smtp.example.org`, over implicit TLS on port 465 (RFC 8314),
+    /// with the same login.
+    pub fn named_like(imap_host: &str, username: &str) -> Self {
+        let host = match imap_host.strip_prefix("imap.") {
+            Some(domain) => format!("smtp.{domain}"),
+            None => imap_host.to_owned(),
+        };
+        Self {
+            host,
+            port: 465,
+            tls: TlsMode::Implicit,
+            username: username.to_owned(),
+        }
+    }
 }
 
 /// IMAP message UID; never zero (RFC 9051 §2.3.1.1).
@@ -182,6 +213,50 @@ pub struct Envelope {
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
+    /// Sent to a mailing list or in bulk rather than by a person: see [`sent_in_bulk`].
+    pub bulk: bool,
+}
+
+/// The fields of a raw message header, unfolded (RFC 5322 §2.2.3), as name and value pairs in
+/// order, up to the first blank line.
+pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let lines = raw
+        .split(|&b| b == b'\n')
+        .take_while(|line| !line.trim_ascii().is_empty());
+    for line in lines {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end_matches('\r');
+        match fields.last_mut() {
+            Some((_, value)) if line.starts_with([' ', '\t']) => {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(line.trim());
+            }
+            _ => {
+                if let Some((name, value)) = line.split_once(':') {
+                    fields.push((name.trim().to_owned(), value.trim().to_owned()));
+                }
+            }
+        }
+    }
+    fields
+}
+
+/// Whether header `fields` say the message went to a mailing list or out in bulk: a List-Id or
+/// List-Unsubscribe field (RFC 2919, RFC 2369), Precedence `bulk`, `list` or `junk`, or an
+/// Auto-Submitted other than `no` (RFC 3834).
+pub fn sent_in_bulk(fields: &[(String, String)]) -> bool {
+    fields.iter().any(|(name, value)| {
+        let value = value.to_ascii_lowercase();
+        match name.to_ascii_lowercase().as_str() {
+            "list-id" | "list-unsubscribe" => true,
+            "precedence" => matches!(value.as_str(), "bulk" | "list" | "junk"),
+            "auto-submitted" => !value.is_empty() && value != "no",
+            _ => false,
+        }
+    })
 }
 
 /// IMAP system flags plus keywords. Keywords compare case-insensitively (RFC 9051 §2.3.2).
@@ -330,9 +405,38 @@ mod tests {
         Uid::new(n).unwrap()
     }
 
+    #[test]
+    fn the_guessed_smtp_server_is_named_like_the_imap_one() {
+        let servers = ["imap.example.org", "mail.example.org", "IMAP.example.org"]
+            .map(|host| SmtpServer::named_like(host, "ada"));
+        assert_eq!(
+            servers.map(|server| (server.host, server.port, server.tls, server.username)),
+            [
+                (
+                    "smtp.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "mail.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+                (
+                    "IMAP.example.org".to_owned(),
+                    465,
+                    TlsMode::Implicit,
+                    "ada".to_owned()
+                ),
+            ]
+        );
+    }
+
     fn keywords(list: &[&str]) -> Flags {
         Flags {
-            keywords: list.iter().map(|k| k.to_string()).collect(),
+            keywords: list.iter().map(std::string::ToString::to_string).collect(),
             ..Flags::default()
         }
     }
@@ -462,5 +566,35 @@ mod tests {
     fn replacing_with_same_flags_in_other_case_reports_no_change() {
         let mut flags = keywords(&["$Work"]);
         assert!(!flags.apply(StoreMode::Replace, &keywords(&["$WORK"])));
+    }
+
+    #[test]
+    fn header_fields_are_unfolded_up_to_the_blank_line() {
+        let raw = b"Subject: two\r\n  lines\r\nMessage-ID:\r\n <a@example.org>\r\n\r\nBody: no\r\n";
+        assert_eq!(
+            header_fields(raw),
+            [
+                ("Subject".to_owned(), "two lines".to_owned()),
+                ("Message-ID".to_owned(), "<a@example.org>".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn list_and_bulk_fields_mean_sent_in_bulk() {
+        for field in [
+            "List-Id: Rust users <rust-users.example.org>",
+            "list-unsubscribe: <mailto:leave@example.org>",
+            "Precedence: Bulk",
+            "Auto-Submitted: auto-generated",
+        ] {
+            assert!(sent_in_bulk(&header_fields(field.as_bytes())), "{field}");
+        }
+    }
+
+    #[test]
+    fn personal_mail_is_not_sent_in_bulk() {
+        let raw = b"From: ada@example.org\r\nPrecedence: first-class\r\nAuto-Submitted: no\r\n";
+        assert!(!sent_in_bulk(&header_fields(raw)));
     }
 }

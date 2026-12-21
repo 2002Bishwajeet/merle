@@ -1,44 +1,255 @@
 # Design direction
 
-rust-mail should feel calm, fast and quiet: a reading tool, not a dashboard. Think of the restraint of Apple Mail and Mimestream with the keyboard speed of Superhuman, on GPUI Kit's shadcn-like base.
+The product is called **Merle** (owner, 21 Dec 2026; the repo keeps its name). Merle should feel calm, fast and quiet: a reading tool, not a dashboard. It should look familiar to anyone who has used Gmail, with the restraint of Apple Mail and Mimestream and the keyboard speed of Superhuman, on GPUI Kit's shadcn-like base.
 
-**Function first (owner, 2026-12-10).** Until the owner and Claude sit down for a UI design session, UI work is functional: GPUI Kit's default components and the theme tokens, correct layout, keyboard paths, states and copy. Don't spend effort on visual styling, custom components or motion beyond that; the visual design comes later.
+**Direction B, "Familiar" (owner, 21 Dec 2026).** The design session chose a Gmail-like layout on shadcn-shaped components, in the taste skill's *framed sheet* style. The tinted frame holds the top bar and sidebar. The work sits on one sheet. This replaces the "function first" rule of 10 Dec 2026: UI work now builds to this file.
 
-**Style: shadcn, decided by the owner (2026-12-10).** Neutral, quiet, content-first, using GPUI Kit's own shadcn-style components and tokens. Not Material UI and not Material 3 Expressive: no Material shapes, elevation, ripples or tonal colour roles on desktop. A native Android app later may follow Material there.
+**Style: shadcn (owner, 10 Dec 2026).** Quiet and content-first, built from GPUI Kit's own shadcn-style components. Not Material UI and not Material 3 Expressive: no Material shapes, elevation or ripples on desktop. **Colour (owner, 21 Dec 2026):** the Merle palette, a role table (see Colour).
 
-This file sets product-level choices. Everything else follows GPUI Kit's Design Guides (`.claude/skills/gpui-kit-design-guides/`), which every UI change must read. Where they differ, this file wins. The taste skill (`~/.claude/skills/design-taste-frontend`, app-screens guidance) is the bar for avoiding a generic, template look: apply its principles, not its web specifics.
+This file sets the product-level choices. Everything else follows GPUI Kit's Design Guides (`.claude/skills/gpui-kit-design-guides/`), which every UI change must read. Where they differ, this file wins. The taste skill (`~/.claude/skills/design-taste-frontend`, `references/app-screens.md`) is the bar against a template look.
 
 ## Principles
 
-1. **Content first.** Mail text is the loudest thing on screen. Chrome (toolbars, borders, badges) is low contrast and few. No decorative gradients, shadows only for overlays.
-2. **One accent.** A single accent colour for selection, focus and the primary action. Unread is shown by weight and a small dot, not colour floods. Red only for destructive confirmation and errors.
-3. **Quiet density.** Comfortable by default (list rows ~56 px with two lines: sender + subject, snippet muted), compact option (~36 px, one line). Never cramped.
+1. **Content first.** Mail text is the loudest thing on screen. Chrome (toolbars, borders, badges) is low contrast and sparse. No gradients, glows, glass or emoji. Shadows only on what floats (menus, popovers, dialogs, toasts).
+2. **Colour by role, monotone.** Every colour is a role from the Colour table, and nothing sets a colour outside it.
+   - Hue appears in at most one accent, in `unread-dot` (and `cta` if the owner wants it there).
+   - Selection uses `selected`.
+   - Never violet or indigo.
+   - `error` is used only for errors, failed signatures and confirmed destruction.
+3. **Unread is read at a glance.** Unread rows set the sender and subject at 600 in `ink`, and read rows at 400 in `mute`. The dot is a third cue, not the only one.
 4. **Keyboard everything.** Every action has a key and shows it in its tooltip and in the command palette (Ctrl/Cmd-K). The mouse is optional.
-5. **Instant.** Every interaction responds within one frame from local state; the network catches up in the background. No spinners for local actions; a thin progress line for sync.
-6. **Trust is visible.** Encryption and signature state are always shown in the reader header with a lock/seal glyph and a plain-language line ("Encrypted · Signed by Alice ✓"). Blocked remote content shows a quiet bar, not a warning.
+5. **Instant.** Every interaction responds within one frame from local state, and the network catches up in the background. No spinners for local actions. Sync shows real counts, never a bare "Syncing…".
+6. **Trust is visible when it means something.** Encrypted or signed mail shows a trust line in the reader header ("Encrypted · Signed by Alice"). A failed or unverified signature shows in `error`, or with a warning glyph, plus its action. Plain mail shows no trust line at all, because a line that is always there teaches people to ignore it. Blocked remote content shows a quiet one-line bar, not a warning.
 7. **Agents are visible too.** Drafts or actions made through MCP carry a small "via agent" marker, and the activity log is one click away.
+8. **Placed space, not leftover space.** Content columns have a maximum width (reader body ~660 px, settings panel ~640 px). Controls sit next to their labels, never 1,000 px away.
 
-## Layout
+## Shell
 
-- Three panes: sidebar (accounts, mailboxes, unread counts; collapsible), message list, reader. Below ~1000 px wide the reader replaces the list (back with Esc).
-- The reader keeps a readable measure: body text max ~72 characters wide, centred in the pane.
-- Compose opens as a pane over the reader, not a separate window, with To/Cc/Subject collapsed into one line until focused.
-- Empty states are one short sentence and one action.
+```
+┌ frame ───────────────────────────────────────────────────────────┐
+│ [mark]        [ Search mail                         / ]   [acct] │ 48 px top bar, no rule
+│ ┌ sidebar ─┐ ┌ sheet (sheet, 1 px line, 16 px radius) ─────────┐ │
+│ │ Compose  │ │ list header │ reader toolbar                   │ │
+│ │ Inbox  5 │ │ tabs        │                                  │ │
+│ │ Snoozed 2│ │ rows…       │ subject / sender / body / reply  │ │
+│ │ …        │ │             │                                  │ │
+│ │ Accounts │ │             │                                  │ │
+│ │ Settings │ │             │                                  │ │
+│ └──────────┘ └─────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────── 8 px inset right and bottom
+```
 
-## Type, colour, spacing
+- **Frame.** The top bar and sidebar share one `frame` with no rule between them. The sheet butts against both and is inset 8 px from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow.
+- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
+- **Sidebar (232 px).**
+  - A `Compose` button (40 px, `C`) in `cta` with `cta-ink` at the top.
+  - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
+  - Then the Accounts group, Labels when they exist, and Settings as one left-aligned row at the bottom.
+  - Rows are 36 px (generous spacing), with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with its label at 600 in `ink`. Group labels are 12/500 `mute`, in sentence case.
+  - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
+  - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a status glyph with a tooltip. There is no footer paragraph.
+- **List column.**
+  - A 48 px header holds the title (16/600) with its count in `mute` after an en space, and the list actions on the right.
+  - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
+  - Width: preferred 28 rem, min 22 rem, max 36 rem, resizable and persisted.
+- **Reader** fills the rest of the sheet (see Reader).
+- **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the sheet; Enter or a click pushes the reader over it, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
 
-- System UI font for chrome; body text 15 px with 1.5 line height in the reader; list 14 px.
-- Use GPUI Kit's theme tokens and spacing scale (`cx.theme().spacing_tokens()`); never hard-code colours or pixel gaps outside the theme layer. Light and dark from day one, following the OS setting.
-- Neutral greys with a slightly cool tint; accent default blue-violet, user-selectable later.
+## List row
+
+| | Comfortable (default) | Compact |
+|---|---|---|
+| Height | ~84 px, 12 px padding | 36 px |
+| Leading lane | 32 px avatar (initial on its tint) | 8 px unread dot lane |
+| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 12 rem) · subject — snippet · time |
+
+- **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
+- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the avatar lane's corner (comfortable) or in the dot lane (compact).
+- **Read.** The sender and subject are at 400 in `mute`, and the time is in `mute`.
+- **The snippet** is 13/400 `mute` on one line with an ellipsis.
+- **The time** is 12 px with tabular figures, right-aligned in a fixed slot; the flag sits in its own slot and never moves it.
+- **Label chip.** 11/500, 20 px tall, 4 px radius, on `chip` (or `label-n` for user labels) in `ink`.
+- **The thread count** is a `mute` "· 3" after the sender, never "(3)" in `ink`.
+- **States**, each distinct:
+  - hover: `active` fill;
+  - selected (the cursor): `selected` fill plus a 2 px `ink` bar inside the left edge;
+  - checked (multi-select): `active` fill, with a check replacing the avatar in the same lane so the text never moves;
+  - keyboard focus: the focus ring.
+
+## Reader
+
+- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
+- **Header.**
+  - The subject at 22/600, with its folder as a `chip` after it.
+  - Below the subject:
+    - a 40 px avatar;
+    - the sender name at 14/600 and the address in `mute`;
+    - "to me" or the recipients in `mute` below the name;
+    - the date right-aligned in `mute`.
+  - Unsubscribe is a quiet text button next to the sender.
+  - Original / Simplified is a two-option segmented control.
+- **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", with an `ok` seal glyph. A failed signature is in `error`, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
+- **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
+- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`.
+- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`).
+- **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
+
+## Compose
+
+- Opens as a pane over the reader, with the original visible above a reply, never as a separate window.
+- **Fields.** From (when there are several identities, #92), then To, with `Cc Bcc` as text toggles at its right, then Subject. The fields collapse to one line ("To Ada, Bob · Q1 roadmap") until focused.
+- **Body.** Borderless on the sheet, with the caret as the only focus cue: no ring around the whole body.
+- **Bottom bar.** `Send` (filled `cta`, `Ctrl-Enter`, with a split arrow for Send later), then attach, formatting, and the encryption toggle with its state in the tooltip. Discard sits at the far right. Close and minimise sit alone at the pane's top right.
+- **Send.** One toast at bottom centre: "Sending in 9 s · Undo  Ctrl Z", which becomes "Sent" or "Queued, will send when online". Never two toasts for one action.
+
+## Settings
+
+- It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area**: Accounts, Appearance, Notifications, Compose, Encryption, Agents, About. The area's name is the view's title at 24/600, and Esc returns to the mail.
+- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below.
+- **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
+- **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
+- **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
+- Fingerprints and keys are in monospace.
+
+## Onboarding
+
+The first launch is a centred 440 px card on `frame`. It has a progress line of four dots from step 2 on. Steps:
+
+1. **Welcome.** The mark, "Your mail, fast and private." at 24/600, one `mute` sentence (all accounts in one inbox, encrypted on this device, OpenPGP built in, agents only where you let them), `Add an account` (primary) and `Import from Thunderbird` (outline, once import exists).
+2. **Add an account.** Email and app password only, both 40 px. Autoconfig's answer appears as one line: "Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit". Edit reveals the IMAP **and** SMTP fields. Errors sit under the field they concern, in one sentence, with OS detail behind "Details". `Back` / `Sign in`. While it connects the form is disabled and the button shows a spinner.
+3. **Getting your mail.** A progress bar at the true ratio, "Inbox · 3,120 of 5,040 headers". While it runs, Appearance (Light / Dark / System swatches) and Density (Comfortable / Compact), applied live.
+4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add merle -- merle-mcp`).
+5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
+
+## Brand
+
+**Name.** Merle, French for blackbird. The wordmark is lowercase `merle`. Copy says Merle; crates and binaries keep their names until a rename issue says otherwise.
+
+**Mark.** `docs/brand/merle-mark.svg`: the Phoenician letter mem, the ancestor of M, which began as the Egyptian sign for water, drawn as one white wave stroke with a small wave beneath, on an Aegean (`cta`) rounded square. It must read at 16 px. It is the app icon, the top-bar mark, the welcome mark and the rail mark; nothing else is drawn as a logo.
+
+**Palette.** From Paris and the Aegean: wrought-iron ink, zinc grey, an off-white frame around a white sheet, and one Aegean blue that is the only accent. Every neutral carries a trace of the Aegean hue (owner, 21 Dec 2026, over the earlier warm greys), so all greys are one colour family. Métro green, café-awning burgundy and olive are label colours. Never yellow, violet or indigo.
+
+## Colour: roles
+
+Code and issues use **role names only**. A palette is one table of values for these roles. The light and dark sets swap as one table.
+
+| Role | Use | Light | Dark |
+|---|---|---|---|
+| `frame` | top bar, sidebar, onboarding page | `#f5f7fa` | `#0b0c0e` |
+| `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
+| `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1a1c20` |
+| `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
+| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#ececee` |
+| `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
+| `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
+| `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#202227` |
+| `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
+| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
+| `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
+| `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
+| `error` | errors, failed signature, confirmed destruction (added: the owner's list has no red role, but DESIGN needs one) | `#a8202a` | `#f2a7a7` |
+
+**Rules:**
+- Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
+- Never violet or indigo, and no gradients or glows.
+- Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
+- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd and chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
+- One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
+- Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
+
+## Type, shape and space
+
+**Type.** Inter, bundled (Regular 400, Medium 500, Semibold 600; OFL-1.1), with the system face as fallback for other scripts (Noto: CJK, Arabic, Hebrew, Devanagari, Thai). The base size is 14. Tabular figures are used for times, counts and sizes. Sentence case throughout, with no tracked capitals. No serif in the app: the Fraunces wordmark ships as the drawn mark's companion in brand assets only.
+
+| Size | Line | Weight | Role |
+|---|---|---|---|
+| 12 | 16 | 400 / 500 | meta: times, counts, group labels, chips (11 for chips only) |
+| 13 | 18 | 400 | chrome: snippets, notices, the trust line, descriptions |
+| 14 | 20 | 400 / 500 / 600 | body: list rows, nav, controls, field labels (500) |
+| 15 | 1.7 | 400 | reader body |
+| 16 | 24 | 600 | pane titles, settings section titles (500) |
+| 22 | 28 | 600 | reader subject |
+| 24 | 32 | 600 | onboarding step titles, settings view title |
+
+**Shape and space.** The intent is generous spacing: room around rows and the reader, never cramped.
+
+| Token | Value |
+|---|---|
+| Radius | 8 / 12 / 16, tight or soft: to be decided with the palette (chip, control, card / sheet); avatar full |
+| Spacing | 4 px base: 4, 8, 12, 16, 24, 32 |
+| Pane inset | 16 in the list; 36–48 in the reader; 24 inside settings; sheet inset 8 |
+| Control height | 32 (toolbar, top bar, chrome), 40 (forms, onboarding, Compose) |
+| Header height | 48 for the top bar and every pane header, so titles share a baseline |
+| Rows | list ~84 comfortable (two lines, 12 px padding) / 36 compact; sidebar 36 |
+| Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
+
+**Where tokens live in code.**
+- Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
+- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accented`).
+- The no-literals test: `crates/app/src/theme/literals.rs`.
+- Bundled fonts and icons: `crates/app/src/assets.rs`.
+- The reader's page colours: `crates/render/src/lib.rs` (#246).
+- The stored accent setting: `crates/engine/src/settings.rs` `Accent`, Blue by default. What the setting offers is decided with the palette.
+- No colour or pixel literal appears outside the theme layer: use `cx.theme()` tokens and the spacing scale.
+
+## States
+
+- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader.
+- **No selection.** The reader is blank apart from a `mute` key hint ("J K to move · Enter to open").
+- **Inbox zero.** "You're all caught up" at 16/500 and one `mute` line ("Archived mail is in Archive"). No illustration, no confetti.
+- **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line shows true counts ("Fetching Inbox · 3,120 of 5,040"). It is never "No messages here." while syncing.
+- **Loading.** The final layout, with each value replaced by a flat `field` bar at its real size and rows at their real pitch. No shimmer, and no shift when the data lands.
+- **Error.** Inside the block that failed, never full-screen: one sentence saying what failed and when it was last good, and a `Retry` text button. `error` only on a small icon.
+- **Offline.** A thin, neutral strip under the list header ("Offline · changes will sync when mail.example.com is back · Retry") and a glyph on the account. Never red.
+- **Login refused.** The same strip, with `Update password` opening the account dialog.
 
 ## Motion
 
-Short and functional: 120–180 ms ease-out for panes and selection, none for list scrolling or typing. Respect reduced-motion. Archive/delete animate the row out so the user sees where it went, and show an Undo toast for 5 seconds.
+Short and functional: 120–180 ms ease-out, and only where it explains a change. Reduced motion turns all of it off.
+
+Allowed:
+- **Archive, delete, snooze.** The row collapses its height (~140 ms) while the next row moves up into the cursor. Then one bottom-centre toast for 5 s: "Archived · Undo  Ctrl Z".
+- **Selection move.** The cursor fill moves at once, and the reader content cross-fades for ~100 ms.
+- **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
+- **Toggle.** The switch knob slides (120 ms).
+- **Overlays.** The palette, pickers and menus use a 100 ms fade and scale from 98%.
+
+Banned:
+- animated counters or badges;
+- skeleton shimmer;
+- confetti;
+- bounce or spring;
+- ripples or elevation changes on press;
+- animating list scroll, typing or theme switches;
+- hover-only toolbars;
+- two toasts for one action.
 
 ## Copy
 
-Plain, short, sentence case. "Archive", not "Move to archive folder". Errors say what happened and what to do ("Can't reach mail.example.com. Working offline; changes will sync when it's back.").
+Plain, short, sentence case. "Archive", not "Move to archive folder". Errors say what happened and what to do ("Can't reach mail.example.com. Working offline; changes will sync when it's back."). Toasts follow "Verb · object · Undo · key". A dialog names the object and the verb: `Remove "Work"?` with `Remove`, not "Are you sure?" with OK.
 
 ## Review checklist for UI PRs
 
-Screenshots in light and dark at 1280×800 and 900×700; keyboard path works without the mouse; no hard-coded colours or gaps; text never clipped or overlapping; focus visible; reduced motion respected; idle RSS within budget.
+- Screenshots in light **and** dark at 1280×800 and 900×700, opened and checked against this file.
+- The keyboard path works without the mouse.
+- No hard-coded colours or gaps.
+- Text is never clipped or overlapping, and every text role passes 4.5:1 on the role it sits on.
+- Focus is visible.
+- Reduced motion is respected.
+- Idle RSS is within budget.
+- Polish (owner, 21 Dec 2026):
+  - Few alignment edges: elements share left edges and baselines instead of each starting somewhere new.
+  - Neutrals stay in the palette's hue; no stray flat or blue-black greys.
+  - No thin or small text: nothing under 12 px, and nothing under 14 px lighter than 400.
+  - Labels and buttons never wrap onto a second line; shorten the label or collapse to an icon with a tooltip.
+  - The focus ring is never removed or hidden behind a hover style.
+  - Nothing scrolls sideways at 900 px or wider, except a message body wider than the reader, and then only that body.
+  - The selection (`selected`) and the cursor bar stand out clearly from hover (`active`).
+  - Elements that overlap while animating (a toast over a row, a popover over the list) fade as one group, not one by one.
+  - Motion is eased and runs at the display's frame rate; nothing steps or stutters below 24 fps.
+  - Urgency is said in words ("The server refused the password"), never only by a red colour.
+  - Shadows appear only on what floats (menus, popovers, dialogs) and are tinted with `ink`, never pure black.
+  - Code, fingerprints, key IDs and ports use a monospace face with a slashed or dotted zero.
+  - Quoted text hangs its opening quote mark outside the text edge.

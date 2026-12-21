@@ -18,12 +18,16 @@ if [ "${1:-}" = --changed ]; then
     *) scope=(); for p in $affected; do scope+=(-p "$p"); done ;;
   esac
 fi
+# Red/green (the diff guard's redgreen.command) builds only these crates, on the branch and on the base commit.
+export GATE_SCOPE="${scope[*]}"
 mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
 fail=0
+# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests (CI runs them as parallel jobs).
 check() {
   local name=$1; shift
+  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [ "$name" != test ] && return ;; esac
   local log=.harness/gate/$name.log
   "$@" >"$log" 2>&1
   local code=$?
@@ -32,6 +36,8 @@ check() {
     echo "FAIL $name (exit $code) — last lines of $log:"; tail -25 "$log" | sed 's/^/    /'; fail=1
   fi
 }
+check migrations scripts/harness/migrations.sh
+check migrations-test scripts/harness/migrations-test.sh
 check fmt cargo fmt --all -- --check
 if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   check clippy cargo clippy "${scope[@]}" --all-targets --locked -- -D warnings
@@ -48,10 +54,27 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
     fi
   fi
   if [ ${#tests[@]} = 0 ]; then echo "SKIP test (GUI crates only; CI runs them)"
-  else check test cargo nextest run "${tests[@]}" --locked --no-tests=warn; fi
+  else
+    # perf_* tests assert wall-clock budgets; a loaded local machine fails them without a regression.
+    [ -z "${CI:-}" ] && tests+=(-E 'not test(/(^|::)perf_/)')
+    check test cargo nextest run "${tests[@]}" --locked --no-tests=warn
+  fi
 fi
 check deny cargo deny --log-level error check
-check diff-guard scripts/harness/diff-guard.sh
+check boundaries scripts/harness/boundaries.sh
+# Main sync and the diff guard are Ergane's (private, never committed here): CI fetches them into ERGANE_BIN; locally
+# they come from the installed plugin.
+ergane_run=${XDG_DATA_HOME:-$HOME/.local/share}/ergane/bin/ergane-run
+if [ -n "${ERGANE_BIN:-}" ]; then ergane=("$ERGANE_BIN/ergane")
+elif [ -x "$ergane_run" ]; then ergane=("$ergane_run")
+elif command -v ergane >/dev/null; then ergane=(ergane)
+else ergane=(); fi
+if [ ${#ergane[@]} = 0 ]; then
+  case ${GATE_PART:-all} in test) ;; *) echo "SKIP main-sync, diff-guard (Ergane's helpers unavailable: no ERGANE_BIN, as on fork PRs, and no installed Ergane plugin)" ;; esac
+else
+  check main-sync "${ergane[@]}" main-sync
+  check diff-guard "${ergane[@]}" diff-guard
+fi
 printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json
 exit $fail

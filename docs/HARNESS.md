@@ -3,19 +3,28 @@
 ## Checks
 
 `scripts/gate.sh` is the definition of done. It runs:
+- migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo nextest run`;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
+- crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
+- main sync (Ergane's `main-sync.sh`): the branch merges cleanly into `origin/main`;
+- red/green (in the diff guard, off `main`): every test function the branch adds or changes must fail on the base commit and pass on the branch. It builds only the crates in the gate's scope, on both commits;
+- on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
+
+**Every repeated review finding becomes a check.** When the same kind of problem sends two fix rounds back, add a lint, test or gate script that catches it, with a message that says what to do instead. A rule in prose is the last resort, for judgement calls only. The run report counts fix rounds by cause to show where.
+
+Tests named `perf_*` assert wall-clock budgets. The local gate skips them (a busy machine fails them with no regression); CI runs them.
 
 It writes its result to `.harness/gate.json`.
 
-- Locally: `scripts/harness/serial.sh scripts/gate.sh --changed`. Use `-p <crate>` while iterating.
+- Agents run it on GitHub, not on the G14: `ergane ci-gate` runs `cargo fmt --all` and commits what it changes (so formatting never costs a fix round), pushes the branch, dispatches CI (gate + ui jobs, GUI tests included) and waits; exit 75 means still running, so run it again. Locally they only run the tests they are working on. A person can still run `scripts/harness/serial.sh scripts/gate.sh --changed`.
 - `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.
-- Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory.
+- Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory. A second slot takes clippy and non-GUI test runs when 9 GB or more is free, so iterate with those (`cargo nextest run -p <crate> -E 'test(<name>)'`) and run the full gate once, at the end.
 
 ## UI verification
 
@@ -28,14 +37,14 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 
 ## Landing
 
-Agents never wait on CI. They open the PR and move on to the next issue. `scripts/harness/lander.sh`, a systemd timer every 2 minutes:
+Agents never wait on CI. They open the PR and move on to the next issue. Ergane's lander, a systemd timer every 2 minutes:
 - merges green harness PRs;
 - updates branches that are behind main;
 - labels red or conflicting PRs `ci-failed` and comments with the failing log, so the next wave sends a fix agent;
 - labels a PR `blocked` after 2 fix rounds;
 - stops merging while `main` is red.
 
-`/implement --loop` waits on `scripts/harness/wait-prs.sh` when only in-flight PRs are holding things up.
+`/ergane:implement --loop` waits on `ergane wait-prs` when only in-flight PRs are holding things up.
 
 ## Fix rounds
 
@@ -43,7 +52,7 @@ After checks and review, an agent fixes what failed, and the round repeats while
 
 ## Unattended runs
 
-Nobody may be watching. `scripts/harness/clock.sh` prints how much of the run is left, so size your work to fit it.
+Nobody may be watching. `ergane clock` prints how much of the run is left, so size your work to fit it.
 
 Don't stop for any of these reasons:
 - to ask whether to continue;
@@ -61,10 +70,11 @@ Real STOP conditions (stop and report, don't improvise):
 - scope that turns into a separate feature;
 - an environment problem you can't fix.
 
-For environment problems, run `scripts/harness/report-problem.sh "<what is wrong>"`.
+For environment problems, run `ergane report-problem "<what is wrong>"`.
 
-Helpers live in `scripts/harness/`:
-- `select.mjs`: decides which issues are ready;
-- `watchdog.sh`: restarts a dead run;
-- `cleanup.sh`: removes worktrees, branches and caches;
-- `overnight.sh`: starts a run.
+The harness itself is the Ergane plugin (`/ergane:implement`, `/ergane:harness-status`, `ergane <helper>`), configured by `.harness/config.toml`. `ergane metrics` prints the last runs' rounds, stalls and idle lanes. Ergane is private, so none of its code is committed here (`ci.public = true`; `config.mjs check` fails if `.harness/bin/` holds files). Its CI helpers (`main-sync.sh`, `diff-guard.sh` with `red-green.mjs`) are fetched at run time: the gate job's "Ergane helpers" step shallow-clones the Ergane release pinned in `.claude/settings.json` into the runner's temp dir with the `ERGANE_DEPLOY_KEY` secret (a read-only deploy key on the Ergane repo) and passes the bin dir to `scripts/gate.sh` as `ERGANE_BIN`. Bumping the pin's `ref` moves CI too. Without `ERGANE_BIN`, `gate.sh` runs them through the installed plugin (`~/.local/share/ergane/bin/ergane-run`, else `ergane` on PATH), and with neither, as on fork PRs (no secrets), it skips main sync and the diff guard and says so.
+
+rust-mail keeps its own checks in `scripts/harness/`:
+- `migrations.sh` (+ `migrations-test.sh`): migration numbers;
+- `boundaries.sh`: crate edges;
+- `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`).

@@ -4,7 +4,10 @@
 //! [`Session`] answers them from a tokio TLS socket.
 
 mod convert;
+mod tls;
 mod updates;
+
+pub use tls::web_tls;
 
 use std::fmt::Display;
 use std::io;
@@ -16,13 +19,14 @@ use std::time::Duration;
 
 use engine::{
     Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary, ModSeq,
-    Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    PartBytes, Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
 use io_imap::coroutine::{ImapCoroutine, ImapCoroutineState, ImapYield};
 use io_imap::rfc2177::idle::{ImapIdle, ImapIdleError, ImapIdleOptions, ImapIdleYield};
 use io_imap::rfc3501::append::ImapMessageAppendOptions;
+use io_imap::rfc3501::copy::ImapMessageCopyOptions;
 use io_imap::rfc3501::fetch::ImapMessageFetchOptions;
 use io_imap::rfc3501::login::ImapLoginOptions;
 use io_imap::rfc3501::search::ImapMessageSearchOptions;
@@ -50,7 +54,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-use crate::convert::Fetched;
+use crate::convert::{Fetched, SUMMARY_FIELDS};
 use crate::updates::Updates;
 
 const READ_BUFFER: usize = 16 * 1024;
@@ -63,6 +67,8 @@ const DONE_ANSWER: Duration = Duration::from_secs(10);
 pub struct Session<S = TlsStream<TcpStream>> {
     conn: Connection<S>,
     capabilities: Vec<Capability<'static>>,
+    selected: Option<String>,
+    keywords_allowed: bool,
 }
 
 type Wake<'a> = Pin<&'a mut (dyn Future<Output = ()> + Send + 'a)>;
@@ -110,7 +116,91 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         Ok(Self {
             conn,
             capabilities: greeting.capability,
+            selected: None,
+            keywords_allowed: true,
         })
+    }
+
+    /// MOVE without MOVE: `\\Deleted` is set first so a replay after a failure can tell the copy
+    /// may exist already, and then copies only what `to` doesn't hold by Message-ID. The flag
+    /// stays only when the failed expunge will be retried ([`Error::is_retried`]).
+    async fn copy_then_expunge(&mut self, uids: &[Uid], to: &str) -> Result<()> {
+        let sources = self.fetch_summaries_of(uids).await?;
+        let present = self.already_in(to, &sources).await?;
+        let to_copy: Vec<Uid> = sources
+            .iter()
+            .map(|s| s.uid)
+            .filter(|uid| !present.contains(uid))
+            .collect();
+        let live: Vec<Uid> = sources.iter().map(|s| s.uid).collect();
+        let deleted = Flags {
+            deleted: true,
+            ..Flags::default()
+        };
+        self.store_flags(&live, StoreMode::Add, &deleted).await?;
+        if let Some(set) = convert::uid_set(&to_copy) {
+            let opts = ImapMessageCopyOptions { uid: true };
+            if let Err(e) = self.conn.copy(set, mailbox_arg(to)?, opts).await.map_err(error) {
+                let fresh: Vec<Uid> = sources
+                    .iter()
+                    .filter(|s| !s.flags.deleted)
+                    .map(|s| s.uid)
+                    .collect();
+                let _ = self.store_flags(&fresh, StoreMode::Remove, &deleted).await;
+                return Err(e);
+            }
+        }
+        if let Err(e) = self.expunge(&live).await {
+            if !e.is_retried() {
+                let _ = self.store_flags(&live, StoreMode::Remove, &deleted).await;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The `sources` already marked `\\Deleted` (an earlier move got that far) whose Message-ID
+    /// is in `mailbox`. Selects `mailbox` for the search and then the mailbox it was in.
+    async fn already_in(&mut self, mailbox: &str, sources: &[MessageSummary]) -> Result<Vec<Uid>> {
+        let marked: Vec<_> = sources
+            .iter()
+            .filter(|s| s.flags.deleted)
+            .filter_map(|s| Some((s.uid, s.envelope.message_id.as_deref()?)))
+            .collect();
+        let Some(back) = self.selected.clone().filter(|_| !marked.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let searched = match self.select(mailbox).await {
+            Ok(_) => {
+                let mut found = Vec::new();
+                let mut failed = None;
+                for (uid, id) in marked {
+                    match self.uid_search(convert::header_key("Message-ID", id)?).await {
+                        Ok(hits) if !hits.is_empty() => found.push(uid),
+                        Ok(_) => {}
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                failed.map_or(Ok(found), Err)
+            }
+            Err(Error::NotFound(_)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        };
+        self.select(&back).await?;
+        searched
+    }
+
+    /// IMAP4rev2 folds MOVE and UID EXPUNGE into the base protocol.
+    fn offers(&self, capability: &Capability<'static>) -> bool {
+        self.capabilities.contains(capability)
+            || (matches!(capability, Capability::Move | Capability::UidPlus)
+                && self
+                    .capabilities
+                    .iter()
+                    .any(|c| c.to_string().eq_ignore_ascii_case("IMAP4rev2")))
     }
 
     fn condstore(&self) -> bool {
@@ -125,16 +215,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         items: Vec<MessageDataItemName<'static>>,
         modifiers: Vec<FetchModifier>,
     ) -> Result<Vec<Vec1<MessageDataItem<'static>>>> {
+        let (fetched, partial) = self.fetch_in_part(set, items, modifiers).await?;
+        if !partial.is_empty() {
+            return Err(Error::Protocol(undecoded(0, &partial)));
+        }
+        Ok(fetched)
+    }
+
+    /// Like [`fetch`](Self::fetch), with the responses that decoded only in part.
+    async fn fetch_in_part(
+        &mut self,
+        set: SequenceSet,
+        items: Vec<MessageDataItemName<'static>>,
+        modifiers: Vec<FetchModifier>,
+    ) -> Result<(Vec<Vec1<MessageDataItem<'static>>>, Vec<ImapFetchPartial>)> {
         let opts = ImapMessageFetchOptions { uid: true, modifiers };
         let items = MacroOrMessageDataItemNames::MessageDataItemNames(items);
         self.conn.fetching = true;
         let out = self.conn.fetch(set, items, opts).await;
         self.conn.fetching = false;
         let out = out.map_err(fetch_error)?;
-        if !out.skipped.is_empty() || !out.partial.is_empty() {
+        if !out.skipped.is_empty() {
             return Err(Error::Protocol(undecoded(out.skipped.len(), &out.partial)));
         }
-        Ok(out.data.into_values().collect())
+        Ok((out.data.into_values().collect(), out.partial))
     }
 
     async fn flag_updates(
@@ -154,6 +258,88 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
         updates.sort_by_key(|update| update.uid);
         Ok(updates)
     }
+
+    /// Summaries of the messages in `set` whose UID is `wanted`, in UID order: a server may
+    /// answer for more than was asked.
+    async fn summaries(
+        &mut self,
+        set: SequenceSet,
+        wanted: impl Fn(Uid) -> bool,
+    ) -> Result<Vec<MessageSummary>> {
+        let fields = SUMMARY_FIELDS
+            .into_iter()
+            .map(|name| AString::try_from(name).map_err(invalid))
+            .collect::<Result<Vec<_>>>()?;
+        let fields = Vec1::try_from(fields).map_err(invalid)?;
+        let mut items = vec![
+            MessageDataItemName::Uid,
+            MessageDataItemName::Flags,
+            MessageDataItemName::Envelope,
+            MessageDataItemName::BodyExt {
+                section: Some(ImapSection::HeaderFields(None, fields)),
+                partial: None,
+                peek: true,
+            },
+        ];
+        if self.condstore() {
+            items.push(MessageDataItemName::ModSeq);
+        }
+        let fetched = self.fetch(set, items, Vec::new()).await?;
+        let mut summaries: Vec<MessageSummary> = fetched
+            .iter()
+            .filter_map(|items| Fetched::new(items.as_ref()).summary())
+            .filter(|summary| wanted(summary.uid))
+            .collect();
+        summaries.sort_by_key(|summary| summary.uid);
+        Ok(summaries)
+    }
+
+    /// UIDs of the messages matching `key` in the selected mailbox, ascending.
+    async fn uid_search(&mut self, key: SearchKey<'static>) -> Result<Vec<Uid>> {
+        let opts = ImapMessageSearchOptions { uid: true };
+        let found = self.conn.search(Vec1::from(key), opts).await.map_err(error)?.data;
+        let mut uids: Vec<Uid> = found.into_iter().filter_map(|n| Uid::new(n.get())).collect();
+        uids.sort();
+        Ok(uids)
+    }
+
+    /// Up to `max_len` bytes from `offset` of what `item` names given that range: a
+    /// `BODY.PEEK[section]<offset.max_len>` or `BINARY.PEEK[part]<offset.max_len>`.
+    async fn chunk(
+        &mut self,
+        uid: Uid,
+        offset: u64,
+        max_len: u32,
+        item: impl FnOnce((u32, NonZeroU32)) -> Result<MessageDataItemName<'static>>,
+    ) -> Result<Vec<u8>> {
+        let offset = u32::try_from(offset)
+            .map_err(|_| Error::Protocol("IMAP partial fetch offsets stop at 4 GiB".into()))?;
+        let Some(len) = NonZeroU32::new(max_len) else {
+            return Ok(Vec::new());
+        };
+        let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
+        let items = vec![MessageDataItemName::Uid, item((offset, len))?];
+        let (fetched, partial) = self.fetch_in_part(set, items, Vec::new()).await?;
+        let body = fetched
+            .iter()
+            .map(|items| Fetched::new(items.as_ref()))
+            .find(|f| f.uid == Some(uid))
+            .and_then(|f| f.body.map(<[u8]>::to_vec));
+        if partial.is_empty() {
+            return body.ok_or_else(|| Error::NotFound(uid_label(uid)));
+        }
+        // imap-codec doesn't decode the origin RFC 3516 puts after the section of a partial
+        // BINARY item, `BINARY[2]<0> ~{5}`, so its literal is read here.
+        let lost: Vec<_> = partial.iter().flat_map(|message| &message.failed).collect();
+        let ours = partial
+            .iter()
+            .all(|message| message.uid.map(NonZeroU32::get) == Some(uid.get()));
+        match (body, lost.as_slice()) {
+            (None, [item]) if ours => binary_literal(item.raw.declassify()),
+            _ => None,
+        }
+        .ok_or_else(|| Error::Protocol(undecoded(0, &partial)))
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
@@ -162,14 +348,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             ensure_capabilities: true,
             auto_id: None,
         };
-        let capabilities =
-            self.conn
-                .login(username, password, opts)
-                .await
-                .map_err(|e| match refused(&e) {
-                    true => Error::Auth(e.to_string()),
-                    false => error(e),
-                })?;
+        let capabilities = self
+            .conn
+            .login(username, password, opts)
+            .await
+            .map_err(sign_in_error)?;
         self.capabilities = capabilities;
         if self.capabilities.contains(&Capability::QResync) {
             let qresync = Atom::try_from("QRESYNC").map_err(invalid)?;
@@ -211,7 +394,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .await
             .map_err(|e| select_error(e, mailbox))?
             .data;
+        self.selected = Some(mailbox.to_owned());
+        self.keywords_allowed = convert::keywords_allowed(&data);
         convert::sync_state(&data)
+    }
+
+    fn keywords_allowed(&self) -> bool {
+        self.keywords_allowed
     }
 
     async fn status(&mut self, mailbox: &str) -> Result<SyncState> {
@@ -250,33 +439,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .await
             .map_err(|e| select_error(e, mailbox))?
             .data;
+        self.selected = Some(mailbox.to_owned());
+        self.keywords_allowed = convert::keywords_allowed(&data);
         let vanished = convert::uid_ranges(&data.vanished_earlier);
         Ok((convert::sync_state(&data)?, Some(vanished)))
     }
 
     async fn fetch_summaries(&mut self, uids: UidRange) -> Result<Vec<MessageSummary>> {
-        let references = AString::try_from("REFERENCES").map_err(invalid)?;
-        let mut items = vec![
-            MessageDataItemName::Uid,
-            MessageDataItemName::Flags,
-            MessageDataItemName::Envelope,
-            MessageDataItemName::BodyExt {
-                section: Some(ImapSection::HeaderFields(None, Vec1::from(references))),
-                partial: None,
-                peek: true,
-            },
-        ];
-        if self.condstore() {
-            items.push(MessageDataItemName::ModSeq);
-        }
-        let fetched = self.fetch(convert::uid_range(uids), items, Vec::new()).await?;
-        let mut summaries: Vec<MessageSummary> = fetched
-            .iter()
-            .filter_map(|items| Fetched::new(items.as_ref()).summary())
-            .filter(|summary| uids.contains(summary.uid))
-            .collect();
-        summaries.sort_by_key(|summary| summary.uid);
-        Ok(summaries)
+        self.summaries(convert::uid_range(uids), |uid| uids.contains(uid))
+            .await
+    }
+
+    async fn fetch_summaries_of(&mut self, uids: &[Uid]) -> Result<Vec<MessageSummary>> {
+        let Some(set) = convert::uid_set(uids) else {
+            return Ok(Vec::new());
+        };
+        self.summaries(set, |uid| uids.contains(&uid)).await
+    }
+
+    async fn search(&mut self, query: &Query) -> Result<Vec<Uid>> {
+        self.uid_search(convert::search_key(query)?).await
     }
 
     async fn fetch_flags(&mut self, uids: UidRange) -> Result<Vec<FlagUpdate>> {
@@ -296,40 +478,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
     }
 
     async fn list_uids(&mut self) -> Result<Vec<Uid>> {
-        let opts = ImapMessageSearchOptions { uid: true };
-        let found = self
-            .conn
-            .search(Vec1::from(SearchKey::All), opts)
-            .await
-            .map_err(error)?
-            .data;
-        let mut uids: Vec<Uid> = found.into_iter().filter_map(|n| Uid::new(n.get())).collect();
-        uids.sort();
-        Ok(uids)
+        self.uid_search(SearchKey::All).await
     }
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
-        let offset = u32::try_from(offset)
-            .map_err(|_| Error::Protocol("IMAP partial fetch offsets stop at 4 GiB".into()))?;
-        let Some(len) = NonZeroU32::new(max_len) else {
-            return Ok(Vec::new());
-        };
-        let set = convert::uid_set(&[uid]).ok_or_else(|| Error::NotFound(uid_label(uid)))?;
-        let items = vec![
-            MessageDataItemName::Uid,
-            MessageDataItemName::BodyExt {
-                section: None,
-                partial: Some((offset, len)),
+        self.chunk(uid, offset, max_len, |partial| body_item(&Section::Full, partial))
+            .await
+    }
+
+    async fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+        bytes: PartBytes,
+    ) -> Result<Vec<u8>> {
+        self.chunk(uid, offset, max_len, |partial| match bytes {
+            PartBytes::Encoded => body_item(&Section::Part(part.to_vec()), partial),
+            PartBytes::Decoded => Ok(MessageDataItemName::Binary {
+                section: convert::part_numbers(part)?,
+                partial: Some(partial),
                 peek: true,
-            },
-        ];
-        let fetched = self.fetch(set, items, Vec::new()).await?;
-        fetched
+            }),
+        })
+        .await
+    }
+
+    fn can_decode(&self) -> bool {
+        self.capabilities
             .iter()
-            .map(|items| Fetched::new(items.as_ref()))
-            .find(|f| f.uid == Some(uid))
-            .and_then(|f| f.body.map(<[u8]>::to_vec))
-            .ok_or_else(|| Error::NotFound(uid_label(uid)))
+            .any(|c| *c == Capability::Binary || c.to_string().eq_ignore_ascii_case("IMAP4rev2"))
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
@@ -377,10 +556,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             };
             let parts = wanted
                 .iter()
-                .map(|section| fetched.section(section.as_ref()).map(<[u8]>::to_vec))
+                .map(|section| fetched.section(section.as_ref()))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| Error::Protocol(format!("FETCH of {} lacks a section", uid_label(uid))))?;
-            messages.push((uid, parts));
+            let parts = parts.into_iter().map(|part| part.map(<[u8]>::to_vec));
+            if let Some(parts) = parts.collect::<Option<Vec<_>>>() {
+                messages.push((uid, parts));
+            }
         }
         Ok(messages)
     }
@@ -403,15 +585,43 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         let Some(set) = convert::uid_set(uids) else {
             return Ok(());
         };
-        let opts = ImapMessageMoveOptions { uid: true };
+        if self.offers(&Capability::Move) {
+            let opts = ImapMessageMoveOptions { uid: true };
+            self.conn
+                .r#move(set, mailbox_arg(to)?, opts)
+                .await
+                .map_err(error)?;
+            return Ok(());
+        }
+        if !self.offers(&Capability::UidPlus) {
+            return Err(Error::Protocol(
+                "server lacks MOVE and UIDPLUS, move refused".into(),
+            ));
+        }
+        self.copy_then_expunge(uids, to).await
+    }
+
+    async fn create_mailbox(&mut self, name: &str) -> Result<()> {
+        self.conn.create(mailbox_arg(name)?).await.map_err(error)
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
         self.conn
-            .r#move(set, mailbox_arg(to)?, opts)
+            .rename(mailbox_arg(from)?, mailbox_arg(to)?)
             .await
-            .map_err(error)?;
-        Ok(())
+            .map_err(error)
+    }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.conn.delete(mailbox_arg(name)?).await.map_err(error)
     }
 
     async fn expunge(&mut self, uids: &[Uid]) -> Result<()> {
+        if !self.offers(&Capability::UidPlus) {
+            return Err(Error::Protocol(
+                "server lacks UIDPLUS, UID EXPUNGE refused".into(),
+            ));
+        }
         let Some(set) = convert::uid_set(uids) else {
             return Ok(());
         };
@@ -614,33 +824,120 @@ fn uid_label(uid: Uid) -> String {
     format!("UID {}", uid.get())
 }
 
+/// The value of a `BINARY[part]<origin>` FETCH item, `raw` being the item: its literal (or
+/// literal8), or nothing for NIL.
+fn binary_literal(raw: &[u8]) -> Option<Vec<u8>> {
+    let (name, value) = raw.split_at(raw.iter().position(|&byte| byte == b' ')?);
+    let value = &value[1..];
+    if !name.to_ascii_uppercase().starts_with(b"BINARY[") {
+        return None;
+    }
+    if value.eq_ignore_ascii_case(b"NIL") {
+        return Some(Vec::new());
+    }
+    let rest = value.strip_prefix(b"~").unwrap_or(value).strip_prefix(b"{")?;
+    let close = rest.iter().position(|&byte| byte == b'}')?;
+    let len: usize = std::str::from_utf8(&rest[..close])
+        .ok()?
+        .trim_end_matches('+')
+        .parse()
+        .ok()?;
+    let data = rest[close + 1..].strip_prefix(b"\r\n")?;
+    data.get(..len).map(<[u8]>::to_vec)
+}
+
+/// `BODY.PEEK[section]<offset.len>`.
+fn body_item(section: &Section, partial: (u32, NonZeroU32)) -> Result<MessageDataItemName<'static>> {
+    Ok(MessageDataItemName::BodyExt {
+        section: convert::imap_section(section)?,
+        partial: Some(partial),
+        peek: true,
+    })
+}
+
 fn refused(err: &ImapClientError) -> bool {
     err.status().is_some_and(|status| status.kind == StatusKind::No)
 }
 
+fn code(err: &ImapClientError) -> Option<String> {
+    let code = err.status()?.code_bytes()?;
+    Some(String::from_utf8_lossy(&code).into_owned())
+}
+
+fn with_response_code(err: &ImapClientError) -> String {
+    match code(err) {
+        Some(code) => format!("[{code}] {err}"),
+        None => err.to_string(),
+    }
+}
+
+/// Only a refusal that doesn't ask us to come back later blames the password (RFC 5530 §3).
+fn sign_in_error(err: ImapClientError) -> Error {
+    let text = with_response_code(&err);
+    match engine::server_busy(&text) {
+        Some(busy) => busy,
+        None if refused(&err) => Error::Auth(text),
+        None => error(err),
+    }
+}
+
 fn select_error(err: ImapClientError, mailbox: &str) -> Error {
-    match refused(&err) {
-        true => Error::NotFound(format!("{mailbox}: {err}")),
-        false => error(err),
+    let refused = refused(&err);
+    match error(err) {
+        Error::Protocol(text) if refused => Error::NotFound(format!("{mailbox}: {text}")),
+        other => other,
     }
 }
 
-/// A tagged NO to a FETCH is the server turning it away for now, as Gmail's `[THROTTLED]` does,
-/// not an answer that can't be read (RFC 9051 §6.4.5).
+/// A server reply asking the whole account to come back later. After sign-in, `LIMIT`,
+/// `UNAVAILABLE` and `INUSE` answer for one mailbox or message, such as a mailbox whose store is
+/// offline or a hard limit on flags (RFC 5530 §3), so they stay an answer to that command.
+fn busy(err: &ImapClientError) -> Option<Error> {
+    const ONE_COMMAND: [&str; 3] = ["LIMIT", "UNAVAILABLE", "INUSE"];
+    let replied = err.status().is_some() || err.is_connection_lost();
+    let one_command = code(err).is_some_and(|code| ONE_COMMAND.iter().any(|c| code.eq_ignore_ascii_case(c)));
+    if !replied || one_command {
+        return None;
+    }
+    engine::server_busy(&with_response_code(err))
+}
+
+/// A tagged NO to a FETCH with a response code is the server turning it away for now, as
+/// Gmail's `[THROTTLED]` does (RFC 9051 §6.4.5). One without a code, or with `[SERVERBUG]`
+/// (RFC 5530 §3), is a message it can't fetch, so the caller isolates it.
 fn fetch_error(err: ImapClientError) -> Error {
-    match refused(&err) {
-        true => Error::Deferred(err.to_string()),
-        false => error(err),
+    let refused = refused(&err);
+    let message_bug = code(&err).is_none_or(|code| code.eq_ignore_ascii_case("SERVERBUG"));
+    match error(err) {
+        Error::Protocol(text) if refused && !message_bug => Error::Deferred(text),
+        other => other,
     }
 }
 
+/// A tagged NO with one of these codes may pass on its own: a mailbox over quota, in use or
+/// offline (RFC 5530 §3), or Gmail throttling the account.
+const TEMPORARY: [&str; 4] = ["OVERQUOTA", "INUSE", "UNAVAILABLE", "THROTTLED"];
+
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn error(err: ImapClientError) -> Error {
-    match err.is_connection_lost() {
-        true => Error::Network(err.to_string()),
-        false => Error::Protocol(err.to_string()),
+    if let Some(busy) = busy(&err) {
+        return busy;
+    }
+    if err.is_connection_lost() {
+        return Error::Network(err.to_string());
+    }
+    let temporary = refused(&err)
+        && code(&err).is_some_and(|code| {
+            let name = code.split(' ').next().unwrap_or_default();
+            TEMPORARY.iter().any(|t| name.eq_ignore_ascii_case(t))
+        });
+    match temporary {
+        true => Error::Deferred(with_response_code(&err)),
+        false => Error::Protocol(with_response_code(&err)),
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn network(err: io::Error) -> Error {
     Error::Network(err.to_string())
 }
@@ -648,6 +945,7 @@ fn network(err: io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use std::future::pending;
+    use std::sync::Mutex;
 
     use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
 
@@ -659,11 +957,22 @@ mod tests {
     /// A server that answers each command line with the next reply, `TAG` replaced by the
     /// command's tag (for DONE, the IDLE's), then stays connected and silent.
     async fn scripted(replies: &[&'static str]) -> Session<DuplexStream> {
+        scripted_with("IMAP4rev1 CONDSTORE QRESYNC IDLE", replies).await.0
+    }
+
+    /// Like [`scripted`] with the greeting's `capabilities`; also returns the command lines
+    /// received, tag removed.
+    async fn scripted_with(
+        capabilities: &str,
+        replies: &[&'static str],
+    ) -> (Session<DuplexStream>, Arc<Mutex<Vec<String>>>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let replies = replies.to_vec();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = received.clone();
+        let greeting = format!("* OK [CAPABILITY {capabilities}] ready\r\n");
         tokio::spawn(async move {
             let mut server = BufReader::new(server);
-            let greeting = "* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE] ready\r\n";
             server.get_mut().write_all(greeting.as_bytes()).await.unwrap();
             let mut tag = String::new();
             for reply in replies {
@@ -671,13 +980,16 @@ mod tests {
                 server.read_line(&mut line).await.unwrap();
                 if line != "DONE\r\n" {
                     tag = line.split(' ').next().unwrap().to_owned();
+                    log.lock()
+                        .unwrap()
+                        .push(line.trim_end().split_once(' ').unwrap().1.to_owned());
                 }
                 let reply = reply.replace("TAG", &tag);
                 server.get_mut().write_all(reply.as_bytes()).await.unwrap();
             }
             std::future::pending::<()>().await;
         });
-        Session::start(client).await.unwrap()
+        (Session::start(client).await.unwrap(), received)
     }
 
     fn uid(n: u32) -> Uid {
@@ -730,7 +1042,7 @@ mod tests {
         let result = session.fetch_summaries(range(1, 2)).await;
         match result {
             Err(Error::Protocol(text)) => {
-                assert!(text.contains("UID 1") && text.contains("ENVELOPE"), "{text}")
+                assert!(text.contains("UID 1") && text.contains("ENVELOPE"), "{text}");
             }
             other => panic!("{other:?}"),
         }
@@ -746,12 +1058,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn message_with_a_nil_section_is_left_out() {
+        let reply = "* 1 FETCH (UID 1 BODY[] NIL)\r\n* 2 FETCH (UID 2 BODY[] {3}\r\nabc)\r\nTAG OK done\r\n";
+        let mut session = scripted(&[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let fetched = session.fetch_sections(&[uid(1), uid(2)], &[Section::Full]).await;
+        assert_eq!(fetched, Ok(vec![(uid(2), vec![b"abc".to_vec()])]));
+    }
+
+    #[tokio::test]
+    async fn a_decoded_part_is_fetched_with_binary() {
+        let reply = "* 1 FETCH (UID 1 BINARY[2]<0> ~{5}\r\nhello)\r\nTAG OK done\r\n";
+        let (mut session, sent) = scripted_with("IMAP4rev1 BINARY", &[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let chunk = session
+            .fetch_part_chunk(uid(1), &[2], 0, 16, PartBytes::Decoded)
+            .await;
+        assert_eq!(
+            (chunk, sent.lock().unwrap().last().cloned()),
+            (
+                Ok(b"hello".to_vec()),
+                Some("UID FETCH 1 (UID BINARY.PEEK[2]<0.16>)".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn a_binary_item_gives_its_literal_or_nothing_for_nil() {
+        assert_eq!(
+            [
+                binary_literal(b"BINARY[1.2]<0> ~{3}\r\nab\0"),
+                binary_literal(b"binary[1]<8> {2+}\r\nok"),
+                binary_literal(b"BINARY[1]<0> NIL"),
+                binary_literal(b"BODY[1]<0> {2}\r\nok"),
+                binary_literal(b"BINARY[1]<0> ~{9}\r\nshort"),
+            ],
+            [
+                Some(b"ab\0".to_vec()),
+                Some(b"ok".to_vec()),
+                Some(Vec::new()),
+                None,
+                None
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn parts_are_decoded_by_servers_offering_binary_or_imap4rev2() {
+        let mut offered = Vec::new();
+        for capabilities in ["IMAP4rev1 CONDSTORE", "IMAP4rev1 BINARY", "IMAP4rev2"] {
+            offered.push(scripted_with(capabilities, &[]).await.0.can_decode());
+        }
+        assert_eq!(offered, [false, true, true]);
+    }
+
+    #[tokio::test]
     async fn refused_fetch_is_deferred() {
         let reply = "TAG NO [THROTTLED] try again later\r\n";
         let mut session = scripted(&[SELECTED, reply]).await;
         session.select("INBOX").await.unwrap();
         let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
         assert!(matches!(result, Err(Error::Deferred(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_refused_without_a_usable_code_is_not_deferred() {
+        for reply in [
+            "TAG NO Some messages could not be FETCHed (Failure)\r\n",
+            "TAG NO [SERVERBUG] Internal error\r\n",
+        ] {
+            let mut session = scripted(&[SELECTED, reply]).await;
+            session.select("INBOX").await.unwrap();
+            let result = session.fetch_sections(&[uid(1)], &[Section::Full]).await;
+            assert!(matches!(result, Err(Error::Protocol(_))), "{reply}: {result:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -804,6 +1184,189 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expunge_without_uidplus_is_refused_before_anything_is_sent() {
+        let mut session = scripted(&[]).await;
+        let result = session.expunge(&[uid(1)]).await;
+        assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+    }
+
+    /// Moves UID 1 from a selected INBOX to Trash; the commands sent after the SELECT.
+    async fn moved(capabilities: &str, replies: &[&'static str]) -> (Result<()>, Vec<String>) {
+        let mut all = vec![SELECTED];
+        all.extend_from_slice(replies);
+        let (mut session, received) = scripted_with(capabilities, &all).await;
+        session.select("INBOX").await.unwrap();
+        let result = session.move_messages(&[uid(1)], "Trash").await;
+        let received = received.lock().unwrap()[1..].to_vec();
+        (result, received)
+    }
+
+    fn fetched(flags: &str) -> String {
+        format!(
+            "* 1 FETCH (UID 1 FLAGS ({flags}) ENVELOPE (NIL NIL NIL NIL NIL NIL NIL NIL NIL \"<a@x>\"))\r\nTAG OK done\r\n"
+        )
+    }
+
+    fn kinds(sent: &[String], words: usize) -> Vec<String> {
+        sent.iter()
+            .map(|c| c.split(' ').take(words).collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn move_uses_move_when_offered() {
+        let (result, sent) = moved("IMAP4rev1 MOVE", &["TAG OK moved\r\n"]).await;
+        assert_eq!(
+            (result.is_ok(), sent),
+            (true, vec!["UID MOVE 1 Trash".to_owned()])
+        );
+    }
+
+    #[tokio::test]
+    async fn move_is_offered_and_expunge_allowed_by_imap4rev2() {
+        let (result, sent) = moved("IMAP4rev2", &["TAG OK moved\r\n"]).await;
+        let (mut session, _) = scripted_with("IMAP4rev2", &["TAG OK expunged\r\n"]).await;
+        let expunged = session.expunge(&[uid(1)]).await;
+        assert_eq!(
+            (result.is_ok(), sent, expunged.is_ok()),
+            (true, vec!["UID MOVE 1 Trash".to_owned()], true)
+        );
+    }
+
+    #[tokio::test]
+    async fn move_marks_deleted_copies_and_expunges_with_uidplus_only() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG OK expunged\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (result.is_ok(), kinds(&sent, 2)),
+            (
+                true,
+                ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_without_move_or_uidplus_is_refused_before_anything_is_sent() {
+        let (result, sent) = moved("IMAP4rev1", &[]).await;
+        assert_eq!((matches!(result, Err(Error::Protocol(_))), sent), (true, vec![]));
+    }
+
+    #[tokio::test]
+    async fn move_whose_expunge_is_deferred_keeps_deleted_so_a_replay_knows_the_copy_exists() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG NO [UNAVAILABLE] try later\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (matches!(result, Err(Error::Deferred(_))), kinds(&sent, 2)),
+            (
+                true,
+                ["UID FETCH", "UID STORE", "UID COPY", "UID EXPUNGE"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_whose_expunge_is_refused_clears_deleted_again() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG NO expunge failed\r\n",
+            "TAG OK stored\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (
+                matches!(result, Err(Error::Protocol(_))),
+                kinds(&sent, 4).last().cloned()
+            ),
+            (true, Some("UID STORE 1 -FLAGS.SILENT".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn move_replayed_after_the_copy_does_not_copy_again() {
+        let fetch: &'static str = fetched("\\Deleted").leak();
+        let replies = [
+            fetch,
+            SELECTED,
+            "* SEARCH 5\r\nTAG OK found\r\n",
+            SELECTED,
+            "TAG OK stored\r\n",
+            "TAG OK expunged\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (result.is_ok(), kinds(&sent, 2)),
+            (
+                true,
+                [
+                    "UID FETCH",
+                    "SELECT Trash",
+                    "UID SEARCH",
+                    "SELECT INBOX",
+                    "UID STORE",
+                    "UID EXPUNGE"
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn move_replayed_before_the_copy_copies() {
+        let fetch: &'static str = fetched("\\Deleted").leak();
+        let replies = [
+            fetch,
+            SELECTED,
+            "* SEARCH\r\nTAG OK found\r\n",
+            SELECTED,
+            "TAG OK stored\r\n",
+            "TAG OK copied\r\n",
+            "TAG OK expunged\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert!(
+            result.is_ok() && kinds(&sent, 2).contains(&"UID COPY".to_owned()),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_whose_copy_is_refused_clears_deleted_again() {
+        let fetch: &'static str = fetched("").leak();
+        let replies = [
+            fetch,
+            "TAG OK stored\r\n",
+            "TAG NO no such mailbox\r\n",
+            "TAG OK stored\r\n",
+        ];
+        let (result, sent) = moved("IMAP4rev1 UIDPLUS", &replies).await;
+        assert_eq!(
+            (result.is_err(), kinds(&sent, 4).last().cloned()),
+            (true, Some("UID STORE 1 -FLAGS.SILENT".to_owned()))
+        );
+    }
+
+    #[tokio::test]
     async fn idle_is_offered_by_the_idle_capability_or_imap4rev2() {
         let mut after_login = Vec::new();
         for capabilities in ["IMAP4rev1 CONDSTORE", "IMAP4rev2"] {
@@ -814,6 +1377,176 @@ mod tests {
         }
         let greeted = scripted(&[]).await.can_idle();
         assert_eq!((greeted, after_login), (true, vec![false, true]));
+    }
+
+    async fn sign_in_refused_with(reply: &'static str) -> Result<()> {
+        scripted(&[reply]).await.login("ada", "secret").await
+    }
+
+    #[tokio::test]
+    async fn sign_in_refused_without_a_code_is_a_wrong_password() {
+        let result = sign_in_refused_with("TAG NO [AUTHENTICATIONFAILED] invalid credentials\r\n").await;
+        assert!(matches!(result, Err(Error::Auth(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn sign_in_refused_as_unavailable_asks_to_come_back_later() {
+        let result = sign_in_refused_with("TAG NO [UNAVAILABLE] backend offline\r\n").await;
+        assert!(
+            matches!(result, Err(Error::Busy { wait: None, .. })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_refused_by_gmail_throttling_asks_to_come_back_later() {
+        let reply = "TAG NO [ALERT] Account exceeded command or bandwidth limits. (Failure)\r\n";
+        let result = sign_in_refused_with(reply).await;
+        assert!(
+            matches!(result, Err(Error::Busy { wait: None, .. })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_refused_with_a_suggested_backoff_names_the_wait() {
+        let reply = "TAG NO Request is throttled. Suggested Backoff Time: 60000 milliseconds\r\n";
+        let result = sign_in_refused_with(reply).await;
+        let wait = Some(Duration::from_secs(60));
+        assert!(
+            matches!(result, Err(Error::Busy { wait: w, .. }) if w == wait),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_refused_for_too_many_connections_is_not_a_wrong_password() {
+        let result = sign_in_refused_with("TAG NO Too many simultaneous connections\r\n").await;
+        assert!(matches!(result, Err(Error::TooManyConnections(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn sign_in_cut_off_for_too_many_connections_is_not_a_lost_network() {
+        let reply = "* BYE Maximum number of connections from user+IP exceeded\r\n";
+        let result = sign_in_refused_with(reply).await;
+        assert!(matches!(result, Err(Error::TooManyConnections(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_throttled_by_gmail_asks_to_come_back_later() {
+        let reply = "TAG NO [ALERT] Account exceeded command or bandwidth limits. (Failure)\r\n";
+        let mut session = scripted(&[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let result = session.fetch_summaries(range(1, 2)).await;
+        assert!(
+            matches!(result, Err(Error::Busy { wait: None, .. })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn select_refused_as_unavailable_is_deferred_for_that_mailbox_only() {
+        let replies = ["TAG NO [UNAVAILABLE] Mailbox store offline\r\n", SELECTED];
+        let mut session = scripted(&replies).await;
+        let offline = session.select("Shared/Team").await;
+        let inbox = session.select("INBOX").await;
+        assert!(
+            matches!(offline, Err(Error::Deferred(_))) && inbox.is_ok(),
+            "{offline:?} {inbox:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn select_throttled_by_gmail_asks_to_come_back_later() {
+        let reply = "TAG NO [ALERT] Account exceeded command or bandwidth limits. (Failure)\r\n";
+        let result = scripted(&[reply]).await.select("INBOX").await;
+        assert!(
+            matches!(result, Err(Error::Busy { wait: None, .. })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn actions_refused_as_in_use_or_unavailable_are_deferred_not_a_busy_server() {
+        let mut session = scripted_with(
+            "IMAP4rev1 MOVE",
+            &[
+                SELECTED,
+                "TAG NO [INUSE] Mailbox in use\r\n",
+                "TAG NO [UNAVAILABLE] Mailbox store offline\r\n",
+                "TAG NO [INUSE] Mailbox in use\r\n",
+            ],
+        )
+        .await
+        .0;
+        session.select("INBOX").await.unwrap();
+        let seen = Flags {
+            seen: true,
+            ..Flags::default()
+        };
+        let store = session.store_flags(&[uid(1)], StoreMode::Add, &seen).await;
+        let moved = session.move_messages(&[uid(1)], "Archive").await;
+        let appended = session
+            .append("Sent", b"Subject: a\r\n\r\nb\r\n", &Flags::default())
+            .await;
+        assert!(
+            matches!(store, Err(Error::Deferred(_)))
+                && matches!(moved, Err(Error::Deferred(_)))
+                && matches!(appended, Err(Error::Deferred(_))),
+            "{store:?} {moved:?} {appended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn append_to_a_mailbox_over_quota_is_deferred() {
+        let mut session = scripted(&["TAG NO [OVERQUOTA] Mailbox is full\r\n"]).await;
+        let appended = session
+            .append("Drafts", b"Subject: a\r\n\r\nb\r\n", &Flags::default())
+            .await;
+        assert!(
+            matches!(&appended, Err(Error::Deferred(text)) if text.starts_with("[OVERQUOTA]")),
+            "{appended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_refused_for_good_is_a_protocol_error_naming_its_code() {
+        let (mut session, _) = scripted_with(
+            "IMAP4rev1 MOVE",
+            &[SELECTED, "TAG NO [NOPERM] Read-only mailbox\r\n"],
+        )
+        .await;
+        session.select("INBOX").await.unwrap();
+        let moved = session.move_messages(&[uid(1)], "Archive").await;
+        assert!(
+            matches!(&moved, Err(Error::Protocol(text)) if text.starts_with("[NOPERM]")),
+            "{moved:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn select_refused_otherwise_is_not_found() {
+        let mut session = scripted(&["TAG NO [NONEXISTENT] no such mailbox\r\n"]).await;
+        let result = session.select("Gone").await;
+        assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_cut_off_for_too_many_connections_is_not_a_lost_network() {
+        let reply = "* BYE Too many simultaneous connections\r\n";
+        let mut session = scripted(&[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let result = session.fetch_summaries(range(1, 2)).await;
+        assert!(matches!(result, Err(Error::TooManyConnections(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_over_a_limit_is_deferred_not_busy() {
+        let reply = "TAG NO [LIMIT] response too large\r\n";
+        let mut session = scripted(&[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let result = session.fetch_summaries(range(1, 2)).await;
+        assert!(matches!(result, Err(Error::Deferred(_))), "{result:?}");
     }
 
     #[tokio::test(start_paused = true)]

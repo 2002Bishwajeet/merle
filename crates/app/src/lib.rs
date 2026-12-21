@@ -1,33 +1,67 @@
-//! The rust-mail desktop app, built on GPUI Kit (ADR-0001).
+//! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
+mod agents;
 mod assets;
+mod attachments;
+mod autoconfig;
+mod bulk;
 pub mod components;
+mod compose;
+mod dates;
+pub mod demo;
 pub mod desktop;
 #[cfg(feature = "driver")]
 pub mod driver;
 #[cfg(any(debug_assertions, feature = "driver"))]
 pub mod gallery;
 mod inbox;
-mod messages;
+mod labels;
+mod later;
+pub mod mail;
+mod markup;
+mod openpgp;
+mod palette;
+pub mod profile;
 mod reader;
+mod recipients;
+pub mod settings;
+pub mod setup;
+mod smime;
 pub mod theme;
+mod thread_list;
+mod thumbnail;
+mod unsubscribe;
 
 use engine::MailKey;
-use gpui_kit::component::Theme;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Global, TaskExt as _, TitlebarOptions, WeakEntity,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
 };
 
 pub use assets::AppAssets;
-pub use inbox::Inbox;
+pub use inbox::{
+    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
+    ToggleRead,
+};
+pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
-pub use reader::{BodyView, Reader, ToggleRemoteContent, ToggleSimplified};
+pub use profile::Profile;
+pub use reader::{
+    Body, BodyView, NextInThread, OpenMessage, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
+    ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+};
 
-/// Installs the product theme and binds the app's keys. Call once after `gpui_kit::init`.
+/// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
+/// `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    if let Err(error) = assets::load_fonts(cx) {
+        log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
+    }
     theme::init(cx);
     inbox::init(cx);
+    compose::init(cx);
+    recipients::init(cx);
+    settings::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
 }
@@ -41,11 +75,28 @@ pub fn window_options(cx: &App) -> WindowOptions {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("rust-mail".into()),
+            title: Some("Merle".into()),
             ..Default::default()
         }),
         ..Default::default()
     }
+}
+
+struct KeptMail(Entity<Mail>);
+
+impl Global for KeptMail {}
+
+/// Keeps `mail` open for the rest of the run, window or no window, so sync goes on in the tray:
+/// its new Inbox mail notifies, and the tray counts its unread Inbox mail. [`open_inbox`] shows it.
+pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
+    desktop::set_unread(mail.read(cx).inbox_unread(), cx);
+    cx.subscribe(&mail, |mail, event: &MailEvent, cx| match event {
+        MailEvent::Changed => desktop::set_unread(mail.read(cx).inbox_unread(), cx),
+        MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
+        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent => {}
+    })
+    .detach();
+    cx.set_global(KeptMail(mail));
 }
 
 enum MainWindow {
@@ -60,6 +111,7 @@ enum MainWindow {
 impl Global for MainWindow {}
 
 /// Brings the Inbox window to the front, opening it if it is closed, and shows `message` there.
+/// Shows nothing before [`keep_mail`].
 pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     let open = match cx.try_global::<MainWindow>() {
         Some(MainWindow::Opening(_)) => {
@@ -80,10 +132,13 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
         });
         return;
     }
+    let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) else {
+        return;
+    };
     cx.set_global(MainWindow::Opening(message));
     let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
-        cx.new(|cx| Inbox::new(window, cx))
+        theme::show_appearance(settings::appearance(cx), Some(window), cx);
+        cx.new(|cx| Inbox::new(mail, window, cx))
     });
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -121,10 +176,20 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
+    fn window_title_is_merle(cx: &mut TestAppContext) {
+        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
+        assert_eq!(title.as_deref(), Some("Merle"));
+    }
+
+    #[gpui_kit::test]
     async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            keep_mail(mail, cx);
             open_inbox(None, cx);
             open_inbox(None, cx);
         });

@@ -9,6 +9,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+dirs = "6"
 engine = { path = "../engine" }
 getrandom = "0.4"
 keyring = "4"

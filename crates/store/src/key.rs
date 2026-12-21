@@ -1,9 +1,32 @@
 use std::fmt;
+use std::path::PathBuf;
 
 use crate::{Error, Result};
 
 const KEY_LEN: usize = 32;
-const KEYRING_SERVICE: &str = "rust-mail";
+/// The keyring service of the database key and the account passwords.
+pub const KEYRING_SERVICE: &str = "rust-mail";
+/// The keyring entry of the default profile's database key.
+pub const PROFILE: &str = "default";
+/// The database file in the profile's directory.
+pub const DATABASE: &str = "mail.db";
+/// Overrides the directory the profile lives in.
+pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
+
+/// The directory the user's profile lives in: `$RUST_MAIL_HOME`, else `rust-mail` in the
+/// platform's data directory.
+pub fn profile_directory() -> Option<PathBuf> {
+    match std::env::var_os(HOME_VARIABLE) {
+        Some(directory) => Some(PathBuf::from(directory)),
+        None => dirs::data_dir().map(|data| data.join("rust-mail")),
+    }
+}
+
+/// The name of an account's password in the keyring: its login. Every profile shares the OS
+/// keyring, and account ids are only unique within one profile.
+pub fn password_login(host: &str, username: &str) -> String {
+    format!("{username}@{}", host.to_lowercase())
+}
 
 /// A 256-bit SQLCipher database key. `Debug` never prints the bytes.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +81,20 @@ impl KeySource for KeyringKey {
     }
 }
 
+/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
+pub fn account_password(account: &engine::Account) -> Result<String> {
+    let login = password_login(&account.host, &account.username);
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &login).map_err(keyring_error)?;
+    password_in(&entry, account.id)
+}
+
+fn password_in(entry: &keyring::Entry, account: engine::AccountId) -> Result<String> {
+    entry.get_password().map_err(|error| match error {
+        keyring::Error::NoEntry => Error::Key(format!("no password saved for account {}", account.0)),
+        other => keyring_error(other),
+    })
+}
+
 fn key_in(entry: &keyring::Entry) -> Result<Key> {
     match entry.get_secret() {
         Ok(secret) => <[u8; KEY_LEN]>::try_from(secret)
@@ -99,11 +136,49 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
+    }
+
     fn mock_entry() -> keyring::Entry {
         let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
         keyring::Entry {
             inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
         }
+    }
+
+    #[test]
+    fn a_missing_account_password_says_which_account() {
+        let error = password_in(&mock_entry(), engine::AccountId(7)).unwrap_err();
+        assert_eq!(error, Error::Key("no password saved for account 7".into()));
+    }
+
+    #[test]
+    fn passwords_are_named_by_login_with_a_lowercase_host() {
+        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
+    }
+
+    #[test]
+    fn a_password_saved_the_way_the_app_saves_it_is_returned() {
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let login = password_login("imap.example.com", "ada");
+        let saved = keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, &login).unwrap();
+        saved.set_password("hunter2").unwrap();
+        let entry = keyring::Entry {
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, &login).unwrap(),
+        };
+        assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn a_saved_account_password_is_returned() {
+        let entry = mock_entry();
+        entry.set_password("hunter2").unwrap();
+        assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
     }
 
     #[test]

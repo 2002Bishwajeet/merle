@@ -6,9 +6,9 @@ mod common;
 use common::{account, key};
 use engine::{
     Account, AccountId, Action, Delivery, Flags, Listed, LocalSent, MailboxId, MailboxRole, Messages, Outbox,
-    Outgoing, Protocol, StoreMode, Transport, Uid, UidValidity,
+    Outgoing, Protocol, Query, StoreMode, Transport, Uid, UidValidity,
 };
-use mail_store::Store;
+use mail_store::{Order, Store};
 use tempfile::TempDir;
 
 const ACCOUNT: AccountId = AccountId(1);
@@ -174,8 +174,8 @@ fn downloads_take_the_next_local_uids() {
 fn a_downloaded_body_is_searchable() {
     let (_dir, mut store) = open();
     download(&mut store, "lunch");
-    let found = store.search("plan", 10).unwrap();
-    assert_eq!(found.len(), 1);
+    let found = store.search(&Query::parse("plan"), Order::Newest, 10).unwrap();
+    assert_eq!(found.messages.len(), 1);
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn local_mailboxes_count_the_messages_downloaded_moved_and_deleted() {
 struct Accepting;
 
 impl Transport for Accepting {
-    async fn send(&mut self, _: &Outgoing) -> engine::Result<()> {
+    async fn send(&mut self, _: &Outgoing, _: &mut (dyn FnMut() + Send)) -> engine::Result<()> {
         Ok(())
     }
 }
@@ -414,7 +414,7 @@ async fn mail_sent_from_a_pop3_account_is_filed_read_in_its_local_sent() {
         account: ACCOUNT,
     };
     let delivery = Outbox::new(false)
-        .send(&mut sent, &mut Accepting, outgoing)
+        .send(&mut sent, &mut Accepting, outgoing, &mut |_| {})
         .await
         .unwrap();
     let copy = store
@@ -463,7 +463,7 @@ fn imap_accounts_still_queue_their_actions() {
     };
     store.queue(AccountId(2), &delete).unwrap();
     assert_eq!(
-        store.next_action(AccountId(2)).unwrap().map(|(_, a)| a),
+        store.next_action(AccountId(2)).unwrap().map(|queued| queued.action),
         Some(delete)
     );
 }

@@ -1,0 +1,65 @@
+# Using Merle from an agent (MCP)
+
+`merle-mcp` serves the built-in MCP server (ADR-0006, SPEC 3.7) over stdio. It opens the
+same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the platform's data
+directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
+stdin. Start the app and add an account first: the server refuses to create a store.
+
+Agent access is off until you turn it on in the app's Settings. Until then every tool answers
+that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
+hidden by default); the server reads them on every call.
+
+Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`, `revise_draft`,
+`discard_draft`, and `send_email` while Settings lets agents ask to send. Everything that
+came from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
+(subjects, names, mailbox and attachment names) come back as one line, without control or
+format characters. A message is shown only when every mailbox it is in is allowed. A message whose body
+is not downloaded yet is fetched on demand, with attachments left out when it has text parts. One
+is not downloaded when the text it must fetch is over 8 MiB: a signed or encrypted one, or one
+of unreadable structure, over 8 MiB whole, and any other over 8 MiB of text parts. It, one gone
+from the server and one whose mailbox was rebuilt come back with an empty body and a
+`body_skipped` reason. So does every message without a body when the download itself fails
+(server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
+exits, so a stale password is tried once.
+
+`create_draft` keeps the draft in the store and queues it for the account's Drafts mailbox, so
+it works offline and the app shows it at once; the app's outbox saves it on the server. It takes
+Bcc, and a reply (`in_reply_to`) or forward (`forward`) gets "Re:" or "Fwd:" and the original
+quoted below the body. It returns the `draft` and its `message_id`, which `revise_draft` and
+`discard_draft` take: they change only drafts that agent wrote, until the user edits, sends or
+discards them, so "make it shorter" replaces the copy in Drafts instead of adding one.
+
+`send_email` takes the whole message (to, cc, bcc, subject, body, `in_reply_to` or `forward`)
+and never a from, reply-to or sender: mail comes from the account's own address. Every
+recipient must be a plain address, at most 20 in all, and Bcc goes only into the envelope. The
+app shows the whole message in an approval card; the call waits for the user. Approve sends it
+through the outbox with the usual undo window; Reject answers the agent that it was rejected.
+One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one is
+given back). Agents may make 60 calls a minute, 10 of them drafts or sends.
+
+Every call is logged with the client's name from `initialize`, and the account, draft,
+Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
+
+Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
+on agent access and that account's decryption switch in the app's Settings; the server
+follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
+
+## Claude Code
+
+```sh
+claude mcp add merle -- merle-mcp
+```
+
+## Claude Desktop
+
+In `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "merle": { "command": "merle-mcp" }
+  }
+}
+```
+
+Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`.

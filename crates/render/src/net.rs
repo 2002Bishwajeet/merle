@@ -1,30 +1,82 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use blitz_traits::net::{NetHandler, NetProvider, Request, Url};
+use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, Url};
 use image::{ColorType, ImageDecoder as _, ImageReader};
+use ureq::config::{Config, ConfigBuilder};
+use ureq::http::Uri;
+use ureq::typestate::AgentScope;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+use crate::{Content, FailedRemote, Remote};
 
 const MAX_RESOURCE_BYTES: u64 = 10 * 1024 * 1024;
+/// Requests a page may make, repeats of a URL included, and distinct URLs a message may request
+/// across all its renders. A stylesheet's `@import`s and fonts count too, so chains of them,
+/// even of one cached stylesheet importing itself, can't grow the queue without bound.
+const MAX_REQUESTS: usize = 64;
+/// Bytes a message may fetch across all its renders; they stay cached while it is shown.
+const MAX_FETCHED_BYTES: u64 = 16 << 20;
 /// Bytes a page's remote images may take to decode, together, counted at their peak. A small
 /// file can declare a huge image, and Blitz decodes whatever it is given.
 const MAX_IMAGE_BYTES: u64 = 128 << 20;
 const WORKERS: usize = 4;
 
-/// Fetches remote content once the user has allowed it. The sanitiser replaced every remote URL
-/// with `remote:N`, an index into `urls`; plain http(s) URLs come from remote stylesheets.
-/// At most [`WORKERS`] fetches run at once; the ones still waiting are dropped with the provider.
+/// Loads the message's own images, and remote content once the user has allowed it. The
+/// sanitiser replaced every `cid:` URL with `attachment:N`, an index into `images`, and every
+/// remote URL with `remote:N`, an index into `urls`; plain http(s) URLs come from remote
+/// stylesheets. At most [`WORKERS`] fetches run at once. Once the render's signal is aborted the
+/// ones still waiting are dropped, even when their handlers hold this provider as Blitz's
+/// stylesheet handlers do.
 pub(crate) struct RemoteNet {
     urls: Vec<String>,
+    remote: Remote,
     fetcher: Arc<Fetcher>,
+}
+
+/// What a message fetched, kept for its later renders, and what it may still fetch.
+pub(crate) struct Fetched {
+    responses: Mutex<HashMap<String, Response>>,
+    requested: Mutex<HashSet<String>>,
+    bytes_left: AtomicU64,
+}
+
+type Response = Result<Bytes, Failure>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Unreachable,
+    Refused,
+    OverLimit,
+}
+
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Self::Unreachable => "the server could not be reached",
+            Self::Refused => "the server refused the request",
+            Self::OverLimit => "over the message's limits on remote content",
+        }
+        .to_owned()
+    }
 }
 
 struct Fetcher {
     agent: ureq::Agent,
+    images: Vec<Option<Bytes>>,
     queue: Mutex<Queue>,
+    aborted: AbortSignal,
+    fetched: Arc<Fetched>,
     image_bytes_left: AtomicU64,
+    /// Held while a handler parses what it fetched and while the document takes it in: both
+    /// borrow the document's Stylo lock, an `AtomicRefCell` that panics on contention
+    /// instead of waiting.
+    styles: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -32,7 +84,8 @@ struct Queue {
     waiting: VecDeque<Fetch>,
     workers: usize,
     running: usize,
-    failed: usize,
+    requests: usize,
+    failed: FailedRemote,
 }
 
 struct Fetch {
@@ -41,20 +94,161 @@ struct Fetch {
     handler: Box<dyn NetHandler>,
 }
 
-impl RemoteNet {
-    pub(crate) fn new(urls: &[String]) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(8)))
-            .build()
-            .into();
+impl Default for Fetched {
+    fn default() -> Self {
         Self {
-            urls: urls.to_vec(),
+            responses: Mutex::default(),
+            requested: Mutex::default(),
+            bytes_left: AtomicU64::new(MAX_FETCHED_BYTES),
+        }
+    }
+}
+
+impl Fetched {
+    fn responses(&self) -> MutexGuard<'_, HashMap<String, Response>> {
+        self.responses.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `url` may be fetched: it was requested before, or the message may request
+    /// another URL.
+    fn take_request(&self, url: &str) -> bool {
+        let mut requested = self.requested.lock().unwrap_or_else(PoisonError::into_inner);
+        requested.contains(url) || (requested.len() < MAX_REQUESTS && requested.insert(url.to_owned()))
+    }
+}
+
+impl FailedRemote {
+    fn count(&mut self, failure: Failure) {
+        match failure {
+            Failure::Unreachable => self.unreachable += 1,
+            Failure::Refused => self.refused += 1,
+            Failure::OverLimit => self.over_limit += 1,
+        }
+    }
+}
+
+/// Resolves names to public addresses only, so mail can't make the app reach the machine
+/// itself, the local network or a cloud metadata service. The connection goes to the addresses
+/// checked here, so a second lookup can't rebind the name to a private one.
+#[derive(Debug, Default)]
+struct PublicResolver(DefaultResolver);
+
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut public = self.empty();
+        for address in &self.0.resolve(uri, config, timeout)? {
+            if reachable(address.ip()) {
+                public.push(*address);
+            }
+        }
+        if public.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(public)
+    }
+}
+
+fn reachable(ip: IpAddr) -> bool {
+    is_public(ip) || (cfg!(any(test, feature = "testing")) && ip.is_loopback())
+}
+
+/// Not loopback, private, shared (CGNAT), link-local, documentation, multicast, broadcast or
+/// otherwise reserved, as IANA's special-purpose registries list them.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_unspecified()
+                || ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_documentation()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (18..20).contains(&b)))
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_public(IpAddr::V4(v4)),
+            None => {
+                let [first, second, ..] = ip.segments();
+                !(ip.is_multicast()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || (first == 0x2001 && second == 0x0db8)
+                    || (first == 0x0064 && second == 0xff9b)
+                    || first == 0)
+            }
+        },
+    }
+}
+
+/// An HTTP client that only reaches public addresses (see [`PublicResolver`]). It ignores the
+/// environment's proxy: a proxy resolves the target itself, past the resolver's check.
+fn public_agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+    ureq::Agent::with_parts(
+        config.proxy(None).build(),
+        DefaultConnector::default(),
+        PublicResolver::default(),
+    )
+}
+
+/// Leaves a mailing list the RFC 8058 way: POSTs `List-Unsubscribe=One-Click` to `url`, on a
+/// public address, with no cookies or credentials, and follows no redirect. Blocking.
+pub fn unsubscribe_one_click(url: &str) -> Result<(), String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .max_redirects(0);
+    public_agent(config)
+        .post(url)
+        .send_form([("List-Unsubscribe", "One-Click")])
+        .map(drop)
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(status) => format!("the list's server answered {status}"),
+            ureq::Error::HostNotFound => "the list's server could not be found".to_owned(),
+            error => error.to_string(),
+        })
+}
+
+impl Queue {
+    /// Counts a failed fetch of `url` unless it is the message's own image: that isn't remote
+    /// content, and allowing remote content won't load it.
+    fn count(&mut self, url: &str, failure: Failure) {
+        if !url.starts_with("attachment:") {
+            self.failed.count(failure);
+        }
+    }
+}
+
+impl RemoteNet {
+    pub(crate) fn new(content: &Content, fetched: Arc<Fetched>, aborted: AbortSignal) -> Self {
+        let agent = public_agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))));
+        Self {
+            urls: content.html.remote_resources.clone(),
+            remote: content.remote,
             fetcher: Arc::new(Fetcher {
                 agent,
+                images: content.images.clone(),
                 queue: Mutex::default(),
+                aborted,
+                fetched,
                 image_bytes_left: AtomicU64::new(MAX_IMAGE_BYTES),
+                styles: Mutex::default(),
             }),
         }
+    }
+
+    /// Keeps the fetch handlers out of the document's styles until dropped.
+    pub(crate) fn styles(&self) -> MutexGuard<'_, ()> {
+        self.fetcher.styles()
     }
 
     pub(crate) fn in_flight(&self) -> usize {
@@ -62,14 +256,23 @@ impl RemoteNet {
         queue.waiting.len() + queue.running
     }
 
-    /// Fetches that errored, plus the ones still unfinished.
-    pub(crate) fn failed(&self) -> usize {
+    /// Fetches that failed, with the ones still unfinished counted as unreachable.
+    pub(crate) fn failed(&self) -> FailedRemote {
         let queue = self.fetcher.queue();
-        queue.failed + queue.waiting.len() + queue.running
+        FailedRemote {
+            unreachable: queue.failed.unreachable + queue.waiting.len() + queue.running,
+            ..queue.failed
+        }
     }
 
     fn resolve(&self, url: &Url) -> Option<String> {
         match url.scheme() {
+            "attachment" => {
+                let index = url.path().parse::<usize>().ok()?;
+                self.fetcher.images.get(index)?.as_ref()?;
+                Some(url.to_string())
+            }
+            _ if self.remote == Remote::Blocked => None,
             "remote" => {
                 let url = self.urls.get(url.path().parse::<usize>().ok()?)?;
                 // A network-path reference takes the scheme of its base (RFC 3986 §4.2); a
@@ -85,44 +288,75 @@ impl RemoteNet {
     }
 }
 
-impl Drop for RemoteNet {
-    fn drop(&mut self) {
-        self.fetcher.queue().waiting.clear();
-    }
-}
-
 impl Fetcher {
     fn queue(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn fail(&self, fetch: Fetch, message: String) {
-        fetch.handler.error(fetch.requested, message);
+    fn styles(&self) -> MutexGuard<'_, ()> {
+        self.styles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn fail(&self, fetch: Fetch, failure: Failure) {
+        fetch.handler.error(fetch.requested, failure.message());
         let mut queue = self.queue();
         queue.running -= 1;
-        queue.failed += 1;
+        queue.count(&fetch.url, failure);
     }
 
     fn work(&self) {
         while let Some(fetch) = self.next_fetch() {
-            let body = self.agent.get(&fetch.url).call().and_then(|mut response| {
+            let cached = self.attachment(&fetch.url).map(Ok);
+            let cached = cached.or_else(|| self.fetched.responses().get(&fetch.url).cloned());
+            let response = cached.unwrap_or_else(|| {
+                let response = self.download(&fetch.url);
+                self.fetched
+                    .responses()
+                    .insert(fetch.url.clone(), response.clone());
+                response
+            });
+            match response {
+                Ok(bytes) if !self.take_image_bytes(&bytes) => self.fail(fetch, Failure::OverLimit),
+                Ok(bytes) => {
+                    let styles = self.styles();
+                    fetch.handler.bytes(fetch.requested, bytes);
+                    drop(styles);
+                    self.queue().running -= 1;
+                }
+                Err(failure) => self.fail(fetch, failure),
+            }
+        }
+    }
+
+    /// The message's own image an `attachment:N` URL points at.
+    fn attachment(&self, url: &str) -> Option<Bytes> {
+        let index = url.strip_prefix("attachment:")?.parse::<usize>().ok()?;
+        self.images.get(index)?.clone()
+    }
+
+    /// Fetches `url` within what is left of the message's byte budget.
+    fn download(&self, url: &str) -> Response {
+        let left = &self.fetched.bytes_left;
+        let bytes = self
+            .agent
+            .get(url)
+            .call()
+            .and_then(|mut response| {
                 response
                     .body_mut()
                     .with_config()
-                    .limit(MAX_RESOURCE_BYTES)
+                    .limit(MAX_RESOURCE_BYTES.min(left.load(Ordering::SeqCst)))
                     .read_to_vec()
-            });
-            match body {
-                Ok(bytes) if !self.take_image_bytes(&bytes) => {
-                    self.fail(fetch, "the image is too large".to_owned())
-                }
-                Ok(bytes) => {
-                    fetch.handler.bytes(fetch.requested, bytes.into());
-                    self.queue().running -= 1;
-                }
-                Err(error) => self.fail(fetch, error.to_string()),
-            }
-        }
+            })
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(_) => Failure::Refused,
+                ureq::Error::BodyExceedsLimit(_) => Failure::OverLimit,
+                _ => Failure::Unreachable,
+            })?;
+        let size = bytes.len() as u64;
+        left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(size))
+            .map_err(|_| Failure::OverLimit)?;
+        Ok(bytes.into())
     }
 
     /// Takes the peak memory decoding `bytes` needs out of the page's image budget, from the
@@ -141,6 +375,9 @@ impl Fetcher {
 
     fn next_fetch(&self) -> Option<Fetch> {
         let mut queue = self.queue();
+        if self.aborted.aborted() {
+            queue.waiting.clear();
+        }
         let fetch = queue.waiting.pop_front();
         if fetch.is_some() {
             queue.running += 1;
@@ -180,6 +417,13 @@ impl NetProvider for RemoteNet {
             return;
         };
         let mut queue = self.fetcher.queue();
+        queue.requests += 1;
+        if queue.requests > MAX_REQUESTS || !self.fetcher.fetched.take_request(&url) {
+            queue.count(&url, Failure::OverLimit);
+            drop(queue);
+            handler.error(requested, Failure::OverLimit.message());
+            return;
+        }
         queue.waiting.push_back(Fetch {
             requested,
             url,
@@ -198,15 +442,16 @@ impl NetProvider for RemoteNet {
 mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Weak;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
-    use blitz_traits::net::Bytes;
+    use blitz_traits::net::AbortController;
     use mail_mime::SanitizedHtml;
 
     use super::*;
-    use crate::tests::pixel;
-    use crate::{Remote, render};
+    use crate::tests::{painted, pixel};
+    use crate::{FailedRemote, Page, REMOTE_TIMEOUT, Remote, Session, Tile, open};
 
     const GREEN_PNG: [u8; 69] = [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
@@ -225,35 +470,166 @@ mod tests {
 
     fn image_server(png: &[u8], delay: Duration) -> (String, Arc<Requests>) {
         let png = png.to_vec();
+        let (origin, requests) = server(delay, move |_, _| png.clone());
+        (format!("{origin}/pixel.png"), requests)
+    }
+
+    /// Serves `respond(origin, path)` to every request, `delay` after reading it.
+    fn server(
+        delay: Duration,
+        respond: impl Fn(&str, &str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (String, Arc<Requests>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/pixel.png", listener.local_addr().unwrap());
+        let origin = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Requests::default());
         let counts = Arc::clone(&requests);
+        let respond = Arc::new(respond);
+        let base = origin.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let counts = Arc::clone(&counts);
-                let png = png.clone();
+                let respond = Arc::clone(&respond);
+                let origin = base.clone();
                 std::thread::spawn(move || {
                     let open = counts.open.fetch_add(1, Ordering::SeqCst) + 1;
                     counts.peak.fetch_max(open, Ordering::SeqCst);
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
                     let mut line = String::new();
                     while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
                         line.clear();
                     }
                     std::thread::sleep(delay);
+                    let path = request_line.split(' ').nth(1).unwrap_or("/");
+                    let body = respond(&origin, path);
                     counts.served.fetch_add(1, Ordering::SeqCst);
                     counts.open.fetch_sub(1, Ordering::SeqCst);
                     let head = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                        png.len()
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(&png);
+                    let _ = stream.write_all(&body);
                 });
             }
         });
-        (url, requests)
+        (origin, requests)
+    }
+
+    struct Painted {
+        failed_remote: FailedRemote,
+        tiles: Vec<Tile>,
+    }
+
+    fn paint(html: &SanitizedHtml, width: f32, remote: Remote, session: &Session) -> Painted {
+        let (page, tiles) = painted(html, width, 1., remote, session);
+        Painted {
+            failed_remote: page.failed_remote,
+            tiles,
+        }
+    }
+
+    /// A provider for `urls` with remote content allowed.
+    fn remote_net(urls: &[String], fetched: Arc<Fetched>, aborted: AbortSignal) -> RemoteNet {
+        let content = Content {
+            html: SanitizedHtml {
+                remote_resources: urls.to_vec(),
+                ..SanitizedHtml::default()
+            },
+            images: Vec::new(),
+            remote: Remote::Allowed,
+        };
+        RemoteNet::new(&content, fetched, aborted)
+    }
+
+    /// `<img src="attachment:N">` for each of `images`, 40 px square, laid out with the bytes of
+    /// the message's own images.
+    fn attached_images(images: &[Option<&[u8]>], remote: Remote) -> (Page, Vec<Tile>) {
+        let tags: String = (0..images.len())
+            .map(|n| format!(r#"<img src="attachment:{n}" width="40" height="40" style="display:block">"#))
+            .collect();
+        let html = SanitizedHtml {
+            html: format!(r#"<body style="margin:0">{tags}</body>"#),
+            ..SanitizedHtml::default()
+        };
+        let images: Vec<_> = images
+            .iter()
+            .map(|image| image.map(Bytes::copy_from_slice))
+            .collect();
+        let (page, document) = open(&html, &images, 100., 1., remote, &Session::default())
+            .expect("renders")
+            .expect("not cancelled");
+        let tiles = (0..page.tiles())
+            .map(|index| document.paint(index).expect("paints").expect("a tile"))
+            .collect();
+        (page, tiles)
+    }
+
+    #[test]
+    fn the_messages_own_images_are_painted_with_remote_content_blocked() {
+        let (_, tiles) = attached_images(&[Some(&GREEN_PNG)], Remote::Blocked);
+        assert_eq!(pixel(&tiles, 20, 20), [0, 128, 0]);
+    }
+
+    #[test]
+    fn remote_content_stays_blocked_beside_the_messages_own_images() {
+        let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let html = SanitizedHtml {
+            html: r#"<img src="attachment:0" width="40" height="40"><img src="remote:0" width="40" height="40">"#
+                .to_owned(),
+            remote_resources: vec![url],
+            inline: vec![0],
+        };
+        let images = [Some(Bytes::from_static(&GREEN_PNG))];
+        open(&html, &images, 100., 1., Remote::Blocked, &Session::default())
+            .expect("renders")
+            .expect("not cancelled");
+        assert_eq!(requests.served.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_image_the_message_does_not_hold_is_left_blank() {
+        let (_, tiles) = attached_images(&[None, Some(&GREEN_PNG)], Remote::Allowed);
+        assert_eq!(
+            (pixel(&tiles, 20, 20), pixel(&tiles, 20, 60)),
+            ([255, 255, 255], [0, 128, 0])
+        );
+    }
+
+    #[test]
+    fn the_messages_own_images_count_against_the_decoding_budget() {
+        let content = Content {
+            html: SanitizedHtml::default(),
+            images: vec![Some(Bytes::from(png_declaring(20_000, 20_000, 8, 6)))],
+            remote: Remote::Blocked,
+        };
+        let net = RemoteNet::new(&content, Arc::default(), AbortSignal::default());
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let request = Request::get(Url::parse("attachment:0").unwrap());
+        net.fetch(0, request, Box::new(Answers(Arc::clone(&answers))));
+        wait_until(|| net.in_flight() == 0);
+        assert_eq!(*answers.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn the_messages_own_images_over_the_budget_are_not_failed_remote_content() {
+        let (page, _) = attached_images(&[Some(&png_declaring(20_000, 20_000, 8, 6))], Remote::Allowed);
+        assert_eq!(page.failed_remote, FailedRemote::default());
+    }
+
+    fn fetch_all(net: &RemoteNet, count: usize, handler: impl Fn() -> Box<dyn NetHandler>) {
+        for index in 0..count {
+            let request = Request::get(Url::parse(&format!("remote:{index}")).unwrap());
+            net.fetch(0, request, handler());
+        }
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn remote_images(count: usize, url: &str) -> SanitizedHtml {
@@ -265,6 +641,7 @@ mod tests {
         SanitizedHtml {
             html: format!(r#"<body style="margin:0">{images}</body>"#),
             remote_resources: (0..count).map(|index| format!("{url}?{index}")).collect(),
+            ..SanitizedHtml::default()
         }
     }
 
@@ -288,9 +665,12 @@ mod tests {
         })
     }
 
-    struct Ignored;
+    /// Holds the provider, as Blitz's stylesheet handlers do to fetch `@import`s.
+    struct HoldsProvider {
+        _provider: Arc<RemoteNet>,
+    }
 
-    impl NetHandler for Ignored {
+    impl NetHandler for HoldsProvider {
         fn bytes(self: Box<Self>, _: String, _: Bytes) {}
     }
 
@@ -306,29 +686,138 @@ mod tests {
         }
     }
 
-    fn answers(png: &[u8], count: usize) -> Vec<bool> {
-        let (url, _) = image_server(png, Duration::ZERO);
-        let net = RemoteNet::new(&remote_images(count, &url).remote_resources);
+    fn answers(body: &[u8], count: usize) -> Vec<bool> {
+        let (url, _) = image_server(body, Duration::ZERO);
+        let net = remote_net(
+            &remote_images(count, &url).remote_resources,
+            Arc::default(),
+            AbortSignal::default(),
+        );
         let answers = Arc::new(Mutex::new(Vec::new()));
-        for index in 0..count {
-            let request = Request::get(Url::parse(&format!("remote:{index}")).unwrap());
-            net.fetch(0, request, Box::new(Answers(Arc::clone(&answers))));
-        }
-        let started = Instant::now();
-        while net.in_flight() > 0 && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        fetch_all(&net, count, || Box::new(Answers(Arc::clone(&answers))));
+        wait_until(|| net.in_flight() == 0);
         let mut answers = answers.lock().unwrap().clone();
         answers.sort_unstable_by(|a, b| b.cmp(a));
         answers
     }
 
     #[test]
+    fn only_public_addresses_are_reachable() {
+        let reachable: Vec<bool> = [
+            "93.184.215.14",
+            "2606:4700::6810:84e5",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ]
+        .iter()
+        .map(|ip| is_public(ip.parse().unwrap()))
+        .collect();
+        assert_eq!(
+            reachable,
+            [
+                true, true, false, false, false, false, false, false, false, false, false, false, false,
+                false
+            ]
+        );
+    }
+
+    #[test]
+    fn a_proxy_does_not_reach_private_addresses_for_the_page() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxied = format!("http://{}", proxy.local_addr().unwrap());
+        proxy.set_nonblocking(true).unwrap();
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .proxy(Some(ureq::Proxy::new(&proxied).unwrap()));
+        let result = public_agent(config)
+            .get("http://169.254.169.254/latest/meta-data/")
+            .call();
+        assert_eq!(
+            (
+                matches!(result, Err(ureq::Error::HostNotFound)),
+                proxy.accept().is_err()
+            ),
+            (true, true),
+            "{result:?}"
+        );
+    }
+
+    /// Answers one request with `status` and hands over what was asked, head and body.
+    fn one_request_server(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/u?id=1", listener.local_addr().unwrap());
+        let (sent, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+            request.push_str(&String::from_utf8_lossy(&body));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            sent.send(request).unwrap();
+        });
+        (url, asked)
+    }
+
+    #[test]
+    fn one_click_unsubscribe_posts_the_rfc_8058_form() {
+        let (url, asked) = one_request_server("200 OK");
+        let result = unsubscribe_one_click(&url);
+        let request = asked.recv().unwrap();
+        assert_eq!(
+            (
+                result,
+                request.starts_with("POST /u?id=1 "),
+                request.ends_with("\r\nList-Unsubscribe=One-Click")
+            ),
+            (Ok(()), true, true),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn one_click_unsubscribe_reports_a_refusal() {
+        let (url, _asked) = one_request_server("404 Not Found");
+        assert_eq!(
+            unsubscribe_one_click(&url),
+            Err("the list's server answered 404".to_owned())
+        );
+    }
+
+    #[test]
     fn blocked_remote_content_is_not_fetched() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
-        let page = render(&remote_images(1, &url), 100., 1., Remote::Blocked).unwrap();
+        let page = paint(
+            &remote_images(1, &url),
+            100.,
+            Remote::Blocked,
+            &Session::default(),
+        );
         assert_eq!(
-            (requests.served.load(Ordering::SeqCst), pixel(&page, 20, 20)),
+            (requests.served.load(Ordering::SeqCst), pixel(&page.tiles, 20, 20)),
             (0, [255, 255, 255])
         );
     }
@@ -336,22 +825,64 @@ mod tests {
     #[test]
     fn allowed_remote_images_are_fetched_and_painted() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
-        let page = render(&remote_images(1, &url), 100., 1., Remote::Allowed).unwrap();
+        let page = paint(
+            &remote_images(1, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
         assert_eq!(
             (
                 requests.served.load(Ordering::SeqCst),
-                pixel(&page, 20, 20),
+                pixel(&page.tiles, 20, 20),
                 page.failed_remote
             ),
-            (1, [0, 128, 0], 0)
+            (1, [0, 128, 0], FailedRemote::default())
         );
     }
 
     #[test]
-    fn a_page_counts_the_remote_images_that_did_not_load() {
+    fn a_page_counts_remote_images_over_the_limits() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
-        let page = render(&remote_images(2, &url), 100., 1., Remote::Allowed).unwrap();
-        assert_eq!(page.failed_remote, 2);
+        let page = paint(
+            &remote_images(2, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
+        assert_eq!(
+            page.failed_remote,
+            FailedRemote {
+                over_limit: 2,
+                ..FailedRemote::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_counts_remote_images_the_server_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.png", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut String::new());
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            }
+        });
+        let page = paint(
+            &remote_images(1, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
+        assert_eq!(
+            page.failed_remote,
+            FailedRemote {
+                refused: 1,
+                ..FailedRemote::default()
+            }
+        );
     }
 
     #[test]
@@ -359,26 +890,41 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/a.png", closed.local_addr().unwrap());
         drop(closed);
-        let page = render(&remote_images(1, &url), 100., 1., Remote::Allowed).unwrap();
-        assert_eq!(page.failed_remote, 1);
+        let page = paint(
+            &remote_images(1, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
+        assert_eq!(
+            page.failed_remote,
+            FailedRemote {
+                unreachable: 1,
+                ..FailedRemote::default()
+            }
+        );
     }
 
     #[test]
     fn a_blocked_page_has_no_failed_remote_content() {
-        let page = render(
+        let page = paint(
             &remote_images(1, "http://127.0.0.1:1/a.png"),
             100.,
-            1.,
             Remote::Blocked,
-        )
-        .unwrap();
-        assert_eq!(page.failed_remote, 0);
+            &Session::default(),
+        );
+        assert_eq!(page.failed_remote, FailedRemote::default());
     }
 
     #[test]
     fn fetches_run_a_few_at_a_time() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::from_millis(50));
-        render(&remote_images(12, &url), 100., 1., Remote::Allowed).unwrap();
+        paint(
+            &remote_images(12, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
         let peak = requests.peak.load(Ordering::SeqCst);
         assert_eq!(
             (requests.served.load(Ordering::SeqCst), peak <= WORKERS),
@@ -391,34 +937,171 @@ mod tests {
     fn a_failed_fetch_is_never_counted_twice() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
         let count = 6;
-        let net = RemoteNet::new(&remote_images(count, &url).remote_resources);
-        for index in 0..count {
-            let request = Request::get(Url::parse(&format!("remote:{index}")).unwrap());
-            net.fetch(0, request, Box::new(Ignored));
-        }
+        let net = remote_net(
+            &remote_images(count, &url).remote_resources,
+            Arc::default(),
+            AbortSignal::default(),
+        );
+        fetch_all(&net, count, || Box::new(Answers(Arc::default())));
         let mut most = 0;
         while net.in_flight() > 0 {
-            most = most.max(net.failed());
+            most = most.max(net.failed().total());
         }
-        assert_eq!((most <= count, net.failed()), (true, count), "{most}");
+        assert_eq!((most <= count, net.failed().total()), (true, count), "{most}");
     }
 
     #[test]
-    fn waiting_fetches_are_dropped_with_the_provider() {
+    fn aborting_drops_waiting_fetches_whose_handlers_hold_the_provider() {
         let (url, requests) = image_server(&GREEN_PNG, Duration::from_millis(100));
         let fetches = 3 * WORKERS;
-        let net = RemoteNet::new(&remote_images(fetches, &url).remote_resources);
-        for index in 0..fetches {
-            let request = Request::get(Url::parse(&format!("remote:{index}")).unwrap());
-            net.fetch(0, request, Box::new(Ignored));
-        }
-        let fetcher = Arc::clone(&net.fetcher);
+        let fetches_of_a_render = AbortController::default();
+        let net = Arc::new(remote_net(
+            &remote_images(fetches, &url).remote_resources,
+            Arc::default(),
+            fetches_of_a_render.signal.clone(),
+        ));
+        fetch_all(&net, fetches, || {
+            Box::new(HoldsProvider {
+                _provider: Arc::clone(&net),
+            })
+        });
+        let provider: Weak<RemoteNet> = Arc::downgrade(&net);
         drop(net);
+        fetches_of_a_render.abort();
+        wait_until(|| provider.strong_count() == 0);
+        assert_eq!(
+            (
+                provider.strong_count(),
+                requests.served.load(Ordering::SeqCst) <= WORKERS
+            ),
+            (0, true)
+        );
+    }
+
+    #[test]
+    fn a_message_makes_a_capped_number_of_requests() {
+        let answers = answers(&GREEN_PNG, MAX_REQUESTS + 5);
+        assert_eq!(answers.iter().filter(|&&fetched| fetched).count(), MAX_REQUESTS);
+    }
+
+    #[test]
+    fn urls_an_aborted_render_dropped_are_fetched_by_the_next() {
+        let (url, _) = image_server(&GREEN_PNG, Duration::from_millis(50));
+        let count = MAX_REQUESTS * 5 / 8;
+        let urls = remote_images(count, &url).remote_resources;
+        let fetched = Arc::<Fetched>::default();
+        let aborted_render = AbortController::default();
+        let first = remote_net(&urls, Arc::clone(&fetched), aborted_render.signal.clone());
+        fetch_all(&first, count, || Box::new(Answers(Arc::default())));
+        aborted_render.abort();
+        wait_until(|| first.in_flight() == 0);
+        let second = remote_net(&urls, fetched, AbortSignal::default());
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        fetch_all(&second, count, || Box::new(Answers(Arc::clone(&answers))));
+        wait_until(|| second.in_flight() == 0);
+        assert_eq!(*answers.lock().unwrap(), vec![true; count]);
+    }
+
+    #[test]
+    fn a_message_fetches_a_capped_number_of_bytes() {
+        let three_eighths_of_the_cap = vec![0; (MAX_FETCHED_BYTES * 3 / 8) as usize];
+        assert_eq!(answers(&three_eighths_of_the_cap, 3), [true, true, false]);
+    }
+
+    #[test]
+    fn stylesheets_importing_two_more_stop_at_the_request_cap() {
+        let (origin, requests) = server(Duration::ZERO, |origin, path| {
+            let n: usize = path
+                .trim_matches(|c: char| !c.is_ascii_digit())
+                .parse()
+                .unwrap_or(0);
+            let (left, right) = (2 * n + 1, 2 * n + 2);
+            format!(r#"@import url("{origin}/{left}.css"); @import url("{origin}/{right}.css");"#)
+                .into_bytes()
+        });
+        let html = SanitizedHtml {
+            html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
+                .to_owned(),
+            remote_resources: vec![format!("{origin}/0.css")],
+            ..SanitizedHtml::default()
+        };
         let started = Instant::now();
-        while fetcher.queue().workers > 0 && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(requests.served.load(Ordering::SeqCst) <= WORKERS);
+        paint(&html, 100., Remote::Allowed, &Session::default());
+        wait_until(|| requests.served.load(Ordering::SeqCst) >= MAX_REQUESTS);
+        let served = requests.served.load(Ordering::SeqCst);
+        assert_eq!(
+            (
+                served > 2,
+                served <= MAX_REQUESTS,
+                started.elapsed() < REMOTE_TIMEOUT / 2
+            ),
+            (true, true, true),
+            "{served}"
+        );
+    }
+
+    #[test]
+    fn a_stylesheet_importing_itself_ten_times_stops_at_the_request_cap() {
+        let (origin, requests) = server(Duration::ZERO, |origin, _| {
+            format!(r#"@import url("{origin}/a.css");"#)
+                .repeat(10)
+                .into_bytes()
+        });
+        let html = SanitizedHtml {
+            html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
+                .to_owned(),
+            remote_resources: vec![format!("{origin}/a.css")],
+            ..SanitizedHtml::default()
+        };
+        let started = Instant::now();
+        let page = paint(&html, 100., Remote::Allowed, &Session::default());
+        let refused = page.failed_remote.over_limit;
+        assert_eq!(
+            (
+                requests.served.load(Ordering::SeqCst),
+                refused > 0 && refused <= 10 * MAX_REQUESTS,
+                started.elapsed() < REMOTE_TIMEOUT / 2
+            ),
+            (1, true, true),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_session_lays_its_message_out_again_without_fetching_again() {
+        let (url, requests) = image_server(&GREEN_PNG, Duration::ZERO);
+        let html = remote_images(1, &url);
+        let session = Session::default();
+        let wide = paint(&html, 100., Remote::Allowed, &session);
+        let narrow = paint(&html, 50., Remote::Allowed, &session);
+        assert_eq!(
+            (
+                requests.served.load(Ordering::SeqCst),
+                pixel(&wide.tiles, 20, 20),
+                pixel(&narrow.tiles, 20, 20)
+            ),
+            (1, [0, 128, 0], [0, 128, 0])
+        );
+    }
+
+    #[test]
+    fn cancelling_stops_a_render_waiting_on_the_network() {
+        let (url, _) = image_server(&GREEN_PNG, Duration::from_secs(6));
+        let session = Session::default();
+        let selection_changes = session.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            selection_changes.cancel();
+        });
+        let started = Instant::now();
+        let opened = open(&remote_images(1, &url), &[], 100., 1., Remote::Allowed, &session);
+        assert_eq!(
+            (
+                matches!(opened, Ok(None)),
+                started.elapsed() < Duration::from_secs(3)
+            ),
+            (true, true)
+        );
     }
 
     #[test]
@@ -445,16 +1128,25 @@ mod tests {
     #[test]
     fn a_page_with_an_image_past_the_budget_is_painted_without_it() {
         let (url, _) = image_server(&png_declaring(20_000, 20_000, 8, 6), Duration::ZERO);
-        let page = render(&remote_images(1, &url), 100., 1., Remote::Allowed).unwrap();
-        assert_eq!(pixel(&page, 20, 20), [255, 255, 255]);
+        let page = paint(
+            &remote_images(1, &url),
+            100.,
+            Remote::Allowed,
+            &Session::default(),
+        );
+        assert_eq!(pixel(&page.tiles, 20, 20), [255, 255, 255]);
     }
 
     #[test]
     fn placeholders_resolve_to_their_remote_url() {
-        let net = RemoteNet::new(&[
-            "https://a.example/1.png".to_owned(),
-            "//a.example/2.png".to_owned(),
-        ]);
+        let net = remote_net(
+            &[
+                "https://a.example/1.png".to_owned(),
+                "//a.example/2.png".to_owned(),
+            ],
+            Arc::default(),
+            AbortSignal::default(),
+        );
         let url = |s: &str| net.resolve(&Url::parse(s).unwrap());
         assert_eq!(
             (

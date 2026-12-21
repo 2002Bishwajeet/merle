@@ -24,18 +24,28 @@ The engine never depends on GPUI. The app and the MCP server depend on the engin
 
 ## How to work
 
+- **Think before coding.** State your assumptions under `## Assumptions` in the PR body. When the issue is ambiguous, take the simplest reading that meets the acceptance criteria; if the ambiguity changes scope or touches a STOP condition, stop and report instead of guessing.
 - **Copy first.** Check `docs/PRIOR-ART.md` before writing anything a mail client already has. Port it to our latest GPUI Kit and crates. Never take their pinned or vendored versions.
 - **Simplest thing that meets the spec.** Add no options or layers the issue didn't ask for.
 - **Surgical.** Touch the issue's Scope and whatever the change forces.
 - **Tests first** for logic. A bug fix comes with the test that would have caught it.
 - **Simplify every change** with the simplify skill before review (the harness does this per PR).
-- **No narrating comments** (`.claude/agents/comment-sicko.md`). `rg` for an existing helper before writing one.
+- **No narrating comments** (Ergane's `comment-sicko` agent). `rg` for an existing helper before writing one.
 - **Memory is a feature.** Stream bodies, virtualise lists, no unbounded caches. Growing idle RSS needs a reason in the PR.
 - **Secrets:** never commit credentials. Tests use the fixture, never a real mailbox.
 
+## Rust
+
+Clippy enforces what it can (workspace lints in `Cargo.toml`). For the rest:
+- Errors: `thiserror` enums in library crates; no `unwrap`/`expect` in non-test code unless the invariant is local and the message says why it holds.
+- No blocking I/O or long work on the UI thread; spawn it and send the result back.
+- Borrow where you can; clone only at a boundary that needs ownership. No `Rc`/`Arc` where a plain reference lives long enough.
+- No `as` casts that can truncate or change sign; use `try_from` or say why in a test.
+- Timing tests are named `perf_*` (CI only). New invariants get a test, not a comment.
+
 ## Done
 
-`scripts/harness/serial.sh scripts/gate.sh --changed` passes. For UI work, also read the screenshots you produce. Run heavy cargo commands only through `scripts/harness/serial.sh`. Details: `docs/HARNESS.md`.
+`ergane ci-gate` passes (the gate, run on GitHub CI for your pushed branch). Loop until it does: green CI, not "looks right". For UI work, also read the screenshots you produce. Run heavy cargo commands only through `scripts/harness/serial.sh`. Details: `docs/HARNESS.md`.
 
 ## Rules
 

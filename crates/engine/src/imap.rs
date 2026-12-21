@@ -2,7 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::{
-    Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, ModSeq, Result,
+    Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure, MessageSummary, ModSeq, Query, Result,
     Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
 };
 
@@ -14,6 +14,15 @@ pub enum IdleEvent {
     Woken,
 }
 
+/// How the bytes of a part come from [`ImapSession::fetch_part_chunk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartBytes {
+    /// In the part's Content-Transfer-Encoding, as the message carries them.
+    Encoded,
+    /// Decoded by the server (RFC 3516 BINARY).
+    Decoded,
+}
+
 /// One IMAP connection. Commands after `select` act on the selected mailbox.
 /// Implementations sit behind this trait so the IMAP crate can be swapped (ADR-0002).
 pub trait ImapSession: Send {
@@ -23,9 +32,14 @@ pub trait ImapSession: Send {
 
     fn select(&mut self, mailbox: &str) -> impl Future<Output = Result<SyncState>> + Send;
 
+    /// Whether the selected mailbox keeps keywords a client makes up, as its PERMANENTFLAGS say.
+    fn keywords_allowed(&self) -> bool {
+        true
+    }
+
     /// The state of `mailbox` without selecting it (STATUS, RFC 9051 §6.3.11), with
     /// HIGHESTMODSEQ when the server has CONDSTORE. A mailbox that can't be selected is
-    /// `NotFound`.
+    /// `NotFound`, or `Deferred` when it is in use or unavailable for now.
     fn status(&mut self, mailbox: &str) -> impl Future<Output = Result<SyncState>> + Send;
 
     /// SELECT that also reports the UID ranges expunged since `modseq` under `uid_validity`
@@ -42,6 +56,16 @@ pub trait ImapSession: Send {
     /// Envelopes and flags of the messages in `uids` that still exist, in UID order.
     fn fetch_summaries(&mut self, uids: UidRange)
     -> impl Future<Output = Result<Vec<MessageSummary>>> + Send;
+
+    /// Envelopes and flags of those of `uids` that still exist, in UID order.
+    fn fetch_summaries_of(
+        &mut self,
+        uids: &[Uid],
+    ) -> impl Future<Output = Result<Vec<MessageSummary>>> + Send;
+
+    /// UIDs of the messages that `query` matches, ascending (UID SEARCH, RFC 9051 §6.4.4). Give
+    /// it a [`Query::for_server`].
+    fn search(&mut self, query: &Query) -> impl Future<Output = Result<Vec<Uid>>> + Send;
 
     /// Flags of the messages in `uids` that still exist, in UID order.
     fn fetch_flags(&mut self, uids: UidRange) -> impl Future<Output = Result<Vec<FlagUpdate>>> + Send;
@@ -65,6 +89,23 @@ pub trait ImapSession: Send {
         max_len: u32,
     ) -> impl Future<Output = Result<Vec<u8>>> + Send;
 
+    /// Up to `max_len` bytes from `offset` of the body of the part at `part`, numbered from 1 as
+    /// in `1.2`, as [`fetch_body_chunk`](Self::fetch_body_chunk) reads the whole message: in its
+    /// transfer encoding (BODY.PEEK[part]<offset.max_len>), or decoded by the server
+    /// (BINARY.PEEK[part]<offset.max_len>, RFC 3516).
+    fn fetch_part_chunk(
+        &mut self,
+        uid: Uid,
+        part: &[u32],
+        offset: u64,
+        max_len: u32,
+        bytes: PartBytes,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send;
+
+    /// Whether the server decodes parts for [`fetch_part_chunk`](Self::fetch_part_chunk) (RFC
+    /// 3516 BINARY; part of IMAP4rev2).
+    fn can_decode(&self) -> bool;
+
     /// Size and BODYSTRUCTURE of the messages in `uids` that still exist, in one FETCH.
     fn fetch_structures(
         &mut self,
@@ -73,7 +114,7 @@ pub trait ImapSession: Send {
 
     /// `sections` of each message in `uids` that still exists, in one FETCH of
     /// `BODY.PEEK[section]` items: per message its UID and the content of each section, in the
-    /// order of `sections`.
+    /// order of `sections`. A message the server answers a section of with NIL is left out.
     fn fetch_sections(
         &mut self,
         uids: &[Uid],
@@ -90,7 +131,17 @@ pub trait ImapSession: Send {
 
     fn move_messages(&mut self, uids: &[Uid], to: &str) -> impl Future<Output = Result<()>> + Send;
 
-    /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE).
+    fn create_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// RENAME. The messages keep their UIDs under the same UIDVALIDITY (RFC 9051 §6.3.6).
+    fn rename_mailbox(&mut self, from: &str, to: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// DELETE, messages included.
+    fn delete_mailbox(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Removes those of `uids` that carry `\Deleted` (RFC 4315 UID EXPUNGE). Fails without
+    /// sending anything when the server lacks UIDPLUS, since a plain EXPUNGE would also remove
+    /// other messages flagged `\Deleted`.
     fn expunge(&mut self, uids: &[Uid]) -> impl Future<Output = Result<()>> + Send;
 
     /// The new message's UID when the server reports it (RFC 4315 APPENDUID).
@@ -114,13 +165,21 @@ pub trait ImapSession: Send {
 }
 
 /// Sets `\Deleted` on `uids` in the selected mailbox and expunges them (RFC 4315 UID EXPUNGE).
+/// When the expunge fails for good the flag is cleared again, so the messages don't linger as
+/// deleted; when [`Error::is_retried`] it stays, since the retry sets it and expunges again.
 pub(crate) async fn delete_messages(imap: &mut impl ImapSession, uids: &[Uid]) -> Result<()> {
     let deleted = Flags {
         deleted: true,
         ..Flags::default()
     };
     imap.store_flags(uids, StoreMode::Add, &deleted).await?;
-    imap.expunge(uids).await
+    if let Err(error) = imap.expunge(uids).await {
+        if !error.is_retried() {
+            let _ = imap.store_flags(uids, StoreMode::Remove, &deleted).await;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Name of the mailbox with `role`; `NotFound` when the server has none.

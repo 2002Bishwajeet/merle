@@ -31,14 +31,14 @@ impl Reply {
     }
 }
 
-/// The error a `-ERR` with `text` stands for: `[IN-USE]`, `[LOGIN-DELAY]` and `[SYS/TEMP]` ask
-/// to come back later (RFC 2449 §8.1, RFC 3206 §4), `[AUTH]` refuses the credentials.
+/// The error a `-ERR` with `text` stands for: `[AUTH]` refuses the credentials (RFC 3206 §4);
+/// `[IN-USE]`, `[LOGIN-DELAY]`, `[SYS/TEMP]` (RFC 2449 §8.1, RFC 3206 §4) and a connection limit
+/// in words ask to come back later, as [`engine::server_busy`] reads them.
 pub(crate) fn refusal(text: String) -> Error {
-    match code(&text) {
-        Some("IN-USE" | "LOGIN-DELAY" | "SYS/TEMP") => Error::Deferred(text),
-        Some("AUTH") => Error::Auth(text),
-        _ => Error::Protocol(text),
+    if code(&text) == Some("AUTH") {
+        return Error::Auth(text);
     }
+    engine::server_busy(&text).unwrap_or(Error::Protocol(text))
 }
 
 fn code(text: &str) -> Option<&str> {
@@ -236,17 +236,25 @@ mod tests {
 
     #[test]
     fn in_use_asks_to_come_back_later() {
-        assert!(matches!(refusal("[IN-USE] locked".into()), Error::Deferred(_)));
+        assert!(matches!(refusal("[IN-USE] locked".into()), Error::Busy { .. }));
     }
 
     #[test]
     fn login_delay_asks_to_come_back_later() {
-        assert!(matches!(refusal("[LOGIN-DELAY] wait".into()), Error::Deferred(_)));
+        assert!(matches!(refusal("[LOGIN-DELAY] wait".into()), Error::Busy { .. }));
     }
 
     #[test]
     fn sys_temp_asks_to_come_back_later() {
-        assert!(matches!(refusal("[SYS/TEMP] disk".into()), Error::Deferred(_)));
+        assert!(matches!(refusal("[SYS/TEMP] disk".into()), Error::Busy { .. }));
+    }
+
+    #[test]
+    fn too_many_connections_is_not_a_refused_password() {
+        assert!(matches!(
+            refusal("too many connections for this user".into()),
+            Error::TooManyConnections(_)
+        ));
     }
 
     #[test]

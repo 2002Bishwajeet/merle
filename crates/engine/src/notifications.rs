@@ -3,22 +3,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
 use crate::{
-    AccountId, Action, Address, FlagUpdate, Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary,
+    AccountId, Address, Error, FlagUpdate, Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary,
     Result, SavedDraft, Uid, UidValidity, WantedBody, sync::LocalStore,
 };
 
 /// More new messages than this for one account raise one summary instead of one each.
 pub const SUMMARY_OVER: usize = 3;
-// ponytail: a fixed cap; the oldest notified mail is forgotten first, so at worst it notifies
-// again after a restart.
 const MAX_QUEUED: usize = 1000;
 const FORMAT: &str = "rust-mail notifications 1";
 /// Subjects that header protection puts outside an encrypted message: "[...]" (RFC 9788
 /// §4.2.1) and the older "..." of Autocrypt and Enigmail.
 const PROTECTED_SUBJECTS: [&str; 2] = ["[...]", "..."];
 /// Local parts, without punctuation, of senders that are machines, not people.
-// ponytail: guesses from the address; Auto-Submitted (RFC 3834) and List-Id would be exact,
-// but sync stores only the envelope.
 const AUTOMATED_SENDERS: [&str; 7] = [
     "noreply",
     "donotreply",
@@ -101,13 +97,13 @@ pub struct Notifier {
 impl Notifier {
     /// The alerts for `mail`, queued until [`Notifier::shown`]. Mail already seen, already
     /// queued or landing in `viewing`, the mailbox on screen, raises none.
-    pub fn arrived(&mut self, mail: &[NewMail], viewing: Option<MailboxId>) -> Vec<Alert> {
+    pub fn arrived(&mut self, mail: &[NewMail], viewing: &[MailboxId]) -> Vec<Alert> {
         if self.quiet {
             return Vec::new();
         }
         let fresh: Vec<&NewMail> = mail
             .iter()
-            .filter(|m| !m.seen && Some(m.key.mailbox) != viewing && !self.is_queued(m.key))
+            .filter(|m| !m.seen && !viewing.contains(&m.key.mailbox) && !self.is_queued(m.key))
             .collect();
         let mut accounts: Vec<AccountId> = fresh.iter().map(|m| m.key.account).collect();
         accounts.sort_unstable();
@@ -136,7 +132,9 @@ impl Notifier {
             }
         }
         if let Some(first) = alerts.first_mut() {
-            first.sound = fresh.iter().any(|m| m.from.as_ref().is_some_and(from_person));
+            first.sound = fresh
+                .iter()
+                .any(|m| m.from.as_ref().is_some_and(|from| !is_automated(from)));
         }
         alerts
     }
@@ -270,14 +268,16 @@ fn message(mail: &NewMail) -> AlertKind {
     }
 }
 
-fn from_person(address: &Address) -> bool {
+/// Whether `address` belongs to a machine rather than a person, such as `no-reply@` or
+/// `newsletter@`, judged by its local part.
+pub fn is_automated(address: &Address) -> bool {
     let local_part = address.email.split('@').next().unwrap_or_default();
     let letters: String = local_part
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    !AUTOMATED_SENDERS
+    AUTOMATED_SENDERS
         .iter()
         .any(|automated| letters.starts_with(automated))
 }
@@ -306,7 +306,8 @@ fn parse_queued(line: &str) -> Option<Queued> {
 ///
 /// Mail is new when its UID is at or past the UIDNEXT of the Inbox's last complete sync. The
 /// first sync and a sync after a UIDVALIDITY change report none, and each sync of an Inbox
-/// reports its new mail once, when the sync completes.
+/// reports its new mail once, when the sync completes. So the history of an Inbox, the mail it
+/// held when sync first saw it, never notifies, however long after sync stores it.
 pub struct InboxChanges<S, F> {
     store: S,
     on_change: F,
@@ -430,6 +431,18 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.known_uids(mailbox)
     }
 
+    fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
+        self.store.history_below(mailbox)
+    }
+
+    fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
+        self.store.set_history_below(mailbox, below)
+    }
+
+    fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
+        self.store.set_keywords_allowed(mailbox, allowed)
+    }
+
     fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
         self.store.add_messages(mailbox, messages)?;
         let mut inboxes = self.inboxes.borrow_mut();
@@ -479,7 +492,7 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.body(message)
     }
 
-    fn copy_of(&self, message: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+    fn copy_of(&self, message: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
         self.store.copy_of(message)
     }
 
@@ -503,12 +516,24 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         self.store.body_failed(message, failures, retry_at)
     }
 
-    fn next_action(&self, account: AccountId) -> Result<Option<(u64, Action)>> {
+    fn next_action(&self, account: AccountId) -> Result<Option<crate::Queued>> {
         self.store.next_action(account)
+    }
+
+    fn claim(&mut self, id: u64) -> Result<bool> {
+        self.store.claim(id)
     }
 
     fn dequeue(&mut self, id: u64) -> Result<()> {
         self.store.dequeue(id)
+    }
+
+    fn defer(&mut self, id: u64, deferrals: u32, retry_at: SystemTime) -> Result<()> {
+        self.store.defer(id, deferrals, retry_at)
+    }
+
+    fn give_up(&mut self, id: u64, error: &Error) -> Result<()> {
+        self.store.give_up(id, error)
     }
 
     fn draft_saved(
@@ -517,8 +542,16 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
         id: u64,
         draft: u64,
         versions: &[SavedDraft],
-    ) -> Result<()> {
+    ) -> Result<Vec<SavedDraft>> {
         self.store.draft_saved(account, id, draft, versions)
+    }
+
+    fn cancel_draft(&mut self, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>> {
+        self.store.cancel_draft(account, draft)
+    }
+
+    fn forget_draft(&mut self, account: AccountId, draft: u64) -> Result<()> {
+        self.store.forget_draft(account, draft)
     }
 }
 
@@ -526,7 +559,9 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
 mod tests {
     use super::*;
     use crate::testing::FakeServer;
-    use crate::{Envelope, Flags, ImapSession as _, sync_account};
+    use std::future::{pending, ready};
+
+    use crate::{Envelope, Flags, ImapSession as _, Pacing, SyncEvent, sync_account, watch_inbox};
 
     const ADA: AccountId = AccountId(1);
     const BOB: AccountId = AccountId(2);
@@ -564,7 +599,7 @@ mod tests {
     #[test]
     fn one_new_message_raises_one_alert_with_its_sender_and_subject() {
         let new = mail(ADA, 7, "grace@example.org", "Lunch?");
-        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), None);
+        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Message {
@@ -578,12 +613,12 @@ mod tests {
 
     #[test]
     fn up_to_three_messages_raise_one_alert_each() {
-        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=3), None).len(), 3);
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=3), &[]).len(), 3);
     }
 
     #[test]
     fn more_than_three_messages_raise_one_summary() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=4), None);
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=4), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Summary {
@@ -597,24 +632,30 @@ mod tests {
     fn summaries_count_each_account_apart() {
         let mut mail = batch(ADA, 1..=5);
         mail.extend(batch(BOB, 1..=2));
-        assert_eq!(Notifier::default().arrived(&mail, None).len(), 3);
+        assert_eq!(Notifier::default().arrived(&mail, &[]).len(), 3);
     }
 
     #[test]
     fn mail_already_seen_raises_nothing() {
         let mut new = mail(ADA, 1, "grace@example.org", "Read on the phone");
         new.seen = true;
-        assert_eq!(Notifier::default().arrived(&[new], None), []);
+        assert_eq!(Notifier::default().arrived(&[new], &[]), []);
     }
 
     #[test]
     fn mail_landing_in_the_mailbox_on_screen_raises_nothing() {
-        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), Some(INBOX)), []);
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), &[INBOX]), []);
+    }
+
+    #[test]
+    fn mail_landing_in_any_of_the_mailboxes_listed_together_on_screen_raises_nothing() {
+        let listed = [MailboxId(99), INBOX];
+        assert_eq!(Notifier::default().arrived(&batch(ADA, 1..=2), &listed), []);
     }
 
     #[test]
     fn mail_landing_outside_the_mailbox_on_screen_notifies() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=1), Some(MailboxId(99)));
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=1), &[MailboxId(99)]);
         assert_eq!(alerts.len(), 1);
     }
 
@@ -624,19 +665,19 @@ mod tests {
             quiet: true,
             ..Notifier::default()
         };
-        assert_eq!(notifier.arrived(&batch(ADA, 1..=5), None), []);
+        assert_eq!(notifier.arrived(&batch(ADA, 1..=5), &[]), []);
     }
 
     #[test]
     fn mail_notifies_only_once() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=1), None);
-        assert_eq!(notifier.arrived(&batch(ADA, 1..=1), None), []);
+        notifier.arrived(&batch(ADA, 1..=1), &[]);
+        assert_eq!(notifier.arrived(&batch(ADA, 1..=1), &[]), []);
     }
 
     #[test]
     fn mail_from_a_person_sounds_once_per_batch() {
-        let alerts = Notifier::default().arrived(&batch(ADA, 1..=3), None);
+        let alerts = Notifier::default().arrived(&batch(ADA, 1..=3), &[]);
         let sounds: Vec<bool> = alerts.iter().map(|a| a.sound).collect();
         assert_eq!(sounds, [true, false, false]);
     }
@@ -648,14 +689,14 @@ mod tests {
             mail(ADA, 2, "notifications@github.com", "Build passed"),
             mail(ADA, 3, "MAILER-DAEMON@example.org", "Undelivered"),
         ];
-        let alerts = Notifier::default().arrived(&mail, None);
+        let alerts = Notifier::default().arrived(&mail, &[]);
         assert!(alerts.iter().all(|a| !a.sound));
     }
 
     #[test]
     fn an_encrypted_message_shows_its_sender_but_not_its_subject() {
         let new = mail(ADA, 1, "grace@example.org", "[...]");
-        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), None);
+        let alerts = Notifier::default().arrived(std::slice::from_ref(&new), &[]);
         assert_eq!(
             kinds(&alerts),
             [AlertKind::Message {
@@ -670,14 +711,14 @@ mod tests {
     #[test]
     fn reading_notified_mail_withdraws_its_alert() {
         let mut notifier = Notifier::default();
-        let alerts = notifier.arrived(&batch(ADA, 1..=2), None);
+        let alerts = notifier.arrived(&batch(ADA, 1..=2), &[]);
         assert_eq!(notifier.withdraw(&[key(ADA, 2)]), [alerts[1].id]);
     }
 
     #[test]
     fn a_summary_is_withdrawn_once_all_its_mail_is_gone() {
         let mut notifier = Notifier::default();
-        let summary = notifier.arrived(&batch(ADA, 1..=4), None)[0].id;
+        let summary = notifier.arrived(&batch(ADA, 1..=4), &[])[0].id;
         let some_read = notifier.withdraw(&[key(ADA, 1), key(ADA, 2), key(ADA, 3)]);
         let all_read = notifier.withdraw(&[key(ADA, 4)]);
         assert_eq!((some_read, all_read), (vec![], vec![summary]));
@@ -686,7 +727,7 @@ mod tests {
     #[test]
     fn an_alert_whose_mail_went_before_it_was_shown_is_unwanted() {
         let mut notifier = Notifier::default();
-        let alert = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let alert = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         notifier.withdraw(&[key(ADA, 1)]);
         assert!(!notifier.shown(alert));
     }
@@ -694,7 +735,7 @@ mod tests {
     #[test]
     fn a_shown_alert_with_mail_left_is_wanted() {
         let mut notifier = Notifier::default();
-        let alert = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let alert = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         assert!(notifier.shown(alert));
     }
 
@@ -706,18 +747,18 @@ mod tests {
     #[test]
     fn mail_shown_before_a_restart_does_not_notify_again() {
         let mut notifier = Notifier::default();
-        for alert in notifier.arrived(&batch(ADA, 1..=2), None) {
+        for alert in notifier.arrived(&batch(ADA, 1..=2), &[]) {
             notifier.shown(alert.id);
         }
         let (mut restarted, recovered) = Notifier::load(&notifier.save());
-        let again = restarted.arrived(&batch(ADA, 1..=2), None);
+        let again = restarted.arrived(&batch(ADA, 1..=2), &[]);
         assert_eq!((recovered, again), (vec![], vec![]));
     }
 
     #[test]
     fn mail_queued_but_never_shown_comes_back_as_a_summary_after_a_restart() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=2), None);
+        notifier.arrived(&batch(ADA, 1..=2), &[]);
         let (_, recovered) = Notifier::load(&notifier.save());
         assert_eq!(
             kinds(&recovered),
@@ -731,7 +772,7 @@ mod tests {
     #[test]
     fn a_recovered_summary_is_withdrawn_with_its_mail() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=1), None);
+        notifier.arrived(&batch(ADA, 1..=1), &[]);
         let (mut restarted, recovered) = Notifier::load(&notifier.save());
         assert_eq!(restarted.withdraw(&[key(ADA, 1)]), [recovered[0].id]);
     }
@@ -739,10 +780,10 @@ mod tests {
     #[test]
     fn alerts_after_a_restart_get_new_ids() {
         let mut notifier = Notifier::default();
-        let before = notifier.arrived(&batch(ADA, 1..=1), None)[0].id;
+        let before = notifier.arrived(&batch(ADA, 1..=1), &[])[0].id;
         notifier.shown(before);
         let (mut restarted, _) = Notifier::load(&notifier.save());
-        let after = restarted.arrived(&batch(ADA, 2..=2), None)[0].id;
+        let after = restarted.arrived(&batch(ADA, 2..=2), &[])[0].id;
         assert!(after > before);
     }
 
@@ -771,7 +812,7 @@ mod tests {
     fn the_queue_forgets_the_oldest_mail_past_its_cap() {
         let mut notifier = Notifier::default();
         for uid in 1..=MAX_QUEUED as u32 + 1 {
-            notifier.arrived(&batch(ADA, uid..=uid), None);
+            notifier.arrived(&batch(ADA, uid..=uid), &[]);
         }
         assert_eq!(notifier.withdraw(&[key(ADA, 1)]), []);
     }
@@ -779,7 +820,7 @@ mod tests {
     #[test]
     fn unshown_mail_saved_under_do_not_disturb_recovers_nothing() {
         let mut notifier = Notifier::default();
-        notifier.arrived(&batch(ADA, 1..=2), None);
+        notifier.arrived(&batch(ADA, 1..=2), &[]);
         notifier.quiet = true;
         assert_eq!(Notifier::load(&notifier.save()).1, []);
     }
@@ -788,6 +829,7 @@ mod tests {
     #[derive(Default)]
     struct Memory {
         mailboxes: Vec<(Mailbox, Vec<Uid>)>,
+        history_below: HashMap<MailboxId, Uid>,
     }
 
     fn id(index: usize) -> MailboxId {
@@ -828,6 +870,19 @@ mod tests {
         fn known_uids(&self, mailbox: MailboxId) -> Result<Vec<Uid>> {
             Ok(self.mailboxes[(mailbox.0 - INBOX.0) as usize].1.clone())
         }
+        fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
+            Ok(self.history_below.get(&mailbox).copied())
+        }
+        fn set_history_below(&mut self, mailbox: MailboxId, below: Option<Uid>) -> Result<()> {
+            match below {
+                Some(below) => self.history_below.insert(mailbox, below),
+                None => self.history_below.remove(&mailbox),
+            };
+            Ok(())
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
+            Ok(())
+        }
         fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()> {
             let uids = uids(self, mailbox);
             uids.extend(messages.iter().map(|m| m.uid));
@@ -847,7 +902,7 @@ mod tests {
         fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
             Ok(None)
         }
-        fn copy_of(&self, _: MessageId) -> Result<Option<(Mailbox, Uid)>> {
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
             Ok(None)
         }
         fn save_body(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
@@ -865,13 +920,28 @@ mod tests {
         fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
             Ok(())
         }
-        fn next_action(&self, _: AccountId) -> Result<Option<(u64, Action)>> {
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
             Ok(None)
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Ok(true)
         }
         fn dequeue(&mut self, _: u64) -> Result<()> {
             Ok(())
         }
-        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<()> {
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            Ok(())
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
+            Ok(())
+        }
+        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
+            Ok(Vec::new())
+        }
+        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
+            Ok(Vec::new())
+        }
+        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
             Ok(())
         }
     }
@@ -907,6 +977,7 @@ mod tests {
         let mut record = |c| changes.push(c);
         let inbox_holding = |uids: Vec<Uid>| Memory {
             mailboxes: vec![(inbox(), uids)],
+            ..Memory::default()
         };
         let three = (1..=3).filter_map(Uid::new).collect();
         let mut store = InboxChanges::new(inbox_holding(three), &mut record as &mut dyn FnMut(InboxChange));
@@ -983,7 +1054,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            kinds(&notifier.arrived(mail, None)),
+            kinds(&notifier.arrived(mail, &[])),
             [AlertKind::Summary {
                 account: ADA,
                 count: 250
@@ -1004,6 +1075,61 @@ mod tests {
             sync(&server, &mut store).await,
             [InboxChange::Gone(vec![key(ADA, 1)])]
         );
+    }
+
+    #[tokio::test]
+    async fn inbox_history_never_notifies_while_mail_arriving_during_its_backfill_does() {
+        let server = FakeServer::new("ada", "secret");
+        for _ in 0..450 {
+            server.deliver("INBOX", LUNCH).unwrap();
+        }
+        let mut attempts = 0;
+        let connect = || {
+            attempts += 1;
+            let mut imap = server.session();
+            async move {
+                match attempts {
+                    1 => imap.login("ada", "secret").await.map(|()| imap),
+                    _ => Err(Error::Auth("stop the test".into())),
+                }
+            }
+        };
+        let on_event = |event: SyncEvent| match event {
+            SyncEvent::Progress { done: 200, .. } => {
+                server.deliver("INBOX", LUNCH).unwrap();
+            }
+            SyncEvent::Watching => server.fail_next("idle", Error::Network("reset".into())),
+            _ => {}
+        };
+        let mut changes = Vec::new();
+        let mut inbox = InboxChanges::new(Memory::default(), |c| changes.push(c));
+        watch_inbox(
+            connect,
+            |_| ready(()),
+            pending,
+            &mut Pacing::default(),
+            &mut inbox,
+            ADA,
+            on_event,
+        )
+        .await;
+        drop(inbox);
+        assert_eq!(arrived(&changes), [vec![Uid::new(451).unwrap()]]);
+    }
+
+    #[tokio::test]
+    async fn inbox_history_left_by_an_interrupted_first_sync_never_notifies() {
+        let server = FakeServer::new("ada", "secret");
+        for _ in 0..450 {
+            server.deliver("INBOX", LUNCH).unwrap();
+        }
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        let mut store = Memory::default();
+        let interrupt = |_| server.fail_next("fetch_summaries", Error::Network("reset".into()));
+        let interrupted = sync_account(&mut imap, &mut store, ADA, interrupt).await;
+        assert!(interrupted.is_err());
+        assert_eq!(sync(&server, &mut store).await, []);
     }
 
     #[test]

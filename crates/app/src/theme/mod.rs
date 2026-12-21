@@ -1,43 +1,169 @@
-//! The product theme over GPUI Kit's (docs/DESIGN.md, "Type, colour, spacing"): cool neutrals and
-//! one blue-violet accent in light and dark, the type scale, and the window geometry. Colour and
-//! pixel literals live in this module and nowhere else in the app; a test enforces it (#18).
-//! Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`, `cx.theme().radius`.
+//! The product theme over GPUI Kit's (docs/DESIGN.md): the colour role table in [`palette`]
+//! mapped onto GPUI Kit's theme keys in light and dark, the type scale, and the window geometry.
+//! Colour and pixel literals live in this module and nowhere else in the app; a test enforces
+//! it (#18). Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`,
+//! `cx.theme().radius`.
 
 #[cfg(test)]
 mod literals;
+mod palette;
 
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry};
-use gpui_kit::{App, Context, Pixels, Rems, Size, Styled, Subscription, Window, px, rems, size};
+use engine::{Accent, Appearance, Settings};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
+use gpui_kit::{
+    App, Context, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription,
+    Window, px, rems, size,
+};
 
-const THEMES: &str = include_str!("rust-mail.json");
+use palette::{PALETTE, Palette, Roles};
+
 const LIGHT: &str = "rust-mail Light";
 const DARK: &str = "rust-mail Dark";
 
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
-    let Some((light, dark)) = product_themes(ThemeRegistry::global_mut(cx)) else {
-        return;
-    };
-    let theme = Theme::global_mut(cx);
-    theme.light_theme = light;
-    theme.dark_theme = dark;
-    let mode = theme.mode;
+    install(Accent::default(), Theme::global_mut(cx));
+    let mode = Theme::global(cx).mode;
     Theme::change(mode, None, cx);
 }
 
-fn product_themes(registry: &mut ThemeRegistry) -> Option<(Rc<ThemeConfig>, Rc<ThemeConfig>)> {
-    registry.load_themes_from_str(THEMES).ok()?;
-    let themes = registry.themes();
-    Some((themes.get(LIGHT)?.clone(), themes.get(DARK)?.clone()))
+/// Applies the appearance and accent the user chose, in every window. Does nothing before
+/// `gpui_kit::init`, as in tests that open the mail without any UI.
+pub fn apply(settings: &Settings, cx: &mut App) {
+    if !cx.has_global::<ThemeRegistry>() {
+        return;
+    }
+    install(settings.accent, Theme::global_mut(cx));
+    show_appearance(settings.appearance, None, cx);
 }
 
-/// Switches between the light and dark theme whenever the OS appearance changes.
+/// Shows the windows light or dark as the user chose, or as the OS has it.
+pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) {
+    match appearance {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+}
+
+/// GPUI Kit keeps `list.active` at 20% alpha at most, so its selected list items draw `accent`
+/// in place of the active highlight. `accent` also paints Ghost button and menu item hover, so
+/// it holds `active`; the selected row draws `selected` itself (`MessageRow::cursor`).
+fn install(accent: Accent, theme: &mut Theme) {
+    let (light, dark) = product_themes(&PALETTE, accent);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+    theme.list.active_highlight = false;
+}
+
+/// The opaque fill of the selected row (the cursor): the `selected` role.
+pub fn selected_fill(theme: &Theme) -> Hsla {
+    theme.sidebar_accent
+}
+
+/// GPUI Kit's light and dark themes for `palette` with `accent`.
+fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<ThemeConfig>) {
+    let palette = accented(palette, accent);
+    let theme = |name: &'static str, mode, roles: &Roles| {
+        let mut config = ThemeConfig::default();
+        config.name = SharedString::new_static(name);
+        config.mode = mode;
+        config.font_size = Some(BASE_FONT_SIZE);
+        config.font_family = Some(SharedString::new_static("Inter"));
+        config.radius = Some(6);
+        config.radius_lg = Some(8);
+        config.shadow = Some(false);
+        config.colors = colors(roles);
+        Rc::new(config)
+    };
+    (
+        theme(LIGHT, ThemeMode::Light, &palette.light),
+        theme(DARK, ThemeMode::Dark, &palette.dark),
+    )
+}
+
+/// `palette` with `accent` in `cta` and `unread_dot`. Blue is the table's own.
+fn accented(palette: &Palette, accent: Accent) -> Palette {
+    let mut palette = *palette;
+    let colour = match accent {
+        Accent::Blue => return palette,
+        Accent::Green => "#15803d",
+        Accent::Orange => "#c2410c",
+    };
+    for roles in [&mut palette.light, &mut palette.dark] {
+        roles.cta = colour;
+        roles.unread_dot = colour;
+    }
+    palette
+}
+
+/// GPUI Kit's theme keys from the roles. Keys left out fall back, in GPUI Kit, to one set here:
+/// hover and pressed shades to their base, `popover`, `list` and `tab` to `background`, `input`
+/// and the other borders to `border`, `link`, `progress_bar` and `drop_target` to `primary`.
+fn colors(roles: &Roles) -> ThemeConfigColors {
+    let role = |value: &'static str| Some(SharedString::new_static(value));
+    let clear = |value: &str| Some(SharedString::from(format!("{value}00")));
+    let mut colors = ThemeConfigColors::default();
+
+    colors.sidebar = role(roles.frame);
+    colors.title_bar = role(roles.frame);
+
+    colors.background = role(roles.sheet);
+    colors.danger_foreground = role(roles.sheet);
+    colors.scrollbar = clear(roles.sheet);
+
+    colors.muted = role(roles.field);
+    colors.group_box = role(roles.field);
+    colors.skeleton = role(roles.field);
+
+    colors.border = role(roles.line);
+    colors.switch = role(roles.line);
+
+    colors.foreground = role(roles.ink);
+    colors.caret = role(roles.ink);
+    colors.ring = role(roles.ink);
+    colors.warning = role(roles.ink);
+
+    colors.muted_foreground = role(roles.mute);
+    colors.scrollbar_thumb = role(roles.mute);
+
+    colors.accent = role(roles.active);
+    colors.list_active = role(roles.selected);
+    colors.list_active_border = role(roles.selected);
+    colors.sidebar_accent = role(roles.selected);
+    colors.selection = role(roles.selected);
+
+    colors.list_hover = role(roles.active);
+    colors.secondary_hover = role(roles.active);
+    colors.secondary_active = role(roles.active);
+
+    colors.secondary = role(roles.chip);
+
+    colors.primary = role(roles.cta);
+    colors.primary_foreground = role(roles.cta_ink);
+
+    colors.success = role(roles.ok);
+
+    colors.chart_1 = role(roles.labels[0]);
+    colors.chart_2 = role(roles.labels[1]);
+    colors.chart_3 = role(roles.labels[2]);
+    colors.chart_4 = role(roles.labels[3]);
+
+    colors.danger = role(roles.error);
+    colors
+}
+
+/// Switches between the light and dark theme whenever the OS appearance changes, unless the
+/// user chose one.
 pub fn follow_system_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
     cx.observe_window_appearance(window, |_, window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        if crate::settings::appearance(cx) == Appearance::System {
+            Theme::sync_system_appearance(Some(window), cx);
+        }
     })
 }
 
@@ -49,6 +175,17 @@ pub fn window_size() -> Size<Pixels> {
 /// The width of the message list column beside the reader.
 pub fn message_list_width() -> Rems {
     rems(24.)
+}
+
+/// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
+/// leaving the reader room.
+pub fn compact_sidebar_below() -> Rems {
+    rems(1120. / BASE_FONT_SIZE)
+}
+
+/// The width of the account setup form.
+pub fn setup_form_width() -> Rems {
+    rems(28.)
 }
 
 /// The width of the sender column in a compact message row.
@@ -74,9 +211,22 @@ pub fn reader_wrap_width() -> Rems {
     rems(10.)
 }
 
-/// The widest the reader's simplified text runs, to keep lines readable.
+/// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
+/// readable.
 pub fn reader_text_width() -> Rems {
-    rems(42.)
+    rems(660. / BASE_FONT_SIZE)
+}
+
+/// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
+/// scrolls and leaves the rest to the message.
+pub fn thread_list_height() -> Rems {
+    rems(12.)
+}
+
+/// How far above and below the lines on screen the reader lays out a plain-text body, so a
+/// scroll doesn't uncover lines still to be laid out.
+pub fn plain_text_overdraw() -> Pixels {
+    px(600.)
 }
 
 /// The diameter of the unread dot in a message row.
@@ -84,47 +234,111 @@ pub fn unread_dot_size() -> Rems {
     rems(0.5)
 }
 
-/// A role in the type scale. Sizes are in rems of the theme's 16 px base font, so they follow
-/// interface zoom with the rest of GPUI Kit.
+/// The narrowest the text being typed into a recipient field draws before it wraps under the
+/// chips.
+pub fn recipient_input_width() -> Rems {
+    rems(10.)
+}
+
+/// The width of the To, Cc, Bcc and Subject labels in the compose pane.
+pub fn compose_label_width() -> Rems {
+    rems(4.)
+}
+
+/// The tallest the quoted message below a draft's text grows before it scrolls.
+pub fn quote_height() -> Rems {
+    rems(14.)
+}
+
+/// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
+/// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
+pub fn contact_keys_height() -> Rems {
+    rems(20.)
+}
+
+/// The padding around the Save and Open buttons laid over an image preview.
+pub fn preview_actions_inset() -> Pixels {
+    px(2.)
+}
+
+/// The theme's base font size in pixels, `font_size` in `product_themes`: rems are this many
+/// pixels.
+const BASE_FONT_SIZE: f32 = 14.;
+
+/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
+/// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
-    /// Dates, counts and other metadata: 12 px.
+    /// Times, counts, group labels and chips: 12/16 at 400, with tabular figures.
     Meta,
-    /// App-owned chrome such as section labels, trust lines and notices: 13 px. GPUI Kit's own
-    /// controls draw their labels at 14 px.
+    /// App-owned chrome such as snippets, notices, the trust line and descriptions: 13/18 at 400.
     Chrome,
-    /// Message list rows: 14 px.
+    /// List rows, nav, controls and field labels: 14/20 at 400.
     List,
-    /// Message body text in the reader: 15 px with a 1.5 line height.
+    /// The reader's body: 15 with a 1.7 line height, at 400.
     Reader,
-    /// The subject at the top of the reader: 18 px.
-    Title,
+    /// Pane titles and settings section titles: 16/24 at 600.
+    PaneTitle,
+    /// The reader's subject: 22/28 at 600.
+    Subject,
+    /// Onboarding step titles and the settings view title: 24/32 at 600.
+    ViewTitle,
 }
 
 impl TextRole {
     pub fn size(self) -> Rems {
-        rems(self.metrics().0)
+        rems(self.metrics().0 / BASE_FONT_SIZE)
     }
 
     pub fn line_height(self) -> Rems {
-        rems(self.metrics().1)
+        rems(self.metrics().1 / BASE_FONT_SIZE)
     }
 
-    fn metrics(self) -> (f32, f32) {
+    pub fn weight(self) -> FontWeight {
+        self.metrics().2
+    }
+
+    /// Whether the role's digits are tabular, so times and counts line up.
+    fn tabular(self) -> bool {
+        self == Self::Meta
+    }
+
+    fn metrics(self) -> (f32, f32, FontWeight) {
         match self {
-            Self::Meta => (0.75, 1.),
-            Self::Chrome => (0.8125, 1.125),
-            Self::List => (0.875, 1.25),
-            Self::Reader => (0.9375, 0.9375 * 1.5),
-            Self::Title => (1.125, 1.5),
+            Self::Meta => (12., 16., FontWeight::NORMAL),
+            Self::Chrome => (13., 18., FontWeight::NORMAL),
+            Self::List => (14., 20., FontWeight::NORMAL),
+            Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),
+            Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
+            Self::Subject => (22., 28., FontWeight::SEMIBOLD),
+            Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
         }
     }
 }
 
-/// Sets an element's text size and line height from a [`TextRole`].
+/// Inter's tabular figures, shared by every element that asks for them.
+fn tabular_figures() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    TABULAR.clone()
+}
+
+/// Sets an element's text from a [`TextRole`], and tabular figures for times, counts and sizes.
 pub trait StyledText: Styled + Sized {
     fn text_role(self, role: TextRole) -> Self {
-        self.text_size(role.size()).line_height(role.line_height())
+        let styled = self
+            .text_size(role.size())
+            .line_height(role.line_height())
+            .font_weight(role.weight());
+        if role.tabular() {
+            styled.tabular_figures()
+        } else {
+            styled
+        }
+    }
+
+    fn tabular_figures(self) -> Self {
+        self.font_features(tabular_figures())
     }
 }
 
@@ -137,13 +351,105 @@ mod tests {
     use super::*;
 
     fn themes() -> (Theme, Theme) {
-        let (light, dark) = product_themes(&mut ThemeRegistry::default()).expect("bundled themes load");
+        themes_with(Accent::default())
+    }
+
+    fn themes_with(accent: Accent) -> (Theme, Theme) {
+        themes_from(&PALETTE, accent)
+    }
+
+    fn themes_from(palette: &Palette, accent: Accent) -> (Theme, Theme) {
+        let (light, dark) = product_themes(palette, accent);
         let applied = |config: Rc<ThemeConfig>| {
             let mut theme = Theme::default();
             theme.apply_config(&config);
             theme
         };
         (applied(light), applied(dark))
+    }
+
+    /// Every role's value in `roles`, by its DESIGN.md name.
+    fn named(roles: &Roles) -> [(&'static str, &'static str); 19] {
+        let [label_1, label_2, label_3, label_4] = roles.labels;
+        [
+            ("frame", roles.frame),
+            ("sheet", roles.sheet),
+            ("field", roles.field),
+            ("line", roles.line),
+            ("ink", roles.ink),
+            ("mute", roles.mute),
+            ("selected", roles.selected),
+            ("active", roles.active),
+            ("kbd", roles.kbd),
+            ("chip", roles.chip),
+            ("cta", roles.cta),
+            ("cta-ink", roles.cta_ink),
+            ("unread-dot", roles.unread_dot),
+            ("ok", roles.ok),
+            ("label-1", label_1),
+            ("label-2", label_2),
+            ("label-3", label_3),
+            ("label-4", label_4),
+            ("error", roles.error),
+        ]
+    }
+
+    fn hex(value: &str) -> Hsla {
+        Rgba::try_from(value).expect("a role is #rrggbb").into()
+    }
+
+    /// The role-to-key mapping: each GPUI Kit colour the app or its components draw, and the
+    /// role it comes from.
+    fn assert_keys_follow(theme: &Theme, roles: &Roles) {
+        let keys = [
+            ("sidebar", theme.sidebar, roles.frame),
+            ("title_bar", theme.title_bar, roles.frame),
+            ("background", theme.background, roles.sheet),
+            ("popover", theme.popover, roles.sheet),
+            ("list", theme.colors.list, roles.sheet),
+            ("danger.foreground", theme.danger_foreground, roles.sheet),
+            ("muted", theme.muted, roles.field),
+            ("group_box", theme.group_box, roles.field),
+            ("skeleton", theme.skeleton, roles.field),
+            ("muted (Kbd)", theme.muted, roles.kbd),
+            ("border", theme.border, roles.line),
+            ("input", theme.input, roles.line),
+            ("sidebar.border", theme.sidebar_border, roles.line),
+            ("switch", theme.switch, roles.line),
+            ("foreground", theme.foreground, roles.ink),
+            ("popover.foreground", theme.popover_foreground, roles.ink),
+            ("caret", theme.caret, roles.ink),
+            ("ring", theme.ring, roles.ink),
+            ("warning", theme.warning, roles.ink),
+            ("muted.foreground", theme.muted_foreground, roles.mute),
+            ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
+            ("accent", theme.accent, roles.active),
+            (
+                "accent (button and menu hover)",
+                theme.tokens.accent.color,
+                roles.active,
+            ),
+            ("list.active.border", theme.list_active_border, roles.selected),
+            ("sidebar.accent", theme.sidebar_accent, roles.selected),
+            ("selection", theme.selection, roles.selected),
+            ("list.hover", theme.list_hover, roles.active),
+            ("secondary.hover", theme.secondary_hover, roles.active),
+            ("secondary.active", theme.secondary_active, roles.active),
+            ("secondary", theme.secondary, roles.chip),
+            ("primary", theme.primary, roles.cta),
+            ("primary (unread dot)", theme.primary, roles.unread_dot),
+            ("primary.foreground", theme.primary_foreground, roles.cta_ink),
+            ("success", theme.success, roles.ok),
+            ("chart.1", theme.chart_1, roles.labels[0]),
+            ("chart.2", theme.chart_2, roles.labels[1]),
+            ("chart.3", theme.chart_3, roles.labels[2]),
+            ("chart.4", theme.chart_4, roles.labels[3]),
+            ("danger", theme.danger, roles.error),
+        ];
+        for (key, colour, role) in keys {
+            assert_eq!(colour, hex(role), "{} {key}", theme.theme_name());
+        }
+        assert_eq!(theme.scrollbar, hex(roles.sheet).opacity(0.), "scrollbar track");
     }
 
     fn base_font_size() -> Pixels {
@@ -199,10 +505,16 @@ mod tests {
             (
                 "muted text on a selected row",
                 theme.muted_foreground,
-                theme.list_active,
+                theme.sidebar_accent,
                 4.5,
             ),
-            ("text on a selected row", theme.foreground, theme.list_active, 7.),
+            (
+                "text on a selected row",
+                theme.sidebar_accent_foreground,
+                theme.sidebar_accent,
+                7.,
+            ),
+            ("text on hover", theme.accent_foreground, theme.accent, 7.),
             (
                 "active mailbox",
                 theme.sidebar_accent_foreground,
@@ -242,19 +554,150 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_is_blue_violet() {
-        let (light, dark) = themes();
-        for accent in [light.primary, dark.primary] {
-            assert!((0.62..=0.75).contains(&accent.h), "hue {}", accent.h * 360.);
+    fn every_accent_meets_wcag_aa_in_light_and_dark() {
+        for &accent in Accent::ALL {
+            let (light, dark) = themes_with(accent);
+            assert_readable(&light);
+            assert_readable(&dark);
         }
     }
 
     #[test]
-    fn neutrals_have_a_slight_cool_tint() {
+    fn an_accent_changes_cta_and_the_unread_dot_alone() {
+        let green = accented(&PALETTE, Accent::Green);
+        for (accented, roles) in [(green.light, PALETTE.light), (green.dark, PALETTE.dark)] {
+            let changed: Vec<&str> = named(&accented)
+                .into_iter()
+                .zip(named(&roles))
+                .filter(|(accented, roles)| accented != roles)
+                .map(|((role, _), _)| role)
+                .collect();
+            assert_eq!(changed, ["cta", "unread-dot"]);
+        }
+    }
+
+    #[test]
+    fn the_kit_keys_follow_the_role_table() {
         let (light, dark) = themes();
-        for neutral in [light.border, light.muted_foreground, dark.background, dark.muted] {
-            assert!((0.55..=0.7).contains(&neutral.h), "hue {}", neutral.h * 360.);
-            assert!(neutral.s > 0. && neutral.s <= 0.25, "saturation {}", neutral.s);
+        assert_keys_follow(&light, &PALETTE.light);
+        assert_keys_follow(&dark, &PALETTE.dark);
+    }
+
+    #[test]
+    fn a_second_table_rethemes_the_app() {
+        let roles = |ink, ground, cta| Roles {
+            frame: ground,
+            sheet: "#fbf8f3",
+            field: "#f2ede4",
+            line: "#e2dacd",
+            ink,
+            mute: "#6b6257",
+            selected: "#ebe4d8",
+            active: "#f0eadf",
+            kbd: "#f2ede4",
+            chip: "#e8e1d4",
+            cta,
+            cta_ink: "#fffdf9",
+            unread_dot: cta,
+            ok: "#2f6b3a",
+            labels: ["#f3dccb", "#dfe8d3", "#e6dcc8", "#e0d9d0"],
+            error: "#a33a2a",
+        };
+        let second = Palette {
+            light: roles("#1f1b16", "#f5f1ea", "#b4552f"),
+            dark: roles("#f1ece4", "#1c1a17", "#c4653f"),
+        };
+        let ((light, dark), (before, _)) = (themes_from(&second, Accent::default()), themes());
+        assert_keys_follow(&light, &second.light);
+        assert_keys_follow(&dark, &second.dark);
+        assert!(light.background != before.background && light.primary != before.primary);
+    }
+
+    #[test]
+    fn hover_draws_the_active_role_and_the_selected_row_stays_opaque() {
+        let mut theme = Theme::default();
+        install(Accent::default(), &mut theme);
+        for (config, roles) in [
+            (theme.light_theme.clone(), PALETTE.light),
+            (theme.dark_theme.clone(), PALETTE.dark),
+        ] {
+            theme.apply_config(&config);
+            assert!(!theme.list.active_highlight);
+            assert_eq!(theme.tokens.accent.color, hex(roles.active), "{}", config.name);
+            assert_eq!(theme.accent, hex(roles.active), "{}", config.name);
+            assert_eq!(selected_fill(&theme), hex(roles.selected), "{}", config.name);
+        }
+    }
+
+    #[test]
+    fn the_placeholder_table_takes_the_blue_accent() {
+        assert_eq!(Accent::default(), Accent::Blue);
+        for roles in [PALETTE.light, PALETTE.dark] {
+            for accent in [roles.cta, roles.unread_dot] {
+                let hue = hex(accent).h * 360.;
+                assert!((200.0..=240.0).contains(&hue), "hue {hue}");
+            }
+        }
+    }
+
+    /// GPUI Kit has no key of its own for `kbd` (its `Kbd` draws on `muted`) or `unread-dot`
+    /// (the dot draws `primary`), so each must equal the role whose key it shares.
+    #[test]
+    fn roles_without_a_kit_key_equal_the_role_they_share_one_with() {
+        for accent in Accent::ALL {
+            let palette = accented(&PALETTE, *accent);
+            for roles in [palette.light, palette.dark] {
+                assert_eq!((roles.kbd, roles.unread_dot), (roles.field, roles.cta));
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_role_reaches_4_5_to_1_on_its_roles() {
+        for (mode, roles) in [("light", PALETTE.light), ("dark", PALETTE.dark)] {
+            let mut pairs = Vec::new();
+            for ground in ["frame", "sheet", "field", "selected", "active"] {
+                pairs.push(("ink", ground));
+                pairs.push(("mute", ground));
+            }
+            pairs.extend([
+                ("mute", "kbd"),
+                ("cta-ink", "cta"),
+                ("ink", "chip"),
+                ("ink", "label-1"),
+                ("ink", "label-2"),
+                ("ink", "label-3"),
+                ("ink", "label-4"),
+                ("error", "sheet"),
+                ("ok", "sheet"),
+            ]);
+            let role = |name| {
+                let (_, value) = named(&roles)
+                    .into_iter()
+                    .find(|(role, _)| *role == name)
+                    .expect("a role DESIGN.md names");
+                hex(value)
+            };
+            for (text, ground) in pairs {
+                let ratio = contrast(role(text), role(ground), role(ground));
+                assert!(ratio >= 4.5, "{mode} {text} on {ground}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_role_is_violet_or_indigo() {
+        for accent in Accent::ALL {
+            let palette = accented(&PALETTE, *accent);
+            for (role, value) in named(&palette.light).into_iter().chain(named(&palette.dark)) {
+                let colour = hex(value);
+                let hue = colour.h * 360.;
+                assert!(
+                    !((255.0..=330.0).contains(&hue) && colour.s > 0.15),
+                    "{role} {value}: hue {hue}, saturation {}",
+                    colour.s
+                );
+            }
         }
     }
 
@@ -264,36 +707,72 @@ mod tests {
         assert!(!light.shadow && !dark.shadow);
     }
 
+    const ROLES: [TextRole; 7] = [
+        TextRole::Meta,
+        TextRole::Chrome,
+        TextRole::List,
+        TextRole::Reader,
+        TextRole::PaneTitle,
+        TextRole::Subject,
+        TextRole::ViewTitle,
+    ];
+
     #[test]
-    fn chrome_text_is_13_to_14_px() {
-        assert!((13.0..=14.0).contains(&pixels(TextRole::Chrome.size())));
+    fn the_base_font_size_is_14() {
+        let (light, dark) = themes();
+        assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
+        assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
     }
 
     #[test]
-    fn list_text_is_14_px() {
-        assert_eq!(pixels(TextRole::List.size()), 14.);
+    fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
+        assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
+        assert_eq!(pixels(reader_text_width()).round(), 660.);
     }
 
     #[test]
-    fn reader_text_is_15_px_with_a_1_5_line_height() {
+    fn the_bundled_face_is_the_ui_font() {
+        let (light, dark) = themes();
         assert_eq!(
-            (
-                pixels(TextRole::Reader.size()),
-                pixels(TextRole::Reader.line_height())
-            ),
-            (15., 22.5)
+            (light.font_family.as_ref(), dark.font_family.as_ref()),
+            ("Inter", "Inter")
         );
     }
 
     #[test]
+    fn the_type_scale_follows_the_design_table() {
+        let scale = ROLES.map(|role| {
+            let round = |length: Rems| (pixels(length) * 100.).round() / 100.;
+            (round(role.size()), round(role.line_height()), role.weight().0)
+        });
+        assert_eq!(
+            scale,
+            [
+                (12., 16., 400.),
+                (13., 18., 400.),
+                (14., 20., 400.),
+                (15., 25.5, 400.),
+                (16., 24., 600.),
+                (22., 28., 600.),
+                (24., 32., 600.),
+            ]
+        );
+    }
+
+    #[test]
+    fn times_use_tabular_figures() {
+        assert!(TextRole::Meta.tabular());
+        assert_eq!(tabular_figures().tag_value_list(), [("tnum".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn body_text_keeps_proportional_figures() {
+        assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
+    }
+
+    #[test]
     fn every_role_has_room_for_its_text() {
-        for role in [
-            TextRole::Meta,
-            TextRole::Chrome,
-            TextRole::List,
-            TextRole::Reader,
-            TextRole::Title,
-        ] {
+        for role in ROLES {
             assert!(role.line_height().0 > role.size().0, "{role:?}");
         }
     }

@@ -1,0 +1,293 @@
+//! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
+
+use crate::{AccountId, MailboxRole};
+
+/// Light or dark, or as the OS has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Density {
+    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
+    #[default]
+    Comfortable,
+    /// One line, about 36 px.
+    Compact,
+}
+
+/// The one accent colour, for the unread dot and the primary action.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Blue,
+    Green,
+    Orange,
+}
+
+macro_rules! keyed {
+    ($type:ty { $($variant:ident => $key:literal),+ $(,)? }) => {
+        impl $type {
+            pub const ALL: &[$type] = &[$(<$type>::$variant),+];
+
+            /// The name the store keeps it under.
+            pub fn key(self) -> &'static str {
+                match self {
+                    $(<$type>::$variant => $key),+
+                }
+            }
+
+            pub fn from_key(key: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|value| value.key() == key)
+            }
+        }
+    };
+}
+
+keyed!(Appearance { System => "system", Light => "light", Dark => "dark" });
+keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
+keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
+keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
+
+/// What the user decided about a contact's OpenPGP key, as Thunderbird asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Acceptance {
+    /// Not decided yet: a key found online isn't used until the user accepts it.
+    #[default]
+    Undecided,
+    Rejected,
+    /// Used, without the user having compared its fingerprint.
+    Accepted,
+    /// Used, and the user compared its fingerprint with its owner, or imported it.
+    Verified,
+}
+
+/// Where a contact's OpenPGP key came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOrigin {
+    Imported,
+    /// The Autocrypt header of mail from the address.
+    Autocrypt,
+    /// The Web Key Directory of the address's domain.
+    Wkd,
+    /// keys.openpgp.org.
+    Keyserver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub density: Density,
+    pub accent: Accent,
+    /// Encrypt outgoing mail when every recipient's key is known.
+    pub auto_encrypt: bool,
+    /// Look up a recipient's key on their domain (WKD) and keys.openpgp.org when they are added.
+    pub find_keys: bool,
+    /// New messages are written in plain text, without formatting.
+    pub compose_plain: bool,
+    pub agents: Agents,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            density: Density::default(),
+            accent: Accent::default(),
+            auto_encrypt: true,
+            find_keys: true,
+            compose_plain: false,
+            agents: Agents::default(),
+        }
+    }
+}
+
+/// What agents may do over MCP. Off until the user turns it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Agents {
+    pub enabled: bool,
+    /// Agents may ask to send mail, which the user approves in the app.
+    pub send_with_approval: bool,
+    pub hidden_accounts: Vec<AccountId>,
+    /// Accounts whose encrypted mail agents may read decrypted.
+    pub decrypt_accounts: Vec<AccountId>,
+    /// Mailboxes shown or hidden against their default.
+    pub mailboxes: Vec<MailboxAccess>,
+}
+
+/// A mailbox agents see, or don't, whatever its role would have them do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxAccess {
+    pub account: AccountId,
+    pub mailbox: String,
+    pub visible: bool,
+}
+
+impl Agents {
+    pub fn sees_account(&self, account: AccountId) -> bool {
+        self.enabled && !self.hidden_accounts.contains(&account)
+    }
+
+    /// Junk and Trash are hidden unless the user shows them: junk is where injected
+    /// instructions hide.
+    pub fn sees_mailbox(&self, account: AccountId, mailbox: &str, role: Option<MailboxRole>) -> bool {
+        self.sees_account(account)
+            && self
+                .mailboxes
+                .iter()
+                .find(|access| access.account == account && access.mailbox == mailbox)
+                .map_or(
+                    !matches!(role, Some(MailboxRole::Junk | MailboxRole::Trash)),
+                    |access| access.visible,
+                )
+    }
+
+    pub fn decrypts(&self, account: AccountId) -> bool {
+        self.sees_account(account) && self.decrypt_accounts.contains(&account)
+    }
+
+    pub fn show_account(&mut self, account: AccountId, visible: bool) {
+        set_member(&mut self.hidden_accounts, account, !visible);
+    }
+
+    pub fn allow_decryption(&mut self, account: AccountId, allowed: bool) {
+        set_member(&mut self.decrypt_accounts, account, allowed);
+    }
+
+    pub fn show_mailbox(&mut self, account: AccountId, mailbox: &str, visible: bool) {
+        self.mailboxes
+            .retain(|access| access.account != account || access.mailbox != mailbox);
+        self.mailboxes.push(MailboxAccess {
+            account,
+            mailbox: mailbox.to_owned(),
+            visible,
+        });
+    }
+
+    /// Drops what was set for `account`, as when it is removed.
+    pub fn forget(&mut self, account: AccountId) {
+        self.hidden_accounts.retain(|&hidden| hidden != account);
+        self.decrypt_accounts.retain(|&allowed| allowed != account);
+        self.mailboxes.retain(|access| access.account != account);
+    }
+}
+
+fn set_member(set: &mut Vec<AccountId>, account: AccountId, member: bool) {
+    set.retain(|&other| other != account);
+    if member {
+        set.push(account);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADA: AccountId = AccountId(1);
+
+    fn enabled() -> Agents {
+        Agents {
+            enabled: true,
+            ..Agents::default()
+        }
+    }
+
+    #[test]
+    fn agents_see_nothing_until_enabled() {
+        let agents = Agents::default();
+        assert!(!agents.sees_mailbox(ADA, "INBOX", Some(MailboxRole::Inbox)));
+    }
+
+    #[test]
+    fn junk_and_trash_are_hidden_by_default() {
+        let agents = enabled();
+        let seen = [
+            (Some(MailboxRole::Inbox), "INBOX"),
+            (None, "Projects"),
+            (Some(MailboxRole::Junk), "Spam"),
+            (Some(MailboxRole::Trash), "Trash"),
+        ]
+        .map(|(role, name)| agents.sees_mailbox(ADA, name, role));
+        assert_eq!(seen, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_mailbox_can_be_shown_or_hidden_against_its_default() {
+        let mut agents = enabled();
+        agents.show_mailbox(ADA, "Spam", true);
+        agents.show_mailbox(ADA, "Projects", false);
+        assert_eq!(
+            (
+                agents.sees_mailbox(ADA, "Spam", Some(MailboxRole::Junk)),
+                agents.sees_mailbox(ADA, "Projects", None),
+                agents.sees_mailbox(AccountId(2), "Projects", None)
+            ),
+            (true, false, true)
+        );
+    }
+
+    #[test]
+    fn showing_a_mailbox_again_replaces_the_earlier_choice() {
+        let mut agents = enabled();
+        agents.show_mailbox(ADA, "Projects", false);
+        agents.show_mailbox(ADA, "Projects", true);
+        assert_eq!(agents.mailboxes.len(), 1);
+    }
+
+    #[test]
+    fn a_hidden_account_hides_its_mailboxes_and_its_decryption() {
+        let mut agents = enabled();
+        agents.allow_decryption(ADA, true);
+        agents.show_account(ADA, false);
+        assert_eq!(
+            (agents.sees_mailbox(ADA, "INBOX", None), agents.decrypts(ADA)),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn decryption_is_off_until_allowed_per_account() {
+        let mut agents = enabled();
+        agents.allow_decryption(ADA, true);
+        assert_eq!(
+            (agents.decrypts(ADA), agents.decrypts(AccountId(2))),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn forgetting_an_account_drops_its_choices() {
+        let mut agents = enabled();
+        agents.show_account(ADA, false);
+        agents.allow_decryption(ADA, true);
+        agents.show_mailbox(ADA, "Spam", true);
+        agents.forget(ADA);
+        assert_eq!(agents, enabled());
+    }
+
+    #[test]
+    fn auto_encrypt_is_on_by_default() {
+        assert!(Settings::default().auto_encrypt);
+    }
+
+    #[test]
+    fn every_choice_reads_back_from_its_key() {
+        assert!(
+            Appearance::ALL
+                .iter()
+                .all(|&value| Appearance::from_key(value.key()) == Some(value))
+                && Density::ALL
+                    .iter()
+                    .all(|&value| Density::from_key(value.key()) == Some(value))
+                && Accent::ALL
+                    .iter()
+                    .all(|&value| Accent::from_key(value.key()) == Some(value))
+        );
+    }
+}

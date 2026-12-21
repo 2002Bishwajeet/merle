@@ -10,7 +10,7 @@ use notify_rust::{Hint, Notification};
 
 use super::{Desktop, Request, target, text, update_tray};
 
-const APP_NAME: &str = "rust-mail";
+const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// The click on a notification's body; a server reports it only when it was declared as an
@@ -18,9 +18,10 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 const DEFAULT_ACTION: &str = "default";
 
 /// Shows `alert` from a thread of its own, which waits for a click until the notification closes.
-pub(super) fn show(alert: Alert, requests: Sender<Request>) {
-    let (title, body) = text(&alert);
-    let opens = target(&alert);
+pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
+    let (title, body) = text(alert);
+    let opens = target(alert);
+    let id = alert.id;
     let mut notification = Notification::new();
     notification
         .appname(APP_NAME)
@@ -38,13 +39,13 @@ pub(super) fn show(alert: Alert, requests: Sender<Request>) {
         .name("notification".into())
         .spawn(move || match notification.show() {
             Ok(shown) => {
-                let _ = requests.send_blocking(Request::Shown(alert.id, shown.id()));
+                let _ = requests.send_blocking(Request::Shown(id, shown.id()));
                 shown.wait_for_action(|action| {
                     if action == DEFAULT_ACTION {
                         let _ = requests.send_blocking(Request::Open(opens));
                     }
                 });
-                let _ = requests.send_blocking(Request::Closed(alert.id));
+                let _ = requests.send_blocking(Request::Closed(id));
             }
             Err(error) => log::warn!("can't show a notification: {error}"),
         });
@@ -152,7 +153,7 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "Open rust-mail".into(),
+                label: "Open Merle".into(),
                 activate: Box::new(|tray: &mut Self| tray.request(Request::Open(None))),
                 ..StandardItem::default()
             }
