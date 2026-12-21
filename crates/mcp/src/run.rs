@@ -168,6 +168,7 @@ mod tests {
         if !fixture::start() {
             return;
         }
+        fixture::reset();
         let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(fixture::ALICE.password.into()));
         let mut session = connect
             .connect(&alice())
