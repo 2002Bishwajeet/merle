@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T11:07:09+01:00	design	store_batch re-reads history_below: skips/clips ranges at or above it, writes min(current, range.first)	criterion 3: never raise, no repeated ranges; store crate untouched	crates/engine/src/sync.rs History::store_batch	ok
 2026-12-21T11:07:09+01:00	verify	store sync + fixture_sync tests, clippy engine+mail-store	all green locally	/tmp/ergane-rust-mail-128-green.log /tmp/ergane-rust-mail-128-clippy.log	196 passed; clippy exit=0
 2026-12-21T11:17:40+01:00	fix-contract	verify.sh calls cargo directly, not via serial.sh	ci-gate runs verify.sh under throttle.sh (= serial.sh); nesting self-deadlocks the heavy lock; criteria unchanged	.harness/verify.sh	ok
+2026-12-21T11:29:03+01:00	verify	ci-gate on d313d48	gate+ui green; only failure quarantined flaky mail-mcp keyring test	https://github.com/2002Bishwajeet/rust-mail/actions/runs/50779070639	flaky=pass
