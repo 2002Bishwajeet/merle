@@ -27,7 +27,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ## Shell
 
 ```
-┌ frame (surfaceContainer) ───────────────────────────────────────────────────────────────┐
+┌ frame (surfaceContainer) ────────────────────────────────────────┐
 │ [mark]        [ Search mail                         / ]   [acct] │ 48 px top bar, no rule
 │ ┌ sidebar ─┐ ┌ sheet (surface, 1 px border, 16 px radius) ─────┐ │
 │ │ Compose  │ │ list header │ reader toolbar                   │ │
