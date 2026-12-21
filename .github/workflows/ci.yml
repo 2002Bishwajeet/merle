@@ -31,6 +31,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run
+      # time from the release pinned in .claude/settings.json into the runner's temp dir, with the read-only deploy
+      # key, which only this step sees. Fork PRs get no secrets, so gate.sh skips both and says so.
+      - name: Ergane helpers
+        id: ergane
+        shell: bash
+        env:
+          ERGANE_DEPLOY_KEY: ${{ secrets.ERGANE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$ERGANE_DEPLOY_KEY" ]; then
+            echo "Ergane helpers unavailable (no ERGANE_DEPLOY_KEY; fork pull requests get no secrets): skipped main sync and the diff guard." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          read -r repo ref < <(jq -r '.extraKnownMarketplaces["ergane-harness"].source | "\(.repo) \(.ref)"' .claude/settings.json)
+          dir=$(mktemp -d "$RUNNER_TEMP/ergane.XXXXXX")
+          key=$(mktemp "$RUNNER_TEMP/ergane-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$ERGANE_DEPLOY_KEY" > "$key"
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "git@github.com:$repo.git" "$dir"
+          echo "Ergane helpers: $repo $ref"
+          echo "bin=$dir/bin" >> "$GITHUB_OUTPUT"
       - name: System libraries (GPUI)
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
       - uses: rui314/setup-mold@v1
@@ -59,6 +80,7 @@ jobs:
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
         env:
+          ERGANE_BIN: ${{ steps.ergane.outputs.bin }}
           # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
           REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
 
