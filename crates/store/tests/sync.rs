@@ -412,12 +412,19 @@ async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
     let mut store = open().store;
     server.fail_next("list_uids", Error::Deferred("NO try later".into()));
     let events = sync(&server, &mut store).await;
-    assert!(events.iter().any(|e| matches!(e, SyncEvent::Failed { mailbox, .. } if mailbox == "INBOX")));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Failed { mailbox, .. } if mailbox == "INBOX"))
+    );
 
     let mut imap = session(&server).await;
     let on_server = imap.select("INBOX").await.unwrap();
     let stored = store.mailboxes(ACCOUNT).unwrap();
-    let stored = stored.iter().find(|(_, m)| m.name == "INBOX").and_then(|(_, m)| m.sync);
+    let stored = stored
+        .iter()
+        .find(|(_, m)| m.name == "INBOX")
+        .and_then(|(_, m)| m.sync);
     assert_ne!(stored, Some(on_server));
     assert_eq!(stored.map(|s| s.uid_validity), Some(on_server.uid_validity));
     assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
