@@ -351,33 +351,45 @@ async fn rows_are_as_tall_as_their_density(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn checked_rows_keep_the_text_where_it_was(cx: &mut TestAppContext) {
-    for density in [Density::Comfortable, Density::Compact] {
-        let rows = vec![
-            row(density),
-            row(density).checked(true),
-            row(density).unread(true).checked(true),
-            row(density).cursor(true).focused(true),
-        ];
-        let window = open_rows(cx, rows).await;
-        let x = |cx: &mut TestAppContext, index| bounds_in_row(cx, window, index, "message-text").origin.x;
-        let unchecked = x(cx, 0);
-        for index in 1..4 {
-            assert_eq!(x(cx, index), unchecked, "{density:?} row {index}");
+    let densities = [Density::Comfortable, Density::Compact];
+    let rows = densities
+        .into_iter()
+        .flat_map(|density| {
+            [
+                row(density),
+                row(density).checked(true),
+                row(density).unread(true).checked(true),
+                row(density).cursor(true).focused(true),
+            ]
+        })
+        .collect();
+    let window = open_rows(cx, rows).await;
+    for (at, density) in densities.into_iter().enumerate() {
+        let first = at * 4;
+        let unchecked = bounds_in_row(cx, window, first, "message-text").origin.x;
+        for index in first + 1..first + 4 {
+            let x = bounds_in_row(cx, window, index, "message-text").origin.x;
+            assert_eq!(x, unchecked, "{density:?} row {index}");
         }
     }
 }
 
 #[gpui_kit::test]
 async fn the_flag_never_moves_the_time(cx: &mut TestAppContext) {
-    for density in [Density::Comfortable, Density::Compact] {
-        let rows = vec![row(density), row(density).flagged(true), row(density).count(12)];
-        let window = open_rows(cx, rows).await;
-        let slot = |cx: &mut TestAppContext, index| {
-            let time = bounds_in_row(cx, window, index, "message-time");
-            (time.origin.x, time.size.width)
-        };
-        let plain = slot(cx, 0);
-        for index in 1..3 {
+    let densities = [Density::Comfortable, Density::Compact];
+    let rows = densities
+        .into_iter()
+        .flat_map(|density| [row(density), row(density).flagged(true), row(density).count(12)])
+        .collect();
+    let window = open_rows(cx, rows).await;
+    let slot = |cx: &mut TestAppContext, index| {
+        let time = bounds_in_row(cx, window, index, "message-time");
+        (time.origin.x, time.size.width)
+    };
+    for (at, density) in densities.into_iter().enumerate() {
+        let first = at * 3;
+        let plain = slot(cx, first);
+        for index in first + 1..first + 3 {
             assert_eq!(slot(cx, index), plain, "{density:?} row {index}");
         }
     }
@@ -423,7 +435,7 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
         );
         let ringed = quads
             .iter()
-            .filter(|quad| quad.border_color == theme.ring && quad.border_widths.left > Pixels::ZERO)
+            .filter(|quad| quad.border_color == theme.ring && quad.border_widths.left.as_f32() > 0.)
             .count();
         assert!(ringed >= 2, "keyboard focus in each density");
     })

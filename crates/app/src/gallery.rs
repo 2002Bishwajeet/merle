@@ -55,7 +55,11 @@ impl Gallery {
     /// One row in each state: unread with a label, read in a thread of three (the one
     /// gallery.txt hovers), the cursor on a flagged row, checked, and keyboard focus.
     fn message_rows(&self, density: Density, cx: &App) -> impl IntoElement {
-        let row = |sender: &'static str, address: &'static str, subject: &'static str, snippet, date| {
+        let row = |sender: &'static str,
+                   address: &'static str,
+                   subject: &'static str,
+                   snippet: &'static str,
+                   date: &'static str| {
             MessageRow::new(sender, subject, date)
                 .address(address)
                 .snippet(snippet)
