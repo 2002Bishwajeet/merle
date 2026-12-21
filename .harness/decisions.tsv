@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T20:45:21+01:00	decision	search and server-hit rows carry no snippet	StoredMessage/ServerHit have none; criterion names mailbox rows; widening StoredMessage is beyond scope	crates/app/src/thread_list.rs:found	chosen
 2026-12-21T20:45:21+01:00	decision	flag and check drawn in ink, not cta	DESIGN: unread-dot is the only accent in the list	docs/DESIGN.md colour roles	chosen
 2026-12-21T20:46:52+01:00	pivot	renumbered snippets migration to 0023	main took 0022 meanwhile	/tmp/ergane-rust-mail-252-ci1.log	fixed
+2026-12-21T21:38:55+01:00	blocker	moved this worktree to private slot 7	worktree wf_835b55b0-022-105 (another workflow) also uses slot 1; shared CARGO_TARGET_DIR mixed its engine/store into this build	/tmp/ergane-rust-mail-252-ci2.log	workaround
