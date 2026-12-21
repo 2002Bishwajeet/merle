@@ -140,7 +140,7 @@ async fn a_later_poll_downloads_only_the_new_mail() {
     deliver(1).await;
     let mut events = Vec::new();
     poll_pop3(&mut login().await.unwrap(), &mut store, ACCOUNT, None, |e| {
-        events.push(e)
+        events.push(e);
     })
     .await
     .unwrap();

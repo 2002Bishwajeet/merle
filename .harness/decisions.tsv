@@ -11,3 +11,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T21:18:48Z	handoff	deadline near with ci-gate still queued on the machine-wide lock	local lock queue had 6+ verify runs ahead	.harness/progress.md	continue
 2026-12-21T22:12:50Z	start	pick up at 159a78e (handoff: ci-gate for 9ffd4a3 never ran)	progress.md says next is ci-gate then PR	origin/agent/2002Bishwajeet/77-pop3-accounts-download-into-the-local-st@159a78e	started
 2026-12-21T22:12:50Z	merge	merge origin/main (41ce388); keep moved-UID tracking in the free add_messages	main's add_copies returns moved UIDs; branch split add_messages out for the POP3 transaction	0daf19e	conflict in crates/store/src/messages.rs resolved
+2026-12-21T22:41:31Z	gate	add the semicolon clippy wants in the fixture_pop3 event closure	CI run 50912664896 gate failed clippy semicolon_if_nothing_returned	crates/store/tests/fixture_pop3.rs:143	workspace clippy clean locally (/tmp log); verify.sh passed in ci-gate
