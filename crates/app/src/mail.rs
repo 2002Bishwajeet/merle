@@ -295,6 +295,8 @@ pub struct NewAccount {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// The SMTP server autoconfig found for the IMAP server, when the form still holds it.
+    pub smtp: Option<SmtpServer>,
 }
 
 pub struct Mail {
@@ -1229,7 +1231,7 @@ impl Mail {
             port: new.port,
             tls: TlsMode::Implicit,
             username: new.username.clone(),
-            smtp: SmtpServer::named_like(&new.host, &new.username),
+            smtp: smtp_server(&new, None),
             identities: Identities::new(Identity {
                 name: None,
                 email: new.email.clone(),
@@ -1251,6 +1253,7 @@ impl Mail {
         let Some(previous) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
         };
+        let smtp = smtp_server(&edited, Some(&previous));
         let password = match edited.password.is_empty() {
             true => self.profile.passwords.get(&previous.host, &previous.username),
             false => Some(edited.password),
@@ -1271,7 +1274,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
-            smtp: SmtpServer::named_like(&edited.host, &edited.username),
+            smtp,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -1646,6 +1649,25 @@ fn refusal(action: &Action, error: &Error) -> String {
 
 fn same_login(one: &Account, other: &Account) -> bool {
     one.host.eq_ignore_ascii_case(&other.host) && one.username == other.username
+}
+
+/// Where `new` submits mail: the server autoconfig found, else the one `stored` submits to while
+/// its IMAP server stays, else one named like the IMAP server. A stored server that logged in
+/// as the IMAP login follows it to the new one.
+fn smtp_server(new: &NewAccount, stored: Option<&Account>) -> SmtpServer {
+    if let Some(smtp) = &new.smtp {
+        return smtp.clone();
+    }
+    match stored {
+        Some(stored) if stored.host.eq_ignore_ascii_case(&new.host) => {
+            let mut smtp = stored.smtp.clone();
+            if smtp.username == stored.username {
+                smtp.username.clone_from(&new.username);
+            }
+            smtp
+        }
+        _ => SmtpServer::named_like(&new.host, &new.username),
+    }
 }
 
 /// One worker thread: the UI never waits on it, and mail is I/O bound.
@@ -3153,6 +3175,7 @@ mod tests {
             host: account.host.clone(),
             port: account.port,
             username: username.into(),
+            smtp: None,
         }
     }
 
@@ -3239,6 +3262,109 @@ mod tests {
                 None,
                 true
             )
+        );
+    }
+
+    fn office365() -> SmtpServer {
+        SmtpServer {
+            host: "smtp.office365.com".into(),
+            port: 587,
+            tls: TlsMode::StartTls,
+            username: "ada".into(),
+        }
+    }
+
+    /// The SMTP server saved for the account `submitted` adds, or edits once the
+    /// [`silent_account`] is saved submitting to `saved`; logins are checked against a server
+    /// that takes only `ada` with `secret`.
+    async fn saved_smtp(
+        cx: &mut TestAppContext,
+        saved: Option<SmtpServer>,
+        submitted: impl FnOnce(&Account) -> NewAccount,
+    ) -> SmtpServer {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let submitting = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+            let new = submitted(&account);
+            match saved {
+                Some(smtp) => {
+                    let account = Account { smtp, ..account };
+                    mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+                    mail.edit_account(account.id, new, cx)
+                }
+                None => mail.add_account(new, cx),
+            }
+        });
+        submitting.await.unwrap();
+        let smtp = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            mail.store.accounts().unwrap()[0].smtp.clone()
+        });
+        drop(server);
+        smtp
+    }
+
+    #[gpui_kit::test]
+    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, None, |account| NewAccount {
+            smtp: Some(office365()),
+            ..edited(account, "ada", "secret")
+        })
+        .await;
+        assert_eq!(smtp, office365());
+    }
+
+    #[gpui_kit::test]
+    async fn an_edit_on_the_same_imap_server_keeps_its_smtp_server(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, Some(office365()), |account| edited(account, "ada", "secret")).await;
+        assert_eq!(smtp, office365());
+    }
+
+    #[test]
+    fn the_smtp_server_is_guessed_only_without_a_found_or_stored_one() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stored = Account {
+            host: "IMAP.example.org".into(),
+            smtp: office365(),
+            ..silent_account(&server)
+        };
+        let new = |host: &str, username: &str| NewAccount {
+            host: host.into(),
+            ..edited(&stored, username, "")
+        };
+        let found = SmtpServer {
+            host: "out.example.net".into(),
+            ..office365()
+        };
+        let other_login = SmtpServer {
+            username: "grace".into(),
+            ..office365()
+        };
+        let chosen = [
+            smtp_server(
+                &NewAccount {
+                    smtp: Some(found.clone()),
+                    ..new("imap.example.org", "ada")
+                },
+                Some(&stored),
+            ),
+            smtp_server(&new("imap.example.org", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "grace"), Some(&stored)),
+            smtp_server(&new("imap.example.net", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "ada"), None),
+        ];
+        assert_eq!(
+            chosen,
+            [
+                found,
+                office365(),
+                other_login,
+                SmtpServer::named_like("imap.example.net", "ada"),
+                SmtpServer::named_like("imap.example.org", "ada"),
+            ]
         );
     }
 
