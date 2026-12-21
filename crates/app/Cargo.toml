@@ -22,7 +22,7 @@ dirs = "6"
 engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
 # Default features: GPUI (gpui-pre), components, icons, X11; Wayland is always on for Linux.
-gpui-kit = "=0.13.0"
+gpui-kit = "=1.0.0"
 # Mail exchanger lookups for account autoconfig.
 hickory-resolver = "0.26"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
@@ -62,7 +62,7 @@ zbus = { version = "6", default-features = false, features = ["default-rt"] }
 base64 = "0.22"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
-gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 # The end-to-end test of an agent's send (tests/fixture_agent_send.rs) runs the MCP server and a
 # client in-process; the app itself never depends on it (ADR-0006).
 mail-mcp = { path = "../mcp" }
