@@ -155,6 +155,22 @@ pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
             uid: None,
         })
         .map_err(|error| error.to_string())?;
+    store
+        .log_agent_call(&AgentCall {
+            at: SystemTime::now(),
+            client: Some(client.into()),
+            tool: "send_email".into(),
+            arguments:
+                r#"{"to":["grace@example.org"],"cc":["ada@example.org"],"subject":"Notes from Tuesday"}"#
+                    .into(),
+            outcome: "ok".into(),
+            account: Some(account.id),
+            draft: Some(draft.id),
+            message_id: None,
+            send: Some(asked),
+            uid: None,
+        })
+        .map_err(|error| error.to_string())?;
     Ok(asked)
 }
 
