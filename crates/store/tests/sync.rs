@@ -153,6 +153,16 @@ fn refusal() -> Error {
     Error::Protocol("MOVE: NO [CANNOT] not allowed".into())
 }
 
+fn arrived(changes: &[InboxChange]) -> Vec<Vec<u32>> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            InboxChange::Arrived(mail) => Some(mail.iter().map(|m| m.key.uid.get()).collect()),
+            InboxChange::Gone(_) => None,
+        })
+        .collect()
+}
+
 async fn inbox_with_a_stored_body(server: &FakeServer) -> (Store, MessageId) {
     deliver(server, "INBOX", [1]);
     let mut store = open().store;
@@ -571,16 +581,6 @@ async fn replayed_move_lands_in_the_target_with_its_body() {
             Some(raw(1))
         )
     );
-}
-
-fn arrived(changes: &[InboxChange]) -> Vec<Vec<u32>> {
-    changes
-        .iter()
-        .filter_map(|change| match change {
-            InboxChange::Arrived(mail) => Some(mail.iter().map(|m| m.key.uid.get()).collect()),
-            InboxChange::Gone(_) => None,
-        })
-        .collect()
 }
 
 #[tokio::test]
