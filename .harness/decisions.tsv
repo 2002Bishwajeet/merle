@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+1797847273	impl	best-effort already_saved except Network/Auth; test for Deferred AppendDraft in store sync tests	criterion 2 already held at HEAD	crates/engine/src/drafts.rs	pass
