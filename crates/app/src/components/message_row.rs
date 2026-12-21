@@ -96,7 +96,7 @@ impl MessageRow {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         ListItem::new(id)
-            .when(self.checked, |item| item.bg(theme.accent))
+            .when(self.checked, |item| item.bg(theme.list_hover))
             .accessibility_label(self.accessibility_label())
             .py(space.sm)
             .px(space.md)

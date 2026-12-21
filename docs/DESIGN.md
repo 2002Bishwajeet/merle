@@ -118,7 +118,7 @@ The first launch is a centred 440 px card on `frame`. It has a progress line of 
 1. **Welcome.** The mark, "Your mail, fast and private." at 24/600, one `mute` sentence (all accounts in one inbox, encrypted on this device, OpenPGP built in, agents only where you let them), `Add an account` (primary) and `Import from Thunderbird` (outline, once import exists).
 2. **Add an account.** Email and app password only, both 40 px. Autoconfig's answer appears as one line: "Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit". Edit reveals the IMAP **and** SMTP fields. Errors sit under the field they concern, in one sentence, with OS detail behind "Details". `Back` / `Sign in`. While it connects the form is disabled and the button shows a spinner.
 3. **Getting your mail.** A progress bar at the true ratio, "Inbox · 3,120 of 5,040 headers". While it runs, Appearance (Light / Dark / System swatches) and Density (Comfortable / Compact), applied live.
-4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add mail -- rust-mail-mcp`).
+4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add merle -- merle-mcp`).
 5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
 
 ## Brand
@@ -186,12 +186,12 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
 
 **Where tokens live in code.**
-- Colours: `crates/app/src/theme/rust-mail.json`, the role table mapped onto GPUI Kit's theme keys.
-- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accent_colours`).
+- Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
+- Type roles, geometry and today's accent swapping: `crates/app/src/theme/mod.rs` (`TextRole`, `message_list_width`, `accented`).
 - The no-literals test: `crates/app/src/theme/literals.rs`.
 - Bundled fonts and icons: `crates/app/src/assets.rs`.
 - The reader's page colours: `crates/render/src/lib.rs` (#246).
-- The stored accent setting: `crates/engine/src/settings.rs` `Accent`. Its Violet default goes. What the setting offers is decided with the palette.
+- The stored accent setting: `crates/engine/src/settings.rs` `Accent`, Blue by default. What the setting offers is decided with the palette.
 - No colour or pixel literal appears outside the theme layer: use `cx.theme()` tokens and the spacing scale.
 
 ## States
