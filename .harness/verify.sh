@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 mcp() { cargo nextest run -p mail-mcp --locked "$@"; }
 store() { cargo nextest run -p mail-store --locked "$@"; }
-app() { cargo nextest run -p app --locked "$@"; }
+app() { scripts/harness/serial.sh cargo nextest run -p app --locked "$@"; }
 
 # "`send_email` tool exists only when enabled in Settings; a call creates a pending send shown in
 # the app as an approval card (full message visible); Approve sends through the normal outbox
