@@ -451,7 +451,7 @@ mod tests {
 
     use super::*;
     use crate::tests::{painted, pixel};
-    use crate::{FailedRemote, Page, Paper, REMOTE_TIMEOUT, Remote, Session, Tile, open};
+    use crate::{FailedRemote, Page, REMOTE_TIMEOUT, Remote, Session, Tile, open};
 
     const GREEN_PNG: [u8; 69] = [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
@@ -557,17 +557,9 @@ mod tests {
             .iter()
             .map(|image| image.map(Bytes::copy_from_slice))
             .collect();
-        let (page, document) = open(
-            &html,
-            &images,
-            100.,
-            1.,
-            remote,
-            Paper::White,
-            &Session::default(),
-        )
-        .expect("renders")
-        .expect("not cancelled");
+        let (page, document) = open(&html, &images, 100., 1., remote, &Session::default())
+            .expect("renders")
+            .expect("not cancelled");
         let tiles = (0..page.tiles())
             .map(|index| document.paint(index).expect("paints").expect("a tile"))
             .collect();
@@ -590,17 +582,9 @@ mod tests {
             inline: vec![0],
         };
         let images = [Some(Bytes::from_static(&GREEN_PNG))];
-        open(
-            &html,
-            &images,
-            100.,
-            1.,
-            Remote::Blocked,
-            Paper::White,
-            &Session::default(),
-        )
-        .expect("renders")
-        .expect("not cancelled");
+        open(&html, &images, 100., 1., Remote::Blocked, &Session::default())
+            .expect("renders")
+            .expect("not cancelled");
         assert_eq!(requests.served.load(Ordering::SeqCst), 0);
     }
 
@@ -1110,15 +1094,7 @@ mod tests {
             selection_changes.cancel();
         });
         let started = Instant::now();
-        let opened = open(
-            &remote_images(1, &url),
-            &[],
-            100.,
-            1.,
-            Remote::Allowed,
-            Paper::White,
-            &session,
-        );
+        let opened = open(&remote_images(1, &url), &[], 100., 1., Remote::Allowed, &session);
         assert_eq!(
             (
                 matches!(opened, Ok(None)),

@@ -29,7 +29,7 @@ use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use peniko::Fill;
 use peniko::kurbo::Rect as KurboRect;
 
-pub use document::{Document, Found, open};
+pub use document::{Document, Found, open, open_on};
 pub use markdown::to_markdown;
 pub use net::unsubscribe_one_click;
 
@@ -113,6 +113,8 @@ pub struct Page {
     pub links: Vec<Link>,
     /// Remote resources that did not load.
     pub failed_remote: FailedRemote,
+    /// What it was asked to be painted on.
+    pub paper: Paper,
 }
 
 impl Page {
@@ -271,6 +273,7 @@ fn lay_out(
         truncated,
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
+        paper,
     };
     Some((page, doc, fill))
 }
@@ -419,7 +422,7 @@ mod tests {
         remote: Remote,
         session: &Session,
     ) -> (Page, Vec<Tile>) {
-        let (page, document) = open(html, &[], width, scale, remote, Paper::White, session)
+        let (page, document) = open(html, &[], width, scale, remote, session)
             .expect("renders")
             .expect("not cancelled");
         let tiles = (0..page.tiles())
@@ -452,7 +455,6 @@ mod tests {
             width,
             1.,
             Remote::Blocked,
-            Paper::White,
             &Session::default(),
         )
         .expect("renders")
@@ -472,7 +474,7 @@ mod tests {
     };
 
     fn tiles_on(html: &SanitizedHtml, width: f32, paper: Paper) -> (Document, Vec<Tile>) {
-        let (page, document) = open(html, &[], width, 1., Remote::Blocked, paper, &Session::default())
+        let (page, document) = open_on(html, &[], width, 1., Remote::Blocked, paper, &Session::default())
             .expect("renders")
             .expect("not cancelled");
         let tiles = (0..page.tiles())
@@ -706,17 +708,9 @@ mod tests {
     fn huge_pages_are_cut_off_at_the_same_number_of_rows_at_any_scale() {
         let cut = |scale: f32| {
             let html = sanitized(r#"<div style="height:900000px"></div>"#);
-            let (page, _) = open(
-                &html,
-                &[],
-                300.,
-                scale,
-                Remote::Blocked,
-                Paper::White,
-                &Session::default(),
-            )
-            .unwrap()
-            .unwrap();
+            let (page, _) = open(&html, &[], 300., scale, Remote::Blocked, &Session::default())
+                .unwrap()
+                .unwrap();
             (page.truncated, page.tiles() * TILE_ROWS)
         };
         assert_eq!((cut(1.), cut(2.)), ((true, MAX_PAGE_ROWS), (true, MAX_PAGE_ROWS)));
@@ -770,17 +764,9 @@ mod tests {
             let html = sanitized(
                 r#"<body style="margin:0"><div style="height:500px"></div><a href="https://example.com/">x</a></body>"#,
             );
-            let (page, _) = open(
-                &html,
-                &[],
-                200.,
-                scale,
-                Remote::Blocked,
-                Paper::White,
-                &Session::default(),
-            )
-            .unwrap()
-            .unwrap();
+            let (page, _) = open(&html, &[], 200., scale, Remote::Blocked, &Session::default())
+                .unwrap()
+                .unwrap();
             page.links[0].rects[0].y
         };
         assert_eq!(at(1.), at(2.));
@@ -822,7 +808,6 @@ mod tests {
             100.,
             1.,
             Remote::Blocked,
-            Paper::White,
             &session,
         );
         assert!(matches!(opened, Ok(None)));

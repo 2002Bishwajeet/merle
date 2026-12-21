@@ -46,8 +46,20 @@ enum Command {
 /// Lays out and keeps `html` `width` logical pixels wide at `scale` physical pixels per logical
 /// one, or `None` once `session` is cancelled. `images` are what its `attachment:N` URLs load,
 /// by N, `None` for one the message doesn't hold. With [`Remote::Allowed`] it first waits on the
-/// network. It is painted on `paper`. Blocking: call it off the UI thread.
+/// network. It is painted on white. Blocking: call it off the UI thread.
 pub fn open(
+    html: &SanitizedHtml,
+    images: &[Option<Bytes>],
+    width: f32,
+    scale: f32,
+    remote: Remote,
+    session: &Session,
+) -> Result<Option<(Page, Document)>, Error> {
+    open_on(html, images, width, scale, remote, Paper::White, session)
+}
+
+/// [`open`], painted on `paper`.
+pub fn open_on(
     html: &SanitizedHtml,
     images: &[Option<Bytes>],
     width: f32,

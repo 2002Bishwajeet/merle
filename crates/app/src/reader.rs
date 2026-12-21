@@ -288,7 +288,6 @@ struct Target {
     viewport: Viewport,
     remote: Remote,
     quoted: bool,
-    paper: Paper,
 }
 
 type Opened = Result<Option<(mail_render::Page, Document)>, mail_render::Error>;
@@ -794,7 +793,6 @@ impl Reader {
             viewport: self.viewport?,
             remote: self.remote,
             quoted: self.quoted,
-            paper: self.paper,
         })
     }
 
@@ -837,7 +835,10 @@ impl Reader {
         let Some(target) = self.target() else {
             return;
         };
-        let page_is_current = self.page.as_ref().is_some_and(|page| page.target == target);
+        let page_is_current = self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.target == target && page.layout.paper == self.paper);
         let rendering_this_message = self
             .render_in_flight
             .is_some_and(|rendering| rendering.key == target.key);
@@ -845,22 +846,14 @@ impl Reader {
             return;
         }
         self.render_in_flight = Some(target);
-        let session = self.session.clone();
+        let (session, paper) = (self.session.clone(), self.paper);
         let images = self
             .message
             .as_ref()
             .map_or_default(|message| message.attachments.images.clone());
         let render = cx.background_executor().spawn(async move {
             let Viewport { width, scale } = target.viewport;
-            mail_render::open(
-                &html,
-                &images,
-                width,
-                scale,
-                target.remote,
-                target.paper,
-                &session,
-            )
+            mail_render::open_on(&html, &images, width, scale, target.remote, paper, &session)
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let page = render.await;
@@ -2173,14 +2166,14 @@ fn failed_text(failed: FailedRemote) -> String {
 fn paper(cx: &App) -> Paper {
     match cx.try_global::<Theme>() {
         Some(theme) if theme.is_dark() => Paper::Dark {
-            background: rgb(theme.background),
-            text: rgb(theme.foreground),
+            background: channels(theme.background),
+            text: channels(theme.foreground),
         },
         _ => Paper::White,
     }
 }
 
-fn rgb(colour: Hsla) -> [u8; 3] {
+fn channels(colour: Hsla) -> [u8; 3] {
     let [r, g, b, _] = u32::from(Rgba::from(colour)).to_be_bytes();
     [r, g, b]
 }
@@ -3001,7 +2994,6 @@ mod tests {
             viewport: VIEWPORT,
             remote: Remote::Blocked,
             quoted: false,
-            paper: Paper::White,
         };
         reader.update(cx, |reader, cx| {
             reader.rendered(target, Err(mail_render::Error("boom".into())), cx);
@@ -3298,7 +3290,6 @@ mod tests {
             viewport: VIEWPORT,
             remote: Remote::Allowed,
             quoted: false,
-            paper: Paper::White,
         };
         let html = SanitizedHtml {
             html: "<p>Hello</p>".to_owned(),
@@ -3310,7 +3301,6 @@ mod tests {
             VIEWPORT.width,
             1.,
             Remote::Allowed,
-            Paper::White,
             &Session::default(),
         );
         reader.update(cx, |reader, cx| reader.rendered(target, opened, cx));
@@ -3336,6 +3326,10 @@ mod tests {
         reader
     }
 
+    fn painted_on(cx: &mut TestAppContext, reader: &Entity<Reader>) -> Option<Paper> {
+        cx.update(|cx| reader.read(cx).page.as_ref().map(|page| page.layout.paper))
+    }
+
     #[gpui_kit::test]
     async fn the_dark_paper_is_the_theme_background_and_text(cx: &mut TestAppContext) {
         themed(ThemeMode::Dark, cx);
@@ -3348,8 +3342,8 @@ mod tests {
             let theme = cx.theme();
             (
                 page.document.paint(0),
-                rgb(theme.background),
-                rgb(theme.foreground),
+                channels(theme.background),
+                channels(theme.foreground),
             )
         });
         let tile = tile.expect("paints").expect("a tile");
@@ -3369,13 +3363,13 @@ mod tests {
     async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let reader = reader_showing(cx, "<p>Hello</p>");
-        let light = shown(cx, &reader).map(|target| target.paper);
+        let light = painted_on(cx, &reader);
         cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
         cx.run_until_parked();
-        let dark = shown(cx, &reader).map(|target| target.paper);
+        let dark = painted_on(cx, &reader);
         let expected = cx.update(|cx| Paper::Dark {
-            background: rgb(cx.theme().background),
-            text: rgb(cx.theme().foreground),
+            background: channels(cx.theme().background),
+            text: channels(cx.theme().foreground),
         });
         assert_eq!((light, dark), (Some(Paper::White), Some(expected)));
     }
@@ -3528,15 +3522,7 @@ mod tests {
             html: "<p>Hello</p>".to_owned(),
             ..SanitizedHtml::default()
         };
-        let first_renders = mail_render::open(
-            &html,
-            &[],
-            100.,
-            1.,
-            Remote::Blocked,
-            Paper::White,
-            &first_session,
-        );
+        let first_renders = mail_render::open(&html, &[], 100., 1., Remote::Blocked, &first_session);
         assert_eq!(
             (
                 matches!(first_renders, Ok(None)),
