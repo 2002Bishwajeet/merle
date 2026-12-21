@@ -792,11 +792,12 @@ impl SettingsScreen {
             SettingGroup::new()
                 .item(item(
                     "Theme",
-                    "Light, dark, or as the system has it.",
+                    "Light, dark, dusk with more separation between surfaces, or light or dark as the system has it.",
                     vec![
                         appearance(Appearance::System, "System"),
                         appearance(Appearance::Light, "Light"),
                         appearance(Appearance::Dark, "Dark"),
+                        appearance(Appearance::Dusk, "Dusk"),
                     ],
                 ))
                 .item(item(

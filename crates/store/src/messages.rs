@@ -329,8 +329,9 @@ impl Store {
     }
 
     /// Sets the flags of the stored copies among `updates`, with the flag changes still queued
-    /// for them made again on top; other UIDs are skipped.
-    pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {
+    /// for them made again on top; other UIDs are skipped. Returns the UIDs of the copies that
+    /// were unread and not deleted, and are now read or deleted.
+    pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
         let tx = self.write()?;
         let queued = queued_on(&tx, mailbox)?;
         let mut changes: HashMap<Uid, Vec<(StoreMode, &Flags)>> = HashMap::new();
@@ -346,15 +347,25 @@ impl Store {
                 }
             }
         }
+        let mut gone = Vec::new();
+        let mut unread = tx.prepare_cached(&format!(
+            "SELECT 1 FROM mailbox_messages
+             WHERE mailbox_id = ?1 AND uid = ?2 AND flags & {} = 0",
+            SEEN | DELETED
+        ))?;
         for update in updates {
             let mut flags = update.flags.clone();
             for &(mode, change) in changes.get(&update.uid).into_iter().flatten() {
                 flags.apply(mode, change);
             }
+            if (flags.seen || flags.deleted) && unread.exists(params![mailbox.0, update.uid.get()])? {
+                gone.push(update.uid);
+            }
             set_flags(&tx, mailbox, update.uid, &flags, update.modseq)?;
         }
+        drop(unread);
         tx.commit()?;
-        Ok(())
+        Ok(gone)
     }
 
     /// Takes `uids` out of `mailbox`, and deletes every message left in no mailbox.
@@ -397,10 +408,20 @@ impl Store {
         mailbox: MailboxId,
         messages: &[MessageSummary],
     ) -> Result<Vec<MessageId>> {
+        Ok(self.add_copies(mailbox, messages)?.0)
+    }
+
+    /// [`Store::add_messages`], with the UIDs among `messages` that replaced the copy a queued
+    /// move put in the mailbox.
+    pub(crate) fn add_copies(
+        &mut self,
+        mailbox: MailboxId,
+        messages: &[MessageSummary],
+    ) -> Result<(Vec<MessageId>, Vec<Uid>)> {
         let tx = self.write()?;
-        let ids = add_messages(&tx, mailbox, messages)?;
+        let copies = add_messages(&tx, mailbox, messages)?;
         tx.commit()?;
-        Ok(ids)
+        Ok(copies)
     }
 
     pub fn message(&self, id: MessageId) -> Result<Option<StoredMessage>> {
@@ -558,13 +579,14 @@ fn list_attachments(tx: &Transaction, id: MessageId, attachments: &[Attachment])
     Ok(())
 }
 
-pub(crate) fn add_messages(
+fn add_messages(
     tx: &Transaction,
     mailbox: MailboxId,
     messages: &[MessageSummary],
-) -> Result<Vec<MessageId>> {
+) -> Result<(Vec<MessageId>, Vec<Uid>)> {
     let (account, role) = owner(tx, mailbox)?;
     let mut ids = Vec::with_capacity(messages.len());
+    let mut moved = Vec::new();
     for message in messages {
         let envelope = &message.envelope;
         if let Some(id) = copy_at(tx, mailbox, message.uid)? {
@@ -573,11 +595,15 @@ pub(crate) fn add_messages(
         }
         let id = match existing(tx, account, envelope)? {
             Some(id) => {
-                tx.prepare_cached(
-                    "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2
-                     AND uid IS NULL",
-                )?
-                .execute(params![mailbox.0, id])?;
+                let placeholders = tx
+                    .prepare_cached(
+                        "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2
+                         AND uid IS NULL",
+                    )?
+                    .execute(params![mailbox.0, id])?;
+                if placeholders > 0 {
+                    moved.push(message.uid);
+                }
                 id
             }
             None => new_message(tx, account, envelope)?,
@@ -586,7 +612,7 @@ pub(crate) fn add_messages(
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
     }
-    Ok(ids)
+    Ok((ids, moved))
 }
 
 /// Stores `message` in `mailbox` as a message of its own, even when the account has another with

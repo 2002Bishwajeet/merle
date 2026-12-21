@@ -88,11 +88,14 @@ pub trait LocalStore {
     /// Records whether the server keeps keywords a client makes up in `mailbox`.
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()>;
 
-    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()>;
+    /// Stores new messages of `mailbox`; returns the UIDs among them that took the place of a
+    /// copy a queued move put there.
+    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>>;
 
     /// Sets the flags of the stored messages among `updates`, with the queued flag changes to
-    /// them made again on top; other UIDs are skipped.
-    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()>;
+    /// them made again on top; other UIDs are skipped. Returns the UIDs whose message was unread
+    /// and not deleted, and is now read or deleted.
+    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>>;
 
     /// Takes `uids` out of `mailbox`, and deletes every message left in no mailbox.
     fn remove_messages(&mut self, mailbox: MailboxId, uids: &[Uid]) -> Result<()>;
