@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn the_base_font_size_is_14() {
-        let (light, dark) = themes();
+        let (light, dark, _) = themes();
         assert_eq!((light.font_size, dark.font_size), (px(14.), px(14.)));
         assert_eq!(base_font_size(), px(BASE_FONT_SIZE));
     }
@@ -793,7 +793,7 @@ mod tests {
 
     #[test]
     fn the_bundled_face_is_the_ui_font() {
-        let (light, dark) = themes();
+        let (light, dark, _) = themes();
         assert_eq!(
             (light.font_family.as_ref(), dark.font_family.as_ref()),
             ("Inter", "Inter")
