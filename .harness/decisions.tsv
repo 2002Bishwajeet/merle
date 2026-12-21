@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T17:19:11+01:00	fix	Reader too-large notice with Download anyway (BodyRequest anyway flag, Fetch::TooLarge)	unmet criterion 2 second half	crates/app/src/mail.rs	cargo check ok
 2026-12-21T17:29:11+01:00	fix	newest generic over request so existing tests stay unchanged; new tests appended	diff-guard flagged changed tests passing on base	.harness/gate/diff-guard.log	cargo check ok
 2026-12-21T17:39:20+01:00	fix	new reader tests in own nested module so diff does not touch neighbours	diff-guard flagged adjacent test	.harness/gate/diff-guard.log	cargo check ok
+2026-12-21T17:50:12+01:00	fix	move too_large test module to the top of tests so no hunk starts at an existing test's last line	diff-guard flagged last test	.harness/gate/diff-guard.log	cargo check ok
