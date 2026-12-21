@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime};
 
 use engine::autoconfig::{self, Found};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Delivery, Error, Identities, Identity, ImapSession,
-    InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing,
-    Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport,
-    UidValidity, Undo, Wake, fetch_body, fetch_part, watch_inbox,
+    Acceptance, Account, AccountId, Action, Address, DEFAULT_MAX_BODY, Delivery, Error, Identities, Identity,
+    ImapSession, InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Outbox,
+    Outgoing, Pacing, PartBytes, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
+    Transport, UidValidity, Undo, Wake, fetch_body_up_to, fetch_part, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -128,7 +128,7 @@ struct Worker {
     wake: Arc<Notify>,
     send: Arc<Notify>,
     rounds: UnboundedSender<RoundAsked>,
-    bodies: UnboundedSender<MessageId>,
+    bodies: UnboundedSender<BodyRequest>,
     files: UnboundedSender<FileWanted>,
     inline: UnboundedSender<InlineWanted>,
     task: tokio::task::JoinHandle<()>,
@@ -211,12 +211,22 @@ pub enum BodyState {
     Fetching,
     /// Not downloaded, and the account is offline or doesn't sync.
     Offline,
+    /// Over the size limit, so not downloaded until the user asks for it.
+    TooLarge,
     Failed(String),
+}
+
+/// A body to download, past the size limit when `anyway`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BodyRequest {
+    message: MessageId,
+    anyway: bool,
 }
 
 enum Fetch {
     Pending,
     Offline,
+    TooLarge,
     Failed(String),
 }
 
@@ -1017,6 +1027,16 @@ impl Mail {
 
     /// Whether `message`'s body is stored, asking `account`'s worker to download it when it isn't.
     pub fn body(&mut self, account: AccountId, message: MessageId) -> BodyState {
+        self.request_body(account, message, false)
+    }
+
+    /// As [`Mail::body`] for a message over the size limit, which downloads whatever its size.
+    pub fn download_anyway(&mut self, account: AccountId, message: MessageId) -> BodyState {
+        self.fetches.remove(&message);
+        self.request_body(account, message, true)
+    }
+
+    fn request_body(&mut self, account: AccountId, message: MessageId, anyway: bool) -> BodyState {
         let stored = self.store.message(message).ok().flatten();
         if stored.is_some_and(|stored| stored.body_fetched) {
             return BodyState::Downloaded;
@@ -1024,6 +1044,7 @@ impl Mail {
         match self.fetches.get(&message) {
             Some(Fetch::Pending) => return BodyState::Fetching,
             Some(Fetch::Offline) => return BodyState::Offline,
+            Some(Fetch::TooLarge) => return BodyState::TooLarge,
             Some(Fetch::Failed(error)) => return BodyState::Failed(error.clone()),
             None => {}
         }
@@ -1031,7 +1052,7 @@ impl Mail {
         let Some(worker) = self.worker(account).filter(|_| online) else {
             return BodyState::Offline;
         };
-        if worker.bodies.send(message).is_err() {
+        if worker.bodies.send(BodyRequest { message, anyway }).is_err() {
             return BodyState::Offline;
         }
         self.fetches.insert(message, Fetch::Pending);
@@ -1481,6 +1502,7 @@ impl Mail {
                         Err(Error::Network(_)) if !self.online(account) => {
                             self.fetches.insert(message, Fetch::Offline)
                         }
+                        Err(Error::TooLarge) => self.fetches.insert(message, Fetch::TooLarge),
                         Err(error) => self.fetches.insert(message, Fetch::Failed(error.to_string())),
                     };
                     cx.emit(MailEvent::Body(message));
@@ -1691,7 +1713,7 @@ async fn run(
     key: Key,
     (wake, send): (Arc<Notify>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
     (requests, (files, inline)): (
-        UnboundedReceiver<MessageId>,
+        UnboundedReceiver<BodyRequest>,
         (UnboundedReceiver<FileWanted>, UnboundedReceiver<InlineWanted>),
     ),
     reports: UnboundedSender<Report>,
@@ -2322,26 +2344,29 @@ async fn fetch_bodies(
     login: &Login,
     database: &Path,
     key: &Key,
-    mut requests: UnboundedReceiver<MessageId>,
+    mut requests: UnboundedReceiver<BodyRequest>,
     reports: &UnboundedSender<Report>,
 ) {
     let mut store = None;
     let mut session = None;
     while let Some(first) = requests.recv().await {
-        let (message, skipped) = newest(first, &mut requests);
+        let (BodyRequest { message, anyway }, skipped) = newest(first, &mut requests);
         for message in skipped {
             drop(reports.send(Report::Skipped(message)));
         }
-        let result = fetch(login, database, key, &mut store, &mut session, message).await;
+        let result = fetch(login, database, key, &mut store, &mut session, message, anyway).await;
         drop(reports.send(Report::Body(account, message, result)));
     }
 }
 
-fn newest(first: MessageId, requests: &mut UnboundedReceiver<MessageId>) -> (MessageId, Vec<MessageId>) {
+fn newest(
+    first: BodyRequest,
+    requests: &mut UnboundedReceiver<BodyRequest>,
+) -> (BodyRequest, Vec<MessageId>) {
     let mut newest = first;
     let mut older = Vec::new();
     while let Ok(next) = requests.try_recv() {
-        older.push(std::mem::replace(&mut newest, next));
+        older.push(std::mem::replace(&mut newest, next).message);
     }
     (newest, older)
 }
@@ -2353,6 +2378,7 @@ async fn fetch(
     store: &mut Option<Store>,
     session: &mut Option<(Session, Instant)>,
     message: MessageId,
+    anyway: bool,
 ) -> engine::Result<()> {
     let store = match store {
         Some(store) => store,
@@ -2362,13 +2388,13 @@ async fn fetch(
         .take()
         .filter(|(_, used)| used.elapsed() < IDLE_CONNECTION);
     if let Some((imap, _)) = kept {
-        let result = fetch_on(imap, store, session, message).await;
+        let result = fetch_on(imap, store, session, message, anyway).await;
         // A server may drop a connection that sat idle between downloads.
         if !matches!(result, Err(Error::Network(_))) {
             return result;
         }
     }
-    fetch_on(login.connect().await?, store, session, message).await
+    fetch_on(login.connect().await?, store, session, message, anyway).await
 }
 
 async fn fetch_on(
@@ -2376,8 +2402,10 @@ async fn fetch_on(
     store: &mut Store,
     session: &mut Option<(Session, Instant)>,
     message: MessageId,
+    anyway: bool,
 ) -> engine::Result<()> {
-    let result = answer_within(BODY_TIMEOUT, fetch_body(&mut imap, store, message))
+    let limit = if anyway { u64::MAX } else { DEFAULT_MAX_BODY };
+    let result = answer_within(BODY_TIMEOUT, fetch_body_up_to(&mut imap, store, message, limit))
         .await
         .map(drop);
     if !matches!(result, Err(Error::Network(_))) {
@@ -3204,6 +3232,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_body_over_the_size_limit_waits_for_the_user(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let state = mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            mail.report_body(account, MessageId(997), Err(Error::TooLarge), cx);
+            mail.body(account, MessageId(997))
+        });
+        assert_eq!(state, BodyState::TooLarge);
+    }
+
+    #[gpui_kit::test]
     async fn a_skipped_download_is_no_longer_pending_and_is_announced(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let heard = Rc::new(Cell::new(None));
@@ -3348,12 +3387,17 @@ mod tests {
     #[test]
     fn only_the_newest_waiting_request_is_downloaded() {
         let (send, mut requests) = unbounded_channel();
-        for message in [2, 3, 4] {
-            send.send(MessageId(message)).unwrap();
+        let request = |message, anyway| BodyRequest {
+            message: MessageId(message),
+            anyway,
+        };
+        for message in [2, 3] {
+            send.send(request(message, false)).unwrap();
         }
+        send.send(request(4, true)).unwrap();
         assert_eq!(
-            newest(MessageId(1), &mut requests),
-            (MessageId(4), vec![MessageId(1), MessageId(2), MessageId(3)])
+            newest(request(1, false), &mut requests),
+            (request(4, true), vec![MessageId(1), MessageId(2), MessageId(3)])
         );
     }
 
