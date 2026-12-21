@@ -18,6 +18,8 @@ if [ "${1:-}" = --changed ]; then
     *) scope=(); for p in $affected; do scope+=(-p "$p"); done ;;
   esac
 fi
+# Red/green (the diff guard's redgreen.command) builds only these crates, on the branch and on the base commit.
+export GATE_SCOPE="${scope[*]}"
 mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
