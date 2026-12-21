@@ -1113,7 +1113,7 @@ impl SettingsScreen {
                 ))
                 .item(
                     SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
-                        .description("rust-mail is free software."),
+                        .description("Merle is free software."),
                 )
                 .item(
                     SettingItem::new("Mail store", text(database))

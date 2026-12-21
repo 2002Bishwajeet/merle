@@ -17,6 +17,8 @@ Licence: AGPL-3.0-or-later (commercial licences available from the author). Cont
 
 Status: pre-alpha. See `docs/SPEC.md` and `docs/adr/`.
 
+Run it as `merle`. Give an agent your mail with `claude mcp add merle -- merle-mcp` (see `docs/MCP.md`).
+
 ```sh
 scripts/gate.sh        # fmt, clippy, tests, licences, diff guard
 ```
