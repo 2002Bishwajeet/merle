@@ -68,7 +68,10 @@ impl Session {
 
 async fn handshake(host: &str, tcp: TcpStream, tls: Arc<ClientConfig>) -> Result<TlsStream<TcpStream>> {
     let name = ServerName::try_from(host.to_owned()).map_err(|e| Error::Network(e.to_string()))?;
-    TlsConnector::from(tls).connect(name, tcp).await.map_err(|e| network(&e))
+    TlsConnector::from(tls)
+        .connect(name, tcp)
+        .await
+        .map_err(|e| network(&e))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {

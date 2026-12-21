@@ -147,7 +147,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return Err(Error::Protocol("line break in a POP3 command".into()));
         }
         let line = format!("{command}\r\n");
-        self.stream.write_all(line.as_bytes()).await.map_err(|e| network(&e))?;
+        self.stream
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| network(&e))?;
         self.stream.flush().await.map_err(|e| network(&e))?;
         self.reply().await
     }
