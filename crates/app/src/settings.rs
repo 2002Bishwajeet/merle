@@ -808,9 +808,8 @@ impl SettingsScreen {
                 ))
                 .item(item(
                     "Accent",
-                    "For selection, focus and the main button.",
+                    "For the unread dot and the main button.",
                     vec![
-                        accent(Accent::Violet, "Blue-violet"),
                         accent(Accent::Blue, "Blue"),
                         accent(Accent::Green, "Green"),
                         accent(Accent::Orange, "Orange"),
