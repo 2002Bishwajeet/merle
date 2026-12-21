@@ -577,6 +577,22 @@ mod tests {
     }
 
     #[test]
+    fn an_encrypted_draft_read_back_from_drafts_is_not_edited() {
+        let (raw, mut bob_store, _, _dirs) = ann_to_bob(true, false);
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        let identities = engine::Identities::new(engine::Identity {
+            name: ann().name,
+            email: ann().email,
+            reply_to: None,
+            signature: String::new(),
+        });
+        assert_eq!(
+            crate::inbox::editable(&read, &identities).err().as_deref(),
+            Some("An encrypted draft can't be edited here.")
+        );
+    }
+
+    #[test]
     fn mail_signed_with_an_imported_key_of_the_sender_reads_as_verified() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
         import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();

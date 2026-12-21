@@ -2177,6 +2177,20 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn quitting_the_app_keeps_the_draft_and_queues_its_save_to_the_server(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, _window, _compose) = typed_in(cx).await;
+        cx.update(|cx| cx.quit());
+        cx.run_until_parked();
+        let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
+        assert_eq!(
+            (kept.map(|kept| kept.to.len()), queued_save(&mail, account, cx)),
+            (Some(1), Some(1))
+        );
+    }
+
+    #[gpui_kit::test]
     async fn a_draft_kept_before_a_restart_is_saved_to_the_server_when_closed_unchanged(
         cx: &mut TestAppContext,
     ) {

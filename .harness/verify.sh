@@ -23,3 +23,9 @@ cargo nextest run -p app -E 'test(the_older_of_two_failed_drafts_opens_from_draf
 # SMTP host, port and TLS mode come from the account profile; 587 STARTTLS sends against the fixture
 cargo nextest run -p app -E 'test(a_sent_copy_is_appended_unless_the_configured_smtp_host_saves_one)'
 cargo nextest run -p mail-smtp -E 'test(fixture_submission_on_the_starttls_port_delivers_too)'
+
+# Quit keeps the draft (flush on app quit)
+cargo nextest run -p app -E 'test(quitting_the_app_keeps_the_draft_and_queues_its_save_to_the_server)'
+
+# An encrypted draft read back from Drafts is not edited (real openpgp output)
+cargo nextest run -p app -E 'test(an_encrypted_draft_read_back_from_drafts_is_not_edited)'

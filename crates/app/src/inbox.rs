@@ -1757,10 +1757,7 @@ impl Inbox {
             let saved = bodies
                 .open(message)?
                 .ok_or("Open the message once it has downloaded to edit it.")?;
-            if saved.trust.encrypted {
-                return Err("An encrypted draft can't be edited here.".to_owned());
-            }
-            mail_mime::Draft::edit(&saved.message, &identities)
+            editable(&saved, &identities)
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let prepared = preparing.await;
@@ -2722,6 +2719,18 @@ impl Render for Inbox {
             )
             .into_any_element()
     }
+}
+
+/// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
+/// so only the read's trust says the saved copy was encrypted.
+pub(crate) fn editable(
+    saved: &crate::openpgp::Readable,
+    identities: &engine::Identities,
+) -> Result<mail_mime::Draft, String> {
+    if saved.trust.encrypted {
+        return Err("An encrypted draft can't be edited here.".to_owned());
+    }
+    mail_mime::Draft::edit(&saved.message, identities)
 }
 
 fn seen() -> Flags {
