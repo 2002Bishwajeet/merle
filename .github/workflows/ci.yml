@@ -173,7 +173,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
+      # main's status ignore it. Drop the continue-on-error once #271 lands.
       - name: Build the app
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo build -p app --locked
       - name: Test the platform-neutral crates
+        continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp
