@@ -283,8 +283,8 @@ pub(crate) struct Fetched<'a> {
     pub modseq: Option<ModSeq>,
     /// The `BODY[...]` item: a header section or a body chunk, whichever was asked for.
     pub body: Option<&'a [u8]>,
-    /// Every `BODY[...]` item, by section.
-    pub sections: Vec<(Option<&'a ImapSection<'a>>, &'a [u8])>,
+    /// Every `BODY[...]` item, by section: `None` for NIL.
+    pub sections: Vec<(Option<&'a ImapSection<'a>>, Option<&'a [u8]>)>,
     pub size: Option<u32>,
     pub structure: Option<&'a BodyStructure<'a>>,
 }
@@ -299,8 +299,8 @@ impl<'a> Fetched<'a> {
                 MessageDataItem::Envelope(envelope) => fetched.envelope = Some(envelope),
                 MessageDataItem::ModSeq(modseq) => fetched.modseq = ModSeq::new(modseq.get()),
                 MessageDataItem::BodyExt { section, data, .. } => {
-                    let data = bytes(data).unwrap_or_default();
-                    fetched.body = Some(data);
+                    let data = bytes(data);
+                    fetched.body = Some(data.unwrap_or_default());
                     fetched.sections.push((section.as_ref(), data));
                 }
                 MessageDataItem::Binary { value, .. } => {
@@ -336,8 +336,8 @@ impl<'a> Fetched<'a> {
         })
     }
 
-    /// The content of `section`, when the response has it.
-    pub fn section(&self, section: Option<&ImapSection<'_>>) -> Option<&'a [u8]> {
+    /// The content of `section`, when the response has it: `None` within for NIL.
+    pub fn section(&self, section: Option<&ImapSection<'_>>) -> Option<Option<&'a [u8]>> {
         self.sections
             .iter()
             .find(|(s, _)| *s == section)
@@ -719,6 +719,19 @@ mod tests {
     fn nil_body_is_empty() {
         let items = fetch_items("* 3 FETCH (UID 3 BODY[]<900> NIL)\r\n");
         assert_eq!(Fetched::new(&items).body, Some(&b""[..]));
+    }
+
+    #[test]
+    fn nil_section_is_told_apart_from_an_empty_literal() {
+        let nil = fetch_items("* 3 FETCH (UID 3 BODY[] NIL)\r\n");
+        let empty = fetch_items("* 3 FETCH (UID 3 BODY[] {0}\r\n)\r\n");
+        assert_eq!(
+            (
+                Fetched::new(&nil).section(None),
+                Fetched::new(&empty).section(None)
+            ),
+            (Some(None), Some(Some(&b""[..])))
+        );
     }
 
     #[test]

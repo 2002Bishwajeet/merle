@@ -114,7 +114,7 @@ pub trait ImapSession: Send {
 
     /// `sections` of each message in `uids` that still exists, in one FETCH of
     /// `BODY.PEEK[section]` items: per message its UID and the content of each section, in the
-    /// order of `sections`.
+    /// order of `sections`. A message the server answers a section of with NIL is left out.
     fn fetch_sections(
         &mut self,
         uids: &[Uid],

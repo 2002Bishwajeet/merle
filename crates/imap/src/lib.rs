@@ -556,10 +556,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             };
             let parts = wanted
                 .iter()
-                .map(|section| fetched.section(section.as_ref()).map(<[u8]>::to_vec))
+                .map(|section| fetched.section(section.as_ref()))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| Error::Protocol(format!("FETCH of {} lacks a section", uid_label(uid))))?;
-            messages.push((uid, parts));
+            let parts = parts.into_iter().map(|part| part.map(<[u8]>::to_vec));
+            if let Some(parts) = parts.collect::<Option<Vec<_>>>() {
+                messages.push((uid, parts));
+            }
         }
         Ok(messages)
     }
@@ -1052,6 +1055,15 @@ mod tests {
         session.select("INBOX").await.unwrap();
         let result = session.fetch_body_chunk(uid(1), 0, 3).await;
         assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn message_with_a_nil_section_is_left_out() {
+        let reply = "* 1 FETCH (UID 1 BODY[] NIL)\r\n* 2 FETCH (UID 2 BODY[] {3}\r\nabc)\r\nTAG OK done\r\n";
+        let mut session = scripted(&[SELECTED, reply]).await;
+        session.select("INBOX").await.unwrap();
+        let fetched = session.fetch_sections(&[uid(1), uid(2)], &[Section::Full]).await;
+        assert_eq!(fetched, Ok(vec![(uid(2), vec![b"abc".to_vec()])]));
     }
 
     #[tokio::test]
