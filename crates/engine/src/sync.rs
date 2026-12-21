@@ -5,6 +5,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
     MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
@@ -366,7 +367,7 @@ async fn update(
 
     let mut done = 0;
     for range in new {
-        let mut batch = imap.fetch_summaries(range).await?;
+        let mut batch = summaries(imap, range).await?;
         batch.retain(|summary| local.binary_search(&summary.uid).is_err());
         store.add_messages(id, &batch)?;
         done += batch.len();
@@ -405,7 +406,7 @@ impl History {
             self.newest_first.clear();
             return Ok(());
         }
-        let batch = imap.fetch_summaries(range).await?;
+        let batch = summaries(imap, range).await?;
         store.add_messages(self.id, &batch)?;
         let below = (!self.newest_first.is_empty()).then_some(range.first());
         store.set_history_below(self.id, below)?;
@@ -417,6 +418,25 @@ impl History {
         });
         Ok(())
     }
+}
+
+/// The summaries of the messages in `range`. When the answer can't be read, those of the UIDs the
+/// server lists in `range` are fetched through [`Isolating`], which leaves out each message whose
+/// own answer can't be read.
+async fn summaries(imap: &mut impl ImapSession, range: UidRange) -> Result<Vec<MessageSummary>> {
+    match imap.fetch_summaries(range).await {
+        Err(Error::Protocol(_)) => {}
+        fetched => return fetched,
+    }
+    let mut uids = imap.list_uids().await?;
+    uids.retain(|&uid| range.contains(uid));
+    let mut isolating = Isolating::new(&uids);
+    let mut summaries = Vec::new();
+    while let Some(part) = isolating.next_batch() {
+        let fetched = imap.fetch_summaries_of(part).await;
+        summaries.extend(isolating.found(part, fetched)?);
+    }
+    Ok(summaries)
 }
 
 async fn plan_history(

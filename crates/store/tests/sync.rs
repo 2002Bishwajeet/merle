@@ -1731,6 +1731,54 @@ async fn watcher_fetches_history_newest_first_in_batches_inbox_first() {
 }
 
 #[tokio::test]
+async fn history_skips_a_message_whose_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    server.break_summary("INBOX", uid(100));
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, drop).await;
+    let expected: Vec<u32> = (1..=450).filter(|&n| n != 100).collect();
+    assert_eq!(uids(&store, "INBOX"), expected);
+}
+
+#[tokio::test]
+async fn history_moves_past_a_message_whose_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    server.break_summary("INBOX", uid(100));
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, drop).await;
+    server.take_fetched();
+    watch_until_idle(&server, &mut store, drop).await;
+    assert_eq!(server.take_fetched(), []);
+}
+
+#[tokio::test]
+async fn new_mail_skips_a_message_whose_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.break_summary("INBOX", uid(5));
+    sync(&server, &mut store).await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6]);
+}
+
+#[tokio::test]
+async fn new_mail_without_qresync_skips_a_message_whose_summary_cannot_be_read() {
+    let server = server();
+    server.without_qresync();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.break_summary("INBOX", uid(5));
+    sync(&server, &mut store).await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6]);
+}
+
+#[tokio::test]
 async fn watcher_resumes_history_left_by_an_earlier_connection() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
@@ -1747,7 +1795,7 @@ async fn watcher_fetches_again_the_inbox_history_a_failed_batch_left() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
     let mut store = open().store;
-    let unavailable = Error::Protocol("NO [UNAVAILABLE] try again later".into());
+    let unavailable = Error::Deferred("NO [UNAVAILABLE] try again later".into());
     let mut attempts = 0;
     let connect = || {
         attempts += 1;
@@ -1797,7 +1845,7 @@ async fn watcher_idles_on_the_inbox_after_the_last_history_batch_failed_in_anoth
     deliver(&server, "INBOX", 1..=2);
     deliver(&server, "Archive", 3..=4);
     let mut store = open().store;
-    let unavailable = Error::Protocol("NO [UNAVAILABLE] try again later".into());
+    let unavailable = Error::Deferred("NO [UNAVAILABLE] try again later".into());
     let (mut failed, mut selected_when_idling) = (false, None);
     watch_until_idle(&server, &mut store, |event| match event {
         SyncEvent::Progress { mailbox, .. } if mailbox == "INBOX" => {

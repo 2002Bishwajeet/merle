@@ -465,6 +465,34 @@ async fn unreadable_message_is_retried_only_after_a_minute() {
 }
 
 #[tokio::test]
+async fn empty_body_is_recorded_as_failed() {
+    let (server, mut store) = synced(&[small(1)]).await;
+    server.cut_body("INBOX", uid(1), 0);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
+}
+
+#[tokio::test]
+async fn body_far_shorter_than_its_size_is_recorded_as_failed() {
+    let (server, mut store) = synced(&[small(1)]).await;
+    server.cut_body("INBOX", uid(1), small(1).len() / 3);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!((body_of(&store, 1), failures(&store, 1)), (None, Some(1)));
+}
+
+#[tokio::test]
+async fn body_a_little_shorter_than_its_size_is_saved() {
+    let raw = small(1);
+    let (server, mut store) = synced(std::slice::from_ref(&raw)).await;
+    server.cut_body("INBOX", uid(1), raw.len() - 4);
+    fetch_all(&server, &mut store, SystemTime::now()).await;
+    assert_eq!(
+        store.source(id(&store, 1)).unwrap(),
+        Some(raw[..raw.len() - 4].to_vec())
+    );
+}
+
+#[tokio::test]
 async fn retries_widen_to_fifteen_minutes_after_three_failures() {
     let (server, mut store) = synced(&[small(1)]).await;
     server.break_message("INBOX", uid(1));

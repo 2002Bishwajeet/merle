@@ -56,6 +56,8 @@ struct State {
     failures: Vec<(&'static str, Error)>,
     broken: Vec<(String, Error)>,
     unreadable: Vec<(String, Uid)>,
+    unreadable_summaries: Vec<(String, Uid)>,
+    cut: Vec<(String, Uid, usize)>,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -101,6 +103,8 @@ impl FakeServer {
                 failures: Vec::new(),
                 broken: Vec::new(),
                 unreadable: Vec::new(),
+                unreadable_summaries: Vec::new(),
+                cut: Vec::new(),
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -180,6 +184,18 @@ impl FakeServer {
     /// fail as an answer that can't be read would; `fetch_body_chunk` still works.
     pub fn break_message(&self, mailbox: &str, uid: Uid) {
         self.lock().unreadable.push((mailbox.to_owned(), uid));
+    }
+
+    /// Makes every `fetch_summaries` and `fetch_summaries_of` that includes `uid` of `mailbox`
+    /// fail as an answer that can't be read would.
+    pub fn break_summary(&self, mailbox: &str, uid: Uid) {
+        self.lock().unreadable_summaries.push((mailbox.to_owned(), uid));
+    }
+
+    /// Makes `fetch_sections` answer only the first `keep` bytes of the whole of `uid` of
+    /// `mailbox`, while `fetch_structures` still reports the size of all of it.
+    pub fn cut_body(&self, mailbox: &str, uid: Uid, keep: usize) {
+        self.lock().cut.push((mailbox.to_owned(), uid, keep));
     }
 
     /// The UIDs of each `fetch_sections` since the last call.
@@ -419,6 +435,22 @@ impl FakeSession {
         Ok(())
     }
 
+    /// Fails as an answer that can't be read would if a summary [`FakeServer::break_summary`]
+    /// broke in the selected mailbox is `included`.
+    fn summaries_readable(&self, included: impl Fn(Uid) -> bool) -> Result<()> {
+        let selected = self.selected.clone().unwrap_or_default();
+        let unreadable = self
+            .server
+            .lock()
+            .unreadable_summaries
+            .iter()
+            .any(|(mailbox, uid)| *mailbox == selected && included(*uid));
+        if unreadable {
+            return Err(Error::Protocol("FETCH response did not decode".into()));
+        }
+        Ok(())
+    }
+
     /// The raw messages among `uids`, after failing if one of them is unreadable.
     fn raw_messages(&self, uids: &[Uid]) -> Result<Vec<(Uid, Vec<u8>)>> {
         let selected = self.selected.clone().unwrap_or_default();
@@ -537,6 +569,7 @@ impl ImapSession for FakeSession {
 
     async fn fetch_summaries(&mut self, uids: UidRange) -> Result<Vec<MessageSummary>> {
         self.server.injected_failure("fetch_summaries")?;
+        self.summaries_readable(|uid| uids.contains(uid))?;
         let condstore = {
             let mut state = self.server.lock();
             state.fetched.push(uids);
@@ -559,6 +592,7 @@ impl ImapSession for FakeSession {
 
     async fn fetch_summaries_of(&mut self, uids: &[Uid]) -> Result<Vec<MessageSummary>> {
         self.server.injected_failure("fetch_summaries_of")?;
+        self.summaries_readable(|uid| uids.contains(&uid))?;
         let condstore = self.server.lock().condstore;
         self.with_selected(|mailbox| {
             mailbox
@@ -674,12 +708,27 @@ impl ImapSession for FakeSession {
         sections: &[Section],
     ) -> Result<Vec<(Uid, Vec<Vec<u8>>)>> {
         self.server.injected_failure("fetch_sections")?;
-        self.server.lock().section_fetches.push(uids.to_vec());
+        let selected = self.selected.clone().unwrap_or_default();
+        let cut = {
+            let mut state = self.server.lock();
+            state.section_fetches.push(uids.to_vec());
+            state.cut.clone()
+        };
         let fetched = self.raw_messages(uids).and_then(|messages| {
             messages
                 .into_iter()
                 .map(|(uid, raw)| {
-                    let parts = sections.iter().map(|s| section(&raw, s)).collect::<Option<_>>();
+                    let kept = cut
+                        .iter()
+                        .find(|(m, u, _)| *m == selected && *u == uid)
+                        .map(|&(_, _, keep)| keep.min(raw.len()));
+                    let parts = sections
+                        .iter()
+                        .map(|s| match (s, kept) {
+                            (Section::Full, Some(kept)) => Some(raw[..kept].to_vec()),
+                            _ => section(&raw, s),
+                        })
+                        .collect::<Option<_>>();
                     Ok((
                         uid,
                         parts.ok_or_else(|| Error::Protocol("no such section".into()))?,

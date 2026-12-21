@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-21T10:15:23+01:00	start	new branch from origin/main	no remote branch existed	fa68114	ok
+2026-12-21T10:47:00+01:00	blocker	verify.sh under throttle.sh deadlocked	throttle holds the heavy lock and serial.sh inside verify.sh waits on it	/tmp/ergane-rust-mail-127-verify.log	run verify.sh directly (serial.sh takes the lock)
+2026-12-21T11:29:43+01:00	implement	summary fetch falls back to list_uids + Isolating only when the range fetch can't be read	keeps one FETCH per batch in the common case; no UID lists held during backfill; no schema change	crates/engine/src/sync.rs summaries()	ok
+2026-12-21T11:29:43+01:00	implement	imap leaves out a message whose section is NIL; engine treats a Full section empty or under half RFC822.SIZE as failed	left-out and cut-short messages reach the existing body_failed bookkeeping with no trait change	crates/engine/src/bodies.rs cut_short; crates/imap/src/lib.rs fetch_sections	ok
+2026-12-21T11:29:43+01:00	implement	log crate added to engine for the skipped-UID warning	engine had no logger; log is already in Cargo.lock via app	crates/engine/Cargo.toml	ok
+2026-12-21T11:29:43+01:00	implement	two watcher tests now inject Deferred instead of Protocol for NO [UNAVAILABLE]	real imap maps a coded NO to Deferred (fetch_error); Protocol now means an unreadable answer and is isolated	crates/store/tests/sync.rs	ok
+2026-12-21T11:29:43+01:00	verify	acceptance contract and touched crates' tests and clippy	all green locally	/tmp/ergane-rust-mail-127-verify.log /tmp/ergane-rust-mail-127-tests.log /tmp/ergane-rust-mail-127-clippy.log	pass 843/843
