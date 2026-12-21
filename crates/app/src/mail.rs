@@ -3411,6 +3411,25 @@ mod tests {
             explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &account),
             "The server refused the login. Check the username and app password."
         );
+    }
+
+    #[test]
+    fn an_unexpected_server_answer_names_merle() {
+        let account = Account {
+            id: AccountId(1),
+            name: None,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: SmtpServer::named_like("imap.example.org", "ada"),
+            identities: Identities::new(Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+        };
         let other = explain(&Error::Store("odd".into()), &account);
         assert!(
             other.contains("Merle") && !other.contains(concat!("rust", "-mail")),
