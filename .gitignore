@@ -1,4 +1,5 @@
 /target
+/target-redgreen
 /.harness/*
 !/.harness/config.toml
 !/.harness/bin/

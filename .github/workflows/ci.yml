@@ -33,17 +33,34 @@ jobs:
           fetch-depth: 0
       - name: System libraries (GPUI)
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+      - uses: rui314/setup-mold@v1
       - run: rustup show active-toolchain || rustup toolchain install
+      # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
+      # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
+      # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
+      # `test`). Read-only, and skipped on main, where red/green never runs.
+      - if: github.event_name != 'push'
+        uses: Swatinem/rust-cache@v2
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        with:
+          shared-key: test-test
+          save-if: false
+      - if: github.event_name != 'push'
+        run: if [ -d target ]; then mv target target-redgreen; fi
       - uses: Swatinem/rust-cache@v2
         with:
           key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny,cargo-nextest
       # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
+        env:
+          # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
+          REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
 
   test:
     name: test

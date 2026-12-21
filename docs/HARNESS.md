@@ -11,6 +11,7 @@
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
 - main sync (`.harness/bin/main-sync.sh`): the branch merges cleanly into `origin/main`;
+- red/green (in the diff guard, off `main`): every test function the branch adds or changes must fail on the base commit and pass on the branch. It builds only the crates in the gate's scope, on both commits;
 - on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
 
 **Every repeated review finding becomes a check.** When the same kind of problem sends two fix rounds back, add a lint, test or gate script that catches it, with a message that says what to do instead. A rule in prose is the last resort, for judgement calls only. The run report counts fix rounds by cause to show where.
