@@ -4,3 +4,4 @@ ts	phase	decision	why	evidence	result
 2026-12-21T14:50:36+01:00	design	NewAccount unchanged; add/edit store SmtpServer::named_like	UI for SMTP fields is #257; keeps todays behaviour for new accounts	crates/app/src/mail.rs add_account	chosen
 2026-12-21T14:50:36+01:00	implement	engine SmtpServer + autoconfig outgoingServer parse	criterion 2	/tmp/ergane-rust-mail-256-engine.log	21 passed
 2026-12-21T14:57:54+01:00	implement	store columns via 0020 + Submission reads account.smtp; driver override moved to the connect fn	criteria 1 and 3; Profile.smtp_server seam removed	/tmp/ergane-rust-mail-256-store.log /tmp/ergane-rust-mail-256-clippy.log	15 passed, clippy clean
+2026-12-21T15:20:48+01:00	gate	ci-gate exit=4 flaky counts as pass	only failure mail-mcp keyring_connect fixture IMAP test, quarantined, flips on main too	.harness/gate.json run 50817327673	pass (flaky)
