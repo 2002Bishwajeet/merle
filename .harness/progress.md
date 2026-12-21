@@ -10,3 +10,5 @@ Next:
 - Run gallery.txt and inbox.txt under the driver, save to evidence/252/, open every screenshot and check against DESIGN.md.
 
 Open questions: search and server-hit rows carry no snippet (StoredMessage/ServerHit have none).
+
+Last gate result: no pass yet. Run 1 stopped at the migrations check (fixed: renumbered to 0023). Run 2's local verify failed to build because the slot-1 build dir was shared with another workflow's worktree (errors came from that worktree's engine/store). Run 3 (slot 7, fresh build dir) was still building the app lib tests in the shared slot when the deadline came; CI never started. Before the contamination hit the store step, run 2 had passed the avatar lib tests and the first components block.

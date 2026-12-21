@@ -2,15 +2,13 @@
 
 use crate::{AccountId, MailboxRole};
 
-/// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
+/// Light or dark, or as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Appearance {
     #[default]
     System,
     Light,
     Dark,
-    /// An alternative dark set with more separation between surfaces. Never chosen by `System`.
-    Dusk,
 }
 
 /// How much of each message the list shows (docs/DESIGN.md, "List row").
@@ -51,7 +49,7 @@ macro_rules! keyed {
     };
 }
 
-keyed!(Appearance { System => "system", Light => "light", Dark => "dark", Dusk => "dusk" });
+keyed!(Appearance { System => "system", Light => "light", Dark => "dark" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
