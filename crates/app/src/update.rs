@@ -169,7 +169,7 @@ impl State {
 fn headline(state: Option<&State>) -> String {
     match state {
         None => "This build doesn't update itself".to_owned(),
-        Some(State::Idle) => "Merle checks for updates once a day".to_owned(),
+        Some(State::Idle) => "Merle hasn't checked for updates yet".to_owned(),
         Some(State::Checking) => "Checking for updates…".to_owned(),
         Some(State::UpToDate) => "Merle is up to date".to_owned(),
         Some(State::Downloading(version)) => format!("Downloading Merle {version}…"),
