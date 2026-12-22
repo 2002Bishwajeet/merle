@@ -9,3 +9,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T06:52:03Z	pivot	package.sh prefetches AppRun with mode 0755	cargo-packager 0.11.8 downloads it 0764 and the continuous appimagetool refuses an AppRun others cannot execute	cargo-packager src/package/appimage/mod.rs:62	fixed
 2026-12-22T06:52:03Z	unit	packaging, icons, RELEASING.md done; AppImage smoke-launched under xvfb (ran 15 s, no crash)	verify.sh passes on Linux: merle_0.1.0_amd64.deb and merle_0.1.0_x86_64.AppImage built	a95c24d	pass
 2026-12-22T06:52:03Z	note	licences of what the AppImage bundles are permissive (libxkbcommon, libXau, libXdmcp, libxcb-xkb MIT; bzip2; libpng; brotli MIT); cargo-packager MIT/Apache is a tool	docs/LICENSING.md allow-list	linuxdeploy deploy list in package log	ok
+2026-12-22T07:08:12Z	gate	ci-gate passed	CI run green: gate, test, ui, platforms macos-15 and windows-2025	.harness/gate.json sha cb388c7	pass
