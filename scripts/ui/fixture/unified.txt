@@ -5,7 +5,9 @@
 # call it that; back in All inboxes, remove it, leaving the profile as it was for the RSS
 # measurement. Light and dark at each step.
 wait-idle 60000
-click add-account
+key ctrl-k
+type add an account
+key enter
 click setup-email
 type bob@rust-mail.test
 click setup-password

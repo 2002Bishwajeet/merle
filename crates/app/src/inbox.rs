@@ -3460,7 +3460,8 @@ mod tests {
                     .bounds();
                 let progress = "Fetching Inbox · 3,120 of 5,040";
                 let shown = window.find_all_by_label(progress).len();
-                (line, glyph.label().map(str::to_owned), row, shown)
+                let meta = TextRole::Meta.line_height().to_pixels(window.rem_size());
+                (line, glyph.label().map(str::to_owned), row, shown, meta)
             })
             .unwrap()
         };
@@ -3469,7 +3470,7 @@ mod tests {
             done: 3120,
             total: 5040,
         };
-        let (line, glyph, row, shown) = report(cx, progress);
+        let (line, glyph, row, shown, meta) = report(cx, progress);
         let line = line.expect("a line under the syncing account");
         assert_eq!(
             (line.label(), glyph.as_deref(), shown),
@@ -3479,7 +3480,7 @@ mod tests {
                 2
             )
         );
-        assert_eq!(line.bounds().size.height, gpui_kit::px(16.));
+        assert_eq!(line.bounds().size.height, meta);
         assert!(
             line.bounds().top() >= row.bottom(),
             "{:?} under {row:?}",
