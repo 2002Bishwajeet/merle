@@ -127,6 +127,7 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
         username: "ada".into(),
         smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
         identities: Identities::new(identity.clone()),
+        oauth: None,
     };
     store.save_account(&account).unwrap();
     let inbox = Mailbox {

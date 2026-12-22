@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{account, address, mailbox, message, open, search, summary};
-use engine::{AccountId, Address, Flags, Identity, MessageId, ModSeq, SyncState, ThreadId, Uid, UidValidity};
+use engine::{
+    AccountId, Address, Flags, Identity, MessageId, ModSeq, Provider, SyncState, ThreadId, Uid, UidValidity,
+};
 use mail_store::{Error, Key, KeySource, Store};
 use tempfile::TempDir;
 
@@ -66,6 +68,20 @@ fn an_account_keeps_the_name_it_was_given() {
     fixture.store.save_account(&named).unwrap();
     let reopened = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(reopened.accounts().unwrap(), [named]);
+}
+
+#[test]
+fn the_store_keeps_how_an_account_signs_in() {
+    let mut fixture = open();
+    let mut oauth = account(1);
+    oauth.oauth = Some(Provider::Microsoft);
+    fixture.store.save_account(&oauth).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key()).unwrap().accounts().unwrap();
+    fixture.store.save_account(&account(1)).unwrap();
+    assert_eq!(
+        (reopened, fixture.store.accounts().unwrap()),
+        (vec![oauth], vec![account(1)])
+    );
 }
 
 #[test]

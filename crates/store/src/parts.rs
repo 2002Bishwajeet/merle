@@ -154,6 +154,7 @@ mod tests {
             username: "a".into(),
             smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
+            oauth: None,
         };
         store.save_account(&account).unwrap();
         let inbox = Mailbox {

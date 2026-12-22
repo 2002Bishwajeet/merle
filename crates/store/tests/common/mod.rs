@@ -35,6 +35,7 @@ pub fn account(id: u64) -> Account {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     }
 }
 

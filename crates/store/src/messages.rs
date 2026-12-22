@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
+    Account, AccountId, Action, Address, Provider, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
     MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId,
     TlsMode, Uid, UidValidity, WantedBody,
 };
@@ -43,9 +43,9 @@ impl Store {
         let tx = self.write()?;
         tx.execute(
             "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
-             smtp_username) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             smtp_username, oauth) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
-             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10",
+             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10, oauth = ?11",
             params![
                 account.id.0,
                 account.host,
@@ -56,7 +56,8 @@ impl Store {
                 account.smtp.host,
                 account.smtp.port,
                 tls_name(account.smtp.tls),
-                account.smtp.username
+                account.smtp.username,
+                account.oauth.map(Provider::key),
             ],
         )?;
         tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
@@ -88,8 +89,8 @@ impl Store {
              FROM identities WHERE account_id = ?1 ORDER BY position",
         )?;
         let mut accounts = self.conn.prepare(
-            "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username
-             FROM accounts ORDER BY id",
+            "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username,
+             oauth FROM accounts ORDER BY id",
         )?;
         let rows = accounts.query_map([], |row| {
             Ok((
@@ -107,12 +108,20 @@ impl Store {
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
                 ),
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username)) =
+            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username), oauth) =
                 row?;
+            let oauth = match oauth.as_deref() {
+                None => None,
+                Some(key) => Some(
+                    Provider::from_key(key)
+                        .ok_or_else(|| Error::Database(format!("account {} signs in with {key}", id.0)))?,
+                ),
+            };
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {
@@ -158,6 +167,7 @@ impl Store {
                     username: smtp_username,
                 },
                 identities: all,
+                oauth,
             });
         }
         Ok(result)
@@ -947,6 +957,7 @@ mod tests {
             username: "a".into(),
             smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
+            oauth: None,
         };
         store.save_account(&account).unwrap();
         let inbox = Mailbox {

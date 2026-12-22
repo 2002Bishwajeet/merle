@@ -28,7 +28,7 @@ pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
-    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_credential,
     password_login, profile_directory,
 };
 pub use listing::ThreadRow;
@@ -90,6 +90,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_smtp_server.sql"),
     include_str!("../migrations/0021_agent_sends.sql"),
     include_str!("../migrations/0022_full_compare_owed.sql"),
+    include_str!("../migrations/0023_oauth.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

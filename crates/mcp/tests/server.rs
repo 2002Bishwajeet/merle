@@ -113,6 +113,7 @@ fn account() -> Account {
         username: "ada".into(),
         smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
         identities: Identities::new(identity()),
+        oauth: None,
     }
 }
 
