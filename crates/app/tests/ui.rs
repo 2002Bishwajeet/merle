@@ -1045,18 +1045,12 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
 #[gpui_kit::test]
 async fn a_profile_without_accounts_opens_the_welcome_card(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
-    let (card, button, focus) = cx
+    let (card, button, focus, mark, title, note) = cx
         .update_window(opened.window, |_, window, _| {
             (
                 window.find("welcome").bounds(),
                 window.try_find("welcome-add-account").is_some(),
                 window.find("welcome-add-account").focused(),
-            )
-        })
-        .unwrap();
-    let (mark, title, note) = cx
-        .update_window(opened.window, |_, window, _| {
-            (
                 window.try_find("welcome-mark").is_some(),
                 window.try_find("welcome-title").is_some(),
                 window.try_find("welcome-note").is_some(),
