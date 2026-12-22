@@ -675,7 +675,10 @@ mod tests {
         assert_eq!(
             [parse("resize 900x700"), parse("resize 900")],
             [
-                Ok(Some(Command::Resize(size(Pixels::from(900.), Pixels::from(700.))))),
+                Ok(Some(Command::Resize(size(
+                    Pixels::from(900.),
+                    Pixels::from(700.)
+                )))),
                 Err("resize: expected WIDTHxHEIGHT, got \"900\"".into()),
             ]
         );
