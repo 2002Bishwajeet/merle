@@ -177,6 +177,14 @@ mod pgp {
     }
 
     #[test]
+    fn trust_line_omits_display_name_pgp() {
+        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
+        openpgp::import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
+        let read = openpgp::read(raw, Some(&ann()), None, &mut bob_store);
+        assert_names_the_address(&read.trust.summary(), ANN);
+    }
+
+    #[test]
     fn signer_named_by_address_in_every_state() {
         for acceptance in [
             Acceptance::Verified,
@@ -232,6 +240,21 @@ mod smime_mail {
             (read.trust.signature, read.message.text, kept(&bob_store).len()),
             (Signature::Verified(ANN.into()), Some("Meet at noon.".into()), 1)
         );
+    }
+
+    #[test]
+    fn trust_line_omits_display_name_smime() {
+        let ca = Ca::new("Test CA");
+        let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
+        let raw = send(&ann_store, ANN, BOB, false, true);
+        let (_dir, mut bob_store) = store();
+        let read = smime::read(
+            raw,
+            Some(&ann()),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_names_the_address(&read.trust.summary(), ANN);
     }
 
     #[test]
