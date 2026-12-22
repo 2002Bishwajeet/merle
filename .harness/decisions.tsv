@@ -3,3 +3,4 @@ ts	phase	decision	why	evidence	result
 1797940392	implement	block on trust.encrypted in set_body; refuse toggle/always; bar explains	EFAIL: decrypt has no integrity	crates/app/src/reader.rs	cargo check ok; tests run on CI
 1797944510	verify	gate blocked: verify.sh builds app tests, killed twice by 6G memory cap	throttle refused	/tmp/ergane-merle-400-gate3.log	stopped
 1797962349	fix	init theme in no-network test via themed()	Theme global missing in app context	crates/app/src/reader.rs	tests run on CI
+1797966038	fix	revert ADR-0004 edit	docs/adr is diff-guard protected; conflict named in summary	docs/adr/0004-html-rendering.md	ok
