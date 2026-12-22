@@ -893,12 +893,22 @@ pub(crate) const SEEN: u8 = 1;
 /// line of the widest message list shows.
 pub const SNIPPET_CHARS: usize = 140;
 
-/// The start of `text` for the message list: its lines other than quoted ones, on one line with
-/// runs of whitespace as one space.
+/// The start of `text` for the message list: its lines other than quoted ones and those that are
+/// only an image's or a link's text in brackets (a newsletter's logo), without the `#` an HTML
+/// heading becomes, on one line with runs of whitespace as one space.
 fn snippet(text: &str) -> String {
     let words = text
         .lines()
-        .filter(|line| !line.trim_start().starts_with('>'))
+        .map(str::trim)
+        .filter(|line| !line.starts_with('>') && !(line.starts_with('[') && line.ends_with(']')))
+        .map(|line| {
+            let heading = line.trim_start_matches('#');
+            if heading.len() < line.len() && heading.starts_with(' ') {
+                heading
+            } else {
+                line
+            }
+        })
         .flat_map(str::split_whitespace);
     let mut snippet = String::new();
     for word in words {

@@ -36,6 +36,8 @@ click 0-1
 click density-compact
 key escape
 wait-idle
+# Choosing a setting applies the saved theme again, over the driver's appearance.
+appearance dark
 screenshot inbox-compact-dark.png
 appearance light
 screenshot inbox-compact-light.png

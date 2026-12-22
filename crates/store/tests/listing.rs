@@ -329,6 +329,24 @@ fn a_snippet_is_one_line_without_quotes() {
 }
 
 #[test]
+fn a_snippet_leaves_out_image_link_and_heading_markup() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Weekly digest", 100)]);
+    fixture
+        .store
+        .set_body(
+            ids[0],
+            b"raw",
+            "[[Example News]]\n## This week in mail\n[Story one]\nStory #1: [IDLE] explained.\n",
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&fixture)[0].snippet,
+        "This week in mail Story #1: [IDLE] explained."
+    );
+}
+
+#[test]
 fn a_message_without_a_body_has_no_snippet() {
     let mut fixture = open();
     add(&mut fixture, &[at(1, "Lunch", 100)]);

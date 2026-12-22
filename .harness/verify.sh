@@ -12,7 +12,7 @@ cargo nextest run -p app --lib -E 'test(every_text_role_reaches_4_5_to_1)'
 # column, subject — snippet, then time. Both come from Density, and the snippet is shown in real
 # rows, not only in the gallery."
 cargo nextest run -p app --test components -E 'test(rows_are_as_tall_as_their_density) | test(a_label_chip_sits_at_the_end_of_the_second_line)'
-cargo nextest run -p mail-store -E 'test(a_thread_row_carries_its_newest_messages_snippet) | test(a_snippet_is_one_line_without_quotes)'
+cargo nextest run -p mail-store -E 'test(a_thread_row_carries_its_newest_messages_snippet) | test(a_snippet_is_one_line_without_quotes) | test(a_snippet_leaves_out_image_link_and_heading_markup)'
 cargo nextest run -p app --lib -E 'test(rows_take_the_snippet_from_the_store)'
 
 # "Unread: sender and subject at 600 in ink, time in ink, and the unread-dot. Read: 400 in mute.
