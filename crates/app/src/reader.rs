@@ -2498,7 +2498,10 @@ mod tests {
             reader.load_remote_content_from_sender(true, cx);
             (
                 reader.remote(),
-                reader.message.as_ref().map(|message| message.loads_remote_content),
+                reader
+                    .message
+                    .as_ref()
+                    .map(|message| message.loads_remote_content),
             )
         });
         assert_eq!((remote, saved), (Remote::Blocked, Some(false)));
