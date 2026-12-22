@@ -3326,7 +3326,8 @@ mod tests {
         });
         let (window, view) = opening.await.expect("open the inbox window");
         cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
@@ -3350,7 +3351,8 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
