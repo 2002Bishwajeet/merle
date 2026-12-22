@@ -677,6 +677,46 @@ impl AccountSetup {
     }
 }
 
+impl AccountSetup {
+    /// Back and Sign in (or Cancel and Save), under the form or in its dialog's footer.
+    pub(crate) fn buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let checking = self.checking.is_some();
+        let (commit, back) = match self.editing {
+            Some(_) => ("Save", "Cancel"),
+            None => ("Sign in", "Back"),
+        };
+        let commit: SharedString = match (self.signing_in, self.oauth(cx)) {
+            (Some(provider), _) => format!("Waiting for {}…", provider.name()).into(),
+            (None, Some(provider)) => format!("Sign in with {}", provider.name()).into(),
+            (None, None) => commit.into(),
+        };
+        h_flex()
+            .justify_end()
+            .gap(cx.theme().spacing_tokens().sm)
+            .when(self.cancellable, |buttons| {
+                buttons.child(
+                    Button::new("cancel-setup")
+                        .ghost()
+                        .large()
+                        .h(theme::form_control_height())
+                        .label(back)
+                        .disabled(checking)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
+                )
+            })
+            .child(
+                Button::new("add-account")
+                    .primary()
+                    .large()
+                    .h(theme::form_control_height())
+                    .label(commit)
+                    .loading(checking)
+                    .disabled(checking)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+}
+
 impl Render for AccountSetup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -687,29 +727,19 @@ impl Render for AccountSetup {
         let notice = self
             .untrusted(cx)
             .map(|found| (self.untrusted_notice(found), found.host.clone()));
-        let (title, commit, back) = match self.editing {
-            Some(_) => ("Edit account", "Save", "Cancel"),
-            None => ("Add a mail account", "Sign in", "Back"),
+        let title = match self.editing {
+            Some(_) => "Edit account",
+            None => "Add a mail account",
         };
         let oauth = self.oauth(cx);
-        let (intro, commit): (SharedString, SharedString) = match oauth {
-            Some(provider) => (
-                format!(
-                    "You sign in with {0} in your browser; Merle never sees your password. The \
-                     sign-in is kept in the system keyring.",
-                    provider.name()
-                )
-                .into(),
-                format!("Sign in with {}", provider.name()).into(),
-            ),
-            None => (
-                "Use an app password from your mail provider. It is kept in the system keyring.".into(),
-                commit.into(),
-            ),
-        };
-        let commit = match self.signing_in {
-            Some(provider) => format!("Waiting for {}…", provider.name()).into(),
-            None => commit,
+        let intro: SharedString = match oauth {
+            Some(provider) => format!(
+                "You sign in with {0} in your browser; Merle never sees your password. The \
+                 sign-in is kept in the system keyring.",
+                provider.name()
+            )
+            .into(),
+            None => "Use an app password from your mail provider. It is kept in the system keyring.".into(),
         };
         let form = v_flex()
             .id("setup-form")
@@ -805,32 +835,7 @@ impl Render for AccountSetup {
             })
             .children(self.error_under(AccountField::Server, cx))
             .children(self.error_under(AccountField::Form, cx))
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space.sm)
-                    .when(self.cancellable, |buttons| {
-                        buttons.child(
-                            Button::new("cancel-setup")
-                                .ghost()
-                                .large()
-                                .h(theme::form_control_height())
-                                .label(back)
-                                .disabled(checking)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
-                        )
-                    })
-                    .child(
-                        Button::new("add-account")
-                            .primary()
-                            .large()
-                            .h(theme::form_control_height())
-                            .label(commit)
-                            .loading(checking)
-                            .disabled(checking)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
-            );
+            .when(!self.in_dialog, |form| form.child(self.buttons(cx)));
         if self.in_dialog {
             return form.into_any_element();
         }
@@ -1292,7 +1297,22 @@ mod tests {
             });
         })
         .unwrap();
+        let disabled = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let setup = setup.read(cx);
+                [&setup.email, &setup.password].map(|input| input.read(cx).presentation().is_disabled())
+            })
+        };
+        let width = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("add-account").bounds().size.width
+            })
+            .unwrap()
+        };
+        let (idle_inputs, idle_width) = (disabled(cx), width(cx));
         let (connecting, ..) = submit(cx, window, &setup);
+        let (busy_inputs, busy_width) = (disabled(cx), width(cx));
         let label = cx
             .update_window(window, |_, window, _| {
                 window.find("add-account").label().map(str::to_owned)
@@ -1305,8 +1325,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            (connecting, label, again),
-            (true, Some("Sign in".to_owned()), true)
+            (connecting, idle_inputs, busy_inputs, label, again),
+            (
+                true,
+                [false, false],
+                [true, true],
+                Some("Sign in".to_owned()),
+                true
+            )
+        );
+        assert!(
+            busy_width > idle_width,
+            "the spinner takes room in the Sign in button: {idle_width:?} -> {busy_width:?}"
         );
     }
 

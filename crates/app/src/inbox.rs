@@ -930,6 +930,7 @@ impl Inbox {
                 .overlay_closable(closable)
                 .close_button(closable)
                 .child(setup.clone())
+                .footer(setup.update(cx, |setup, cx| setup.buttons(cx)))
         });
     }
 
