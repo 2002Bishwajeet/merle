@@ -139,6 +139,7 @@ impl Card {
                 .and_then(|button| button.disabled())
         })
         .unwrap()
+            == Some(true)
     }
 
     fn press_approve(&self, cx: &mut TestAppContext) {
