@@ -129,7 +129,10 @@ impl Store {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
         let max_body = settings.max_body.to_string();
-        let list_width = settings.list_width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH).to_string();
+        let list_width = settings
+            .list_width
+            .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+            .to_string();
         let tx = self.write()?;
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),

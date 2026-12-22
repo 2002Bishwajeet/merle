@@ -504,7 +504,11 @@ mod tests {
         assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
         assert_eq!(list_width_at(px(2. * 392.), px(2. * BASE_FONT_SIZE)), 392);
         assert_eq!(
-            (message_list_width(0), message_list_width(392), message_list_width(u32::MAX)),
+            (
+                message_list_width(0),
+                message_list_width(392),
+                message_list_width(u32::MAX)
+            ),
             (rems(22.), rems(28.), rems(36.))
         );
         assert_eq!(one_pane_below(), rems(1000. / BASE_FONT_SIZE));

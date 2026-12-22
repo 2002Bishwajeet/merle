@@ -1961,7 +1961,10 @@ async fn narrow_window_shows_one_pane_at_a_time(cx: &mut TestAppContext) {
     resize(cx, *window, 900., 700.);
     let reader_id = ("message-body", NEWEST_NEWSLETTER);
     assert_eq!(
-        (is_shown(cx, *window, "list-column"), is_shown(cx, *window, reader_id)),
+        (
+            is_shown(cx, *window, "list-column"),
+            is_shown(cx, *window, reader_id)
+        ),
         (true, false)
     );
     for _ in 0..15 {
@@ -1970,7 +1973,10 @@ async fn narrow_window_shows_one_pane_at_a_time(cx: &mut TestAppContext) {
     settle(cx, *window);
     let row = selected_row(cx, inbox);
     let offset = cx.update(|cx| inbox.read(cx).list_scroll_offset(cx));
-    assert!(row.is_some() && offset < px(0.), "row {row:?}, scrolled {offset:?}");
+    assert!(
+        row.is_some() && offset < px(0.),
+        "row {row:?}, scrolled {offset:?}"
+    );
     press(cx, *window, "enter");
     assert!(!is_shown(cx, *window, "list-column"));
     press(cx, *window, "escape");
@@ -1991,8 +1997,14 @@ async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
     let mark = bounds_of(cx, *window, "mark");
     let labels = sidebar_labels(cx, *window);
     assert_eq!((wide, rail), (px(232.), px(56.)));
-    assert!(mark.left() < px(56.) + px(16.) && mark.top() < px(48.), "mark {mark:?}");
-    assert!(!labels.is_empty() && labels.iter().all(|label| !label.is_empty()), "{labels:?}");
+    assert!(
+        mark.left() < px(56.) + px(16.) && mark.top() < px(48.),
+        "mark {mark:?}"
+    );
+    assert!(
+        !labels.is_empty() && labels.iter().all(|label| !label.is_empty()),
+        "{labels:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -2004,7 +2016,19 @@ async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut Tes
     for (asked, kept) in [(400, 400), (10, 22 * 14), (5000, 36 * 14)] {
         cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(asked, cx)));
         settle(cx, *window);
-        let saved = cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap().list_width);
-        assert_eq!((saved, width(cx)), (kept, px(f32::from(u16::try_from(kept).unwrap()))));
+        let saved = cx.update(|cx| {
+            inbox
+                .read(cx)
+                .mail()
+                .read(cx)
+                .store()
+                .settings()
+                .unwrap()
+                .list_width
+        });
+        assert_eq!(
+            (saved, width(cx)),
+            (kept, px(f32::from(u16::try_from(kept).unwrap())))
+        );
     }
 }

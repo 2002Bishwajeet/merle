@@ -6,26 +6,27 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Error, Flags, LocalDraft, MailKey, MailboxId, MailboxRole,
-    MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Error, Flags, LocalDraft, MailKey,
+    MailboxId, MailboxRole, MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid,
+    UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Collapsible, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, DragMoveEvent, App, AppContext as _, Axis, Context, ElementId, Empty, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
+    Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Empty, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     div, prelude::FluentBuilder as _, svg,
 };
@@ -2852,12 +2853,10 @@ impl Render for Inbox {
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
-        let one_pane =
-            window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let one_pane = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
         self.one_pane = one_pane;
-        let work_open = self.reading
-            || self.compose.is_some()
-            || self.mail.read(cx).pending_agent_send().is_some();
+        let work_open =
+            self.reading || self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
         let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
@@ -2961,7 +2960,8 @@ impl Render for Inbox {
                             .on_drag_move(cx.listener(
                                 |this, event: &DragMoveEvent<ResizeList>, window, cx| {
                                     let from_edge = event.event.position.x - event.bounds.left();
-                                    this.dragging_list = Some(theme::list_width_at(from_edge, window.rem_size()));
+                                    this.dragging_list =
+                                        Some(theme::list_width_at(from_edge, window.rem_size()));
                                     cx.notify();
                                 },
                             ))
@@ -2970,7 +2970,9 @@ impl Render for Inbox {
                                     this.save_list_width(width, cx);
                                 }
                             }))
-                            .when(!one_pane || !work_open, |sheet| sheet.child(self.render_list_column(one_pane, cx)))
+                            .when(!one_pane || !work_open, |sheet| {
+                                sheet.child(self.render_list_column(one_pane, cx))
+                            })
                             .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
                     ),
             )

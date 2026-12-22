@@ -2,8 +2,8 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, DEFAULT_LIST_WIDTH, MAX_LIST_WIDTH, MIN_LIST_WIDTH, AccountId, Action, Agents, Appearance, Density, KeyOrigin, Mailbox, MailboxAccess,
-    Messages, Settings, SyncState, Uid, UidValidity,
+    Accent, Acceptance, AccountId, Action, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, KeyOrigin,
+    MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState, Uid, UidValidity,
 };
 use mail_store::{KeptKey, Store};
 
