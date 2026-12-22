@@ -308,16 +308,11 @@ impl<C: Connect> MailServer<C> {
             SearchOrder::Relevance => Order::Relevance,
             SearchOrder::Newest => Order::Newest,
         };
+        let hidden = hidden_mailboxes(agents.as_ref(), &places);
         let found = store
-            .search(&Query::parse(&args.query), order, SEARCH_MAX)
+            .search_excluding(&Query::parse(&args.query), order, limit, &hidden)
             .map_err(store_failed)?;
-        let messages: Vec<Value> = found
-            .messages
-            .iter()
-            .filter(|m| visible(&store, agents.as_ref(), m, &places))
-            .take(limit)
-            .map(|m| summary(m, &places))
-            .collect();
+        let messages: Vec<Value> = found.messages.iter().map(|m| summary(m, &places)).collect();
         Ok(fenced(&json!({
             "messages": messages,
             "matched_any_word": found.any_word,
@@ -1038,6 +1033,17 @@ fn places(store: &Store) -> mail_store::Result<Places> {
         }
     }
     Ok(places)
+}
+
+/// The mailboxes agents may not see: messages in any of them are left out of a search.
+fn hidden_mailboxes(agents: Option<&Agents>, places: &Places) -> Vec<MailboxId> {
+    agents.map_or_else(Vec::new, |agents| {
+        places
+            .iter()
+            .filter(|(_, (account, name, role))| !agents.sees_mailbox(*account, name, *role))
+            .map(|(id, _)| *id)
+            .collect()
+    })
 }
 
 fn account_of(message: &StoredMessage, places: &Places) -> Option<AccountId> {
