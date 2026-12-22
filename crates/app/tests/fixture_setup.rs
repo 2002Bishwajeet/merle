@@ -135,7 +135,10 @@ async fn fixture_an_unreachable_server_sits_under_the_server_with_details(cx: &m
         ),
         (
             AccountField::Server,
-            format!("Can't reach {}:{closed}. Check the server and port.", fixture::HOST),
+            format!(
+                "Can't reach {}:{closed}. Check the server and port.",
+                fixture::HOST
+            ),
             true,
             None
         )

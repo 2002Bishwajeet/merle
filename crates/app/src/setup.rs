@@ -9,7 +9,9 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -55,7 +57,10 @@ impl AccountForm {
             ));
         }
         if self.password.is_empty() && !self.editing {
-            return Err(AccountError::new(AccountField::Password, "Enter the app password."));
+            return Err(AccountError::new(
+                AccountField::Password,
+                "Enter the app password.",
+            ));
         }
         if host.is_empty() {
             return server("Enter the IMAP server, like imap.example.org.");
@@ -66,7 +71,9 @@ impl AccountForm {
         if self.starttls {
             return server("STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993.");
         }
-        let username = Some(self.username.trim()).filter(|name| !name.is_empty()).unwrap_or(email);
+        let username = Some(self.username.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(email);
         let named = SmtpServer::named_like(host, username);
         let Some(smtp_port) = port(&self.smtp_port) else {
             return server("The SMTP port is a number, usually 465.");
@@ -413,7 +420,9 @@ impl AccountSetup {
         let (email, found) = self.looked_up.as_ref()?;
         let domain = email.rsplit('@').next().unwrap_or_default();
         let Some(found) = found else {
-            return Some(format!("No settings found for {domain}. Enter the servers from your provider.").into());
+            return Some(
+                format!("No settings found for {domain}. Enter the servers from your provider.").into(),
+            );
         };
         if !self.guessed_host_in_form(cx) {
             return None;
@@ -476,7 +485,10 @@ impl AccountSetup {
             return;
         }
         if let Some(found) = self.unchecked_servers(cx) {
-            let message = format!("Check the server, then tick \u{201c}I trust {}\u{201d}.", found.host);
+            let message = format!(
+                "Check the server, then tick \u{201c}I trust {}\u{201d}.",
+                found.host
+            );
             self.fail(AccountError::new(AccountField::Server, message), cx);
             return;
         }
@@ -530,7 +542,11 @@ impl AccountSetup {
                             line.child(
                                 Button::new("setup-error-details")
                                     .link()
-                                    .label(if self.details_shown { "Hide details" } else { "Details" })
+                                    .label(if self.details_shown {
+                                        "Hide details"
+                                    } else {
+                                        "Details"
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.details_shown = !this.details_shown;
                                         cx.notify();
@@ -538,17 +554,20 @@ impl AccountSetup {
                             )
                         }),
                 )
-                .when_some(error.detail.clone().filter(|_| self.details_shown), |error, detail| {
-                    error.child(
-                        div()
-                            .id("setup-error-detail")
-                            .test_support()
-                            .text_role(TextRole::Chrome)
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(detail),
-                    )
-                })
+                .when_some(
+                    error.detail.clone().filter(|_| self.details_shown),
+                    |error, detail| {
+                        error.child(
+                            div()
+                                .id("setup-error-detail")
+                                .test_support()
+                                .text_role(TextRole::Chrome)
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(detail),
+                        )
+                    },
+                )
                 .into_any_element(),
         )
     }
@@ -557,11 +576,21 @@ impl AccountSetup {
         let checking = self.checking.is_some();
         let smtp = protocol == "SMTP";
         let (host, port, username, starttls) = match smtp {
-            true => (&self.smtp_host, &self.smtp_port, &self.smtp_username, self.smtp_starttls),
+            true => (
+                &self.smtp_host,
+                &self.smtp_port,
+                &self.smtp_username,
+                self.smtp_starttls,
+            ),
             false => (&self.host, &self.port, &self.username, self.starttls),
         };
         let ids = match smtp {
-            true => ["setup-smtp-host", "setup-smtp-port", "setup-smtp-security", "setup-smtp-username"],
+            true => [
+                "setup-smtp-host",
+                "setup-smtp-port",
+                "setup-smtp-security",
+                "setup-smtp-username",
+            ],
             false => ["setup-host", "setup-port", "setup-security", "setup-username"],
         };
         let [host_id, port_id, security_id, username_id] = ids;
@@ -601,11 +630,10 @@ impl AccountSetup {
                         })),
                 ),
             )
-            .child(
-                field()
-                    .label("Username")
-                    .child(named(username_id, Input::new(username).large().disabled(checking))),
-            )
+            .child(field().label("Username").child(named(
+                username_id,
+                Input::new(username).large().disabled(checking),
+            )))
     }
 }
 
@@ -616,7 +644,9 @@ impl Render for AccountSetup {
         let checking = self.checking.is_some();
         let lookup_line = self.lookup_line(cx);
         let found_line = lookup_line.is_some() && self.guessed_host_in_form(cx);
-        let notice = self.untrusted(cx).map(|found| (self.untrusted_notice(found), found.host.clone()));
+        let notice = self
+            .untrusted(cx)
+            .map(|found| (self.untrusted_notice(found), found.host.clone()));
         let (title, commit, back) = match self.editing {
             Some(_) => ("Edit account", "Save", "Cancel"),
             None => ("Add a mail account", "Sign in", "Back"),
@@ -951,7 +981,9 @@ mod tests {
         let (_directory, window, setup) = open_setup(cx).await;
         let empty = shown(cx, window, FIELDS);
         let height = cx
-            .update_window(window, |_, window, _| window.find("setup-email").bounds().size.height)
+            .update_window(window, |_, window, _| {
+                window.find("setup-email").bounds().size.height
+            })
             .unwrap();
         enter_address(cx, window, &setup, "grace@example.com");
         wait_for_lookup(cx, &setup);
@@ -997,10 +1029,7 @@ mod tests {
                 (
                     window.find("setup-lookup").bounds(),
                     window.find("setup-untrusted").bounds(),
-                    window
-                        .find("setup-servers-checked")
-                        .label()
-                        .map(str::to_owned),
+                    window.find("setup-servers-checked").label().map(str::to_owned),
                     ["setup-error", "setup-error-server"].map(|id| window.try_find(id).is_some()),
                 )
             })
@@ -1081,7 +1110,9 @@ mod tests {
                 setup
                     .host
                     .update(cx, |input, cx| input.set_value("127.0.0.1", window, cx));
-                setup.port.update(cx, |input, cx| input.set_value("9", window, cx));
+                setup
+                    .port
+                    .update(cx, |input, cx| input.set_value("9", window, cx));
             });
         })
         .unwrap();
@@ -1097,7 +1128,10 @@ mod tests {
                 setup.read(cx).checking()
             })
             .unwrap();
-        assert_eq!((connecting, label, again), (true, Some("Sign in".to_owned()), true));
+        assert_eq!(
+            (connecting, label, again),
+            (true, Some("Sign in".to_owned()), true)
+        );
     }
 
     fn alice() -> AccountForm {
@@ -1177,7 +1211,10 @@ mod tests {
         };
         assert_eq!(
             form.validate(),
-            Err(AccountError::new(AccountField::Password, "Enter the app password."))
+            Err(AccountError::new(
+                AccountField::Password,
+                "Enter the app password."
+            ))
         );
     }
 

@@ -1118,7 +1118,9 @@ async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut 
             (
                 window.has_active_dialog(cx),
                 window.try_find("setup-form").is_some(),
-                window.try_find("add-account").and_then(|button| button.label().map(str::to_owned)),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
             )
         })
         .unwrap();

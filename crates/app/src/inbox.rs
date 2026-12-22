@@ -859,7 +859,12 @@ impl Inbox {
         let account = match account {
             None => None,
             Some(id) => {
-                let Some(state) = mail.read(cx).accounts().iter().find(|state| state.account.id == id) else {
+                let Some(state) = mail
+                    .read(cx)
+                    .accounts()
+                    .iter()
+                    .find(|state| state.account.id == id)
+                else {
                     return;
                 };
                 Some(state.account.clone())

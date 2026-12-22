@@ -1298,7 +1298,10 @@ impl Mail {
             false => Some(edited.password),
         };
         let Some(password) = password else {
-            return Task::ready(Err(AccountError::new(AccountField::Password, "Enter the app password.")));
+            return Task::ready(Err(AccountError::new(
+                AccountField::Password,
+                "Enter the app password.",
+            )));
         };
         let default = previous.identities.default_identity();
         let mut identities = Identities::new(Identity {
