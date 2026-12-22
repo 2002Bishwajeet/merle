@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use engine::oauth::Grant;
 use engine::{Account, AccountId, AgentTool, Connect, Credential};
 use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
 use rustls::ClientConfig;
@@ -117,16 +118,17 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Signs in with the account's password, or OAuth refresh token, from the OS keyring; an OAuth
-/// grant is kept, so its access token serves every connection until it nears expiry. A refused
-/// sign-in is remembered until the process exits, because retrying a refused password risks
-/// locking the account.
+/// Signs in with the account's password, or OAuth refresh token, read from the OS keyring on
+/// every connection, so a password the owner changed is the one sent. Only an OAuth grant is
+/// kept, by host and username, so its access token serves every connection until it nears
+/// expiry. A refused sign-in is remembered, with the secret that was refused, until the keyring
+/// holds another, because retrying a refused password risks locking the account.
 #[derive(Clone)]
 struct KeyringConnect {
     tls: Arc<ClientConfig>,
     credential: fn(&Account) -> mail_store::Result<Credential>,
-    credentials: Arc<Mutex<HashMap<AccountId, Credential>>>,
-    refused: Arc<Mutex<HashSet<AccountId>>>,
+    grants: Arc<Mutex<HashMap<(String, String), Grant>>>,
+    refused: Arc<Mutex<HashMap<AccountId, String>>>,
 }
 
 impl KeyringConnect {
@@ -134,22 +136,31 @@ impl KeyringConnect {
         Self {
             tls,
             credential,
-            credentials: Arc::default(),
+            grants: Arc::default(),
             refused: Arc::default(),
         }
     }
 
     fn credential(&self, account: &Account) -> engine::Result<Credential> {
-        let mut credentials = self.credentials.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(credential) = credentials.get(&account.id) {
-            return Ok(credential.clone());
+        let read = (self.credential)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
+        let key = (account.host.clone(), account.username.clone());
+        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let Credential::OAuth(fresh) = read else {
+            grants.remove(&key);
+            return Ok(read);
+        };
+        match grants.get(&key) {
+            Some(held) if held.refresh_token() == fresh.refresh_token() => {
+                Ok(Credential::OAuth(held.clone()))
+            }
+            _ => {
+                grants.insert(key, fresh.clone());
+                Ok(Credential::OAuth(fresh))
+            }
         }
-        let credential = (self.credential)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
-        credentials.insert(account.id, credential.clone());
-        Ok(credential)
     }
 
-    fn refused(&self) -> std::sync::MutexGuard<'_, HashSet<AccountId>> {
+    fn refused(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, String>> {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -158,15 +169,16 @@ impl Connect for KeyringConnect {
     type Session = imap::Session;
 
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
-        if self.refused().contains(&account.id) {
+        let credential = self.credential(account)?;
+        let secret = credential.secret();
+        if self.refused().get(&account.id) == Some(&secret) {
             return Err(engine::Error::Auth(
-                "the sign-in was refused earlier; fix the password in the app and restart".into(),
+                "the sign-in was refused earlier; fix the password in the app".into(),
             ));
         }
-        let credential = self.credential(account)?;
         let signed_in = imap::sign_in(account, &credential, self.tls.clone(), imap::CONNECT_TIMEOUT).await;
         if matches!(signed_in, Err(engine::Error::Auth(_))) {
-            self.refused().insert(account.id);
+            self.refused().insert(account.id, secret);
         }
         signed_in
     }
@@ -215,9 +227,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyring_connect_fails_fast_for_an_account_whose_sign_in_was_refused() {
-        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_credential);
-        connect.refused().insert(AccountId(1));
+    async fn keyring_connect_fails_fast_for_a_secret_that_was_refused() {
+        let connect = KeyringConnect::new(imap::web_tls(), |_| Ok(password("old")));
+        connect.refused().insert(AccountId(1), "old".into());
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
     }
@@ -242,7 +254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_a_refusal() {
+    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_what_it_refused() {
         if !fixture::start() {
             return;
         }
@@ -262,6 +274,107 @@ mod tests {
         let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password("wrong")));
         let first = connect.connect(&alice()).await.err();
         assert!(matches!(first, Some(engine::Error::Auth(_))), "{first:?}");
-        assert!(connect.refused().contains(&alice().id));
+        assert!(connect.refused().contains_key(&alice().id));
+    }
+
+    fn oauth(refresh_token: &str) -> Credential {
+        let client = engine::oauth::Client {
+            authorize_url: "https://login.invalid/authorize".into(),
+            token_url: "http://127.0.0.1:1/".into(),
+            client_id: "id".into(),
+            client_secret: None,
+            scope: "mail".into(),
+            extra: Vec::new(),
+            redirect_host: "127.0.0.1".into(),
+        };
+        Credential::OAuth(Grant::new(client, refresh_token.into()))
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_reads_the_password_on_every_connect_and_never_keeps_it() {
+        static SAVED: Mutex<String> = Mutex::new(String::new());
+        let connect = KeyringConnect::new(imap::web_tls(), |_| {
+            Ok(password(&SAVED.lock().unwrap_or_else(PoisonError::into_inner)))
+        });
+        let mut sent = Vec::new();
+        for saved in ["old", "new"] {
+            *SAVED.lock().unwrap() = saved.into();
+            sent.push(connect.credential(&alice()).unwrap().secret());
+        }
+        assert_eq!(sent, ["old", "new"]);
+        assert!(connect.grants.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_never_reuses_the_credential_of_the_other_variant() {
+        static SAVED: Mutex<Option<Credential>> = Mutex::new(None);
+        let connect = KeyringConnect::new(imap::web_tls(), |_| {
+            Ok(SAVED.lock().unwrap().clone().expect("a credential is saved"))
+        });
+        let mut sent = Vec::new();
+        for saved in [oauth("r1"), password("p"), oauth("r1"), oauth("r2")] {
+            *SAVED.lock().unwrap() = Some(saved);
+            let credential = connect.credential(&alice()).unwrap();
+            sent.push((matches!(credential, Credential::OAuth(_)), credential.secret()));
+        }
+        let key = (alice().host, alice().username);
+        let kept: Vec<_> = connect.grants.lock().unwrap().keys().cloned().collect();
+        assert_eq!(
+            (sent, kept),
+            (
+                vec![
+                    (true, "r1".to_owned()),
+                    (false, "p".to_owned()),
+                    (true, "r1".to_owned()),
+                    (true, "r2".to_owned())
+                ],
+                vec![key]
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_keeps_the_grant_while_the_refresh_token_is_the_same() {
+        let connect = KeyringConnect::new(imap::web_tls(), |_| Ok(oauth("r1")));
+        let (Credential::OAuth(first), Credential::OAuth(second)) = (
+            connect.credential(&alice()).unwrap(),
+            connect.credential(&alice()).unwrap(),
+        ) else {
+            panic!("both are OAuth");
+        };
+        let held = connect.grants.lock().unwrap().len();
+        assert_eq!(held, 1);
+        first.refused();
+        assert_eq!(second.refresh_token(), "r1");
+    }
+
+    #[tokio::test]
+    async fn keyring_connect_signs_in_with_a_changed_password_and_never_the_old_one() {
+        if !fixture::start() {
+            return;
+        }
+        fixture::reset();
+        static SAVED: Mutex<String> = Mutex::new(String::new());
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| {
+            Ok(password(&SAVED.lock().unwrap_or_else(PoisonError::into_inner)))
+        });
+        let mut outcomes = Vec::new();
+        for saved in [
+            fixture::ALICE.password,
+            "changed",
+            "changed",
+            fixture::ALICE.password,
+        ] {
+            *SAVED.lock().unwrap() = saved.into();
+            outcomes.push(match connect.connect(&alice()).await {
+                Ok(_) => "signed in".to_owned(),
+                Err(engine::Error::Auth(message)) => message,
+                Err(other) => format!("{other:?}"),
+            });
+        }
+        assert_eq!(outcomes[0], "signed in");
+        assert!(!outcomes[1].contains("earlier"), "{outcomes:?}");
+        assert!(outcomes[2].contains("refused earlier"), "{outcomes:?}");
+        assert_eq!(outcomes[3], "signed in");
     }
 }
