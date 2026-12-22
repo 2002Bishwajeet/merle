@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+1797936618	start	continued from wip commit 89ad12f	code and tests already written	crates/store/src/search.rs	store+mcp tests and clippy pass
