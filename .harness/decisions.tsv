@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1797940392	start	new branch from origin/main	no earlier work	-	ok
 1797940392	implement	block on trust.encrypted in set_body; refuse toggle/always; bar explains	EFAIL: decrypt has no integrity	crates/app/src/reader.rs	cargo check ok; tests run on CI
+1797944510	verify	gate blocked: verify.sh builds app tests, killed twice by 6G memory cap	throttle refused	/tmp/ergane-merle-400-gate3.log	stopped
