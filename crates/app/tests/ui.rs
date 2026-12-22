@@ -1639,7 +1639,7 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
 async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-1");
+    click_area(cx, *window, "Appearance");
     click(cx, *window, "density-compact");
     press(cx, *window, "escape");
     let (shown, kept, open) = cx.update(|cx| {
@@ -1664,7 +1664,7 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let height = cx
         .update_window(*window, |_, window, _| {
             window
@@ -1690,7 +1690,7 @@ async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut 
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     cx.update_window(*window, |_, window, cx| {
         window.render_frame(cx);
@@ -1724,7 +1724,7 @@ async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     let height = cx
         .update_window(*window, |_, window, _| {
@@ -1734,6 +1734,161 @@ async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
     assert!(
         height.is_some_and(|height| height > px(0.)),
         "no visible certificate row: {height:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_open_in_the_sheet_with_the_areas_in_the_sidebar(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    settle(cx, *window);
+    let areas = sidebar_labels(cx, *window);
+    let shell = ["top-bar", "sheet"].map(|id| find_in(cx, *window, id).is_some());
+    let sheet = bounds_of(cx, *window, "sheet");
+    click_area(cx, *window, "Encryption");
+    let title = find_in(cx, *window, "settings-title").expect("the view has a title");
+    let titled = (
+        title.label().map(str::to_owned),
+        title.bounds().size.height,
+        sheet.contains(&title.bounds().origin),
+    );
+    press(cx, *window, "escape");
+    let open = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!(
+        (areas, shell, titled, open),
+        (
+            app::settings::Area::ALL.map(|area| area.label().to_owned()).to_vec(),
+            [true, true],
+            (Some("Encryption".to_owned()), px(32.), true),
+            false
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Notifications");
+    let label = bounds_of(cx, *window, "label/Desktop");
+    let panel = bounds_of(cx, *window, "panel/Desktop");
+    let switch = bounds_of(cx, *window, "notify-new-mail");
+    click_area(cx, *window, "Appearance");
+    let (light, dark) = (
+        bounds_of(cx, *window, "appearance-light"),
+        bounds_of(cx, *window, "appearance-dark"),
+    );
+    let role = find_in(cx, *window, "appearance-dark").and_then(|choice| choice.role());
+    assert_eq!(
+        (
+            (label.size.width, label.right() < panel.left()),
+            panel.size.width,
+            (switch.size.width, switch.size.height),
+            (panel.right() - switch.right(), switch.left() > panel.left()),
+            ((dark.left() - light.right()).abs() <= px(1.), role),
+        ),
+        (
+            (px(320.), true),
+            px(640.),
+            (px(28.), px(16.)),
+            (px(16.), true),
+            (true, Some(Role::Button)),
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_setting_saves_itself_and_shows_saved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let before = find_in(cx, *window, "settings-saved").is_some();
+    click(cx, *window, "density-compact");
+    let stamp = find_in(cx, *window, "settings-saved").and_then(|stamp| stamp.label().map(str::to_owned));
+    let kept = cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap().density);
+    assert_eq!(
+        (before, stamp, kept),
+        (false, Some("Saved".to_owned()), Density::Compact)
+    );
+}
+
+/// The labels of the open menu's items, in order.
+fn menu_items(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Clicks Settings' `area` in the sidebar.
+fn click_area(cx: &mut TestAppContext, window: AnyWindowHandle, area: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (row, _) = sidebar_item(window, "settings", area);
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+/// The open dialog's name, and its confirming button's label.
+fn dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Option<String>, Option<String>) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let title = window
+            .find_all_by_role(Role::AlertDialog)
+            .first()
+            .and_then(|dialog| dialog.label().map(str::to_owned));
+        let ok = window.try_find("ok").and_then(|ok| ok.label().map(str::to_owned));
+        (title, ok)
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "account-menu-1");
+    click(cx, *window, "rename-account-1");
+    let asked = dialog(cx, *window);
+    type_in_focus(cx, *window, "Work");
+    click(cx, *window, "ok");
+    let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
+    assert_eq!(
+        (asked, label),
+        ((Some("Rename account".to_owned()), Some("Save".to_owned())), "Work".to_owned())
+    );
+}
+
+#[gpui_kit::test]
+async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    let row = find_in(cx, *window, "account-1").is_some();
+    click(cx, *window, "account-menu-1");
+    let items = menu_items(cx, *window);
+    click(cx, *window, "remove-account-1");
+    let asked = dialog(cx, *window);
+    let kept = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts().len());
+    assert_eq!(
+        (row, items, asked, kept),
+        (
+            true,
+            ["Test connection", "Edit servers\u{2026}", "Rename\u{2026}", "Remove account\u{2026}"]
+                .map(str::to_owned)
+                .to_vec(),
+            (
+                Some("Remove \u{201c}demo1@example.org\u{201d}?".to_owned()),
+                Some("Remove".to_owned())
+            ),
+            1
+        )
     );
 }
 

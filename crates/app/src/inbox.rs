@@ -43,7 +43,7 @@ use crate::reader::{
     OpenMessage, PageDown, PageUp, Parsed, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
     ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
-use crate::settings::{SettingsEvent, SettingsScreen};
+use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};
@@ -98,9 +98,9 @@ actions!(
 
 const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
-/// Single-letter keys must not fire while a text input or the compose pane has focus: gpui-kit's
-/// inputs set the "Input" key context.
-const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose";
+/// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
+/// gpui-kit's inputs set the "Input" key context.
+const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
@@ -927,16 +927,18 @@ impl Inbox {
             &settings,
             window,
             |this, _, event: &SettingsEvent, window, cx| match *event {
-                SettingsEvent::Close => {
-                    this.settings = None;
-                    this.focus_main(window, cx);
-                    cx.notify();
-                }
+                SettingsEvent::Close => this.close_settings(window, cx),
                 SettingsEvent::AddAccount => this.open_setup(true, window, cx),
                 SettingsEvent::EditAccount(account) => this.edit_account(account, window, cx),
             },
         ));
         self.settings = Some(settings);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.focus_main(window, cx);
         cx.notify();
     }
 
@@ -2315,6 +2317,46 @@ impl Inbox {
             )
     }
 
+    /// While Settings is open, the sidebar lists its areas under a way back to the mail
+    /// (docs/DESIGN.md, "Settings").
+    fn render_settings_sidebar(
+        &self,
+        settings: &Entity<SettingsScreen>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let shown = settings.read(cx).area();
+        let rows: Vec<_> = Area::ALL
+            .iter()
+            .map(|&area| {
+                let settings = settings.clone();
+                MailboxRow::new(area.label(), area.icon())
+                    .id(SharedString::from(format!("settings/{}", area.label())))
+                    .active(area == shown)
+                    .item(cx)
+                    .on_click(move |_, window, cx| {
+                        settings.update(cx, |settings, cx| settings.show(area, window, cx));
+                    })
+            })
+            .collect();
+        let back = Button::new("settings-back")
+            .outline()
+            .icon(Icon::new(IconName::ArrowLeft))
+            .when(!compact, |button| button.label("Back to mail").w_full())
+            .h(theme::form_control_height())
+            .accessibility_label("Back to mail")
+            .tooltip_with_action("Back to mail", &CloseSettings, Some(settings::KEY_CONTEXT))
+            .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)));
+        Sidebar::new("settings-areas")
+            .w(theme::sidebar_width())
+            .border_r_0()
+            .collapsed(compact)
+            .header(back)
+            .child(SidebarGroup::new("Settings").child(SidebarBlock::Menu(Box::new(
+                SidebarMenu::new().children(rows),
+            ))))
+    }
+
     fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
         let in_mailbox = matches!(self.listing, Listing::Place(_));
@@ -2755,13 +2797,9 @@ impl Render for Inbox {
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
             .or_else(|| {
-                self.settings
-                    .as_ref()
-                    .map(|settings| settings.clone().into_any_element())
-            })
-            .or_else(|| {
                 self.welcome
                     .as_ref()
+                    .filter(|_| self.settings.is_none())
                     .map(|welcome| welcome.clone().into_any_element())
             })
         {
@@ -2856,7 +2894,10 @@ impl Render for Inbox {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.render_sidebar(compact, window, cx))
+                    .map(|shell| match &self.settings {
+                        Some(settings) => shell.child(self.render_settings_sidebar(settings, compact, cx)),
+                        None => shell.child(self.render_sidebar(compact, window, cx)),
+                    })
                     .child(
                         h_flex()
                             .id("sheet")
@@ -2871,8 +2912,12 @@ impl Render for Inbox {
                             .border_color(border)
                             .rounded(theme::sheet_radius())
                             .overflow_hidden()
-                            .child(self.render_list_column(cx))
-                            .child(self.render_work(cx)),
+                            .map(|sheet| match &self.settings {
+                                Some(settings) => sheet.child(settings.clone()),
+                                None => sheet
+                                    .child(self.render_list_column(cx))
+                                    .child(self.render_work(cx)),
+                            }),
                     ),
             )
             .into_any_element()

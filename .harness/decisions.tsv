@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T04:56:30+05:30	start	new branch from origin/main	no earlier branch on origin	git ls-remote exit 2	started
+2026-12-23T04:56:30+05:30	plan	replace gpui-kit Settings panel with own section layout; areas sidebar owned by inbox	library panel puts controls far from labels and owns its own sidebar	crates/app/src/settings.rs:1865	chosen
+2026-12-23T05:27:31+05:30	implement	settings in sheet with areas sidebar, own Section/Field layout, segmented ButtonGroup, 28x16 switches, Saved stamp, account row with menu	DESIGN.md Settings	crates/app/src/settings.rs	clippy clean
+2026-12-23T05:27:31+05:30	decide	solid error Danger buttons via theme keys button_danger*	kit default is a 20% tint; all Danger uses are destructive confirms	crates/app/src/theme/mod.rs:169	chosen
+2026-12-23T05:27:31+05:30	decide	menu items as element items with ids test/edit/rename/remove-account-N	app driver has no label selector; keeps script ids stable	crates/app/src/settings.rs menu_item	chosen
