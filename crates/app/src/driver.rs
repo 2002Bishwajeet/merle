@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
+//! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
@@ -89,6 +90,7 @@ enum View {
 #[derive(Debug, PartialEq)]
 enum Command {
     Open(View),
+    Resize(Size<Pixels>),
     Seed(usize),
     Deliver(&'static [u8]),
     AgentSend,
@@ -182,6 +184,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "inbox" => Command::Open(View::Inbox),
             "gallery" => Command::Open(View::Gallery),
             _ => return Err(format!("open: expected inbox or gallery, got {argument:?}")),
+        },
+        "resize" => match parse_size(argument) {
+            Some((width, height)) => Command::Resize(size(px(width), px(height))),
+            None => return Err(format!("resize: expected WIDTHxHEIGHT, got {argument:?}")),
         },
         "wait" => Command::Wait(milliseconds("wait")?),
         "wait-idle" if argument.is_empty() => Command::WaitIdle(IDLE_TIMEOUT),
@@ -393,6 +399,15 @@ impl Driver {
             Command::Open(view) => {
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, view, self.size)?;
                 Ok(format!(",\"view\":\"{view:?}\""))
+            }
+            Command::Resize(size) => {
+                self.size = size;
+                (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                Ok(format!(
+                    ",\"size\":\"{}x{}\"",
+                    f32::from(size.width),
+                    f32::from(size.height)
+                ))
             }
             Command::Seed(count) => {
                 let started = Instant::now();
@@ -664,6 +679,20 @@ mod tests {
         assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
         assert!(parse("deliver").is_err());
         assert!(parse("deliver mail.eml").is_err());
+    }
+
+    #[test]
+    fn resize_takes_a_width_and_a_height() {
+        assert_eq!(
+            [parse("resize 900x700"), parse("resize 900")],
+            [
+                Ok(Some(Command::Resize(size(
+                    Pixels::from(900.),
+                    Pixels::from(700.)
+                )))),
+                Err("resize: expected WIDTHxHEIGHT, got \"900\"".into()),
+            ]
+        );
     }
 
     #[test]

@@ -17,11 +17,11 @@ A mail client written entirely in Rust, built to use little memory and to keep y
 
 Download the latest build from [Releases](https://github.com/2002Bishwajeet/merle/releases):
 
-- **Linux** (x86_64): `merle-…-linux-x86_64.tar.gz`. Unpack it, put `merle` and `merle-mcp` on your `PATH`, and copy `merle.desktop` and `merle-256.png` to `~/.local/share/applications` and `~/.local/share/icons` for the launcher.
-- **macOS** (Apple silicon): `merle-…-macos-arm64.zip`. Signed with Developer ID and notarised by Apple.
-- **Windows**: experimental until the Windows port lands; its build is attached when it succeeds.
+- **macOS** (Apple silicon): `Merle_…_aarch64.dmg`. Open it and drag Merle to Applications. Signed with Developer ID and notarised by Apple.
+- **Linux** (x86_64): `merle_…_x86_64.AppImage` (make it executable and run it) or `merle_…_amd64.deb` (`sudo apt install ./merle_…_amd64.deb`).
+- **Windows**: `merle_…_x64-setup.exe`, experimental until the Windows port lands; it is attached when it builds.
 
-Installers (AppImage, .deb, .dmg, Windows setup) and automatic updates are on the way.
+Each release lists what changed. Automatic updates are on the way.
 
 Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`).
 
