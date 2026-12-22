@@ -181,6 +181,7 @@ impl Gallery {
         let bodies = [
             Body::Fetching,
             Body::Offline,
+            Body::TooLarge,
             Body::Failed("network error: connection reset".into()),
             Body::Preparing,
         ];
@@ -191,6 +192,7 @@ impl Gallery {
                     BodyNotice::new(("gallery-body-notice", index), body.notice().unwrap_or_default());
                 match body {
                     Body::Failed(_) => notice.on_retry(|_, _, _| {}),
+                    Body::TooLarge => notice.on_download(|_, _, _| {}),
                     _ => notice,
                 }
             }))

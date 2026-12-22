@@ -16,6 +16,7 @@ const FIND_KEYS: &str = "find_keys";
 /// An address's key is looked up online at most this often, in seconds.
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
+const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -26,9 +27,11 @@ pub struct KeptKey {
     pub key: Vec<u8>,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// A different key Autocrypt offered after the user decided on `key`, until they review it.
+    pub pending: Option<Vec<u8>>,
 }
 
-const KEPT_KEY: &str = "SELECT address, key, origin, acceptance FROM public_keys";
+const KEPT_KEY: &str = "SELECT address, key, origin, acceptance, pending_key FROM public_keys";
 
 fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
     let (origin, acceptance): (String, String) = (row.get(2)?, row.get(3)?);
@@ -38,6 +41,7 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
             key: row.get(1)?,
             origin: KeyOrigin::from_key(&origin).unwrap_or(KeyOrigin::Imported),
             acceptance: Acceptance::from_key(&acceptance).unwrap_or_default(),
+            pending: row.get(4)?,
         },
     ))
 }
@@ -86,6 +90,12 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut recipients = self
+            .conn
+            .prepare("SELECT address FROM agent_recipients ORDER BY address")?;
+        agents.recipients = recipients
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(Settings {
             appearance: value(APPEARANCE)
                 .and_then(Appearance::from_key)
@@ -99,6 +109,9 @@ impl Store {
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
             find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
+            max_body: value(MAX_BODY)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
             agents,
         })
@@ -108,6 +121,7 @@ impl Store {
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
+        let max_body = settings.max_body.to_string();
         let tx = self.write()?;
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),
@@ -116,6 +130,7 @@ impl Store {
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
+            (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
@@ -147,6 +162,13 @@ impl Store {
                 "INSERT INTO agent_mailboxes (account_id, mailbox, visible) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id, mailbox) DO UPDATE SET visible = ?3",
                 params![access.account.0, access.mailbox, access.visible],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_recipients", [])?;
+        for address in &agents.recipients {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_recipients (address) VALUES (?1)",
+                [address],
             )?;
         }
         tx.commit()?;
@@ -201,18 +223,49 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered,
-    /// unless the user imported a key for the address, accepted one found for it online, or mail
-    /// sent later offered one. A different key than the one kept is undecided again.
+    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered, in
+    /// place of an undecided key from older mail or found online. A key the user decided on stays:
+    /// a different `key` from newer mail waits beside it as pending, for the user to review.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
-        self.conn.execute(
+        let (address, at) = (address.to_lowercase(), unix_seconds(at));
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
              ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
-                 acceptance = iif(key = ?2, acceptance, 'undecided')
-             WHERE autocrypt_at < ?3
-                 OR (origin IN ('wkd', 'keyserver') AND acceptance IN ('undecided', 'rejected'))",
-            params![address.to_lowercase(), key, unix_seconds(at)],
+                 pending_key = iif(key = ?2, pending_key, NULL),
+                 pending_at = iif(key = ?2, pending_at, NULL)
+             WHERE (autocrypt_at < ?3 AND (key = ?2 OR acceptance = 'undecided'))
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance = 'undecided')",
+            params![address, key, at],
+        )?;
+        tx.execute(
+            "UPDATE public_keys SET pending_key = ?2, pending_at = ?3
+             WHERE address = ?1 AND key != ?2 AND acceptance != 'undecided'
+                 AND coalesce(autocrypt_at < ?3, TRUE) AND coalesce(pending_at < ?3, TRUE)",
+            params![address, key, at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Uses the key pending for `address` in place of the one kept, accepted.
+    pub fn use_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET key = pending_key, autocrypt_at = pending_at,
+                 origin = 'autocrypt', acceptance = 'accepted', pending_key = NULL, pending_at = NULL
+             WHERE address = ?1 AND pending_key IS NOT NULL",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the key kept for `address` and drops the one pending; only mail sent later than the
+    /// mail that offered it can offer another.
+    pub fn dismiss_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET pending_key = NULL WHERE address = ?1",
+            [address.to_lowercase()],
         )?;
         Ok(())
     }

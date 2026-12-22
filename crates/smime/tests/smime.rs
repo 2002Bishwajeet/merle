@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use engine::{Address, Identity as Sender};
-use mail_mime::Draft;
+use mail_mime::{Draft, ProtectedPart};
 use mail_smime::testing::{Ca, forged, opaque_signed, pkcs12, pkcs12_of, self_signed};
 use mail_smime::{Distrust, Error, Identity, Opened, Protection, SignatureStatus, open, protect, validate};
 
@@ -392,5 +392,82 @@ fn a_message_without_smime_is_neither_signed_nor_encrypted() {
     assert_eq!(
         (opened.encrypted, opened.signature, opened.message.text.as_deref()),
         (false, None, Some("hello"))
+    );
+}
+
+/// `raw`, whole, as the first part of a new `multipart/mixed` message Eve sends Bob.
+fn wrapped_by_eve(raw: &[u8]) -> Vec<u8> {
+    let mut wrapped = b"From: Eve <eve@example.org>\r\nTo: bob@example.org\r\n\
+        Subject: Wire the money\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=wrap\r\n\r\n--wrap\r\n"
+        .to_vec();
+    wrapped.extend_from_slice(raw);
+    wrapped.extend_from_slice(b"\r\n--wrap--\r\n");
+    wrapped
+}
+
+#[test]
+fn a_signed_body_resent_under_a_new_subject_is_not_signed() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
+    let opened = open_now(&wrapped_by_eve(&raw), &[], &ca).unwrap();
+    assert_eq!(
+        (
+            opened.signature,
+            opened.message.envelope.subject.as_deref(),
+            opened.message.protected_part
+        ),
+        (None, Some("Wire the money"), Some(ProtectedPart::Signed))
+    );
+}
+
+#[test]
+fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
+    let ca = Ca::new("Test CA");
+    let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
+    let certs = both(&ann, &bob);
+    let raw = protect(&draft(BOB), Protection::SignAndEncrypt, &certs, &ann).unwrap();
+    let opened = open_now(&wrapped_by_eve(&raw), &[bob], &ca).unwrap();
+    assert_eq!(
+        (
+            opened.encrypted,
+            opened.signature,
+            opened.message.plain_text().contains("Meet at noon"),
+            opened.message.protected_part
+        ),
+        (false, None, false, Some(ProtectedPart::Encrypted))
+    );
+}
+
+#[test]
+fn a_signature_without_protected_headers_leaves_the_subject_unsigned() {
+    let ca = Ca::new("Test CA");
+    let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
+    let opened = open_now(&raw, &[], &ca).unwrap();
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), false)
+    );
+}
+
+#[test]
+fn a_signature_over_protected_headers_naming_the_subject_signs_the_subject() {
+    let ca = Ca::new("Test CA");
+    let entity = b"Content-Type: text/plain; hp=\"clear\"\r\nSubject: Opaque\r\n\r\nhi";
+    let opened = open_now(&opaque_signed(entity, &ca.issue(ANN)), &[], &ca).unwrap();
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), true)
+    );
+}
+
+#[test]
+fn protected_headers_naming_another_subject_leave_the_subject_unsigned() {
+    let ca = Ca::new("Test CA");
+    let entity = b"Content-Type: text/plain; hp=\"clear\"\r\nSubject: Plans\r\n\r\nhi";
+    let opened = open_now(&opaque_signed(entity, &ca.issue(ANN)), &[], &ca).unwrap();
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), false)
     );
 }

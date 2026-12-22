@@ -1187,11 +1187,22 @@ fn lunch() -> Value {
     json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?"})
 }
 
-/// A server that lets agents ask to send.
+/// A server that lets agents ask to send to the addresses the send tests use.
 fn sending(setup: &Setup) -> MailServer<Fake> {
+    allowing(
+        setup,
+        &["bob@example.com", "carol@example.com", "dave@example.com"],
+    )
+}
+
+/// A server that lets agents draft and ask to send to `allowed` only.
+fn allowing(setup: &Setup, allowed: &[&str]) -> MailServer<Fake> {
     follow_settings(setup, |agents| {
         agents.enabled = true;
         agents.send_with_approval = true;
+        for email in allowed {
+            agents.allow_recipient(email, true);
+        }
     })
 }
 
@@ -1380,6 +1391,69 @@ async fn a_message_also_in_a_hidden_folder_is_hidden() {
     let found = found_ids(&call(&client, "search", json!({"query": "quarterly"})).await);
     let read = call(&client, "read_message", json!({"id": 1})).await;
     assert_eq!((found.contains(&1), failed(&read)), (false, true));
+}
+
+fn hide_junk_messages(setup: &Setup, messages: &[MessageSummary]) {
+    let mut store = setup.store();
+    let junk = Mailbox {
+        name: "Junk".into(),
+        delimiter: Some('/'),
+        role: Some(MailboxRole::Junk),
+        sync: None,
+    };
+    let junk = store.save_mailbox(AccountId(1), &junk).unwrap();
+    store.add_messages(junk, messages).unwrap();
+}
+
+async fn agent_search(setup: &Setup, query: serde_json::Value) -> serde_json::Value {
+    let client = connect(follow_settings(setup, |agents| agents.enabled = true)).await;
+    unfenced(&call(&client, "search", query).await)
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search() {
+    let without = setup();
+    let with = setup();
+    for setup in [&without, &with] {
+        let mut store = setup.store();
+        let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        store
+            .add_messages(inbox, &[message(20, "alpha", "a1@example.com", None)])
+            .unwrap();
+    }
+    hide_junk_messages(&with, &[message(9, "alpha beta", "h1@example.com", None)]);
+    let query = json!({"query": "alpha beta"});
+    let a = agent_search(&without, query.clone()).await;
+    let b = agent_search(&with, query).await;
+    assert_eq!(a["matched_any_word"], json!(true));
+    assert_eq!(
+        (a["matched_any_word"].clone(), found_ids_of(&a)),
+        (b["matched_any_word"].clone(), found_ids_of(&b))
+    );
+}
+
+fn found_ids_of(value: &serde_json::Value) -> Vec<u64> {
+    value["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search_limit_for_newest() {
+    let setup = setup();
+    let newer: Vec<MessageSummary> = (100..150)
+        .map(|uid| message(uid, "Quarterly spam", &format!("n{uid}@example.com"), None))
+        .collect();
+    hide_junk_messages(&setup, &newer);
+    let found = agent_search(
+        &setup,
+        json!({"query": "quarterly", "order": "newest", "limit": 2}),
+    )
+    .await;
+    assert_eq!(found_ids_of(&found), [2, 1]);
 }
 
 #[tokio::test]
@@ -1702,5 +1776,143 @@ async fn the_log_records_the_client_account_draft_and_message_id() {
             created["draft"].as_u64(),
             created["message_id"].as_str()
         )
+    );
+}
+
+fn refused_for(result: &rmcp::model::CallToolResult, email: &str) -> bool {
+    failed(result) && text(result).contains(email) && text(result).contains("allowlist")
+}
+
+#[tokio::test]
+async fn forward_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let args = json!({"to": ["bob@example.com"], "bcc": ["eve@evil.test"], "body": "FYI.", "forward": 2});
+    let result = call(&client, "create_draft", args).await;
+    assert_eq!(
+        (
+            refused_for(&result, "eve@evil.test"),
+            setup.store().draft(mail_store::AGENT_DRAFTS).unwrap(),
+            setup.drafts().await.len()
+        ),
+        (true, None, 0),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn revise_adding_a_bcc_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let created = reply(&call(&client, "create_draft", lunch()).await);
+    let id = created["draft"].as_u64().unwrap();
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": id, "bcc": ["Eve@Evil.test"]}),
+    )
+    .await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (
+            refused_for(&revised, "Eve@Evil.test"),
+            setup.store().draft(id).unwrap().unwrap().bcc,
+            drafts.len(),
+            drafts
+                .iter()
+                .any(|draft| draft.to_lowercase().contains("eve@evil.test"))
+        ),
+        (true, vec![], 1, false),
+        "{}",
+        text(&revised)
+    );
+}
+
+#[tokio::test]
+async fn send_email_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let mut args = lunch();
+    args["cc"] = json!(["eve@evil.test"]);
+    let result = call(&client, "send_email", args).await;
+    assert_eq!(
+        (
+            refused_for(&result, "eve@evil.test"),
+            setup.store().pending_agent_send().unwrap(),
+            setup.store().draft(mail_store::AGENT_DRAFTS).unwrap()
+        ),
+        (true, None, None),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn a_draft_to_no_one_allowed_is_refused_off_the_allowlist() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &[])).await;
+    let result = call(&client, "create_draft", lunch()).await;
+    assert_eq!(
+        (
+            refused_for(&result, "bob@example.com"),
+            setup.drafts().await.len()
+        ),
+        (true, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_known_contact_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let bob = address("bob@example.com");
+    setup
+        .store()
+        .record_sent("<lunch@example.com>", &[bob], std::time::SystemTime::now())
+        .unwrap();
+    let client = connect(allowing(&setup, &["carol@example.com"])).await;
+    let result = call(&client, "create_draft", lunch()).await;
+    assert!(refused_for(&result, "bob@example.com"), "{}", text(&result));
+}
+
+#[tokio::test]
+async fn an_address_on_the_allowlist_is_drafted_and_sent() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["Bob@Example.com", "carol@example.com"])).await;
+    let forward =
+        json!({"to": ["BOB@example.com"], "bcc": ["carol@example.com"], "body": "FYI.", "forward": 2});
+    let drafted = call(&client, "create_draft", forward).await;
+    let (sent, _) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, true));
+    assert_eq!(
+        (failed(&drafted), failed(&sent), setup.drafts().await.len()),
+        (false, false, 1),
+        "{} {}",
+        text(&drafted),
+        text(&sent)
+    );
+}
+
+#[tokio::test]
+async fn no_tool_reads_or_writes_the_recipient_allowlist() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let refused = call(
+        &client,
+        "create_draft",
+        json!({"to": ["eve@evil.test"], "body": "Hi"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            tools.iter().any(|tool| {
+                let name = tool.name.to_lowercase();
+                name.contains("allow") || name.contains("recipient") || name.contains("setting")
+            }),
+            text(&refused).contains("bob@example.com") || text(&refused).contains("carol@example.com")
+        ),
+        (false, false),
+        "{}",
+        text(&refused)
     );
 }

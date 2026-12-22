@@ -101,6 +101,8 @@ pub enum Body {
     Fetching,
     /// Not downloaded, and there's no connection to download it on.
     Offline,
+    /// Over the size limit, so not downloaded until the user asks.
+    TooLarge,
     Failed(SharedString),
     /// Downloaded, and being read.
     Preparing,
@@ -182,7 +184,7 @@ impl Body {
     fn waiting(&self) -> bool {
         matches!(
             self,
-            Body::Fetching | Body::Offline | Body::Failed(_) | Body::Preparing
+            Body::Fetching | Body::Offline | Body::TooLarge | Body::Failed(_) | Body::Preparing
         )
     }
 
@@ -205,6 +207,7 @@ impl Body {
         let notice = match self {
             Body::Fetching => "Downloading the message…".into(),
             Body::Offline => "Not downloaded – you're offline.".into(),
+            Body::TooLarge => "This message is too large to download automatically.".into(),
             Body::Failed(error) => format!("The message didn't download: {error}").into(),
             Body::Empty => "This message has no text.".into(),
             Body::Preparing => "Rendering the message…".into(),
@@ -259,6 +262,8 @@ pub struct ThreadEntry {
 pub enum ReaderEvent {
     /// The user asked to download the shown message again after it failed.
     Retry { account: AccountId, message: MessageId },
+    /// The user asked to download the shown message although it is over the size limit.
+    DownloadAnyway { account: AccountId, message: MessageId },
     /// The user picked another message of the thread to read.
     Open(MessageId),
     /// The user asked for mail from `sender` to load its remote content without asking, or with
@@ -1825,6 +1830,15 @@ impl Reader {
         let id = message.message.0;
         if let Some(notice) = self.notice() {
             let notice = BodyNotice::new(("body-notice", id), notice);
+            if matches!(message.body, Body::TooLarge) {
+                let download = ReaderEvent::DownloadAnyway {
+                    account: message.key.account,
+                    message: message.message,
+                };
+                return notice
+                    .on_download(cx.listener(move |_, _, _, cx| cx.emit(download.clone())))
+                    .into_any_element();
+            }
             if !matches!(message.body, Body::Failed(_)) {
                 return notice.into_any_element();
             }
@@ -2223,6 +2237,44 @@ mod tests {
     use std::net::TcpListener;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    mod too_large {
+        use super::*;
+
+        #[gpui_kit::test]
+        async fn a_too_large_message_says_so(cx: &mut TestAppContext) {
+            let reader = cx.new(Reader::new);
+            reader.update(cx, |reader, cx| reader.show(message(1, Body::TooLarge), cx));
+            assert_eq!(
+                cx.update(|cx| reader.read(cx).notice()),
+                Some("This message is too large to download automatically.".into())
+            );
+        }
+
+        #[gpui_kit::test]
+        async fn a_too_large_message_is_downloaded_when_the_user_asks(cx: &mut TestAppContext) {
+            cx.update(gpui_kit::init);
+            let (window, reader) = open_reader(cx, message(3, Body::TooLarge)).await;
+            let asked = Rc::new(Cell::new(None));
+            cx.update(|cx| {
+                let asked = asked.clone();
+                cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                    asked.set(Some(event.clone()));
+                })
+                .detach();
+            });
+            cx.update_window(window, |_, window, cx| window.click("download-anyway", cx))
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                asked.take(),
+                Some(ReaderEvent::DownloadAnyway {
+                    account: AccountId(1),
+                    message: MessageId(3)
+                })
+            );
+        }
+    }
 
     use engine::{MailboxId, Uid};
     use gpui_kit::component::ThemeMode;
