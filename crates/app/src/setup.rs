@@ -692,6 +692,7 @@ impl Render for AccountSetup {
                     h_flex()
                         .id("setup-lookup")
                         .test_support()
+                        .flex_wrap()
                         .gap(space.sm)
                         .text_role(TextRole::Chrome)
                         .text_color(theme.muted_foreground)
@@ -983,16 +984,24 @@ mod tests {
     ];
 
     #[gpui_kit::test]
+    async fn the_address_and_app_password_fields_are_40_px(cx: &mut TestAppContext) {
+        let (_directory, window, _setup) = open_setup(cx).await;
+        let [email, password] = ["setup-email", "setup-password"].map(|id| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds().size.height
+            })
+            .unwrap()
+        });
+        assert_eq!((email, password), (gpui_kit::px(40.), gpui_kit::px(40.)));
+    }
+
+    #[gpui_kit::test]
     async fn only_the_address_and_app_password_show_until_edit_reveals_imap_and_smtp(
         cx: &mut TestAppContext,
     ) {
         let (_directory, window, setup) = open_setup(cx).await;
         let empty = shown(cx, window, FIELDS);
-        let height = cx
-            .update_window(window, |_, window, _| {
-                window.find("setup-email").bounds().size.height
-            })
-            .unwrap();
         enter_address(cx, window, &setup, "grace@example.com");
         wait_for_lookup(cx, &setup);
         let line = cx.update(|cx| setup.read(cx).lookup_line(cx));
@@ -1004,7 +1013,6 @@ mod tests {
         assert_eq!(
             (
                 empty,
-                height,
                 line,
                 found,
                 edited,
@@ -1012,7 +1020,6 @@ mod tests {
             ),
             (
                 [true, true, false, false, false, false],
-                gpui_kit::px(40.),
                 Some("Found settings for example.com · IMAP 993 TLS · SMTP 587 STARTTLS".into()),
                 [true, true, false, false, false, true],
                 [true, true, true, true, true, false],

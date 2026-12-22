@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"
 # line reads 'Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit'. Edit reveals
 # the IMAP fields and the SMTP fields (host, port, security as a segmented control, username),
 # pre-filled. UI test."
-cargo nextest run -p app --lib -E 'test(only_the_address_and_app_password_show_until_edit_reveals_imap_and_smtp)'
+cargo nextest run -p app --lib -E 'test(only_the_address_and_app_password_show_until_edit_reveals_imap_and_smtp) | test(the_address_and_app_password_fields_are_40_px) | test(the_smtp_server_found_goes_with_the_account)'
 
 # "A guessed (untrusted) server is one inline notice under the server line, with an
 # 'I trust imap.example.com' checkbox, instead of today's three elements in two colours."
