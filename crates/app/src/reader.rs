@@ -2563,6 +2563,7 @@ mod tests {
     async fn a_decrypted_message_makes_no_network_request(cx: &mut TestAppContext) {
         let (url, requests) = missing_image_server();
         let (shown, parsed) = decrypted_from_always_sender(url);
+        themed(ThemeMode::Light, cx);
         let (_window, reader) = open_reader(cx, shown).await;
         reader.update(cx, |reader, cx| {
             reader.set_body(key(1), MessageId(1), parsed, cx);
