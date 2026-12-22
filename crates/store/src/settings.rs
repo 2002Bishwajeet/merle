@@ -16,6 +16,7 @@ const FIND_KEYS: &str = "find_keys";
 /// An address's key is looked up online at most this often, in seconds.
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
+const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -99,6 +100,9 @@ impl Store {
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
             find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
+            max_body: value(MAX_BODY)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
             agents,
         })
@@ -108,6 +112,7 @@ impl Store {
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
+        let max_body = settings.max_body.to_string();
         let tx = self.write()?;
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),
@@ -116,6 +121,7 @@ impl Store {
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
+            (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),

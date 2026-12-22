@@ -820,7 +820,10 @@ mod tests {
         cx: &mut TestAppContext,
         oauth: Option<Client>,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
-        open_screen(cx, oauth, |mail, window, cx| AccountSetup::new(mail, false, window, cx)).await
+        open_screen(cx, oauth, |mail, window, cx| {
+            AccountSetup::new(mail, false, window, cx)
+        })
+        .await
     }
 
     /// The `setup` screen in a build whose OAuth client for every provider is `oauth`.

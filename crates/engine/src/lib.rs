@@ -23,7 +23,8 @@ mod types;
 
 pub use actions::{Action, Messages, Queued, Replay, Reverse, SNOOZED, Undo, cancel_draft, replay};
 pub use bodies::{
-    ByteBudget, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part, fetch_source,
+    ByteBudget, DEFAULT_MAX_BODY, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part,
+    fetch_source,
 };
 pub use compose::{
     Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email, mentions_attachment,
