@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T15:01:00+01:00	start	new branch from origin/main	no earlier work	-	ok
+2026-12-22T15:01:00+01:00	design	RefreshKeeper trait object replaces Grant::keeping; cancel via CancelSignIn flag plus drop guard in app	ADR-0005 plain API; dropping the task cancels the wait	crates/engine/src/oauth.rs	engine+mcp tests pass, clippy clean
+2026-12-22T15:01:00+01:00	test	revoked test now runs the worker against the fixture and waits for LoginRefused	no set_status	crates/app/src/mail.rs	CI only

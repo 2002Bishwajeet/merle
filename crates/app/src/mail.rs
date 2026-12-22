@@ -34,7 +34,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
-use crate::profile::Profile;
+use crate::profile::{Passwords, Profile};
 use crate::smime;
 
 /// Long enough for a 25 MB message at 1 Mbit/s.
@@ -530,9 +530,11 @@ impl Mail {
             Err(error) => return Task::ready(Err(error.to_string())),
         };
         cx.open_url(sign_in.url());
+        let cancel = CancelOnDrop(sign_in.canceller());
         let (done, received) = async_channel::bounded(1);
         std::thread::spawn(move || drop(done.try_send(sign_in.finish(oauth::SIGN_IN_TIMEOUT))));
         cx.background_spawn(async move {
+            let _cancel = cancel;
             let tokens = received.recv().await.map_err(|error| error.to_string())?;
             match tokens.map(|tokens| tokens.refresh_token) {
                 Ok(Some(refresh_token)) => Ok(refresh_token),
@@ -564,11 +566,11 @@ impl Mail {
             account.username.clone(),
         );
         Ok(match self.credential(account, secret)? {
-            Credential::OAuth(grant) => Credential::OAuth(grant.keeping(move |rotated| {
-                if let Err(error) = passwords.set(&host, &username, rotated) {
-                    log::warn!("{error}");
-                }
-            })),
+            Credential::OAuth(grant) => Credential::OAuth(grant.kept_by(Arc::new(RotatedToken {
+                passwords,
+                host,
+                username,
+            }))),
             password => password,
         })
     }
@@ -1893,6 +1895,31 @@ fn explain(error: &Error, account: &Account) -> String {
             "{} answered in a way Merle doesn't understand: {other}",
             account.host
         ),
+    }
+}
+
+/// Ends the browser sign-in's wait, and so closes its loopback port, when the task waiting on it
+/// is dropped: cancelled, or its window closed.
+struct CancelOnDrop(oauth::CancelSignIn);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Saves a refresh token the provider rotated in the keyring, where the old one was.
+struct RotatedToken {
+    passwords: Passwords,
+    host: String,
+    username: String,
+}
+
+impl oauth::RefreshKeeper for RotatedToken {
+    fn keep(&self, refresh_token: String) {
+        if let Err(error) = self.passwords.set(&self.host, &self.username, &refresh_token) {
+            log::warn!("{error}");
+        }
     }
 }
 
@@ -3598,35 +3625,58 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_revoked_oauth_sign_in_asks_to_sign_in_again_and_keeps_the_mail(cx: &mut TestAppContext) {
+        if !fixture::start() {
+            return;
+        }
         cx.executor().allow_parking();
-        let endpoint = TokenEndpoint::start(vec![(400, r#"{"error":"invalid_grant"}"#.into())]);
-        let (_directory, mail) = open_signing_in_at(cx, &endpoint);
+        let endpoint = TokenEndpoint::start(vec![
+            (400, r#"{"error":"invalid_grant"}"#.into()),
+            (400, r#"{"error":"invalid_grant"}"#.into()),
+        ]);
+        let directory = tempfile::tempdir().unwrap();
+        let mut profile = Profile::scratch(directory.path());
+        let client = engine::testing::test_client(&endpoint);
+        profile.oauth = Arc::new(move |_| Some(client.clone()));
+        profile.tls = fixture::tls_config();
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let (id, testing) = mail.update(cx, |mail, cx| {
             let id = crate::demo::seed(mail.store_mut(), 3).unwrap();
             let account = Account {
                 oauth: Some(Provider::Google),
+                host: fixture::HOST.into(),
+                port: fixture::IMAPS_PORT,
+                tls: engine::TlsMode::Implicit,
                 ..mail.store.accounts().unwrap()[0].clone()
             };
             mail.store.save_account(&account).unwrap();
-            mail.reload(cx);
             mail.profile
                 .passwords
                 .set(&account.host, &account.username, "revoked")
                 .unwrap();
             mail.fake_imap = Some(FakeServer::new(&account.username, "secret"));
+            mail.reload(cx);
             (id, mail.test_account(id, cx))
         });
         let tested = testing.await;
+        let mut status = None;
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            status = cx.update(|cx| mail.read(cx).accounts().first().map(|state| state.status.clone()));
+            if status == Some(Status::LoginRefused) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let (line, kept) = mail.update(cx, |mail, _| {
             mail.runtime = None;
-            mail.set_status(id, Status::LoginRefused);
             let kept = !mail.store.mailboxes(id).unwrap().is_empty();
             (mail.accounts()[0].status_line(), kept)
         });
         assert_eq!(
-            (tested, line, kept),
+            (tested, status, line, kept),
             (
                 Err("Google refused the sign-in. Sign in again.".to_owned()),
+                Some(Status::LoginRefused),
                 Some("Google refused the sign-in. Edit the account in Settings to sign in again.".to_owned()),
                 true
             )

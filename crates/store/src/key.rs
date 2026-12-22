@@ -1,7 +1,8 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use engine::oauth::{Client, Grant};
+use engine::oauth::{Client, Grant, RefreshKeeper};
 use engine::{Credential, Provider};
 
 use crate::{Error, Result};
@@ -104,11 +105,18 @@ fn credential_in(
     };
     let client =
         client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
-    let grant = Grant::new(client, secret).keeping(move |rotated| {
+    Ok(Credential::OAuth(
+        Grant::new(client, secret).kept_by(Arc::new(KeyringKeeper(entry))),
+    ))
+}
+
+struct KeyringKeeper(keyring::Entry);
+
+impl RefreshKeeper for KeyringKeeper {
+    fn keep(&self, refresh_token: String) {
         // ponytail: a failed save keeps the old token, which the provider still takes for a while.
-        drop(entry.set_password(rotated));
-    });
-    Ok(Credential::OAuth(grant))
+        drop(self.0.set_password(&refresh_token));
+    }
 }
 
 fn password_in(entry: &keyring::Entry, account: engine::AccountId) -> Result<String> {
@@ -155,8 +163,6 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
