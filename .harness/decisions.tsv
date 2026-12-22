@@ -14,3 +14,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T16:22:37+01:00	revert	reverted 1892214	its tree equals 44889fa, a stale tree that drops main's Dusk appearance; no density work in it	git diff 44889fa 1892214 (empty)	fixed
 2026-12-22T16:22:37+01:00	pivot	snippets migration renumbered to 0026	main took 0023-0025 (pop3, oauth, agent_recipients)	crates/store/src/lib.rs	fixed
 2026-12-22T16:22:37+01:00	contract	verify.sh checks inbox-1280x800 shots instead of inbox	main renamed the inbox screenshots for the 900x700 shell shots; same criterion	.harness/verify.sh	fixed
+2026-12-22T16:47:08+01:00	start	picked up at 0c24ee5 after a lane that died before its gate; merged origin/main (6cc8883)	branch on origin with row, avatar, snippet and tests done; no gate pass yet	git log origin/main..HEAD	started
