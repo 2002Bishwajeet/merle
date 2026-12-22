@@ -2,3 +2,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T11:57:23+01:00	start	continue from wip commit	branch had full implementation	be23435	ok
 2026-12-22T12:12:15+01:00	fix	app verify blocks build with 2 jobs	memory cap killed the app build at 8 jobs; criteria unchanged	.harness/verify.sh	retry
 2026-12-22T13:15:00+01:00	start	picked up existing branch, merged main	implementation present	afa44fe	gate next
+2026-12-22T16:45:58+01:00	start	picked up branch, main already merged	implementation present	5f21560	run ci-gate
