@@ -1774,6 +1774,36 @@ impl Inbox {
         cx.notify();
     }
 
+    /// The compose pane over the reader. A reply or forward keeps its original in view above it,
+    /// so the pane leaves out the quote.
+    fn render_compose(&self, compose: &Entity<Compose>, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let original = compose.read(cx).answers();
+        let above =
+            original.is_some() && original == self.reader.read(cx).shown().map(|(_, message)| message);
+        compose.update(cx, |compose, _| compose.show_quote(!above));
+        let border = cx.theme().border;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .when(above, |pane| {
+                pane.child(
+                    div()
+                        .id("compose-original")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.reader.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(above, |pane| pane.border_t_1().border_color(border))
+                    .child(compose.clone()),
+            )
+    }
+
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }
@@ -2668,7 +2698,7 @@ impl Render for Inbox {
             .child(self.render_list_column(cx))
             .child(
                 match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
-                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+                    (Some(compose), _) => self.render_compose(compose, cx),
                     (None, Some((send, draft))) => v_flex()
                         .flex_1()
                         .min_w_0()
