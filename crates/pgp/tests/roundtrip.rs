@@ -7,13 +7,16 @@ use std::slice;
 
 use common::{MemoryStore, address, draft};
 use engine::Address;
-use mail_mime::{Draft, NewAttachment, Pgp, build_encrypted, build_message, parse};
+use mail_mime::{
+    Draft, NewAttachment, Pgp, ProtectedPart, build_encrypted, build_message, build_signed, parse,
+};
 use mail_pgp::{
     Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
     protect, public_keys,
 };
-use pgp::composed::{ArmorOptions, MessageBuilder};
-use pgp::types::CompressionAlgorithm;
+use pgp::composed::{ArmorOptions, Deserializable, DetachedSignature, MessageBuilder, SignedSecretKey};
+use pgp::crypto::hash::HashAlgorithm;
+use pgp::types::{CompressionAlgorithm, Password};
 
 struct Person {
     address: Address,
@@ -185,6 +188,92 @@ fn protected_message_keeps_its_headers() {
         (envelope.subject.as_deref(), envelope.from),
         (Some("Plans"), vec![ann.address])
     );
+}
+
+/// `raw`, whole, as the first part of a new `multipart/mixed` message Eve sends Bob.
+fn wrapped_by_eve(raw: &[u8]) -> Vec<u8> {
+    let mut wrapped = b"From: Eve <eve@example.org>\r\nTo: bob@example.org\r\n\
+        Subject: Wire the money\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=wrap\r\n\r\n--wrap\r\n"
+        .to_vec();
+    wrapped.extend_from_slice(raw);
+    wrapped.extend_from_slice(b"\r\n--wrap--\r\n");
+    wrapped
+}
+
+#[test]
+fn a_signed_body_resent_under_a_new_subject_is_not_signed() {
+    let (ann, bob, raw) = ann_to_bob(Protection::Sign);
+    let opened = open(&wrapped_by_eve(&raw), slice::from_ref(&ann.key), &bob.store).unwrap();
+    assert_eq!(
+        (
+            opened.signature,
+            opened.message.envelope.subject.as_deref(),
+            opened.message.protected_part
+        ),
+        (None, Some("Wire the money"), Some(ProtectedPart::Signed))
+    );
+}
+
+#[test]
+fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
+    let (ann, bob, raw) = ann_to_bob(Protection::SignAndEncrypt);
+    let opened = open(&wrapped_by_eve(&raw), slice::from_ref(&ann.key), &bob.store).unwrap();
+    let shown = opened.message.plain_text();
+    assert_eq!(
+        (
+            opened.encrypted,
+            opened.signature,
+            shown.contains("Meet at noon"),
+            opened.message.protected_part
+        ),
+        (false, None, false, Some(ProtectedPart::Encrypted))
+    );
+}
+
+#[test]
+fn a_signature_without_protected_headers_leaves_the_subject_unsigned() {
+    let (ann, bob, raw) = ann_to_bob(Protection::Sign);
+    let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
+    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), false));
+}
+
+/// Ann's `multipart/signed` message under `subject`, signing protected headers (RFC 9788) that
+/// name `signed_subject`.
+fn signed_with_protected_headers(ann: &Person, subject: &str, signed_subject: &str) -> Vec<u8> {
+    let entity = format!(
+        "Content-Type: text/plain; charset=utf-8; hp=\"clear\"\r\nSubject: {signed_subject}\r\n\r\n\
+         Meet at noon.\r\n"
+    );
+    let key = SignedSecretKey::from_bytes(ann.store.0[0].1.as_slice()).unwrap();
+    let signature = DetachedSignature::sign_binary_data(
+        rand::thread_rng(),
+        &key.primary_key,
+        &Password::empty(),
+        HashAlgorithm::Sha256,
+        entity.as_bytes(),
+    )
+    .unwrap();
+    let mut message = draft(ann.address.clone(), address("Bob", "bob@example.org"));
+    message.subject = subject.into();
+    let armored = signature.to_armored_string(ArmorOptions::default()).unwrap();
+    build_signed(&message, entity.as_bytes(), &armored)
+}
+
+#[test]
+fn a_signature_over_protected_headers_naming_the_subject_signs_the_subject() {
+    let ann = person("Ann");
+    let raw = signed_with_protected_headers(&ann, "Plans", "Plans");
+    let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
+    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), true));
+}
+
+#[test]
+fn protected_headers_naming_another_subject_leave_the_subject_unsigned() {
+    let ann = person("Ann");
+    let raw = signed_with_protected_headers(&ann, "Wire the money", "Plans");
+    let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
+    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), false));
 }
 
 #[test]
