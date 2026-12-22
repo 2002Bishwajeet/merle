@@ -11,3 +11,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T06:45:46+01:00	fix	merged origin/main (#303 SMTP Option): NewAccount.smtp stays Option, form gives Some when its SMTP host is filled	conflicts in mail.rs setup.rs fixtures; keep upstream smtp_server and its tests	merge commit	done
 2026-12-22T06:45:46+01:00	fix	flows submit with Enter where Edit fields push Sign in below the fold; trust error no longer reveals fields	ui job: add-account/cancel-setup not visible	CI run 50982568461	done
 2026-12-22T06:51:06+01:00	verify	split the 40 px check into its own test and add it to block 1 of verify.sh	the reveal test fails on CI with a truncated message; a separate test names which part fails; criterion unchanged	crates/app/src/setup.rs	changed
+2026-12-22T06:55:11+01:00	handoff	progress.md written; ci-gate local verify could not get the build lock in time	other lanes held the heavy lock 50+ min building app tests	.harness/progress.md	continue
