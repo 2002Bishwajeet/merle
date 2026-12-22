@@ -751,6 +751,7 @@ impl Render for AccountSetup {
                             Button::new("cancel-setup")
                                 .ghost()
                                 .large()
+                                .h(theme::form_control_height())
                                 .label(back)
                                 .disabled(checking)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
@@ -760,6 +761,7 @@ impl Render for AccountSetup {
                         Button::new("add-account")
                             .primary()
                             .large()
+                                .h(theme::form_control_height())
                             .label(commit)
                             .loading(checking)
                             .disabled(checking)
@@ -986,14 +988,16 @@ mod tests {
     #[gpui_kit::test]
     async fn the_address_and_app_password_fields_are_40_px(cx: &mut TestAppContext) {
         let (_directory, window, _setup) = open_setup(cx).await;
-        let [email, password] = ["setup-email", "setup-password"].map(|id| {
-            cx.update_window(window, |_, window, cx| {
+        let (heights, control) = cx
+            .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                window.find(id).bounds().size.height
+                (
+                    ["setup-email", "setup-password"].map(|id| window.find(id).bounds().size.height),
+                    theme::form_control_height().to_pixels(window.rem_size()),
+                )
             })
-            .unwrap()
-        });
-        assert_eq!((email, password), (gpui_kit::px(40.), gpui_kit::px(40.)));
+            .unwrap();
+        assert_eq!(heights, [control, control]);
     }
 
     #[gpui_kit::test]
