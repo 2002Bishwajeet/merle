@@ -16,6 +16,9 @@ pub struct Opened {
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
+    /// The signature covers the Subject shown: the signed content carries protected headers
+    /// (RFC 9788) whose Subject is the message's.
+    pub subject_signed: bool,
     /// The PGP/MIME entity `message` was read from: the decrypted one, or the signed part of a
     /// `multipart/signed` message. The part numbers of its attachments count within it. `None`
     /// when `message` is the raw message itself, or inline PGP.
@@ -31,6 +34,7 @@ impl Opened {
             message,
             encrypted: false,
             signature: None,
+            subject_signed: false,
             entity,
             unprotected_attachments: Vec::new(),
         }
@@ -102,14 +106,11 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
             };
             inline(&outer, shown, false, Some(check))
         }
-        None => Opened {
-            message: outer.clone(),
-            encrypted: false,
-            signature: None,
-            entity: None,
-            unprotected_attachments: Vec::new(),
-        },
+        None => Opened::unsigned(outer.clone(), None),
     };
+    opened.subject_signed = opened.signature.is_some()
+        && opened.message.protected_headers
+        && opened.message.envelope.subject == outer.envelope.subject;
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
@@ -150,6 +151,7 @@ fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> O
         message: parse(&content),
         encrypted: false,
         signature: Some(check),
+        subject_signed: false,
         entity: Some(content),
         unprotected_attachments: Vec::new(),
     }
@@ -167,6 +169,7 @@ fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Optio
         },
         encrypted,
         signature,
+        subject_signed: false,
         entity: None,
         unprotected_attachments: outer.attachments.clone(),
     }
