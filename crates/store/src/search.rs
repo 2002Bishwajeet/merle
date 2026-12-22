@@ -1,4 +1,4 @@
-use engine::{MessageId, Query, ServerHit, Term};
+use engine::{MailboxId, MessageId, Query, ServerHit, Term};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 
@@ -34,9 +34,22 @@ impl Store {
     /// message. When no message matches every word, those matching any word are found instead.
     /// An empty query finds the newest messages.
     pub fn search(&self, query: &Query, order: Order, limit: usize) -> Result<Found> {
-        let messages = self.matching(query, order, limit)?;
+        self.search_excluding(query, order, limit, &[])
+    }
+
+    /// [`Store::search`] over the messages with no copy in any of the `hidden` mailboxes. They
+    /// are left out in the query itself, so they count neither toward `limit` nor toward whether
+    /// any message matched every word.
+    pub fn search_excluding(
+        &self,
+        query: &Query,
+        order: Order,
+        limit: usize,
+        hidden: &[MailboxId],
+    ) -> Result<Found> {
+        let messages = self.select(query, order, limit, None, hidden)?;
         if let (true, Some(any_word)) = (messages.is_empty(), query.any_word()) {
-            let messages = self.matching(&any_word, order, limit)?;
+            let messages = self.select(&any_word, order, limit, None, hidden)?;
             return Ok(Found {
                 any_word: !messages.is_empty(),
                 messages,
@@ -91,11 +104,7 @@ impl Store {
     }
 
     fn could_match(&self, query: &Query, id: MessageId) -> Result<bool> {
-        Ok(!self.select(query, Order::Newest, 1, Some(id))?.is_empty())
-    }
-
-    fn matching(&self, query: &Query, order: Order, limit: usize) -> Result<Vec<StoredMessage>> {
-        self.select(query, order, limit, None)
+        Ok(!self.select(query, Order::Newest, 1, Some(id), &[])?.is_empty())
     }
 
     fn select(
@@ -104,6 +113,7 @@ impl Store {
         order: Order,
         limit: usize,
         only: Option<MessageId>,
+        hidden: &[MailboxId],
     ) -> Result<Vec<StoredMessage>> {
         let parts = match query {
             Query::And(parts) => parts.as_slice(),
@@ -126,6 +136,17 @@ impl Store {
         if let Some(id) = only {
             params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
             conditions.push("m.id = ?".to_owned());
+        }
+        if !hidden.is_empty() {
+            let marks = vec!["?"; hidden.len()].join(", ");
+            params.extend(
+                hidden
+                    .iter()
+                    .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
+            );
+            conditions.push(format!(
+                "NOT EXISTS (SELECT 1 FROM mailbox_messages x WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
+            ));
         }
         conditions.push("1".to_owned());
         let sort = match (order, ranked.is_empty()) {
