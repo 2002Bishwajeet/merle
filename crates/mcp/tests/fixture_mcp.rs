@@ -155,3 +155,45 @@ async fn agent_searches_reads_a_thread_and_saves_a_draft_on_the_server() {
         "{drafts:?}"
     );
 }
+
+#[tokio::test]
+async fn forward_off_the_allowlist_leaves_no_draft_on_the_server() {
+    if !fixture::start() {
+        return;
+    }
+    fixture::reset();
+    let dir = TempDir::new().unwrap();
+    let mut store = reopened(&dir);
+    seed(&mut store).await;
+    let mut settings = store.settings().unwrap();
+    settings.agents.enabled = true;
+    settings.agents.allow_recipient("bob@rust-mail.test", true);
+    store.save_settings(&settings).unwrap();
+    let client = connect(MailServer::new(store, Alice).following_agent_settings()).await;
+
+    let found = unfenced(&call(&client, "search", json!({"query": "plans release"})).await);
+    let first = *ids(&found).first().expect("search finds the thread");
+    let args = json!({
+        "to": ["bob@rust-mail.test"],
+        "bcc": ["eve@evil.test"],
+        "body": "Forwarded over MCP.",
+        "forward": first,
+    });
+    let refused = call(&client, "create_draft", args).await;
+    let mut session = Alice.connect(&alice()).await.unwrap();
+    let mut store = reopened(&dir);
+    engine::replay(&mut session, &mut store, alice().id).await;
+
+    assert_eq!(
+        (
+            failed(&refused) && text(&refused).contains("eve@evil.test"),
+            store.draft(mail_store::AGENT_DRAFTS).unwrap(),
+            drafts_on_server()
+                .iter()
+                .any(|draft| draft.contains("Forwarded over MCP.")),
+        ),
+        (true, None, false),
+        "{}",
+        text(&refused)
+    );
+}
