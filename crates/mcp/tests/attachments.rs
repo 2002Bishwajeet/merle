@@ -221,7 +221,12 @@ fn left_out(csv: &[u8], size: usize) -> (Vec<u8>, Vec<u8>) {
 
 async fn read(server: MailServer<Fake>, id: MessageId, attachments: &[usize]) -> CallToolResult {
     let client = connect(server).await;
-    call(&client, "read_attachment", json!({"id": id.0, "attachments": attachments})).await
+    call(
+        &client,
+        "read_attachment",
+        json!({"id": id.0, "attachments": attachments}),
+    )
+    .await
 }
 
 fn listed(result: &CallToolResult) -> Vec<Value> {
@@ -263,11 +268,17 @@ async fn read_attachment_returns_document_text_inside_the_fence() {
     ]));
     let result = read(setup.server(), id, &[0, 1, 7]).await;
     let attachments = listed(&result);
-    assert!(text(&result).starts_with(&format!("<{FENCE} id=\"")), "{}", text(&result));
+    assert!(
+        text(&result).starts_with(&format!("<{FENCE} id=\"")),
+        "{}",
+        text(&result)
+    );
     assert_eq!(
         (
             attachments[0]["text"].as_str(),
-            attachments[1]["text"].as_str().map(|t| t.contains("SUMMARY:Standup")),
+            attachments[1]["text"]
+                .as_str()
+                .map(|t| t.contains("SUMMARY:Standup")),
             attachments[2]["refused"].as_str(),
             result.content.len(),
         ),
@@ -381,10 +392,7 @@ async fn more_than_5_images_in_a_call_are_refused() {
     let result = read(setup.server(), id, &[0, 1, 2, 3, 4, 5]).await;
     let mut expected = vec![None; 5];
     expected.push(Some("image_limit".to_owned()));
-    assert_eq!(
-        (refusals(&result), result.content.len()),
-        (expected, 1 + 5)
-    );
+    assert_eq!((refusals(&result), result.content.len()), (expected, 1 + 5));
 }
 
 #[tokio::test]
@@ -396,10 +404,7 @@ async fn text_over_200000_characters_in_a_call_is_refused() {
         file("c.txt", "text/plain", "c".repeat(50_000)),
     ]));
     let result = read(setup.server(), id, &[0, 1, 2]).await;
-    assert_eq!(
-        refusals(&result),
-        [None, Some("text_limit".to_owned()), None]
-    );
+    assert_eq!(refusals(&result), [None, Some("text_limit".to_owned()), None]);
 }
 
 #[tokio::test]
@@ -459,7 +464,12 @@ async fn read_attachment_calls_are_logged() {
     let setup = setup();
     let id = setup.stored(&with_files(vec![file("report.csv", "text/csv", CSV)]));
     let client = connect(setup.server()).await;
-    call(&client, "read_attachment", json!({"id": id.0, "attachments": [0]})).await;
+    call(
+        &client,
+        "read_attachment",
+        json!({"id": id.0, "attachments": [0]}),
+    )
+    .await;
     call(&client, "read_attachment", json!({"id": 99, "attachments": [0]})).await;
     let log: Vec<(String, String, bool)> = setup
         .store()

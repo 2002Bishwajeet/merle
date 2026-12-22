@@ -37,7 +37,9 @@ pub(crate) enum Refusal {
 impl Refusal {
     pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::NoSuchAttachment => "The message has no attachment with that index; read_message lists them.",
+            Self::NoSuchAttachment => {
+                "The message has no attachment with that index; read_message lists them."
+            }
             Self::UnsupportedType => {
                 "Only text, PDF, DOCX, ODT, CSV and calendar files and PNG, JPEG, GIF and WebP images \
                  are read; SVG never is."
@@ -124,8 +126,20 @@ pub(crate) fn read(kind: Kind, bytes: &[u8], max_chars: usize) -> Result<Content
         Kind::Text => text(String::from_utf8_lossy(bytes).into_owned()),
         Kind::Html => text(mail_mime::html_to_text(&String::from_utf8_lossy(bytes))),
         Kind::Pdf => text(pdf_text(bytes)?),
-        Kind::Docx => text(office_text(bytes, "word/document.xml", Some(b"w:t"), DOCX_BREAKS, max_chars)?),
-        Kind::Odt => text(office_text(bytes, "content.xml", Some(b"office:body"), ODT_BREAKS, max_chars)?),
+        Kind::Docx => text(office_text(
+            bytes,
+            "word/document.xml",
+            Some(b"w:t"),
+            DOCX_BREAKS,
+            max_chars,
+        )?),
+        Kind::Odt => text(office_text(
+            bytes,
+            "content.xml",
+            Some(b"office:body"),
+            ODT_BREAKS,
+            max_chars,
+        )?),
         Kind::Image => image(bytes),
     }))
     .unwrap_or(Err(Refusal::Unreadable))
@@ -194,7 +208,12 @@ fn office_text(
     let mut text = String::new();
     let mut chars = 0;
     let mut depth = 0usize;
-    let broken = |name: &[u8]| breaks.iter().find(|(element, _)| *element == name).map(|(_, c)| *c);
+    let broken = |name: &[u8]| {
+        breaks
+            .iter()
+            .find(|(element, _)| *element == name)
+            .map(|(_, c)| *c)
+    };
     loop {
         let piece = match reader.read_event().map_err(|_| Refusal::Unreadable)? {
             Event::Eof => return Ok(text),
@@ -426,7 +445,12 @@ mod tests {
                 content_type,
                 width,
                 height,
-            }) => (content_type, width, height, image::load_from_memory(&data).unwrap()),
+            }) => (
+                content_type,
+                width,
+                height,
+                image::load_from_memory(&data).unwrap(),
+            ),
             other => panic!("not an image: {other:?}"),
         }
     }

@@ -514,14 +514,15 @@ impl<C: Connect> MailServer<C> {
                 .map_err(store_failed)?
                 .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
             let parsed = parse(&raw);
-            let (attachments, source) = if matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
-                match self.decrypt(&store, account_of(&message, &places), &raw)? {
-                    Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
-                    Err(_) => (parsed.attachments, None),
-                }
-            } else {
-                (parsed.attachments, Some(raw))
-            };
+            let (attachments, source) =
+                if matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
+                    match self.decrypt(&store, account_of(&message, &places), &raw)? {
+                        Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
+                        Err(_) => (parsed.attachments, None),
+                    }
+                } else {
+                    (parsed.attachments, Some(raw))
+                };
             (message, attachments, source)
         };
         let (mut chars, mut images) = (0, Vec::new());
@@ -617,9 +618,9 @@ impl<C: Connect> MailServer<C> {
         }
         let unavailable = |why: String| (Refusal::Unavailable, Some(why));
         let mut kept = Vec::new();
-        let found = self.store().cached_part(message.id, &attachment.part, |chunk| {
-            capped(&mut kept, chunk)
-        });
+        let found = self
+            .store()
+            .cached_part(message.id, &attachment.part, |chunk| capped(&mut kept, chunk));
         match found {
             Ok(true) => return Ok(kept),
             Ok(false) => kept.clear(),
@@ -638,17 +639,23 @@ impl<C: Connect> MailServer<C> {
         let fetched = tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(&account).await?;
             let mut store = self.store.clone();
-            engine::fetch_part(&mut session, &mut store, message.id, &attachment.part, |chunk, bytes| {
-                let encoding = match bytes {
-                    PartBytes::Encoded => attachment.encoding,
-                    PartBytes::Decoded => TransferEncoding::Plain,
-                };
-                let mut decoded = Vec::new();
-                decoder
-                    .get_or_insert_with(|| TransferDecoder::new(encoding))
-                    .decode(chunk, &mut decoded);
-                capped(&mut kept, &decoded)
-            })
+            engine::fetch_part(
+                &mut session,
+                &mut store,
+                message.id,
+                &attachment.part,
+                |chunk, bytes| {
+                    let encoding = match bytes {
+                        PartBytes::Encoded => attachment.encoding,
+                        PartBytes::Decoded => TransferEncoding::Plain,
+                    };
+                    let mut decoded = Vec::new();
+                    decoder
+                        .get_or_insert_with(|| TransferDecoder::new(encoding))
+                        .decode(chunk, &mut decoded);
+                    capped(&mut kept, &decoded)
+                },
+            )
             .await
         })
         .await
@@ -656,11 +663,16 @@ impl<C: Connect> MailServer<C> {
         match fetched {
             Ok(()) => {}
             Err(engine::Error::TooLarge) => return Err((Refusal::TooLarge, None)),
-            Err(engine::Error::Gone | engine::Error::NotFound(_)) => return Err(unavailable(SKIPPED_GONE.into())),
+            Err(engine::Error::Gone | engine::Error::NotFound(_)) => {
+                return Err(unavailable(SKIPPED_GONE.into()));
+            }
             Err(engine::Error::UidValidityChanged { .. }) => return Err(unavailable(SKIPPED_REBUILT.into())),
             Err(error) => return Err(unavailable(fetch_failed(error))),
         }
-        drop(self.store().cache_part(message.id, &attachment.part, kept.as_slice()));
+        drop(
+            self.store()
+                .cache_part(message.id, &attachment.part, kept.as_slice()),
+        );
         Ok(kept)
     }
 
