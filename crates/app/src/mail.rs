@@ -783,7 +783,7 @@ impl Mail {
             return;
         };
         let building = cx.background_spawn(async move {
-            let message = mime_draft(&account.identities, &draft).map(|built| build_message(&built));
+            let message = outgoing(&account.identities, &draft).map(|built| build_message(&built));
             (draft, message)
         });
         cx.spawn(async move |this, cx| {
@@ -2230,7 +2230,7 @@ impl Sender {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let built = mime_draft(&submission.account.identities, draft)?;
+        let built = outgoing(&submission.account.identities, draft)?;
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft
@@ -2299,72 +2299,9 @@ fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<
 }
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read.
-fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
-    let identity = identities
-        .all()
-        .iter()
-        .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
-        .cloned()
-        .unwrap_or_else(|| identities.default_identity());
-    let attachments = draft
-        .attachments
-        .iter()
-        .map(|file| {
-            let data = std::fs::read(&file.path)
-                .map_err(|error| format!("{} can't be read ({error})", file.name))?;
-            Ok(NewAttachment {
-                content_type: content_type(&file.name).to_owned(),
-                name: file.name.clone(),
-                data,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(Draft {
-        from: draft.from.clone(),
-        to: draft.to.clone(),
-        cc: draft.cc.clone(),
-        subject: draft.subject.clone(),
-        text: draft.text.clone(),
-        quoted: draft.quoted.clone(),
-        in_reply_to: draft.in_reply_to.clone(),
-        references: draft.references.clone(),
-        attachments,
-        rich: !draft.plain,
-        quoted_html: draft.quoted_html.clone(),
-        inline: draft.inline.clone(),
-        ..Draft::new(&identity)
-    })
-}
-
-/// The MIME type of a file by its extension.
-// Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
-// THIRD_PARTY_NOTICES.md.
-pub(crate) fn content_type(name: &str) -> &'static str {
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("txt" | "md") => "text/plain",
-        Some("csv") => "text/csv",
-        Some("ics") => "text/calendar",
-        Some("eml") => "message/rfc822",
-        Some("zip") => "application/zip",
-        Some("doc") => "application/msword",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("xls") => "application/vnd.ms-excel",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("ppt") => "application/vnd.ms-powerpoint",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("odt") => "application/vnd.oasis.opendocument.text",
-        _ => "application/octet-stream",
-    }
+fn outgoing(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
+    let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+    Ok(Draft::from_local(draft, identities, files))
 }
 
 /// Where an account stands once `watch_inbox` gave up with `error`.
@@ -3616,7 +3553,7 @@ mod tests {
             name: "notes.PDF".into(),
             size: 8,
         };
-        let built = mime_draft(
+        let built = outgoing(
             &identities,
             &local_draft(AccountId(1), "ADA@work.example", vec![file]),
         )
@@ -3647,7 +3584,7 @@ mod tests {
             name: "slides.odp".into(),
             size: 1,
         };
-        let built = mime_draft(
+        let built = outgoing(
             &identities,
             &local_draft(AccountId(1), "ada@example.org", vec![gone]),
         );

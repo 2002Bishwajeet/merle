@@ -966,7 +966,7 @@ impl Compose {
     fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let (images, mut files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
+            !self.draft.plain && INLINE_TYPES.contains(&mail_mime::content_type(&name))
         });
         let (images, large): (Vec<PathBuf>, Vec<PathBuf>) = images
             .into_iter()
@@ -998,7 +998,7 @@ impl Compose {
                         .to_string_lossy()
                         .into_owned();
                     std::fs::read(&path)
-                        .map(|bytes| inline_image(name.clone(), mail::content_type(&name), bytes))
+                        .map(|bytes| inline_image(name.clone(), mail_mime::content_type(&name), bytes))
                         .map_err(|error| format!("{name} can't be added: {error}"))
                 })
                 .collect::<Vec<_>>()

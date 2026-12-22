@@ -1404,6 +1404,34 @@ async fn revise_draft_replaces_the_agents_draft() {
 }
 
 #[tokio::test]
+async fn revise_draft_keeps_the_drafts_attachment() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = reply(&call(&client, "create_draft", lunch()).await);
+    setup.drafts().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("menu.pdf");
+    std::fs::write(&path, b"%PDF-1.7").unwrap();
+    let id = created["draft"].as_u64().unwrap();
+    let (owner, mut draft) = setup.store().agent_draft(id).unwrap().unwrap();
+    draft.attachments.push(engine::AttachedFile {
+        path: path.display().to_string(),
+        name: "menu.pdf".into(),
+        size: 8,
+    });
+    let kept = setup
+        .store()
+        .put_agent_draft(&mut draft, &owner.client, &owner.message_id)
+        .unwrap();
+    let revised = call(&client, "revise_draft", json!({"draft": id, "body": "Noon."})).await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (kept, failed(&revised), drafts.len(), drafts.first().is_some_and(|d| d.contains("menu.pdf"))),
+        (true, false, 1, true)
+    );
+}
+
+#[tokio::test]
 async fn discard_draft_removes_the_agents_draft() {
     let setup = setup();
     let mut session = setup.imap.session();
