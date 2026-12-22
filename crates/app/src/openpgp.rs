@@ -160,6 +160,8 @@ fn trust(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Op
     Trust {
         encrypted: opened.encrypted,
         signature,
+        subject_signed: opened.subject_signed,
+        protected_part: opened.message.protected_part,
         ..Trust::default()
     }
 }
