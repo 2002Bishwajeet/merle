@@ -918,6 +918,18 @@ mod tests {
     }
 
     #[test]
+    fn drops_style_with_image_set() {
+        assert_eq!(
+            clean(r#"<div style="background-image:image-set(&quot;https://t/p.png&quot; 1x)">a</div>"#).html,
+            "<div>a</div>"
+        );
+        assert_eq!(
+            clean(r#"<div style="background-image:IMAGE-SET('https://t/p.png' 1x)">a</div>"#).html,
+            "<div>a</div>"
+        );
+    }
+
+    #[test]
     fn replaces_background_attribute() {
         let out = clean(r#"<table background="https://a.example/bg.jpg"><tr><td>a</td></tr></table>"#);
         assert!(out.html.starts_with(r#"<table background="remote:0">"#));

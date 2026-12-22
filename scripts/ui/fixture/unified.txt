@@ -16,7 +16,7 @@ type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
-click add-account
+key enter
 wait-idle 60000
 click all/Inbox
 wait-idle 60000

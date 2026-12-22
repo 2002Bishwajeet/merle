@@ -17,7 +17,7 @@ type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
-click add-account
+key enter
 wait-idle 60000
 appearance light
 screenshot alice-01-auth-error-light.png
@@ -29,7 +29,8 @@ type alice-fixture-pw
 screenshot alice-02-filled-dark.png
 appearance light
 screenshot alice-02-filled-light.png
-click add-account
+click setup-password
+key enter
 wait-idle 60000
 key ctrl-k
 type alice

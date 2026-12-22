@@ -3,7 +3,6 @@
 
 use app::Profile;
 use app::mail::{AccountError, AccountField, Mail, MailEvent, NewAccount, Status};
-use engine::SmtpServer;
 use gpui_kit::{Entity, TestAppContext};
 use tempfile::TempDir;
 
@@ -16,7 +15,7 @@ fn alice(password: &str) -> NewAccount {
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
-        smtp: SmtpServer::named_like(fixture::HOST, fixture::ALICE.email),
+        smtp: None,
     }
 }
 

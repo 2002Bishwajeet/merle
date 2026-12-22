@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::Profile;
 use app::mail::{Mail, NewAccount};
-use engine::{Account, SmtpServer};
+use engine::Account;
 use gpui_kit::{Entity, TestAppContext};
 use mail_mcp::{Connect, MailServer};
 use mail_store::Store;
@@ -35,7 +35,7 @@ fn alice() -> NewAccount {
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
-        smtp: SmtpServer::named_like(fixture::HOST, fixture::ALICE.email),
+        smtp: None,
     }
 }
 

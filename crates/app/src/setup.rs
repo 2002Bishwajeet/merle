@@ -35,7 +35,7 @@ pub struct AccountForm {
     pub starttls: bool,
     /// Empty for the email address.
     pub username: String,
-    /// Empty for the SMTP server named like the IMAP server.
+    /// Empty for the SMTP server stored for the account, else one named like the IMAP server.
     pub smtp_host: String,
     pub smtp_port: String,
     pub smtp_starttls: bool,
@@ -74,25 +74,24 @@ impl AccountForm {
         let username = Some(self.username.trim())
             .filter(|name| !name.is_empty())
             .unwrap_or(email);
-        let named = SmtpServer::named_like(host, username);
         let Some(smtp_port) = parse_port(&self.smtp_port) else {
             return server("The SMTP port is a number, usually 465.");
         };
-        let smtp = SmtpServer {
-            host: Some(self.smtp_host.trim())
-                .filter(|host| !host.is_empty())
-                .map_or(named.host, str::to_owned),
-            port: smtp_port,
-            tls: if self.smtp_starttls {
-                TlsMode::StartTls
-            } else {
-                TlsMode::Implicit
-            },
-            username: Some(self.smtp_username.trim())
-                .filter(|name| !name.is_empty())
-                .unwrap_or(username)
-                .to_owned(),
-        };
+        let smtp = Some(self.smtp_host.trim())
+            .filter(|host| !host.is_empty())
+            .map(|smtp_host| SmtpServer {
+                host: smtp_host.to_owned(),
+                port: smtp_port,
+                tls: if self.smtp_starttls {
+                    TlsMode::StartTls
+                } else {
+                    TlsMode::Implicit
+                },
+                username: Some(self.smtp_username.trim())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(username)
+                    .to_owned(),
+            });
         Ok(NewAccount {
             email: email.to_owned(),
             password: self.password.clone(),
@@ -489,7 +488,8 @@ impl AccountSetup {
                 "Check the server, then tick \u{201c}I trust {}\u{201d}.",
                 found.host
             );
-            self.fail(AccountError::new(AccountField::Server, message), cx);
+            self.error = Some(AccountError::new(AccountField::Server, message));
+            cx.notify();
             return;
         }
         let account = match self.form(cx).validate() {
@@ -811,8 +811,10 @@ mod tests {
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
-                 </socketType><username>%EMAILADDRESS%</username></incomingServer></emailProvider>\
-                 </clientConfig>"
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                 type=\"smtp\"><hostname>smtp.office365.com</hostname><port>587</port><socketType>\
+                 STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
+                 </emailProvider></clientConfig>"
                     .to_owned()
             })
         }
@@ -1011,14 +1013,14 @@ mod tests {
             (
                 [true, true, false, false, false, false],
                 gpui_kit::px(40.),
-                Some("Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS".into()),
+                Some("Found settings for example.com · IMAP 993 TLS · SMTP 587 STARTTLS".into()),
                 [true, true, false, false, false, true],
                 [true, true, true, true, true, false],
                 (
                     "imap.example.com".to_owned(),
                     "993".to_owned(),
-                    "smtp.example.com".to_owned(),
-                    "465".to_owned()
+                    "smtp.office365.com".to_owned(),
+                    "587".to_owned()
                 )
             )
         );
@@ -1140,6 +1142,49 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn the_smtp_server_found_goes_with_the_account(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let smtp = |cx: &mut TestAppContext| {
+            cx.update(|cx| setup.read(cx).form(cx).validate().unwrap().smtp)
+                .map(|smtp| (smtp.host, smtp.port, smtp.tls, smtp.username))
+        };
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let found = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.username, "grace.h");
+        let other_login = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "");
+        let emptied = smtp(cx);
+        let office365 = |username: &str| {
+            Some((
+                "smtp.office365.com".to_owned(),
+                587,
+                engine::TlsMode::StartTls,
+                username.to_owned(),
+            ))
+        };
+        assert_eq!(
+            (found, other_login, emptied),
+            (office365("grace@example.com"), office365("grace.h"), None)
+        );
+    }
+
+    /// Sets the input `field` picks to `value`.
+    fn type_in(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+        field: fn(&AccountSetup) -> &Entity<InputState>,
+        value: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            let input = field(setup.read(cx)).clone();
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        })
+        .unwrap();
+    }
+
     fn alice() -> AccountForm {
         AccountForm {
             email: " alice@example.org ".into(),
@@ -1176,7 +1221,7 @@ mod tests {
                 host: "imap.example.org".into(),
                 port: 993,
                 username: "alice@example.org".into(),
-                smtp: SmtpServer::named_like("imap.example.org", "alice@example.org"),
+                smtp: None,
             })
         );
     }
@@ -1251,12 +1296,12 @@ mod tests {
         };
         assert_eq!(
             form.validate().map(|account| account.smtp),
-            Ok(SmtpServer {
+            Ok(Some(SmtpServer {
                 host: "submit.example.org".into(),
                 port: 587,
                 tls: TlsMode::StartTls,
                 username: "alice.smtp".into(),
-            })
+            }))
         );
     }
 }

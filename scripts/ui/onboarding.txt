@@ -24,7 +24,8 @@ click setup-edit-servers
 screenshot setup-edited-light.png
 appearance dark
 screenshot setup-edited-dark.png
-click add-account
+click setup-password
+key enter
 screenshot setup-connecting-dark.png
 appearance light
 screenshot setup-connecting-light.png
