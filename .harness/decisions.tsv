@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T02:10:55+05:30	start	new branch from origin/main	no remote branch existed	git ls-remote exit 2	started
+2026-12-23T02:10:55+05:30	design	triggers keep mailbox_threads; upserts for copies that show, guarded recompute for copies that stop showing	all write paths in one place; avoids O(k^2) on thread merges and mailbox empties	crates/store/migrations/0027_mailbox_threads.sql	chosen
+2026-12-23T02:49:35+05:30	fix	thread.rs re-thread UPDATEs use prepare_cached	tx.execute re-prepared the UPDATE and compiled its two new triggers per message: ~50us each, doubling sync inserts	scratch timing 20k adds 1.8s vs 3.4-5.8s	fixed
+2026-12-23T02:49:35+05:30	fix	rusqlite opt-level 3 in dev profile; single-mailbox fast path in threads_in	CI runs perf tests unoptimised; 40k rows took 20ms in rusqlite at opt 0 vs 4.5ms in SQLite	scratch timing: threads_in 21ms -> raw loop 4.6ms	fixed

@@ -278,6 +278,34 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
 }
 
 #[test]
+fn perf_lists_a_60000_message_inbox_in_under_10_ms() {
+    let mut fixture = open();
+    let archive = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    for first in (1..=100_000).step_by(5_000) {
+        let messages: Vec<MessageSummary> = (first..first + 5_000)
+            .map(|n| match n % 3 {
+                0 => reply(n, u64::from(n) * 60, n - 1),
+                _ => at(n, &format!("Subject {n}"), u64::from(n) * 60),
+            })
+            .collect();
+        let to = if first <= 60_000 { fixture.inbox } else { archive };
+        fixture.store.add_messages(to, &messages).unwrap();
+    }
+    fixture.store.threads_in(&[fixture.inbox]).unwrap();
+    let start = Instant::now();
+    let threads = fixture.store.threads_in(&[fixture.inbox]).unwrap();
+    let listed = start.elapsed();
+    assert_eq!(
+        (threads.len(), listed < Duration::from_millis(10)),
+        (40_000, true),
+        "listing took {listed:?}"
+    );
+}
+
+#[test]
 fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
     let mut fixture = open();
     let mut seen = at(2, "Read", 200);
