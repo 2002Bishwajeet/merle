@@ -328,6 +328,15 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         };
         return Some((format!("{lacking} {fix}"), true));
     }
+    if !keys.pending.is_empty() {
+        return Some((
+            format!(
+                "Mail from {} offered a new key. Nothing changes until you review it in Settings.",
+                keys.pending.join(", ")
+            ),
+            false,
+        ));
+    }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
         if unaccepted.is_empty() {
@@ -1628,6 +1637,26 @@ mod tests {
                 "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
                     .into(),
                 true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_a_recipient_with_a_pending_key_warns() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        let status = KeyStatus {
+            pending: vec!["alan@example.org".into()],
+            ..keys(true, &[])
+        };
+        assert_eq!(
+            key_note(&encrypted, &status),
+            Some((
+                "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
+                    .into(),
+                false
             ))
         );
     }
