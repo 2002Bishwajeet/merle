@@ -32,7 +32,7 @@ cargo nextest run -p app --test components -E 'test(checked_rows_keep_the_text_w
 cargo nextest run -p app --features driver --lib -E 'test(driver)'
 for mode in light dark; do
   grep -Eq "^screenshot gallery-$mode\.png$" scripts/ui/gallery.txt
-  for shot in inbox inbox-multi-select inbox-compact; do
+  for shot in inbox-1280x800 inbox-multi-select inbox-compact; do
     grep -Eq "^screenshot $shot-$mode\.png$" scripts/ui/inbox.txt
   done
 done
