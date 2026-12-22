@@ -1,10 +1,12 @@
 //! The account setup form, step 2 of docs/DESIGN.md "Onboarding": the address and app password,
 //! then one line with the servers autoconfig found (`engine::autoconfig`), whose Edit reveals the
 //! IMAP and SMTP fields. The login is checked against the server before the account is saved,
-//! with its password in the keyring (SPEC §3.1). The same form edits an account, in a dialog.
+//! with its password in the keyring (SPEC §3.1). A Gmail or Microsoft 365 server signs in with
+//! OAuth in the system browser instead, where the build has the provider's client, and the
+//! keyring keeps the refresh token. The same form edits an account, in a dialog.
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId, SmtpServer, TlsMode};
+use engine::{Account, AccountId, Provider, SmtpServer, TlsMode};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
@@ -43,6 +45,8 @@ pub struct AccountForm {
     pub smtp_username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
     pub editing: bool,
+    /// The provider to sign in with in the browser instead of a password.
+    pub oauth: Option<Provider>,
 }
 
 impl AccountForm {
@@ -56,7 +60,7 @@ impl AccountForm {
                 "Enter your email address, like ada@example.org.",
             ));
         }
-        if self.password.is_empty() && !self.editing {
+        if self.password.is_empty() && !self.editing && self.oauth.is_none() {
             return Err(AccountError::new(
                 AccountField::Password,
                 "Enter the app password.",
@@ -99,6 +103,7 @@ impl AccountForm {
             port,
             username: username.to_owned(),
             smtp,
+            oauth: self.oauth,
         })
     }
 }
@@ -139,6 +144,8 @@ pub struct AccountSetup {
     error: Option<AccountError>,
     details_shown: bool,
     checking: Option<Task<()>>,
+    /// The provider whose sign-in page is open in the browser, until it comes back.
+    signing_in: Option<Provider>,
     /// The address last looked up, and the server found for it.
     looked_up: Option<(String, Option<Found>)>,
     looking_up: Option<Task<()>>,
@@ -220,6 +227,7 @@ impl AccountSetup {
             error: None,
             details_shown: false,
             checking: None,
+            signing_in: None,
             looked_up: None,
             looking_up: None,
             filled: None,
@@ -228,7 +236,8 @@ impl AccountSetup {
         }
     }
 
-    /// The form for changing `account`, filled in with it; an empty password keeps the saved one.
+    /// The form for changing `account`, filled in with it; an empty password keeps the saved
+    /// password of an account that signs in with one.
     pub fn edit(mail: Entity<Mail>, account: &Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut setup = Self::new(mail, true, window, cx);
         setup.editing = Some(account.id);
@@ -252,9 +261,11 @@ impl AccountSetup {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         setup.smtp_starttls = account.smtp.tls == TlsMode::StartTls;
-        setup.password.update(cx, |password, cx| {
-            password.set_placeholder("Leave empty to keep the saved password", window, cx);
-        });
+        if account.oauth.is_none() {
+            setup.password.update(cx, |password, cx| {
+                password.set_placeholder("Leave empty to keep the saved password", window, cx);
+            });
+        }
         setup
     }
 
@@ -278,7 +289,15 @@ impl AccountSetup {
             smtp_starttls: self.smtp_starttls,
             smtp_username: value(&self.smtp_username),
             editing: self.editing.is_some(),
+            oauth: self.oauth(cx),
         }
+    }
+
+    /// The provider whose server the form holds, when this build can sign in with it in the
+    /// browser.
+    fn oauth(&self, cx: &App) -> Option<Provider> {
+        let host = self.host.read(cx).value();
+        Provider::for_host(host.trim()).filter(|provider| self.mail.read(cx).signs_in_with(*provider))
     }
 
     /// Whether the address's server is being looked up.
@@ -497,15 +516,37 @@ impl AccountSetup {
             Err(error) => return self.fail(error, cx),
         };
         self.error = None;
-        let editing = self.editing;
-        let adding = self.mail.update(cx, |mail, cx| match editing {
-            Some(id) => mail.edit_account(id, account, cx),
-            None => mail.add_account(account, cx),
+        self.signing_in = account.oauth;
+        let signing_in = account.oauth.map(|provider| {
+            self.mail
+                .read(cx)
+                .sign_in_with_browser(provider, &account.email, cx)
         });
         self.checking = Some(cx.spawn(async move |this, cx| {
-            let added = adding.await;
+            let mut account = account;
+            let signed_in = match signing_in {
+                Some(signing_in) => signing_in.await.map(|token| account.password = token),
+                None => Ok(()),
+            };
+            let added = match signed_in {
+                Ok(()) => {
+                    let adding = this.update(cx, |this, cx| {
+                        this.signing_in = None;
+                        cx.notify();
+                        let editing = this.editing;
+                        this.mail.update(cx, |mail, cx| match editing {
+                            Some(id) => mail.edit_account(id, account, cx),
+                            None => mail.add_account(account, cx),
+                        })
+                    });
+                    let Ok(adding) = adding else { return };
+                    adding.await
+                }
+                Err(error) => Err(error.into()),
+            };
             this.update(cx, |this, cx| {
                 this.checking = None;
+                this.signing_in = None;
                 match added {
                     Ok(()) => cx.emit(SetupEvent::Added),
                     Err(error) => this.fail(error, cx),
@@ -650,6 +691,26 @@ impl Render for AccountSetup {
             Some(_) => ("Edit account", "Save", "Cancel"),
             None => ("Add a mail account", "Sign in", "Back"),
         };
+        let oauth = self.oauth(cx);
+        let (intro, commit): (SharedString, SharedString) = match oauth {
+            Some(provider) => (
+                format!(
+                    "You sign in with {0} in your browser; Merle never sees your password. The \
+                     sign-in is kept in the system keyring.",
+                    provider.name()
+                )
+                .into(),
+                format!("Sign in with {}", provider.name()).into(),
+            ),
+            None => (
+                "Use an app password from your mail provider. It is kept in the system keyring.".into(),
+                commit.into(),
+            ),
+        };
+        let commit = match self.signing_in {
+            Some(provider) => format!("Waiting for {}…", provider.name()).into(),
+            None => commit,
+        };
         let form = v_flex()
             .id("setup-form")
             .test_support()
@@ -665,7 +726,7 @@ impl Render for AccountSetup {
                             div()
                                 .text_role(TextRole::Chrome)
                                 .text_color(theme.muted_foreground)
-                                .child("Use an app password from your mail provider. It is kept in the system keyring."),
+                                .child(intro),
                         ),
                 )
             })
@@ -677,15 +738,17 @@ impl Render for AccountSetup {
                             .child(named("setup-email", input(&self.email, checking)))
                             .children(self.error_under(AccountField::Email, cx)),
                     )
-                    .child(
-                        field()
-                            .label("App password")
-                            .child(named(
-                                "setup-password",
-                                input(&self.password, checking).mask_toggle(),
-                            ))
-                            .children(self.error_under(AccountField::Password, cx)),
-                    ),
+                    .when(oauth.is_none(), |form| {
+                        form.child(
+                            field()
+                                .label("App password")
+                                .child(named(
+                                    "setup-password",
+                                    input(&self.password, checking).mask_toggle(),
+                                ))
+                                .children(self.error_under(AccountField::Password, cx)),
+                        )
+                    }),
             )
             .when_some(lookup_line, |form, line| {
                 form.child(
@@ -761,7 +824,7 @@ impl Render for AccountSetup {
                         Button::new("add-account")
                             .primary()
                             .large()
-                                .h(theme::form_control_height())
+                            .h(theme::form_control_height())
                             .label(commit)
                             .loading(checking)
                             .disabled(checking)
@@ -783,12 +846,11 @@ impl Render for AccountSetup {
     }
 }
 
-/// A 40 px input, disabled while the login is checked.
+/// A 40 px input, disabled while the login is checked. `Styled::h` sizes the frame; `Input::h`
+/// only sizes a multi-line input.
 fn input(state: &Entity<InputState>, checking: bool) -> Input {
-    Input::new(state)
-        .large()
-        .h(theme::form_control_height())
-        .disabled(checking)
+    let input = Input::new(state).large().disabled(checking);
+    gpui_kit::Styled::h(input, theme::form_control_height())
 }
 
 fn named(id: &'static str, input: Input) -> impl IntoElement {
@@ -801,16 +863,28 @@ mod tests {
     use std::time::Duration;
 
     use engine::autoconfig::{ISPDB, Net};
+    use engine::oauth::Client;
+    use engine::testing::{TokenEndpoint, test_client};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use super::*;
 
-    /// The provider database knows example.com, and example.net's mail goes to its server.
+    /// The provider database knows example.com and gmail.com, and example.net's mail goes to
+    /// example.com's server.
     struct MxNet;
 
     impl Net for MxNet {
         fn get(&self, url: &str) -> Option<String> {
+            if url == format!("{ISPDB}gmail.com") {
+                return Some(
+                    "<clientConfig version=\"1.1\"><emailProvider id=\"googlemail.com\"><incomingServer \
+                     type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL\
+                     </socketType><username>%EMAILADDRESS%</username></incomingServer>\
+                     </emailProvider></clientConfig>"
+                        .to_owned(),
+                );
+            }
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
@@ -830,6 +904,14 @@ mod tests {
     async fn open_setup(
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
+        open_setup_with(cx, None).await
+    }
+
+    /// [`open_setup`] in a build whose OAuth client for every provider is `oauth`.
+    async fn open_setup_with(
+        cx: &mut TestAppContext,
+        oauth: Option<Client>,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -838,6 +920,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut profile = crate::Profile::scratch(directory.path());
         profile.autoconfig = Arc::new(MxNet);
+        profile.oauth = Arc::new(move |_| oauth.clone());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -931,6 +1014,80 @@ mod tests {
                 (false, String::new(), false),
                 (false, guessed, true),
                 true
+            )
+        );
+    }
+
+    /// The server the form holds after the lookup for a Gmail address, the provider it signs in
+    /// with in the browser, and whether it asks for an app password.
+    async fn gmail_form(cx: &mut TestAppContext, oauth: Option<Client>) -> (String, Option<Provider>, bool) {
+        let (_directory, window, setup) = open_setup_with(cx, oauth).await;
+        enter_address(cx, window, &setup, "ada@gmail.com");
+        wait_for_lookup(cx, &setup);
+        type_in(cx, window, &setup, |setup| &setup.password, "");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let form = setup.read(cx).form(cx);
+            let validated = form.validate().map(|account| account.oauth);
+            (
+                form.host,
+                validated.ok().flatten(),
+                window.try_find("setup-password").is_some(),
+            )
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn a_gmail_oauth_server_offers_browser_sign_in_instead_of_a_password(cx: &mut TestAppContext) {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let form = gmail_form(cx, Some(test_client(&endpoint))).await;
+        assert_eq!(form, ("imap.gmail.com".to_owned(), Some(Provider::Google), false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_gmail_server_asks_for_an_app_password_without_an_oauth_client(cx: &mut TestAppContext) {
+        let form = gmail_form(cx, None).await;
+        assert_eq!(form, ("imap.gmail.com".to_owned(), None, true));
+    }
+
+    #[gpui_kit::test]
+    async fn an_oauth_sign_in_opens_the_system_browser_and_waits_for_it(cx: &mut TestAppContext) {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint))).await;
+        enter_address(cx, window, &setup, "ada@gmail.com");
+        wait_for_lookup(cx, &setup);
+        let (checking, _, _) = submit(cx, window, &setup);
+        let waiting = cx.update(|cx| setup.read(cx).signing_in);
+        let url = cx.opened_url().unwrap_or_default();
+        let page = engine::testing::redirect_back(&url, "error=access_denied");
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| setup.read(cx).checking()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let error = cx.update(|cx| setup.read(cx).error.clone());
+        assert_eq!(
+            (
+                checking,
+                waiting,
+                url.starts_with("https://login.invalid/authorize?"),
+                url.contains("code_challenge_method=S256") && url.contains("login_hint=ada%40gmail.com"),
+                page.contains("The sign-in was cancelled."),
+                error
+            ),
+            (
+                true,
+                Some(Provider::Google),
+                true,
+                true,
+                true,
+                Some(AccountError::new(
+                    AccountField::Form,
+                    "The sign-in with Google stopped: the sign-in was declined in the browser."
+                ))
             )
         );
     }
@@ -1209,6 +1366,7 @@ mod tests {
             smtp_starttls: false,
             smtp_username: String::new(),
             editing: false,
+            oauth: None,
         }
     }
 
@@ -1233,6 +1391,7 @@ mod tests {
                 port: 993,
                 username: "alice@example.org".into(),
                 smtp: None,
+                oauth: None,
             })
         );
     }

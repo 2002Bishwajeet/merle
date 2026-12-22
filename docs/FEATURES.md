@@ -102,6 +102,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Settings screen** — accounts, appearance, notifications, keys, agents, about; changes apply at once — `crates/app/src/settings.rs` `SettingsScreen`, `crates/engine/src/settings.rs` `Settings`, `crates/store/src/settings.rs` — `crates/store/tests/settings.rs`, `crates/engine/src/settings.rs` tests — `settings.txt`, `fixture/settings.txt`
 - **Theme, density, accent** — light/dark, comfortable/compact rows, accent colour — `crates/app/src/theme/mod.rs`, `crates/engine/src/settings.rs` `Appearance` `Density` `Accent` — `crates/app/src/theme/mod.rs` tests (WCAG), `ui.rs` `compact_rows_*` — `settings.txt`
+- **Updates** — checks the latest GitHub release's `latest.json` at start and daily (Settings → About can turn it off, or Check now), downloads the package in the background, verifies its minisign signature against the compiled-in key on download and again before installing, and installs on Restart to update; a .deb is told to use its package manager — `crates/app/src/update.rs` `start` `Install` `State` `about_group`, `packaging/updater.pub`, `scripts/release/manifest.sh` — `update.rs` tests — `settings.txt`
 - **Component gallery** — every shared component in every state — `crates/app/src/gallery.rs` `Gallery`, `crates/app/src/components/` — `crates/app/tests/components.rs` — `gallery.txt`
 
 ## Agents (MCP)

@@ -17,9 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use engine::oauth::Grant;
 use engine::{
-    Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary, ModSeq,
-    PartBytes, Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure,
+    MessageSummary, ModSeq, PartBytes, Query, Result, Section, StoreMode, SyncState, TlsMode, Uid, UidRange,
+    UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -33,7 +35,10 @@ use io_imap::rfc3501::search::ImapMessageSearchOptions;
 use io_imap::rfc3501::select::ImapMailboxSelectOptions;
 use io_imap::rfc3501::store::{ImapMessageStoreOptions, ImapMessageStoreSilent};
 use io_imap::rfc6851::r#move::ImapMessageMoveOptions;
+use io_imap::rfc7628::auth_oauthbearer::{ImapAuthOauthbearerError, ImapAuthOauthbearerOptions};
+use io_imap::sasl::auth_xoauth2::{ImapAuthXoauth2Error, ImapAuthXoauth2Options};
 use io_imap::send::ImapFetchPartial;
+use io_imap::types::auth::AuthMechanism;
 use io_imap::types::command::{FetchModifier, SelectParameter};
 use io_imap::types::core::{AString, Atom, TagGenerator, Vec1};
 use io_imap::types::extensions::enable::CapabilityEnable;
@@ -103,7 +108,109 @@ impl Session {
     }
 }
 
+/// How long a server gets to accept a connection and a login before [`sign_in`] gives up.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Opens a session to `account`'s server and signs in with `credential`, or fails with
+/// [`Error::Network`] once `timeout` has passed without that finishing: a connection cut without
+/// either end noticing stays silent forever. Only implicit TLS is supported; another
+/// [`TlsMode`] is refused before connecting, also as [`Error::Network`].
+pub async fn sign_in(
+    account: &Account,
+    credential: &Credential,
+    tls: Arc<ClientConfig>,
+    timeout: Duration,
+) -> Result<Session> {
+    if account.tls != TlsMode::Implicit {
+        return Err(Error::Network(
+            "only IMAP over TLS (port 993) is supported".into(),
+        ));
+    }
+    let signing_in = async {
+        let mut session = Session::connect(&account.host, account.port, tls).await?;
+        session.sign_in_with(account, credential).await?;
+        Ok(session)
+    };
+    tokio::time::timeout(timeout, signing_in)
+        .await
+        .unwrap_or_else(|_| Err(Error::Network(format!("no answer within {timeout:?}"))))
+}
+
+/// `grant`'s access token, from a thread that may block while it is refreshed.
+async fn access_token(grant: &Grant) -> Result<String> {
+    let grant = grant.clone();
+    tokio::task::spawn_blocking(move || grant.access_token())
+        .await
+        .map_err(|e| Error::Network(e.to_string()))?
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
+    /// Signs in as `account` with its password, or with an OAuth access token (RFC 7628
+    /// OAUTHBEARER where the server offers it, else Google's XOAUTH2). A token the server
+    /// refuses is refreshed and tried once more.
+    pub async fn sign_in_with(&mut self, account: &Account, credential: &Credential) -> Result<()> {
+        let grant = match credential {
+            Credential::Password(password) => return self.login(&account.username, password).await,
+            Credential::OAuth(grant) => grant,
+        };
+        if self.capabilities.is_empty() {
+            self.capabilities = self.conn.capability().await.map_err(error)?;
+        }
+        let token = access_token(grant).await?;
+        match self.authenticate(account, &token).await {
+            Err(Error::Auth(_)) => {
+                grant.refused();
+                let token = access_token(grant).await?;
+                self.authenticate(account, &token).await
+            }
+            signed_in => signed_in,
+        }
+    }
+
+    async fn authenticate(&mut self, account: &Account, token: &str) -> Result<()> {
+        let initial_request = self.capabilities.contains(&Capability::SaslIr);
+        let offered = |mechanism| self.capabilities.contains(&Capability::Auth(mechanism));
+        let capabilities = if offered(AuthMechanism::OAuthBearer) {
+            let opts = ImapAuthOauthbearerOptions {
+                initial_request,
+                ensure_capabilities: true,
+                auto_id: None,
+            };
+            self.conn
+                .auth_oauthbearer(&account.username, &account.host, account.port, token, opts)
+                .await
+        } else {
+            let opts = ImapAuthXoauth2Options {
+                initial_request,
+                ensure_capabilities: true,
+                auto_id: None,
+            };
+            self.conn.auth_xoauth2(&account.username, token, opts).await
+        };
+        self.signed_in(capabilities.map_err(token_error)?).await
+    }
+
+    /// Keeps the capabilities a sign-in reported, and enables QRESYNC when the server has it.
+    async fn signed_in(&mut self, capabilities: Vec<Capability<'static>>) -> Result<()> {
+        self.capabilities = capabilities;
+        if self.capabilities.contains(&Capability::QResync) {
+            let qresync = Atom::try_from("QRESYNC").map_err(invalid)?;
+            let enabled = self
+                .conn
+                .enable(Vec1::from(CapabilityEnable::from(qresync)))
+                .await
+                .map_err(error)?
+                .unwrap_or_default();
+            if !enabled
+                .iter()
+                .any(|c| c.to_string().eq_ignore_ascii_case("QRESYNC"))
+            {
+                self.capabilities.retain(|c| *c != Capability::QResync);
+            }
+        }
+        Ok(())
+    }
+
     async fn start(stream: S) -> Result<Self> {
         let mut conn = Connection {
             stream,
@@ -353,23 +460,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
             .login(username, password, opts)
             .await
             .map_err(sign_in_error)?;
-        self.capabilities = capabilities;
-        if self.capabilities.contains(&Capability::QResync) {
-            let qresync = Atom::try_from("QRESYNC").map_err(invalid)?;
-            let enabled = self
-                .conn
-                .enable(Vec1::from(CapabilityEnable::from(qresync)))
-                .await
-                .map_err(error)?
-                .unwrap_or_default();
-            if !enabled
-                .iter()
-                .any(|c| c.to_string().eq_ignore_ascii_case("QRESYNC"))
-            {
-                self.capabilities.retain(|c| *c != Capability::QResync);
-            }
-        }
-        Ok(())
+        self.signed_in(capabilities).await
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<Mailbox>> {
@@ -871,6 +962,21 @@ fn with_response_code(err: &ImapClientError) -> String {
     }
 }
 
+/// A refused OAuth token, which the server may explain in a challenge before its NO (RFC 7628
+/// §3.2.2), or else as [`sign_in_error`] has it.
+#[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
+fn token_error(err: ImapClientError) -> Error {
+    let explained = matches!(
+        &err,
+        ImapClientError::AuthXOAuth2(ImapAuthXoauth2Error::NoWithError { .. })
+            | ImapClientError::AuthOAuthBearer(ImapAuthOauthbearerError::NoWithError { .. })
+    );
+    match explained {
+        true => engine::server_busy(&err.to_string()).unwrap_or_else(|| Error::Auth(err.to_string())),
+        false => sign_in_error(err),
+    }
+}
+
 /// Only a refusal that doesn't ask us to come back later blames the password (RFC 5530 §3).
 fn sign_in_error(err: ImapClientError) -> Error {
     let text = with_response_code(&err);
@@ -979,10 +1085,14 @@ mod tests {
                 let mut line = String::new();
                 server.read_line(&mut line).await.unwrap();
                 if line != "DONE\r\n" {
-                    tag = line.split(' ').next().unwrap().to_owned();
-                    log.lock()
-                        .unwrap()
-                        .push(line.trim_end().split_once(' ').unwrap().1.to_owned());
+                    let sent = match line.trim_end().split_once(' ') {
+                        Some((command_tag, command)) => {
+                            command_tag.clone_into(&mut tag);
+                            command
+                        }
+                        None => line.trim_end(),
+                    };
+                    log.lock().unwrap().push(sent.to_owned());
                 }
                 let reply = reply.replace("TAG", &tag);
                 server.get_mut().write_all(reply.as_bytes()).await.unwrap();
@@ -998,6 +1108,131 @@ mod tests {
 
     fn range(first: u32, last: u32) -> UidRange {
         UidRange::new(uid(first), uid(last)).unwrap()
+    }
+
+    fn oauth_account() -> Account {
+        Account {
+            id: engine::AccountId(1),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada@example.org".into(),
+            smtp: engine::SmtpServer::named_like("imap.example.org", "ada@example.org"),
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+            oauth: Some(engine::Provider::Google),
+        }
+    }
+
+    fn decoded(sent: &str) -> String {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(sent).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Signs in to a server offering `capabilities` and answering with `replies`, with an OAuth
+    /// grant whose token endpoint answers `tokens`. Returns the outcome, the lines sent, and how
+    /// many token requests were made.
+    async fn oauth_sign_in(
+        capabilities: &str,
+        replies: &[&'static str],
+        tokens: Vec<(u16, String)>,
+    ) -> (Result<()>, Vec<String>, usize) {
+        let endpoint = engine::testing::TokenEndpoint::start(tokens);
+        let grant = Grant::new(engine::testing::test_client(&endpoint), "refresh".into());
+        let (mut session, sent) = scripted_with(capabilities, replies).await;
+        let result = session
+            .sign_in_with(&oauth_account(), &Credential::OAuth(grant))
+            .await;
+        let sent = sent.lock().unwrap().clone();
+        (result, sent, endpoint.requests().len())
+    }
+
+    #[tokio::test]
+    async fn oauth_uses_oauthbearer_when_the_server_offers_it() {
+        let token = engine::testing::TokenEndpoint::tokens("tok", None, 3600);
+        let (result, sent, _) = oauth_sign_in(
+            "IMAP4rev1 SASL-IR AUTH=XOAUTH2 AUTH=OAUTHBEARER",
+            &["TAG OK [CAPABILITY IMAP4rev1] signed in\r\n"],
+            vec![(200, token)],
+        )
+        .await;
+        let (command, response) = sent[0].rsplit_once(' ').unwrap();
+        assert_eq!(
+            (result, command, decoded(response)),
+            (
+                Ok(()),
+                "AUTHENTICATE OAUTHBEARER",
+                "n,a=ada@example.org,\x01host=imap.example.org\x01port=993\x01auth=Bearer tok\x01\x01".into()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_uses_xoauth2_otherwise() {
+        let token = engine::testing::TokenEndpoint::tokens("tok", None, 3600);
+        let (result, sent, _) = oauth_sign_in(
+            "IMAP4rev1 AUTH=XOAUTH2",
+            &["+ \r\n", "TAG OK [CAPABILITY IMAP4rev1] signed in\r\n"],
+            vec![(200, token)],
+        )
+        .await;
+        assert_eq!(
+            (result, sent[0].as_str(), decoded(&sent[1])),
+            (
+                Ok(()),
+                "AUTHENTICATE XOAUTH2",
+                "user=ada@example.org\x01auth=Bearer tok\x01\x01".into()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_refreshes_a_refused_token_and_tries_once_more() {
+        let refusal = "+ eyJzdGF0dXMiOiI0MDAiLCJzY2hlbWVzIjoiQmVhcmVyIn0=\r\n";
+        let refused = "TAG NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n";
+        let tokens = |second: &str| {
+            vec![
+                (200, engine::testing::TokenEndpoint::tokens("stale", None, 3600)),
+                (200, engine::testing::TokenEndpoint::tokens(second, None, 3600)),
+            ]
+        };
+        let (accepted, sent, asked) = oauth_sign_in(
+            "IMAP4rev1 SASL-IR AUTH=XOAUTH2",
+            &[refusal, refused, "TAG OK [CAPABILITY IMAP4rev1] signed in\r\n"],
+            tokens("fresh"),
+        )
+        .await;
+        let (twice_refused, _, _) = oauth_sign_in(
+            "IMAP4rev1 SASL-IR AUTH=XOAUTH2",
+            &[refusal, refused, refusal, refused],
+            tokens("also-stale"),
+        )
+        .await;
+        let token_of = |line: &str| decoded(line.rsplit_once(' ').unwrap().1);
+        assert_eq!(
+            (
+                accepted,
+                token_of(&sent[0]),
+                sent[1].as_str(),
+                token_of(&sent[2]),
+                asked
+            ),
+            (
+                Ok(()),
+                "user=ada@example.org\x01auth=Bearer stale\x01\x01".into(),
+                "",
+                "user=ada@example.org\x01auth=Bearer fresh\x01\x01".into(),
+                2
+            )
+        );
+        assert!(matches!(twice_refused, Err(Error::Auth(_))), "{twice_refused:?}");
     }
 
     #[tokio::test]

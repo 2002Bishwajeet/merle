@@ -89,6 +89,7 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
         return Some(match state {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
+            Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
             Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
         });
     }

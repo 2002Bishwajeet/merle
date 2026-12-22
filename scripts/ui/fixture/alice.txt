@@ -6,7 +6,13 @@
 # ui-check.sh then measures idle RSS with this profile, the 10,000-message Inbox open.
 seed 10000
 wait-idle
-click add-account
+key ctrl-k
+type add an account
+key enter
+appearance light
+screenshot alice-01-setup-light.png
+appearance dark
+screenshot alice-01-setup-dark.png
 click setup-email
 type alice@rust-mail.test
 click setup-password

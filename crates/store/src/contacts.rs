@@ -336,7 +336,8 @@ mod tests {
     use std::time::Duration;
 
     use engine::{
-        Account, AccountId, Flags, Identities, Identity, Mailbox, MailboxId, MessageSummary, TlsMode, Uid,
+        Account, AccountId, Flags, Identities, Identity, Mailbox, MailboxId, MessageSummary, Protocol,
+        TlsMode, Uid,
     };
     use tempfile::TempDir;
 
@@ -395,12 +396,14 @@ mod tests {
                 .save_account(&Account {
                     id: AccountId(1),
                     name: None,
+                    protocol: Protocol::Imap,
                     host: "localhost".into(),
                     port: 993,
                     tls: TlsMode::Implicit,
                     username: "me".into(),
                     smtp: engine::SmtpServer::named_like("localhost", "me"),
                     identities: Identities::new(identity),
+                    oauth: None,
                 })
                 .unwrap();
         }

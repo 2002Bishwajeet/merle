@@ -56,6 +56,8 @@ pub enum AgentSendState {
     /// Handed to the outbox, to go once its undo window is over.
     Approved,
     Rejected,
+    /// Approved, then taken back during the undo window or not sent: given back to the limits.
+    Returned,
 }
 
 /// Why a send was not taken for approval.
@@ -76,10 +78,11 @@ pub struct AgentDraft {
     pub message_id: String,
 }
 
-const STATES: [(AgentSendState, &str); 3] = [
+const STATES: [(AgentSendState, &str); 4] = [
     (AgentSendState::Pending, "pending"),
     (AgentSendState::Approved, "approved"),
     (AgentSendState::Rejected, "rejected"),
+    (AgentSendState::Returned, "returned"),
 ];
 
 const LOG_COLUMNS: &str = "l.at, l.client, l.tool, l.arguments, l.outcome, l.account_id, l.draft, \
@@ -203,7 +206,7 @@ impl Store {
         let tx = self.write()?;
         let counted = |since: SystemTime| {
             tx.query_row(
-                "SELECT COUNT(*) FROM agent_sends WHERE asked_at > ?1 AND state != 'rejected'",
+                "SELECT COUNT(*) FROM agent_sends WHERE asked_at > ?1 AND state IN ('pending', 'approved')",
                 [unix_seconds(since)],
                 |row| row.get::<_, usize>(0),
             )
@@ -248,6 +251,24 @@ impl Store {
             .optional()?)
     }
 
+    /// The id of the oldest send waiting for the user, without its message.
+    pub fn pending_agent_send_id(&self) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM agent_sends WHERE state = 'pending' ORDER BY id LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Gives the approved send of `draft` back to the agents' send limits, as it was taken back
+    /// or not sent.
+    pub fn give_back_agent_send(&mut self, draft: u64) -> Result<()> {
+        give_back(&self.conn, draft)
+    }
+
     /// The oldest send waiting for the user, with its message.
     pub fn pending_agent_send(&self) -> Result<Option<(AgentSend, LocalDraft)>> {
         let pending = self
@@ -283,6 +304,14 @@ impl Store {
         tx.commit()?;
         Ok(decided)
     }
+}
+
+pub(crate) fn give_back(conn: &rusqlite::Connection, draft: u64) -> Result<()> {
+    conn.execute(
+        "UPDATE agent_sends SET state = 'returned' WHERE draft = ?1 AND state = 'approved'",
+        [draft],
+    )?;
+    Ok(())
 }
 
 /// Whether draft `id` is still the agents': kept, not being sent, and not saved by the user since.

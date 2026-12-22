@@ -31,7 +31,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 
 | Feature | Seen in | Plan |
 |---|---|---|
-| OAuth2 (XOAUTH2) for Gmail and Outlook | all major | needs owner's OAuth client IDs |
+| OAuth2 (XOAUTH2, OAUTHBEARER) for Gmail and Outlook | all major | ✓ (#165); release builds need the owner's OAuth client IDs, and Google's verification for the mail scope |
 | Rich-text compose (bold, lists, links, inline images) | all | ✓ |
 | Rules/filters (local, simple conditions → actions) | Thunderbird, Apple Mail | ✓ |
 | Templates / snippets | Superhuman, Spark | ✓ |

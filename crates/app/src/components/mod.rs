@@ -11,7 +11,7 @@ mod undo_toast;
 
 pub use body_notice::BodyNotice;
 pub use empty_state::EmptyState;
-pub use mailbox_row::MailboxRow;
+pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
 pub use reader_header::{ReaderHeader, Signature, Trust};
 pub use toolbar_button::ToolbarButton;

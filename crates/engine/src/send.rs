@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 
 use crate::imap::mailbox_with_role;
-use crate::{Error, Flags, ImapSession, MailboxRole, Result};
+use crate::{AccountId, Error, Flags, ImapSession, MailboxRole, Pop3Store, Result};
 
 /// A message ready for submission: the SMTP envelope and the RFC 5322 bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,31 @@ pub trait Transport: Send {
         message: &Outgoing,
         point_of_no_return: &mut (dyn FnMut() + Send),
     ) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// Where the copy of a sent message is filed: the server's Sent mailbox through any
+/// [`ImapSession`], or a POP3 account's local Sent through [`LocalSent`].
+pub trait SentMailbox: Send {
+    /// `Network` or a busy server: the mailbox can't be reached now, so the copy stays due.
+    fn file(&mut self, message: &[u8]) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl<S: ImapSession> SentMailbox for S {
+    async fn file(&mut self, message: &[u8]) -> Result<()> {
+        copy_to_sent(self, message).await
+    }
+}
+
+/// The local Sent mailbox of a POP3 account (SPEC §3.2a).
+pub struct LocalSent<'a, S> {
+    pub store: &'a mut S,
+    pub account: AccountId,
+}
+
+impl<S: Pop3Store + Send> SentMailbox for LocalSent<'_, S> {
+    async fn file(&mut self, message: &[u8]) -> Result<()> {
+        self.store.file_sent(self.account, message)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +140,7 @@ impl Outbox {
     /// message this sends.
     pub async fn send(
         &mut self,
-        imap: &mut impl ImapSession,
+        sent: &mut impl SentMailbox,
         smtp: &mut impl Transport,
         message: Outgoing,
         point_of_no_return: &mut (dyn FnMut(&Outgoing) + Send),
@@ -130,7 +155,7 @@ impl Outbox {
             return Ok(Delivery::Queued);
         }
         let earlier_rejections = self.rejected.len();
-        match self.flush_noting(imap, smtp, point_of_no_return).await {
+        match self.flush_noting(sent, smtp, point_of_no_return).await {
             Err(error) if error.is_busy() => return Ok(Delivery::Held(error)),
             Err(error) => {
                 self.pending.pop_back();
@@ -155,13 +180,13 @@ impl Outbox {
     /// as a refused login or a busy SMTP server, stops the flush and leaves the rest queued;
     /// report it to the SMTP server's [`Pacing`](crate::Pacing). A message that may have gone
     /// out ([`Error::Uncertain`]) is given up, never sent again.
-    pub async fn flush(&mut self, imap: &mut impl ImapSession, smtp: &mut impl Transport) -> Result<()> {
-        self.flush_noting(imap, smtp, &mut |_| {}).await
+    pub async fn flush(&mut self, sent: &mut impl SentMailbox, smtp: &mut impl Transport) -> Result<()> {
+        self.flush_noting(sent, smtp, &mut |_| {}).await
     }
 
     async fn flush_noting(
         &mut self,
-        imap: &mut impl ImapSession,
+        sent: &mut impl SentMailbox,
         smtp: &mut impl Transport,
         point_of_no_return: &mut (dyn FnMut(&Outgoing) + Send),
     ) -> Result<()> {
@@ -172,7 +197,7 @@ impl Outbox {
         };
         let mut i = 0;
         while let Some(entry) = self.pending.get_mut(i) {
-            match attempt(imap, smtp, &mut sent_copies, entry, point_of_no_return).await {
+            match attempt(sent, smtp, &mut sent_copies, entry, point_of_no_return).await {
                 Step::Done => {
                     self.pending.remove(i);
                 }
@@ -199,7 +224,7 @@ impl Outbox {
 }
 
 async fn attempt(
-    imap: &mut impl ImapSession,
+    sent: &mut impl SentMailbox,
     smtp: &mut impl Transport,
     sent_copies: &mut SentCopies,
     entry: &mut Pending,
@@ -227,7 +252,7 @@ async fn attempt(
         SentCopies::HeldUntilNextFlush => return Step::Keep,
         SentCopies::Due => {}
     }
-    match copy_to_sent(imap, &entry.message.message).await {
+    match sent.file(&entry.message.message).await {
         Ok(()) => Step::Done,
         Err(error) if matches!(error, Error::Network(_)) || error.is_busy() => {
             *sent_copies = SentCopies::HeldUntilNextFlush;

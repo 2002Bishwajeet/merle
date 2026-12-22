@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, MailboxRole};
+use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +93,10 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
+    pub max_body: u64,
+    /// Check for a new release once a day, and download it to install on restart.
+    pub check_updates: bool,
     pub agents: Agents,
 }
 
@@ -105,6 +109,8 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            max_body: DEFAULT_MAX_BODY,
+            check_updates: true,
             agents: Agents::default(),
         }
     }
@@ -121,6 +127,9 @@ pub struct Agents {
     pub decrypt_accounts: Vec<AccountId>,
     /// Mailboxes shown or hidden against their default.
     pub mailboxes: Vec<MailboxAccess>,
+    /// The recipient allowlist (ADR-0008): the only addresses agents may draft or send to,
+    /// lowercased. Empty, they may write to no one. Only the user adds to it, in the app.
+    pub recipients: Vec<String>,
 }
 
 /// A mailbox agents see, or don't, whatever its role would have them do.
@@ -170,6 +179,19 @@ impl Agents {
             mailbox: mailbox.to_owned(),
             visible,
         });
+    }
+
+    pub fn allows_recipient(&self, email: &str) -> bool {
+        let email = email.trim().to_lowercase();
+        self.recipients.contains(&email)
+    }
+
+    pub fn allow_recipient(&mut self, email: &str, allowed: bool) {
+        let email = email.trim().to_lowercase();
+        self.recipients.retain(|kept| *kept != email);
+        if allowed {
+            self.recipients.push(email);
+        }
     }
 
     /// Drops what was set for `account`, as when it is removed.
@@ -271,6 +293,35 @@ mod tests {
         agents.show_mailbox(ADA, "Spam", true);
         agents.forget(ADA);
         assert_eq!(agents, enabled());
+    }
+
+    #[test]
+    fn the_recipient_allowlist_is_empty_by_default() {
+        assert!(!enabled().allows_recipient("bob@example.com"));
+    }
+
+    #[test]
+    fn the_recipient_allowlist_ignores_case() {
+        let mut agents = enabled();
+        agents.allow_recipient(" Bob@Example.com ", true);
+        assert_eq!(
+            (
+                agents.allows_recipient("bob@example.COM"),
+                agents.allows_recipient("eve@example.com"),
+                agents.recipients.clone()
+            ),
+            (true, false, vec!["bob@example.com".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_recipient_allowlist_keeps_an_address_once_and_drops_it() {
+        let mut agents = enabled();
+        agents.allow_recipient("bob@example.com", true);
+        agents.allow_recipient("BOB@example.com", true);
+        let kept = agents.recipients.len();
+        agents.allow_recipient("Bob@example.com", false);
+        assert_eq!((kept, agents.allows_recipient("bob@example.com")), (1, false));
     }
 
     #[test]
