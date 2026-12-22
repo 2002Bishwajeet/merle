@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 1797937944	blocker	gate verify step builds app crate locally and the memory cap kills it	app is a GUI crate, cannot be built locally	/tmp/ergane-merle-398-gate3.log	stopped
 1797941444	start	resume; reviewed existing fix, no changes needed	diff matches acceptance criteria	git log	ok
 1797941462	blocker	gate refuses verify.sh: stale memory-cap kill count for this lane	/tmp/ergane-merle-398-gate4.log	stopped	
+1797961074	start	resume; fix already on branch, push for CI	gate runs on CI	git log	ok
