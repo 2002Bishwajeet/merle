@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, Windo
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -324,6 +324,8 @@ pub struct Inbox {
     search: Entity<InputState>,
     server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
+    /// The account form in a dialog over the settings, while the dialog holds it.
+    setup_dialog: WeakEntity<AccountSetup>,
     /// Shown while the profile has no account and the user hasn't gone on to the setup.
     welcome: Option<Entity<Welcome>>,
     /// Shown instead of the mail until closed; account setup shows over it.
@@ -383,6 +385,7 @@ impl Inbox {
             search,
             server: None,
             setup: None,
+            setup_dialog: WeakEntity::new_invalid(),
             welcome: None,
             settings: None,
             zone: TimeZone::system(),
@@ -455,8 +458,9 @@ impl Inbox {
             && !self.reader.read(cx).rendering()
             && !self
                 .setup
-                .as_ref()
-                .is_some_and(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+                .iter()
+                .chain(self.setup_dialog.upgrade().as_ref())
+                .any(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
             && !self
                 .settings
                 .as_ref()
@@ -893,6 +897,7 @@ impl Inbox {
                 cx.notify();
             },
         ));
+        self.setup_dialog = setup.downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let space = cx.theme().spacing_tokens();
             let width = theme::welcome_card_width().to_pixels(window.rem_size()) + space.xl * 2.;

@@ -5,3 +5,5 @@ ts	phase	decision	why	evidence	result
 2026-12-22T06:12:31+01:00	implement	auth-error screenshot in fixture/alice.txt, not onboarding.txt	onboarding.txt runs without the mail fixture; a refused login needs a server	scripts/ui/fixture/alice.txt	done
 2026-12-22T06:12:31+01:00	implement	settings Add/Edit account open AccountSetup in a gpui-kit dialog; first-run stays full-screen	DESIGN.md Settings: account edits are a dialog with one Save	crates/app/src/inbox.rs	done
 2026-12-22T06:12:31+01:00	implement	new layout constant theme::setup_top_margin (96px) replaces unused setup_form_width	form must be top-anchored; DESIGN.md gives no top offset	crates/app/src/theme/mod.rs	done
+2026-12-22T06:25:58+01:00	implement	inbox idle check also waits on the dialog setup (WeakEntity)	driver wait-idle must cover lookups in the Settings dialog (settings.txt)	crates/app/src/inbox.rs	done
+2026-12-22T06:25:58+01:00	verify	stopped local clippy; ci-gate verify runs the tests under the throttle	machine lock held by other lanes for 45+ min	/tmp log	waiting
