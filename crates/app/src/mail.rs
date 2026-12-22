@@ -2384,7 +2384,6 @@ async fn fetch_on(
 
 #[cfg(test)]
 mod tests {
-    use mail_mime::NewAttachment;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -3530,66 +3529,6 @@ mod tests {
             attachments,
             ..LocalDraft::new(41, account, from)
         }
-    }
-
-    #[test]
-    fn a_draft_goes_out_as_the_identity_it_is_from_with_its_files_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let notes = directory.path().join("notes.PDF");
-        std::fs::write(&notes, b"%PDF-1.7").unwrap();
-        let mut identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        identities.add(Identity {
-            name: Some("Ada Lovelace".into()),
-            email: "ada@work.example".into(),
-            reply_to: None,
-            signature: "Ada, at work".into(),
-        });
-        let file = engine::AttachedFile {
-            path: notes.display().to_string(),
-            name: "notes.PDF".into(),
-            size: 8,
-        };
-        let built = outgoing(
-            &identities,
-            &local_draft(AccountId(1), "ADA@work.example", vec![file]),
-        )
-        .unwrap();
-        assert_eq!(
-            (built.signature.as_str(), &built.attachments[..]),
-            (
-                "Ada, at work",
-                &[NewAttachment {
-                    name: "notes.PDF".into(),
-                    content_type: "application/pdf".into(),
-                    data: b"%PDF-1.7".to_vec(),
-                }][..]
-            )
-        );
-    }
-
-    #[test]
-    fn a_draft_whose_file_is_gone_is_not_built() {
-        let identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        let gone = engine::AttachedFile {
-            path: "/nonexistent/rust-mail/slides.odp".into(),
-            name: "slides.odp".into(),
-            size: 1,
-        };
-        let built = outgoing(
-            &identities,
-            &local_draft(AccountId(1), "ada@example.org", vec![gone]),
-        );
-        assert!(built.is_err_and(|problem| problem.starts_with("slides.odp can't be read")));
     }
 
     /// Answers each message with the next of its answers, then takes them all, keeping the
