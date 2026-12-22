@@ -288,7 +288,11 @@ impl<C: Connect> MailServer<C> {
 
     /// Refuses the first of `emails` that is not on the user's recipient allowlist (ADR-0008),
     /// while the settings are followed.
-    fn check_allowed<'a>(&self, store: &Store, emails: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    fn check_allowed<'a>(
+        &self,
+        store: &Store,
+        emails: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
         let Some(agents) = self.access(store)? else {
             return Ok(());
         };
@@ -494,7 +498,10 @@ impl<C: Connect> MailServer<C> {
         if lists.iter().map(|list| list.len()).sum::<usize>() > max_recipients {
             return Err(format!("Give at most {max_recipients} recipients in all."));
         }
-        self.check_allowed(&self.store(), lists.iter().flat_map(|list| list.iter().map(String::as_str)))?;
+        self.check_allowed(
+            &self.store(),
+            lists.iter().flat_map(|list| list.iter().map(String::as_str)),
+        )?;
         check_subject(args.subject.as_deref().unwrap_or_default())?;
         check_body(&args.body)?;
         let original = match (args.in_reply_to, args.forward) {

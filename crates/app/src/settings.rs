@@ -314,7 +314,9 @@ impl SettingsScreen {
         if !is_valid_email(&email) {
             return;
         }
-        change(&self.mail, cx, |settings| settings.agents.allow_recipient(&email, true));
+        change(&self.mail, cx, |settings| {
+            settings.agents.allow_recipient(&email, true)
+        });
         self.allow.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
@@ -1405,7 +1407,11 @@ fn acceptance_label(acceptance: Acceptance) -> &'static str {
 }
 
 /// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.
-fn allowlist_group(mail: &Entity<Mail>, allow: &Entity<InputState>, this: WeakEntity<SettingsScreen>) -> SettingGroup {
+fn allowlist_group(
+    mail: &Entity<Mail>,
+    allow: &Entity<InputState>,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingGroup {
     let (mail, allow) = (mail.clone(), allow.clone());
     SettingGroup::new()
         .title("Recipient allowlist")

@@ -1188,7 +1188,10 @@ fn lunch() -> Value {
 
 /// A server that lets agents ask to send to the addresses the send tests use.
 fn sending(setup: &Setup) -> MailServer<Fake> {
-    allowing(setup, &["bob@example.com", "carol@example.com", "dave@example.com"])
+    allowing(
+        setup,
+        &["bob@example.com", "carol@example.com", "dave@example.com"],
+    )
 }
 
 /// A server that lets agents draft and ask to send to `allowed` only.
@@ -1740,14 +1743,21 @@ async fn revise_adding_a_bcc_off_the_allowlist_is_refused() {
     let client = connect(allowing(&setup, &["bob@example.com"])).await;
     let created = reply(&call(&client, "create_draft", lunch()).await);
     let id = created["draft"].as_u64().unwrap();
-    let revised = call(&client, "revise_draft", json!({"draft": id, "bcc": ["Eve@Evil.test"]})).await;
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": id, "bcc": ["Eve@Evil.test"]}),
+    )
+    .await;
     let drafts = setup.drafts().await;
     assert_eq!(
         (
             refused_for(&revised, "Eve@Evil.test"),
             setup.store().draft(id).unwrap().unwrap().bcc,
             drafts.len(),
-            drafts.iter().any(|draft| draft.to_lowercase().contains("eve@evil.test"))
+            drafts
+                .iter()
+                .any(|draft| draft.to_lowercase().contains("eve@evil.test"))
         ),
         (true, vec![], 1, false),
         "{}",
@@ -1780,7 +1790,10 @@ async fn a_draft_to_no_one_allowed_is_refused_off_the_allowlist() {
     let client = connect(allowing(&setup, &[])).await;
     let result = call(&client, "create_draft", lunch()).await;
     assert_eq!(
-        (refused_for(&result, "bob@example.com"), setup.drafts().await.len()),
+        (
+            refused_for(&result, "bob@example.com"),
+            setup.drafts().await.len()
+        ),
         (true, 0)
     );
 }
@@ -1802,7 +1815,8 @@ async fn a_known_contact_off_the_allowlist_is_refused() {
 async fn an_address_on_the_allowlist_is_drafted_and_sent() {
     let setup = setup();
     let client = connect(allowing(&setup, &["Bob@Example.com", "carol@example.com"])).await;
-    let forward = json!({"to": ["BOB@example.com"], "bcc": ["carol@example.com"], "body": "FYI.", "forward": 2});
+    let forward =
+        json!({"to": ["BOB@example.com"], "bcc": ["carol@example.com"], "body": "FYI.", "forward": 2});
     let drafted = call(&client, "create_draft", forward).await;
     let (sent, _) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, true));
     assert_eq!(
@@ -1819,7 +1833,12 @@ async fn no_tool_reads_or_writes_the_recipient_allowlist() {
     let setup = setup();
     let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
     let tools = client.list_all_tools().await.unwrap();
-    let refused = call(&client, "create_draft", json!({"to": ["eve@evil.test"], "body": "Hi"})).await;
+    let refused = call(
+        &client,
+        "create_draft",
+        json!({"to": ["eve@evil.test"], "body": "Hi"}),
+    )
+    .await;
     assert_eq!(
         (
             tools.iter().any(|tool| {
