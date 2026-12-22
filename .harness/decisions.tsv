@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T23:32:31Z	start	new branch from origin/main	no remote branch or trail for #270	git ls-remote exit 2	started
+2026-12-22T23:32:31Z	plan	keychain needs no code: keyring 4 default v1 feature already sets the apple keychain store on macOS; add macOS store tests only	keyring-4.2.0 src/v1.rs set_credential_store	crates/store/src/key.rs	decided
+2026-12-22T23:32:31Z	plan	macOS notifications via notify-rust default NSUserNotificationCenter backend (mac-notification-sys) on a thread per alert, like linux.rs; no close by id there, so close is a no-op	preview-macos-un (UNUserNotificationCenter) is an unsettled preview and panics without a bundle	notify-rust-4.19.0 src/macos/	decided
+2026-12-22T23:32:31Z	unit	store: default_profile_directory with Linux and macOS path tests and a macOS keychain test	criterion 5	/tmp/ergane-merle-270-store.log	pass (linux)
