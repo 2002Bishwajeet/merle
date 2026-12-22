@@ -331,7 +331,7 @@ impl RenderOnce for MessageRow {
             .relative()
             .w_full()
             .h(theme::message_row_height(self.density))
-            .px(space.lg)
+            .px(space.md)
             .gap(match self.density {
                 Density::Comfortable => space.md,
                 Density::Compact => space.sm,

@@ -350,6 +350,23 @@ async fn rows_are_as_tall_as_their_density(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn rows_keep_12_px_padding_inside_their_edges(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable), row(Density::Compact)]).await;
+    for index in [0, 1] {
+        let row = row_bounds(cx, window, index);
+        let time = bounds_in_row(cx, window, index, "message-time");
+        assert_eq!(f32::from(row.right() - time.right()).round(), 12., "row {index}");
+    }
+    let row = row_bounds(cx, window, 0);
+    let text = bounds_in_row(cx, window, 0, "message-text");
+    assert_eq!(
+        f32::from(text.origin.x - row.origin.x).round(),
+        12. + 32. + 12.,
+        "padding, avatar and gap"
+    );
+}
+
+#[gpui_kit::test]
 async fn checked_rows_keep_the_text_where_it_was(cx: &mut TestAppContext) {
     let densities = [Density::Comfortable, Density::Compact];
     let rows = densities

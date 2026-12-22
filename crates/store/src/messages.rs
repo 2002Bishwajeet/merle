@@ -893,6 +893,25 @@ pub(crate) const SEEN: u8 = 1;
 /// line of the widest message list shows.
 pub const SNIPPET_CHARS: usize = 140;
 
+/// Fills the snippet of every message whose body was stored before messages had one (#252),
+/// decompressing and parsing one body at a time. A body that does not inflate keeps no snippet.
+pub(crate) fn backfill_snippets(tx: &Transaction) -> Result<()> {
+    let ids: Vec<u64> = tx
+        .prepare("SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.snippet = ''")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut read = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
+    let mut write = tx.prepare("UPDATE messages SET snippet = ?2 WHERE id = ?1")?;
+    for id in ids {
+        let compressed: Vec<u8> = read.query_row([id], |row| row.get(0))?;
+        let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&compressed) else {
+            continue;
+        };
+        write.execute(params![id, snippet(&mail_mime::parse(&raw).agent_text().text)])?;
+    }
+    Ok(())
+}
+
 /// The start of `text` for the message list: its lines other than quoted ones and those that are
 /// only an image's or a link's text in brackets (a newsletter's logo), without the `#` an HTML
 /// heading becomes, on one line with runs of whitespace as one space.
