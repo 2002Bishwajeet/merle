@@ -5,8 +5,10 @@
 mod common;
 
 use common::{call, connect, failed, text, unfenced};
-use engine::{Account, AccountId, Identities, Identity, ImapSession, Mailbox, TlsMode, Uid, UidRange};
-use mail_mcp::{Connect, MailServer};
+use engine::{
+    Account, AccountId, Connect, Identities, Identity, ImapSession, Mailbox, TlsMode, Uid, UidRange,
+};
+use mail_mcp::MailServer;
 use mail_store::{Key, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
