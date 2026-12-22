@@ -433,9 +433,17 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
                 >= 4,
             "avatars"
         );
+        // GPUI paints a plain border as its quad filled with the border colour and masked to each
+        // edge in turn, so a ring shows as a bordered quad or as long thin masks in `ring`.
         let ringed = quads
             .iter()
-            .filter(|quad| quad.border_color == theme.ring && quad.border_widths.left.as_f32() > 0.)
+            .filter(|quad| {
+                let bordered = quad.border_color == theme.ring && quad.border_widths.left.as_f32() > 0.;
+                let edge = quad.content_mask.bounds.size;
+                let strip = quad.background == Background::from(theme.ring)
+                    && edge.width.as_f32() > edge.height.as_f32() * 20.;
+                bordered || strip
+            })
             .count();
         assert!(ringed >= 2, "keyboard focus in each density");
     })
