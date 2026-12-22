@@ -1,13 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::future::Future;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Action, Address, Agents, Answer, Connect, ImapSession, LocalDraft, MailboxId,
-    MailboxRole, MessageId, Query,
+    Account, AccountId, Action, Address, Agents, Answer, Connect, LocalDraft, MailboxId, MailboxRole,
+    MessageId, Query,
 };
 use mail_mime::{AgentText, Draft, ParsedMessage, Pgp, build_message, display_address, parse};
 use mail_pgp::{Fingerprint, SecretKeyStore};

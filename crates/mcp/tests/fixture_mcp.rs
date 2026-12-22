@@ -22,11 +22,13 @@ impl Connect for Alice {
     type Session = imap::Session;
 
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
-        let mut session = imap::Session::connect(&account.host, account.port, fixture::tls_config()).await?;
-        session
-            .login(fixture::ALICE.email, fixture::ALICE.password)
-            .await?;
-        Ok(session)
+        imap::sign_in(
+            account,
+            fixture::ALICE.password,
+            fixture::tls_config(),
+            imap::CONNECT_TIMEOUT,
+        )
+        .await
     }
 }
 
