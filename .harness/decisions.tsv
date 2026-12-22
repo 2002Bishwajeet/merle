@@ -8,3 +8,4 @@ ts	phase	decision	why	evidence	result
 1797962314	fix	clippy semicolon; approve test waits for a frame after close_compose	card needs layout before it counts as seen	run 51125014992	pushed
 2026-12-23T00:45:30+05:30	fix	draw the window before approving in the shortcut test; strip format chars from a reply subject taken from the original	CI showed test failing (card never laid out in test) and unchecked original subject	crates/app/src/inbox.rs, crates/mcp/src/server.rs	clippy clean, mcp subject tests pass
 2026-12-23T01:57:47+05:30	fix	move new tests to tests/ dirs	diff-guard red-green: in-src tests never fail on base; tests/ files are checked out onto base and fail to compile there	crates/app/tests/agent_card.rs crates/mcp/tests/server.rs	mcp tests pass, clippy clean
+1797973249	fix	no code change; CI run 51166262911 is green on all jobs, the failed check was a gh read error	gh run view shows all jobs passed	.harness/gate.json	none
