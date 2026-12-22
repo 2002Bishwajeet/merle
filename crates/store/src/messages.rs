@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, SmtpServer, StoreMode, SyncState,
-    ThreadId, TlsMode, Uid, UidValidity, WantedBody,
+    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
+    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -50,11 +50,11 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
-             smtp_username, protocol, pop3_delete_after_days)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             smtp_username, protocol, pop3_delete_after_days, oauth)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
              smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10, protocol = ?11,
-             pop3_delete_after_days = ?12",
+             pop3_delete_after_days = ?12, oauth = ?13",
             params![
                 account.id.0,
                 account.host,
@@ -68,6 +68,7 @@ impl Store {
                 account.smtp.username,
                 protocol,
                 delete_after_days,
+                account.oauth.map(Provider::key),
             ],
         )?;
         if matches!(account.protocol, Protocol::Pop3 { .. }) {
@@ -103,7 +104,7 @@ impl Store {
         )?;
         let mut accounts = self.conn.prepare(
             "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username,
-             protocol, pop3_delete_after_days FROM accounts ORDER BY id",
+             protocol, pop3_delete_after_days, oauth FROM accounts ORDER BY id",
         )?;
         let rows = accounts.query_map([], |row| {
             let protocol = match row.get_ref(10)?.as_str()? {
@@ -127,7 +128,7 @@ impl Store {
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
                 ),
-                protocol,
+                (protocol, row.get::<_, Option<String>>(12)?),
             ))
         })?;
         let mut result = Vec::new();
@@ -135,8 +136,15 @@ impl Store {
             let (
                 (id, host, port, tls, username, name),
                 (smtp_host, smtp_port, smtp_tls, smtp_username),
-                protocol,
+                (protocol, oauth),
             ) = row?;
+            let oauth = match oauth.as_deref() {
+                None => None,
+                Some(key) => Some(
+                    Provider::from_key(key)
+                        .ok_or_else(|| Error::Database(format!("account {} signs in with {key}", id.0)))?,
+                ),
+            };
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {
@@ -183,6 +191,7 @@ impl Store {
                     username: smtp_username,
                 },
                 identities: all,
+                oauth,
             });
         }
         Ok(result)
@@ -1013,6 +1022,7 @@ mod tests {
             username: "a".into(),
             smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
+            oauth: None,
         };
         store.save_account(&account).unwrap();
         let inbox = Mailbox {
