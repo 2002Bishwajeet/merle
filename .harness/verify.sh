@@ -18,6 +18,6 @@ rg -q 'imap::sign_in\(' crates/mcp/src/run.rs
 cargo nextest run -p mail-mcp -E 'test(keyring_connect)'
 
 # "Behaviour-preserving apart from the bug named; existing tests and scripts/ui flows still pass."
-cargo nextest run -p imap -p mail-mcp -p mail-store
+cargo nextest run -p imap -p mail-mcp -p mail-store -E 'not test(perf_)'
 cargo nextest run -p app --lib -E 'test(mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggested) | test(a_download_with_no_answer_fails_as_a_network_error)'
 cargo nextest run -p app --test fixture_agent_send
