@@ -2578,8 +2578,17 @@ impl Inbox {
             .test_support()
     }
 
+    /// The send whose approval card is on screen: not while a message is being written, which
+    /// takes the card's place.
+    fn shown_agent_send(&self, cx: &App) -> Option<u64> {
+        if self.compose.is_some() {
+            return None;
+        }
+        self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)
+    }
+
     fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+        let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
         match self.mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)) {
@@ -2598,7 +2607,7 @@ impl Inbox {
     }
 
     fn reject_agent_send(&mut self, _: &RejectAgentSend, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+        let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
         let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
@@ -3198,6 +3207,65 @@ mod tests {
             (inbox.setup.is_some(), list.searching(), list.len())
         });
         assert_eq!(shown, (false, false, 0));
+    }
+
+    #[gpui_kit::test]
+    async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let send = crate::agents::ask_for_demo_send(&mut store).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.new_message(&NewMessage, window, cx);
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let hidden = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.close_compose(cx);
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let shown = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
+        assert_eq!(
+            (hidden, shown),
+            (
+                Some(mail_store::AgentSendState::Pending),
+                Some(mail_store::AgentSendState::Approved)
+            )
+        );
     }
 
     #[gpui_kit::test]

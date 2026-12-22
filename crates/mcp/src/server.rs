@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -118,7 +118,43 @@ pub struct MailServer<C> {
     /// Whether the store's agent settings limit what is shown.
     follow_settings: bool,
     imap_sessions: Arc<Semaphore>,
+    /// The calls running now and, of them, the ones that write: they count toward the per-minute
+    /// caps before they are logged. Held while a call is logged, so none counts twice or not at all.
+    running: Arc<Mutex<Running>>,
     tool_router: ToolRouter<Self>,
+}
+
+#[derive(Default)]
+struct Running {
+    calls: usize,
+    changes: usize,
+}
+
+fn lock_running(running: &Mutex<Running>) -> MutexGuard<'_, Running> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A running call's share of [`Running`], given back when the call is logged or dropped.
+struct Reservation {
+    running: Arc<Mutex<Running>>,
+    writes: bool,
+    released: bool,
+}
+
+impl Reservation {
+    fn release(&mut self, running: &mut Running) {
+        if !std::mem::replace(&mut self.released, true) {
+            running.calls -= 1;
+            running.changes -= usize::from(self.writes);
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let running = self.running.clone();
+        self.release(&mut lock_running(&running));
+    }
 }
 
 /// The secret keys read from the store; reading them is all the server does.
@@ -233,6 +269,7 @@ impl<C: Connect> MailServer<C> {
             connect,
             follow_settings: false,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
+            running: Arc::default(),
             tool_router: Self::tool_router(),
         }
     }
@@ -886,17 +923,31 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             .peer
             .peer_info()
             .map(|info| cut(one_line(&info.client_info.name), CLIENT_MAX_CHARS).0);
-        let refused = {
+        let writes = WRITE_TOOLS.contains(&tool.as_str());
+        let (refused, mut reservation) = {
+            let mut running = lock_running(&self.running);
             let store = self.store();
-            match store.agent_calls_since(SystemTime::now() - MINUTE) {
+            let refused = match store.agent_calls_since(SystemTime::now() - MINUTE) {
                 Err(error) => Some(store_failed(error)),
-                Ok((calls, _)) if calls >= CALLS_PER_MINUTE => Some(TOO_MANY_CALLS.to_owned()),
-                Ok((_, changes)) if changes >= CHANGES_PER_MINUTE && WRITE_TOOLS.contains(&tool.as_str()) => {
+                Ok((calls, _)) if calls + running.calls >= CALLS_PER_MINUTE => {
+                    Some(TOO_MANY_CALLS.to_owned())
+                }
+                Ok((_, changes)) if writes && changes + running.changes >= CHANGES_PER_MINUTE => {
                     Some(TOO_MANY_CHANGES.to_owned())
                 }
                 Ok(_) if tool == "send_email" && !self.sends(&store) => Some(SEND_OFF.to_owned()),
                 Ok(_) => None,
-            }
+            };
+            let reservation = refused.is_none().then(|| {
+                running.calls += 1;
+                running.changes += usize::from(writes);
+                Reservation {
+                    running: self.running.clone(),
+                    writes,
+                    released: false,
+                }
+            });
+            (refused, reservation)
         };
         let call = Call {
             client: client.clone().unwrap_or_default(),
@@ -921,6 +972,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             }
         };
         let (outcome, _) = cut(outcome(&response), LOG_TEXT_MAX_CHARS);
+        let mut running = lock_running(&self.running);
         let logged = self.store().log_agent_call(&AgentCall {
             at: SystemTime::now(),
             client,
@@ -933,6 +985,10 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             send: touched.send,
             uid: None,
         });
+        if let Some(reservation) = &mut reservation {
+            reservation.release(&mut running);
+        }
+        drop(running);
         match (logged, response) {
             (Err(_), Ok(CallToolResponse::Complete(mut result))) => {
                 let note = if result.is_error == Some(true) {

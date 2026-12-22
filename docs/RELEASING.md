@@ -1,0 +1,125 @@
+# Releasing
+
+A release is a `v*` tag. The release workflow (`.github/workflows/release.yml`, which the owner maintains) builds the installers on Linux, macOS and Windows with `scripts/release/package.sh` and publishes them as a GitHub pre-release.
+
+## Cut a release
+
+1. Set the new version in `[workspace.package]` in `Cargo.toml`. Every crate takes it (`version.workspace = true`), and the installers are named after it. Run `cargo check` so `Cargo.lock` follows, and land the change through a PR.
+2. Tag the merged commit on `main` with the same version, and push the tag:
+
+   ```sh
+   git switch main && git pull
+   git tag -a v0.2.0 -m "Merle 0.2.0"
+   git push origin v0.2.0
+   ```
+
+3. The tag starts the release workflow. To rebuild an existing tag, run the workflow by hand with that tag as its input.
+
+The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
+
+## Build the installers
+
+`scripts/release/package.sh [out-dir]` builds `merle` and `merle-mcp` in release and packages them for the host OS into `out-dir` (default `dist/`):
+
+| OS | Formats | Files |
+|---|---|---|
+| Linux | AppImage, .deb | `merle_<version>_x86_64.AppImage`, `merle_<version>_amd64.deb` |
+| macOS | .app, .dmg | `Merle.app`, `Merle_<version>_aarch64.dmg` |
+| Windows | NSIS installer | `merle_<version>_x64-setup.exe` |
+
+It needs:
+- [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (MIT or Apache-2.0, a build tool, not a dependency): `cargo install cargo-packager --locked --version 0.11.8`;
+- `jq`;
+- on Linux, GPUI's system libraries (the list in "What the release workflow runs", below).
+
+The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`:
+- product name `Merle`;
+- bundle id `io.github.2002bishwajeet.merle`;
+- binaries `merle` (the main one) and `merle-mcp`, so agents find the MCP server wherever Merle is installed: `/usr/bin/merle-mcp` from the .deb, `Merle.app/Contents/MacOS/merle-mcp` on macOS, and beside `merle.exe` on Windows;
+- the Linux desktop entry `packaging/linux/merle.desktop`;
+- the icons in `packaging/icons/`.
+
+On first use, cargo-packager downloads the tools it packages with into the user's cache directory: linuxdeploy and AppRun for the AppImage, and NSIS on Windows. The AppImage builds without FUSE.
+
+### Icons
+
+`scripts/release/icons.sh` generates `packaging/icons/` from the brand marks: PNGs from 16 to 512 px for Linux, `merle.icns` for macOS (on Apple's icon grid) and `merle.ico` for Windows. Following `docs/brand/BRAND.md`, the 16 and 32 px sizes use `mark-small.svg` and every larger size uses `merle-mark.svg`. It needs `rsvg-convert` (librsvg) and `python3` with Pillow. When a mark changes, run it again and commit the output. Never edit the icons by hand.
+
+## What the release workflow runs
+
+Every OS runs the same steps:
+1. Check out the tag.
+2. Install the pinned toolchain (`rustup show active-toolchain || rustup toolchain install`).
+3. Install cargo-packager (`cargo install cargo-packager --locked --version 0.11.8`).
+4. Run `scripts/release/package.sh dist` in `bash`.
+5. Upload the installers below as the job's artifact.
+
+The publish job then downloads every artifact, writes `SHA256SUMS` and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
+
+### Linux
+
+On `ubuntu-24.04`, install the system libraries first:
+
+```sh
+scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+scripts/release/package.sh dist
+```
+
+Upload `dist/merle_*.AppImage` and `dist/merle_*.deb`.
+
+### macOS
+
+On `macos-15`, pass the six signing secrets as environment variables (see "Signing and notarising on macOS"). The API key's `.p8` file is written to the runner's temp directory first, because `APPLE_API_KEY_PATH` is a path:
+
+```yaml
+- name: Package
+  shell: bash
+  env:
+    APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+    APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+    APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+    APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+    APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+    APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+  run: |
+    export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+    printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
+    scripts/release/package.sh dist
+    rm -f "$APPLE_API_KEY_PATH"
+```
+
+Upload `dist/Merle_*.dmg`.
+
+### Windows
+
+On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git Bash). cargo-packager fetches NSIS itself. Upload `dist/merle_*-setup.exe`. The job stays `continue-on-error` until Windows builds (#271).
+
+## Signing and notarising on macOS
+
+`package.sh` signs and notarises when these variables are set, and builds unsigned when they are not. PRs and local runs have none, so they build unsigned.
+
+| Variable | What it holds |
+|---|---|
+| `APPLE_CERTIFICATE` | The Developer ID Application certificate and its private key, exported from Keychain Access as a `.p12` and base64-encoded (`base64 -i certificate.p12`). |
+| `APPLE_CERTIFICATE_PASSWORD` | The password set when exporting the `.p12`. |
+| `APPLE_SIGNING_IDENTITY` | The certificate's name, `Developer ID Application: <name> (<team id>)`, as `security find-identity -v -p codesigning` prints it. |
+| `APPLE_API_KEY` | The key ID of an App Store Connect API key, for notarisation. |
+| `APPLE_API_ISSUER` | That key's issuer ID (App Store Connect, Users and Access, Integrations). |
+| `APPLE_API_KEY_PATH` | The path to that key's `AuthKey_<key id>.p8` file. In the workflow, the file comes from a secret (`APPLE_API_KEY_P8` above). |
+
+`APPLE_SIGNING_IDENTITY` turns signing on: `package.sh` passes it to cargo-packager as `macos.signingIdentity`, because cargo-packager reads no environment variable for it. cargo-packager reads the other five itself:
+- It imports the certificate into a temporary keychain.
+- It signs `Merle.app` with the hardened runtime, then notarises it with `notarytool` and staples the ticket.
+- It signs the `.dmg`.
+
+With the identity set and no API key variables, the app is signed but not notarised, and cargo-packager logs a warning.
+
+The secrets live only in the repository's Actions secrets. They never go in the repo, a log or a test fixture. `package.sh` never prints them, and GitHub masks them in workflow logs.
+
+## Opening an unsigned build
+
+Builds from PRs and local runs are unsigned, and so are Windows builds until #270 and #273 land.
+
+- **macOS.** Gatekeeper refuses to open an unsigned app with a double-click. Open the `.dmg` and drag Merle to Applications. Then, in Applications, right-click (or Control-click) Merle, choose **Open**, and choose **Open** again in the dialog. macOS remembers the choice. On macOS 15 and later, that dialog has no **Open** button. Instead, try to open Merle once, then go to System Settings → Privacy & Security and choose **Open Anyway** next to the message about Merle.
+- **Windows.** SmartScreen shows "Windows protected your PC" for an unsigned installer. Choose **More info**, then **Run anyway**.
+- **Linux.** Nothing is signed. Make the AppImage executable (`chmod +x merle_*.AppImage`) and run it, or install the package with `sudo apt install ./merle_<version>_amd64.deb`.
