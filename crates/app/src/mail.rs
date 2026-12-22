@@ -367,7 +367,12 @@ pub struct NewAccount {
 pub enum AccountField {
     Email,
     Password,
-    Server,
+    ImapHost,
+    ImapPort,
+    ImapSecurity,
+    SmtpPort,
+    /// The confirmation that untrusted servers were checked.
+    Trust,
     /// The form as a whole, such as the keyring refusing the password.
     Form,
 }
@@ -1944,7 +1949,7 @@ fn explain(error: &Error, account: &Account) -> AccountError {
             None,
         ),
         (Error::Network(detail), _) => (
-            AccountField::Server,
+            AccountField::ImapHost,
             format!(
                 "Can't reach {}:{}. Check the server and port.",
                 account.host, account.port
@@ -1952,7 +1957,7 @@ fn explain(error: &Error, account: &Account) -> AccountError {
             Some(detail.clone()),
         ),
         (other, _) => (
-            AccountField::Server,
+            AccountField::ImapHost,
             format!("{} answered in a way Merle doesn't understand.", account.host),
             Some(other.to_string()),
         ),
@@ -4195,7 +4200,7 @@ mod tests {
                 &account
             ),
             AccountError {
-                field: AccountField::Server,
+                field: AccountField::ImapHost,
                 message: "Can't reach imap.example.org:993. Check the server and port.".into(),
                 detail: Some("Connection refused (os error 111)".into()),
             }

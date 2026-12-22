@@ -53,7 +53,7 @@ impl AccountForm {
     pub fn validate(&self) -> Result<NewAccount, AccountError> {
         let email = self.email.trim();
         let host = self.host.trim();
-        let server = |message: &str| Err(AccountError::new(AccountField::Server, message));
+        let error = |field, message: &str| Err(AccountError::new(field, message));
         if !email.contains('@') {
             return Err(AccountError::new(
                 AccountField::Email,
@@ -67,13 +67,19 @@ impl AccountForm {
             ));
         }
         if host.is_empty() {
-            return server("Enter the IMAP server, like imap.example.org.");
+            return error(
+                AccountField::ImapHost,
+                "Enter the IMAP server, like imap.example.org.",
+            );
         }
         let Some(port) = parse_port(&self.port) else {
-            return server("The IMAP port is a number, usually 993.");
+            return error(AccountField::ImapPort, "The IMAP port is a number, usually 993.");
         };
         if self.starttls {
-            return server("STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993.");
+            return error(
+                AccountField::ImapSecurity,
+                "STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993.",
+            );
         }
         let username = Some(self.username.trim())
             .filter(|name| !name.is_empty())
@@ -82,7 +88,7 @@ impl AccountForm {
             "" => None,
             smtp_host => {
                 let Some(smtp_port) = parse_port(&self.smtp_port) else {
-                    return server("The SMTP port is a number, usually 465.");
+                    return error(AccountField::SmtpPort, "The SMTP port is a number, usually 465.");
                 };
                 Some(SmtpServer {
                     host: smtp_host.to_owned(),
@@ -536,7 +542,10 @@ impl AccountSetup {
     }
 
     fn fail(&mut self, error: AccountError, cx: &mut Context<Self>) {
-        if error.field == AccountField::Server {
+        if !matches!(
+            error.field,
+            AccountField::Email | AccountField::Password | AccountField::Trust | AccountField::Form
+        ) {
             self.servers_shown = true;
         }
         self.error = Some(error);
@@ -553,7 +562,7 @@ impl AccountSetup {
             .filter(|_| self.unchecked_servers(cx).is_some())
         {
             let message = format!("Check the servers, then tick \u{201c}{confirmation}\u{201d}.");
-            self.error = Some(AccountError::new(AccountField::Server, message));
+            self.error = Some(AccountError::new(AccountField::Trust, message));
             cx.notify();
             return;
         }
@@ -611,7 +620,11 @@ impl AccountSetup {
         let id = match field {
             AccountField::Email => "setup-error-email",
             AccountField::Password => "setup-error-password",
-            AccountField::Server => "setup-error-server",
+            AccountField::ImapHost => "setup-error-imap-host",
+            AccountField::ImapPort => "setup-error-imap-port",
+            AccountField::ImapSecurity => "setup-error-imap-security",
+            AccountField::SmtpPort => "setup-error-smtp-port",
+            AccountField::Trust => "setup-error-trust",
             AccountField::Form => "setup-error",
         };
         Some(
@@ -681,39 +694,58 @@ impl AccountSetup {
             false => ["setup-host", "setup-port", "setup-security", "setup-username"],
         };
         let [host_id, port_id, security_id, username_id] = ids;
+        let errors = match smtp {
+            true => [None, Some(AccountField::SmtpPort), None],
+            false => [
+                Some(AccountField::ImapHost),
+                Some(AccountField::ImapPort),
+                Some(AccountField::ImapSecurity),
+            ],
+        };
+        let [host_error, port_error, security_error] =
+            errors.map(|field| field.and_then(|field| self.error_under(field, cx)));
         v_form()
             .child(
                 field()
                     .label(format!("{protocol} server"))
-                    .child(named(host_id, input(host, checking))),
+                    .child(named(host_id, input(host, checking)))
+                    .children(host_error),
             )
-            .child(field().label("Port").child(named(port_id, input(port, checking))))
             .child(
-                field().label("Security").child(
-                    div().id(security_id).test_support().child(
-                        ButtonGroup::new(SharedString::from(format!("{security_id}-group")))
-                            .outline()
-                            .disabled(checking)
-                            .child(
-                                Button::new(SharedString::from(format!("{security_id}-tls")))
-                                    .label("TLS")
-                                    .selected(!starttls),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("{security_id}-starttls")))
-                                    .label("STARTTLS")
-                                    .selected(starttls),
-                            )
-                            .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
-                                let starttls = picked.first() == Some(&1);
-                                match smtp {
-                                    true => this.smtp_starttls = starttls,
-                                    false => this.starttls = starttls,
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                ),
+                field()
+                    .label("Port")
+                    .child(named(port_id, input(port, checking)))
+                    .children(port_error),
+            )
+            .child(
+                field()
+                    .label("Security")
+                    .child(
+                        div().id(security_id).test_support().child(
+                            ButtonGroup::new(SharedString::from(format!("{security_id}-group")))
+                                .outline()
+                                .disabled(checking)
+                                .child(
+                                    Button::new(SharedString::from(format!("{security_id}-tls")))
+                                        .label("TLS")
+                                        .selected(!starttls),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("{security_id}-starttls")))
+                                        .label("STARTTLS")
+                                        .selected(starttls),
+                                )
+                                .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+                                    let starttls = picked.first() == Some(&1);
+                                    match smtp {
+                                        true => this.smtp_starttls = starttls,
+                                        false => this.starttls = starttls,
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .children(security_error),
             )
             .child(
                 field()
@@ -878,26 +910,26 @@ impl Render for AccountSetup {
                                     this.error = None;
                                     cx.notify();
                                 })),
-                        ),
+                        )
+                        .children(self.error_under(AccountField::Trust, cx)),
                 )
             })
             .when(self.servers_shown, |form| {
                 form.child(self.server_fields("IMAP", cx))
                     .child(self.server_fields("SMTP", cx))
             })
-            .children(self.error_under(AccountField::Server, cx))
             .children(self.error_under(AccountField::Form, cx))
             .when(!self.in_dialog, |form| form.child(self.buttons(cx)));
         if self.in_dialog {
             return form.into_any_element();
         }
+        // Top-anchored, not centred, so lines appearing under the fields never move them.
         v_flex()
             .id("account-setup")
             .size_full()
             .items_center()
             .overflow_y_scroll()
             .p(space.xl)
-            .pt(theme::setup_top_margin())
             .child(form)
             .into_any_element()
     }
@@ -1284,7 +1316,7 @@ mod tests {
                     window.find("setup-lookup").bounds(),
                     window.find("setup-untrusted").bounds(),
                     window.find("setup-servers-checked").label().map(str::to_owned),
-                    ["setup-error", "setup-error-server"].map(|id| window.try_find(id).is_some()),
+                    ["setup-error", "setup-error-trust"].map(|id| window.try_find(id).is_some()),
                 )
             })
             .unwrap();
@@ -1331,39 +1363,76 @@ mod tests {
         .unwrap();
         let password = top(cx, window, "setup-password");
         let refused = top(cx, window, "setup-error-password");
-        cx.update(|cx| {
-            setup.update(cx, |setup, cx| {
-                setup.fail(
-                    AccountError {
-                        field: AccountField::Server,
-                        message: "Can't reach imap.example.org:993. Check the server and port.".into(),
-                        detail: Some("Connection refused (os error 111)".into()),
-                    },
-                    cx,
-                );
+        let fail = |cx: &mut TestAppContext, field, detail: Option<&str>| {
+            cx.update(|cx| {
+                setup.update(cx, |setup, cx| {
+                    setup.fail(
+                        AccountError {
+                            field,
+                            message: "One sentence.".into(),
+                            detail: detail.map(str::to_owned),
+                        },
+                        cx,
+                    );
+                });
             });
-        });
-        let [password_error, server_error, detail] = shown(
+        };
+        fail(
             cx,
-            window,
-            ["setup-error-password", "setup-error-server", "setup-error-detail"],
+            AccountField::ImapHost,
+            Some("Connection refused (os error 111)"),
         );
-        let username = top(cx, window, "setup-smtp-username");
-        let unreachable = top(cx, window, "setup-error-server");
+        let [password_error, detail] = shown(cx, window, ["setup-error-password", "setup-error-detail"]);
+        let unreachable = between(cx, window, "setup-host", "setup-error-imap-host", "setup-port");
         cx.update_window(window, |_, window, cx| window.click("setup-error-details", cx))
             .unwrap();
         let [detail_shown] = shown(cx, window, ["setup-error-detail"]);
+        fail(cx, AccountField::ImapPort, None);
+        let imap_port = between(
+            cx,
+            window,
+            "setup-port",
+            "setup-error-imap-port",
+            "setup-security",
+        );
+        fail(cx, AccountField::ImapSecurity, None);
+        let security = between(
+            cx,
+            window,
+            "setup-security",
+            "setup-error-imap-security",
+            "setup-username",
+        );
+        fail(cx, AccountField::SmtpPort, None);
+        let smtp_port = between(
+            cx,
+            window,
+            "setup-smtp-port",
+            "setup-error-smtp-port",
+            "setup-smtp-security",
+        );
         assert_eq!(
             (
                 refused > password,
                 password_error,
-                server_error,
-                unreachable > username,
+                [unreachable, imap_port, security, smtp_port],
                 detail,
                 detail_shown
             ),
-            (true, false, true, true, false, true)
+            (true, false, [true; 4], false, true)
         );
+    }
+
+    /// Whether `error` is drawn below the field `above` and above the next field, `below`.
+    fn between(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        above: &'static str,
+        error: &'static str,
+        below: &'static str,
+    ) -> bool {
+        let [above, error, below] = [above, error, below].map(|id| top(cx, window, id));
+        above < error && error < below
     }
 
     #[gpui_kit::test]
@@ -1446,6 +1515,14 @@ mod tests {
         wait_for_lookup(cx, &setup);
         let shown = confirmation(cx);
         let unticked = refused(cx);
+        let in_notice = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let notice = window.find("setup-untrusted").bounds();
+                let error = window.find("setup-error-trust").bounds();
+                error.origin.y > notice.origin.y && error.bottom() <= notice.bottom()
+            })
+            .unwrap();
         type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.example.net");
         let imap_only = confirmation(cx);
         tick(cx);
@@ -1457,10 +1534,19 @@ mod tests {
         let both = "I trust imap.example.com and smtp.office365.com";
         let refusal = format!("Check the servers, then tick \u{201c}{both}\u{201d}.");
         assert_eq!(
-            (shown, unticked, imap_only, imap_ticked, smtp_back, both_ticked),
+            (
+                shown,
+                unticked,
+                in_notice,
+                imap_only,
+                imap_ticked,
+                smtp_back,
+                both_ticked
+            ),
             (
                 Some(both.to_owned()),
                 (false, Some(refusal.clone())),
+                true,
                 Some("I trust imap.example.com".to_owned()),
                 false,
                 (false, Some(refusal)),
@@ -1645,7 +1731,7 @@ mod tests {
         assert_eq!(
             form.validate(),
             Err(AccountError::new(
-                AccountField::Server,
+                AccountField::SmtpPort,
                 "The SMTP port is a number, usually 465."
             ))
         );
@@ -1660,7 +1746,7 @@ mod tests {
         assert_eq!(
             form.validate(),
             Err(AccountError::new(
-                AccountField::Server,
+                AccountField::ImapPort,
                 "The IMAP port is a number, usually 993."
             ))
         );
@@ -1704,7 +1790,7 @@ mod tests {
         assert_eq!(
             form.validate(),
             Err(AccountError::new(
-                AccountField::Server,
+                AccountField::ImapSecurity,
                 "STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993."
             ))
         );
