@@ -34,4 +34,4 @@ cargo nextest run -p app --test ui -E 'test(settings_add_account_opens_the_form_
 for shot in setup-empty setup-found setup-edited setup-connecting; do
   for mode in light dark; do grep -q "screenshot $shot-$mode.png" scripts/ui/onboarding.txt; done
 done
-for mode in light dark; do grep -q "screenshot alice-01-auth-error-$mode.png" scripts/ui/fixture/alice.txt; done
+for mode in light dark; do grep -q "screenshot setup-auth-error-$mode.png" scripts/ui/fixture/alice.txt; done
