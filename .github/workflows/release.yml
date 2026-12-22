@@ -63,7 +63,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
-          path: merle-*.*
+          path: |
+            merle-*.tar.gz
+            merle-*.zip
           if-no-files-found: error
 
   publish:
@@ -83,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          ls merle-* >/dev/null
-          sha256sum merle-* > SHA256SUMS
-          gh release create "$TAG" merle-* SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --generate-notes \
+          files=$(ls merle-*.tar.gz merle-*.zip)
+          sha256sum $files > SHA256SUMS
+          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --generate-notes \
             --title "Merle ${TAG#v}"
