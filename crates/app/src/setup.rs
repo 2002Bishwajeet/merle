@@ -4,7 +4,7 @@
 //! is saved, with its password in the keyring (SPEC §3.1). The same form edits an account.
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId};
+use engine::{Account, AccountId, SmtpServer};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
@@ -34,13 +34,14 @@ pub struct AccountForm {
     pub username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
     pub editing: bool,
+    /// The SMTP server autoconfig found for the IMAP server in the form.
+    pub smtp: Option<SmtpServer>,
 }
 
 impl AccountForm {
     pub fn validate(&self) -> Result<NewAccount, String> {
         let email = self.email.trim();
         let host = self.host.trim();
-        let username = self.username.trim();
         if !email.contains('@') {
             return Err("Enter your email address, like ada@example.org.".into());
         }
@@ -62,8 +63,17 @@ impl AccountForm {
             password: self.password.clone(),
             host: host.to_owned(),
             port,
-            username: if username.is_empty() { email } else { username }.to_owned(),
+            username: self.login().to_owned(),
+            smtp: self.smtp.clone(),
         })
+    }
+
+    /// The username, or the email address when it is empty.
+    fn login(&self) -> &str {
+        match self.username.trim() {
+            "" => self.email.trim(),
+            username => username,
+        }
     }
 }
 
@@ -181,7 +191,7 @@ impl AccountSetup {
 
     pub fn form(&self, cx: &App) -> AccountForm {
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        AccountForm {
+        let mut form = AccountForm {
             email: value(&self.email),
             password: value(&self.password),
             host: value(&self.host),
@@ -189,7 +199,22 @@ impl AccountSetup {
             starttls: self.starttls,
             username: value(&self.username),
             editing: self.editing.is_some(),
+            smtp: None,
+        };
+        form.smtp = self.found_smtp(&form, cx);
+        form
+    }
+
+    /// The SMTP server the lookup found, while the form holds the IMAP server it came with. One
+    /// that logs in as the IMAP login follows the username the form holds.
+    fn found_smtp(&self, form: &AccountForm, cx: &App) -> Option<SmtpServer> {
+        let (_, found) = self.looked_up.as_ref()?;
+        let found = found.as_ref().filter(|_| self.guessed_host_in_form(cx))?;
+        let mut smtp = found.smtp.clone();
+        if smtp.username == found.username {
+            form.login().clone_into(&mut smtp.username);
         }
+        Some(smtp)
     }
 
     /// Whether the address's server is being looked up.
@@ -523,8 +548,10 @@ mod tests {
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
-                 </socketType><username>%EMAILADDRESS%</username></incomingServer></emailProvider>\
-                 </clientConfig>"
+                 </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                 type=\"smtp\"><hostname>smtp.office365.com</hostname><port>587</port><socketType>\
+                 STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
+                 </emailProvider></clientConfig>"
                     .to_owned()
             })
         }
@@ -662,6 +689,49 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    async fn the_smtp_server_found_goes_with_the_account(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let smtp = |cx: &mut TestAppContext| {
+            cx.update(|cx| setup.read(cx).form(cx).validate().unwrap().smtp)
+                .map(|smtp| (smtp.host, smtp.port, smtp.tls, smtp.username))
+        };
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let found = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.username, "grace.h");
+        let other_login = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.host, "imap.example.org");
+        let other_server = smtp(cx);
+        let office365 = |username: &str| {
+            Some((
+                "smtp.office365.com".to_owned(),
+                587,
+                engine::TlsMode::StartTls,
+                username.to_owned(),
+            ))
+        };
+        assert_eq!(
+            (found, other_login, other_server),
+            (office365("grace@example.com"), office365("grace.h"), None)
+        );
+    }
+
+    /// Sets the input `field` picks to `value`.
+    fn type_in(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+        field: fn(&AccountSetup) -> &Entity<InputState>,
+        value: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            let input = field(setup.read(cx)).clone();
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        })
+        .unwrap();
+    }
+
     fn alice() -> AccountForm {
         AccountForm {
             email: " alice@example.org ".into(),
@@ -671,6 +741,7 @@ mod tests {
             starttls: false,
             username: String::new(),
             editing: false,
+            smtp: None,
         }
     }
 
@@ -685,15 +756,21 @@ mod tests {
     }
 
     #[test]
-    fn the_username_defaults_to_the_email_address() {
+    fn the_username_defaults_to_the_email_address_and_the_smtp_server_found_is_kept() {
+        let smtp = SmtpServer::named_like("imap.example.net", "alice");
+        let form = AccountForm {
+            smtp: Some(smtp.clone()),
+            ..alice()
+        };
         assert_eq!(
-            alice().validate(),
+            form.validate(),
             Ok(NewAccount {
                 email: "alice@example.org".into(),
                 password: "app password".into(),
                 host: "imap.example.org".into(),
                 port: 993,
                 username: "alice@example.org".into(),
+                smtp: Some(smtp),
             })
         );
     }
