@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T11:21:51+01:00	start	new branch from origin/main	no remote branch, no trail	git ls-remote exit 2	started
+2026-12-22T11:21:51+01:00	design	allowlist is Agents.recipients in engine settings, table agent_recipients (0024)	settings already carry agent access; app edits via change_settings; one global list per issue default	crates/engine/src/settings.rs:115	chosen
+2026-12-22T11:21:51+01:00	design	allowlist enforced only when the server follows agent settings	matches access(): unfollowed servers (tests) see everything; merle-mcp always follows settings (run.rs)	crates/mcp/src/run.rs:46	chosen
+2026-12-22T11:32:48+01:00	unit	engine Agents.recipients + store table 0024	tests first, then code	.harness verify engine+store blocks	pass 19/19

@@ -25,6 +25,7 @@ fn changed() -> Settings {
                 mailbox: "Spam".into(),
                 visible: true,
             }],
+            recipients: vec!["bob@example.com".into(), "carol@example.com".into()],
         },
     }
 }
@@ -64,6 +65,45 @@ fn saving_settings_again_replaces_them() {
     fixture.store.save_settings(&changed()).unwrap();
     fixture.store.save_settings(&Settings::default()).unwrap();
     assert_eq!(fixture.store.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn the_recipient_allowlist_is_empty_until_saved_and_survives_reopening() {
+    let mut fixture = open();
+    let empty = fixture.store.settings().unwrap().agents.recipients;
+    let mut settings = Settings::default();
+    settings.agents.allow_recipient("Bob@Example.com", true);
+    fixture.store.save_settings(&settings).unwrap();
+    drop(fixture.store);
+    let store = Store::open(&fixture.path, &common::key()).unwrap();
+    assert_eq!(
+        (empty, store.settings().unwrap().agents.recipients),
+        (Vec::<String>::new(), vec!["bob@example.com".to_owned()])
+    );
+}
+
+#[test]
+fn a_contact_never_joins_the_recipient_allowlist() {
+    let mut fixture = open();
+    let bob = engine::Address {
+        name: None,
+        email: "bob@example.com".into(),
+    };
+    fixture
+        .store
+        .record_sent("<sent@example.com>", &[bob], std::time::SystemTime::now())
+        .unwrap();
+    fixture
+        .store
+        .add_messages(fixture.inbox, &[message(1, "Hello")])
+        .unwrap();
+    assert_eq!(
+        (
+            fixture.store.suggest("bob", 5).unwrap().len(),
+            fixture.store.settings().unwrap().agents.recipients
+        ),
+        (1, Vec::<String>::new())
+    );
 }
 
 #[test]
