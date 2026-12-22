@@ -16,9 +16,10 @@ Done (commits on this branch):
 - scripts/ui/compose.txt: new, suggestions, reply, written, attachments, closed, resumed, checks; light and
   dark. Run under xvfb with the driver build; all 18 shots opened (evidence/262/, not committed).
 
-Gate: verify passed locally at d5e5a3c; CI at d5e5a3c failed only on the new compose unit test (it was
-order-dependent and got quarantined as a flip, issue #357). 756cb79 makes the collapse deterministic.
+Gate: ci-gate passed on CI at 6075d8f (test, gate, ui, platforms all green; verify passed locally).
+The earlier flip quarantine of the compose unit test (issue #357) came from the event-only collapse that
+756cb79 replaced.
 
-Next: confirm ci-gate green on 756cb79.
+Next: PR stage.
 
 Open questions: none.
