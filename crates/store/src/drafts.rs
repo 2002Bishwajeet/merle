@@ -410,6 +410,7 @@ mod tests {
                     reply_to: None,
                     signature: String::new(),
                 }),
+                oauth: None,
             })
             .unwrap();
         store
