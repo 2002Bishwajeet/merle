@@ -1245,8 +1245,8 @@ impl Compose {
         if !self.expanded {
             let (recipients, subject) = self.summed_up(cx);
             let summary = match &from {
-                Some(from) => format!("From {from} \u{b7} To {recipients} \u{b7} {subject}"),
-                None => format!("To {recipients} \u{b7} {subject}"),
+                Some(from) => format!("From {from} · To {recipients} · {subject}"),
+                None => format!("To {recipients} · {subject}"),
             };
             return h_flex()
                 .id("compose-header")
@@ -1264,11 +1264,11 @@ impl Compose {
                     header
                         .child(div().text_color(theme.muted_foreground).child("From"))
                         .child(div().flex_none().child(from))
-                        .child(div().text_color(theme.muted_foreground).child("\u{b7}"))
+                        .child(div().text_color(theme.muted_foreground).child("·"))
                 })
                 .child(div().text_color(theme.muted_foreground).child("To"))
                 .child(div().min_w_0().truncate().child(recipients))
-                .child(div().text_color(theme.muted_foreground).child("\u{b7}"))
+                .child(div().text_color(theme.muted_foreground).child("·"))
                 .child(div().flex_1().min_w_0().truncate().child(subject))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_recipients(window, cx)))
                 .into_any_element();
@@ -1289,25 +1289,15 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
-        let copy_toggle = |id: &'static str, label: &'static str, shown: bool| {
-            (!shown).then(|| {
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .label(label)
-                    .tooltip(if label == "Cc" {
-                        "Add Cc recipients"
-                    } else {
-                        "Add Bcc recipients"
-                    })
-            })
+        let copy_toggle = |id: &'static str, label: &'static str, tooltip: &'static str, shown: bool| {
+            (!shown).then(|| Button::new(id).ghost().small().label(label).tooltip(tooltip))
         };
         let focused = |field: &Entity<RecipientInput>| field.read(cx).is_focused(window, cx);
         let to = row("To", focused(&self.to), self.to.clone().into_any_element())
-            .children(copy_toggle("compose-show-cc", "Cc", self.cc_shown).map(|cc| {
+            .children(copy_toggle("compose-show-cc", "Cc", "Add Cc recipients", self.cc_shown).map(|cc| {
                 cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))
             }))
-            .children(copy_toggle("compose-show-bcc", "Bcc", self.bcc_shown).map(|bcc| {
+            .children(copy_toggle("compose-show-bcc", "Bcc", "Add Bcc recipients", self.bcc_shown).map(|bcc| {
                 bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))
             }));
         v_flex()
