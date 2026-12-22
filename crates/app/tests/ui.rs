@@ -1993,6 +1993,8 @@ async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     let wide = bounds_of(cx, *window, "sheet").left();
     resize(cx, *window, 1100., 800.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
     let rail = bounds_of(cx, *window, "sheet").left();
     let mark = bounds_of(cx, *window, "mark");
     let labels = sidebar_labels(cx, *window);
