@@ -147,7 +147,7 @@ jobs:
           if ! affected=$(scripts/affected.sh); then
             echo "affected.sh failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
           fi
-          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)' || true)
+          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^(scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)|\.github/workflows/ci\.yml)' || true)
           if grep -qwE 'ALL|app' <<<"$affected" || [ -n "$ui_files" ]; then echo run=true >> "$GITHUB_OUTPUT"
           else echo "app not affected; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
@@ -173,6 +173,61 @@ jobs:
           name: evidence
           path: evidence/
           if-no-files-found: ignore
+
+  # Shows the UI check's screenshots on the PR: the PNGs go to the `ci-screenshots` branch and one comment embeds them.
+  # It runs no code from the PR, only GitHub's own actions and git, so the write token never meets PR code. PRs from
+  # forks get a read-only token and skip it.
+  screenshots:
+    name: screenshots
+    needs: ui
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evidence
+          path: evidence
+        continue-on-error: true
+      - name: Publish and comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t pngs < <(find evidence -name '*.png' 2>/dev/null | sort | head -40)
+          [ ${#pngs[@]} -gt 0 ] || { echo "no screenshots"; exit 0; }
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git init -q shots && cd shots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
+          rm -rf "pr-$PR" && mkdir -p "pr-$PR"
+          for f in "${pngs[@]}"; do
+            rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
+          done
+          git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}"
+          for _ in 1 2 3; do
+            git push -q "$repo" HEAD:ci-screenshots && break
+            git fetch -q --depth 1 "$repo" ci-screenshots && git rebase -q FETCH_HEAD
+          done
+          base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/$(git rev-parse HEAD)/pr-$PR"
+          {
+            echo "<!-- ci-screenshots -->"
+            echo "### UI screenshots at ${SHA:0:7}"
+            echo
+            for f in "${pngs[@]}"; do
+              rel=${f#evidence/}
+              echo "<details open><summary>${rel%.png}</summary>"; echo; echo "![${rel%.png}](${base}/${rel})"; echo; echo "</details>"
+            done
+          } > ../comment.md
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- ci-screenshots -->")) | .id' | tail -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null
+          else gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file ../comment.md; fi
 
   # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. Not a required check yet
   # (gate.ci_jobs), so a red platform job shows up on the PR without blocking the lander, until the platform epic lands.
