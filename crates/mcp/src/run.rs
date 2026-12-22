@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{Account, AccountId, TlsMode};
+use engine::{Account, AccountId, Connect, Credential};
 use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
 use rustls::ClientConfig;
 
-use crate::{Connect, MailServer, serve_stdio};
+use crate::{MailServer, serve_stdio};
 
 /// `merle-mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
@@ -41,7 +41,7 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
     let store = Store::open_with(&path, keys).map_err(|e| e.to_string())?;
     let server = MailServer::new(
         store,
-        KeyringConnect::new(imap::web_tls(), mail_store::account_password),
+        KeyringConnect::new(imap::web_tls(), mail_store::account_credential),
     )
     .following_agent_settings();
     tokio::runtime::Builder::new_current_thread()
@@ -52,22 +52,36 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Signs in with the account's password from the OS keyring. A refused sign-in is remembered
-/// until the process exits, because retrying a refused password risks locking the account.
+/// Signs in with the account's password, or OAuth refresh token, from the OS keyring; an OAuth
+/// grant is kept, so its access token serves every connection until it nears expiry. A refused
+/// sign-in is remembered until the process exits, because retrying a refused password risks
+/// locking the account.
 #[derive(Clone)]
 struct KeyringConnect {
     tls: Arc<ClientConfig>,
-    password: fn(&Account) -> mail_store::Result<String>,
+    credential: fn(&Account) -> mail_store::Result<Credential>,
+    credentials: Arc<Mutex<HashMap<AccountId, Credential>>>,
     refused: Arc<Mutex<HashSet<AccountId>>>,
 }
 
 impl KeyringConnect {
-    fn new(tls: Arc<ClientConfig>, password: fn(&Account) -> mail_store::Result<String>) -> Self {
+    fn new(tls: Arc<ClientConfig>, credential: fn(&Account) -> mail_store::Result<Credential>) -> Self {
         Self {
             tls,
-            password,
+            credential,
+            credentials: Arc::default(),
             refused: Arc::default(),
         }
+    }
+
+    fn credential(&self, account: &Account) -> engine::Result<Credential> {
+        let mut credentials = self.credentials.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(credential) = credentials.get(&account.id) {
+            return Ok(credential.clone());
+        }
+        let credential = (self.credential)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
+        credentials.insert(account.id, credential.clone());
+        Ok(credential)
     }
 
     fn refused(&self) -> std::sync::MutexGuard<'_, HashSet<AccountId>> {
@@ -79,30 +93,23 @@ impl Connect for KeyringConnect {
     type Session = imap::Session;
 
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
-        if account.tls != TlsMode::Implicit {
-            return Err(engine::Error::Network(
-                "only IMAP over TLS (port 993) is supported".into(),
-            ));
-        }
         if self.refused().contains(&account.id) {
             return Err(engine::Error::Auth(
                 "the sign-in was refused earlier; fix the password in the app and restart".into(),
             ));
         }
-        let password = (self.password)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
-        let mut session = imap::Session::connect(&account.host, account.port, self.tls.clone()).await?;
-        let signed_in = engine::ImapSession::login(&mut session, &account.username, &password).await;
+        let credential = self.credential(account)?;
+        let signed_in = imap::sign_in(account, &credential, self.tls.clone(), imap::CONNECT_TIMEOUT).await;
         if matches!(signed_in, Err(engine::Error::Auth(_))) {
             self.refused().insert(account.id);
         }
-        signed_in?;
-        Ok(session)
+        signed_in
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use engine::{Identities, Identity};
+    use engine::{Identities, Identity, TlsMode};
 
     use super::*;
 
@@ -110,6 +117,7 @@ mod tests {
         Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.com".into(),
             port: 143,
             tls,
@@ -121,12 +129,17 @@ mod tests {
                 reply_to: None,
                 signature: String::new(),
             }),
+            oauth: None,
         }
+    }
+
+    fn password(password: &str) -> Credential {
+        Credential::Password(password.into())
     }
 
     #[tokio::test]
     async fn keyring_connect_refuses_accounts_without_implicit_tls() {
-        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_password);
+        let connect = KeyringConnect::new(imap::web_tls(), |_| Ok(password("secret")));
         for tls in [TlsMode::StartTls, TlsMode::Plain] {
             let error = connect.connect(&account(tls)).await.err();
             assert!(
@@ -138,7 +151,7 @@ mod tests {
 
     #[tokio::test]
     async fn keyring_connect_fails_fast_for_an_account_whose_sign_in_was_refused() {
-        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_password);
+        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_credential);
         connect.refused().insert(AccountId(1));
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
@@ -169,7 +182,7 @@ mod tests {
             return;
         }
         fixture::reset();
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(fixture::ALICE.password.into()));
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password(fixture::ALICE.password)));
         let mut session = connect
             .connect(&alice())
             .await
@@ -181,7 +194,7 @@ mod tests {
                 .is_empty()
         );
 
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok("wrong".into()));
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password("wrong")));
         let first = connect.connect(&alice()).await.err();
         assert!(matches!(first, Some(engine::Error::Auth(_))), "{first:?}");
         assert!(connect.refused().contains(&alice().id));

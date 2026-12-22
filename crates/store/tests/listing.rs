@@ -201,6 +201,23 @@ fn a_threads_messages_in_the_mailbox_come_oldest_first_with_their_copy_there() {
 }
 
 #[test]
+fn a_mailbox_counts_every_message_it_holds_read_or_not() {
+    let mut fixture = open();
+    let mut seen = at(2, "Seen", 200);
+    seen.flags = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    add(&mut fixture, &[at(1, "Unseen", 100), seen]);
+    let empty = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Drafts"))
+        .unwrap();
+    let counts = [fixture.inbox, empty].map(|mailbox| fixture.store.message_count(mailbox).unwrap());
+    assert_eq!(counts, [2, 0]);
+}
+
+#[test]
 fn each_mailbox_comes_with_its_unseen_messages_counted() {
     let mut fixture = open();
     let mut seen = at(2, "Seen", 200);

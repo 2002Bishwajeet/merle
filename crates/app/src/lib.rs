@@ -19,6 +19,7 @@ mod labels;
 mod later;
 pub mod mail;
 mod markup;
+mod onboarding;
 mod openpgp;
 mod palette;
 pub mod profile;
@@ -31,6 +32,7 @@ pub mod theme;
 mod thread_list;
 mod thumbnail;
 mod unsubscribe;
+pub mod update;
 
 use engine::MailKey;
 use gpui_kit::{

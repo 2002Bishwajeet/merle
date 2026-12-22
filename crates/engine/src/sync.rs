@@ -21,8 +21,8 @@ const UIDS_PER_FETCH: usize = 200;
 /// How long the watcher goes at most between syncs of every mailbox, which also bounds IDLE:
 /// under the 29 minutes after which RFC 2177 lets a server log out an idle client.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(15 * 60);
-const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const INBOX: &str = "INBOX";
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub(crate) const INBOX: &str = "INBOX";
 /// Without CONDSTORE, how many of the newest messages a sync compares flags of, unless it
 /// compares them all.
 const FLAG_WINDOW: usize = 1000;
@@ -88,11 +88,14 @@ pub trait LocalStore {
     /// Records whether the server keeps keywords a client makes up in `mailbox`.
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()>;
 
-    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<()>;
+    /// Stores new messages of `mailbox`; returns the UIDs among them that took the place of a
+    /// copy a queued move put there.
+    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> Result<Vec<Uid>>;
 
     /// Sets the flags of the stored messages among `updates`, with the queued flag changes to
-    /// them made again on top; other UIDs are skipped.
-    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()>;
+    /// them made again on top; other UIDs are skipped. Returns the UIDs whose message was unread
+    /// and not deleted, and is now read or deleted.
+    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>>;
 
     /// Takes `uids` out of `mailbox`, and deletes every message left in no mailbox.
     fn remove_messages(&mut self, mailbox: MailboxId, uids: &[Uid]) -> Result<()>;
@@ -189,6 +192,9 @@ pub enum SyncEvent {
     Watching,
     /// The Inbox watcher lost its connection, or could not open one, and tries again `after`.
     Retrying { after: Duration, error: Error },
+    /// A POP3 message of `size` octets is over the download limit, so it stays on the server,
+    /// undownloaded and never deleted. Reported on every poll that lists it.
+    TooLarge { uidl: String, size: u64 },
 }
 
 /// What a wake of [`watch_inbox`] asks for. Every wake replays the queued actions first.
@@ -759,7 +765,7 @@ async fn update_stored(
     report_failure(result, name.to_owned(), on_event)
 }
 
-async fn wait_out<Z, W>(
+pub(crate) async fn wait_out<Z, W>(
     pause: Duration,
     pacing: &Pacing,
     sleep: &mut impl FnMut(Duration) -> Z,
@@ -840,7 +846,7 @@ async fn replay_reporting(
     }
 }
 
-async fn first_of<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+pub(crate) async fn first_of<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
     let (mut a, mut b) = (pin!(a), pin!(b));
     poll_fn(|cx| match a.as_mut().poll(cx) {
         Poll::Ready(out) => Poll::Ready(out),

@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 
 use crate::components::{
-    BodyNotice, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton, Trust,
-    undo_toast,
+    BodyNotice, Count, Density, EmptyState, MailboxRow, MessageRow, ReaderHeader, Signature, ToolbarButton,
+    Trust, undo_toast,
 };
 use crate::reader::Body;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -138,11 +138,16 @@ impl Gallery {
                         .child(
                             MailboxRow::new("Inbox", IconName::Inbox)
                                 .unread(3334)
-                                .active(true),
+                                .active(true)
+                                .item(cx),
                         )
-                        .child(MailboxRow::new("Drafts", IconName::FilePen).unread(2))
-                        .child(MailboxRow::new("Sent", IconName::Send))
-                        .child(MailboxRow::new("Archive", IconName::Archive)),
+                        .child(
+                            MailboxRow::new("Drafts", IconName::FilePen)
+                                .count(Count::Total(2))
+                                .item(cx),
+                        )
+                        .child(MailboxRow::new("Sent", IconName::Send).item(cx))
+                        .child(MailboxRow::new("Archive", IconName::Archive).item(cx)),
                 ),
             )
     }
@@ -202,6 +207,7 @@ impl Gallery {
         let bodies = [
             Body::Fetching,
             Body::Offline,
+            Body::TooLarge,
             Body::Failed("network error: connection reset".into()),
             Body::Preparing,
         ];
@@ -212,6 +218,7 @@ impl Gallery {
                     BodyNotice::new(("gallery-body-notice", index), body.notice().unwrap_or_default());
                 match body {
                     Body::Failed(_) => notice.on_retry(|_, _, _| {}),
+                    Body::TooLarge => notice.on_download(|_, _, _| {}),
                     _ => notice,
                 }
             }))

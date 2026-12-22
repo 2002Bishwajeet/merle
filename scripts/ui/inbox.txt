@@ -1,17 +1,15 @@
-# The account setup a new profile opens with, then the inbox over a demo account of 10,000
-# generated messages under the five corpus newsletters (#13), at 1280x800 in light and dark: its
-# comfortable rows, two of them checked with the cursor on the third (#252), then 5,000 rows
-# down (thread 5000 selected), then those rows compact.
-appearance light
-screenshot setup-first-run-light.png
-appearance dark
-screenshot setup-first-run-dark.png
+# The inbox over a demo account of 10,000 generated messages under the five corpus newsletters
+# (#13): the shell (#251) at 1280x800 and at 900x700, where the sidebar is an icon rail, in light
+# and dark; its comfortable rows, two of them checked with the cursor on the third (#252); then
+# 5,000 rows down (thread 5000 selected), also at 900x700, then those rows compact.
 seed 10000
 wait-idle
+resize 1280x800
+wait-idle
 appearance light
-screenshot inbox-light.png
+screenshot inbox-1280x800-light.png
 appearance dark
-screenshot inbox-dark.png
+screenshot inbox-1280x800-dark.png
 key x
 key j
 key x
@@ -25,6 +23,14 @@ wait-idle
 screenshot inbox-row-5000-light.png
 appearance dark
 screenshot inbox-row-5000-dark.png
+resize 900x700
+wait-idle
+appearance light
+screenshot inbox-900x700-light.png
+appearance dark
+screenshot inbox-900x700-dark.png
+resize 1280x800
+wait-idle
 key ctrl-,
 click 0-1
 click density-compact

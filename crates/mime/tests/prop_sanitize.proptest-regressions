@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7b1d65f013608e5be0d5bd85fb8ba21a358b49ec7ec4e68221566949747b6d00 # shrinks to html = "<a style=\"background-image:image-set('https://example.com/p.png' 1x)\">"

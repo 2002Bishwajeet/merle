@@ -28,12 +28,14 @@ pub enum TlsMode {
     Plain,
 }
 
-/// An IMAP/SMTP account. The password lives in the OS keyring, never here.
+/// An IMAP/SMTP or POP3/SMTP account. `host`, `port` and `tls` name the incoming server. The
+/// password, or the OAuth refresh token, lives in the OS keyring, never here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
     /// What the user calls the account, such as "Work"; `None` names it by its address.
     pub name: Option<String>,
+    pub protocol: Protocol,
     pub host: String,
     pub port: u16,
     pub tls: TlsMode,
@@ -41,6 +43,22 @@ pub struct Account {
     /// Where the account submits mail.
     pub smtp: SmtpServer,
     pub identities: Identities,
+    /// Signs in to IMAP and SMTP with this provider's OAuth 2.0 access tokens instead of a password.
+    pub oauth: Option<crate::Provider>,
+}
+
+/// How an account receives mail.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    #[default]
+    Imap,
+    /// Mail is downloaded from the server's one mailbox into the local Inbox; the account's
+    /// other mailboxes are local (SPEC §3.2a).
+    Pop3 {
+        /// Days after its download at which a message is deleted from the server. `None` leaves
+        /// it there (the default); `Some(0)` deletes it as soon as it is stored.
+        delete_after_days: Option<u32>,
+    },
 }
 
 /// Where and as whom an account submits mail. The password lives in the OS keyring, never here.
