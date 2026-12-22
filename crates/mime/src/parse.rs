@@ -130,9 +130,7 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         attachments: attachments.into_iter().map(attachment).collect(),
         pgp,
         protected_part: protected_part(root),
-        protected_headers: root
-            .content_type()
-            .is_some_and(|ct| ct.attribute("hp").is_some()),
+        protected_headers: root.content_type().is_some_and(|ct| ct.attribute("hp").is_some()),
         unsubscribe: Unsubscribe::from_fields(&fields),
     }
 }

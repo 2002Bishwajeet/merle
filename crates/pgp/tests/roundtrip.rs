@@ -235,7 +235,10 @@ fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
 fn a_signature_without_protected_headers_leaves_the_subject_unsigned() {
     let (ann, bob, raw) = ann_to_bob(Protection::Sign);
     let opened = open(&raw, slice::from_ref(&ann.key), &bob.store).unwrap();
-    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), false));
+    assert_eq!(
+        (opened.signature, opened.subject_signed),
+        (Some(signed_by(&ann)), false)
+    );
 }
 
 /// Ann's `multipart/signed` message under `subject`, signing protected headers (RFC 9788) that
@@ -265,7 +268,10 @@ fn a_signature_over_protected_headers_naming_the_subject_signs_the_subject() {
     let ann = person("Ann");
     let raw = signed_with_protected_headers(&ann, "Plans", "Plans");
     let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
-    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), true));
+    assert_eq!(
+        (opened.signature, opened.subject_signed),
+        (Some(signed_by(&ann)), true)
+    );
 }
 
 #[test]
@@ -273,7 +279,10 @@ fn protected_headers_naming_another_subject_leave_the_subject_unsigned() {
     let ann = person("Ann");
     let raw = signed_with_protected_headers(&ann, "Wire the money", "Plans");
     let opened = open(&raw, slice::from_ref(&ann.key), &MemoryStore::default()).unwrap();
-    assert_eq!((opened.signature, opened.subject_signed), (Some(signed_by(&ann)), false));
+    assert_eq!(
+        (opened.signature, opened.subject_signed),
+        (Some(signed_by(&ann)), false)
+    );
 }
 
 #[test]

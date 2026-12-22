@@ -444,7 +444,10 @@ fn a_signature_without_protected_headers_leaves_the_subject_unsigned() {
     let ca = Ca::new("Test CA");
     let raw = protect(&draft(BOB), Protection::Sign, &[], &ca.issue(ANN)).unwrap();
     let opened = open_now(&raw, &[], &ca).unwrap();
-    assert_eq!((status(&opened), opened.subject_signed), (Some(SignatureStatus::Valid), false));
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), false)
+    );
 }
 
 #[test]
@@ -452,7 +455,10 @@ fn a_signature_over_protected_headers_naming_the_subject_signs_the_subject() {
     let ca = Ca::new("Test CA");
     let entity = b"Content-Type: text/plain; hp=\"clear\"\r\nSubject: Opaque\r\n\r\nhi";
     let opened = open_now(&opaque_signed(entity, &ca.issue(ANN)), &[], &ca).unwrap();
-    assert_eq!((status(&opened), opened.subject_signed), (Some(SignatureStatus::Valid), true));
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), true)
+    );
 }
 
 #[test]
@@ -460,5 +466,8 @@ fn protected_headers_naming_another_subject_leave_the_subject_unsigned() {
     let ca = Ca::new("Test CA");
     let entity = b"Content-Type: text/plain; hp=\"clear\"\r\nSubject: Plans\r\n\r\nhi";
     let opened = open_now(&opaque_signed(entity, &ca.issue(ANN)), &[], &ca).unwrap();
-    assert_eq!((status(&opened), opened.subject_signed), (Some(SignatureStatus::Valid), false));
+    assert_eq!(
+        (status(&opened), opened.subject_signed),
+        (Some(SignatureStatus::Valid), false)
+    );
 }
