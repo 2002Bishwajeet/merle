@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -79,3 +79,39 @@ tokio = { version = "1", features = ["io-util", "rt"] }
 
 [lints]
 workspace = true
+
+# Installers, built by scripts/release/package.sh (docs/RELEASING.md). Paths are relative to this crate.
+[package.metadata.packager]
+product-name = "Merle"
+identifier = "io.github.2002bishwajeet.merle"
+description = "A desktop email client with OpenPGP and an MCP server for agents"
+long-description = """\
+A desktop email client written in Rust, with IMAP and SMTP, OpenPGP, an encrypted local store with \
+instant search, and an MCP server (merle-mcp) so agents can use your mail with your permission."""
+homepage = "https://github.com/2002Bishwajeet/merle"
+authors = ["Merle contributors"]
+publisher = "Merle"
+category = "Productivity"
+# The MCP server ships beside the app, so agents find `merle-mcp` where Merle is installed.
+binaries = [{ path = "merle", main = true }, { path = "merle-mcp" }]
+icons = [
+  "../../packaging/icons/merle-*.png",
+  "../../packaging/icons/merle.icns",
+]
+
+[package.metadata.packager.deb]
+desktop-template = "../../packaging/linux/merle.desktop"
+section = "mail"
+# What `merle` links, plus what GPUI loads at run time (Vulkan, Wayland).
+depends = [
+  "libfontconfig1",
+  "libfreetype6",
+  "libvulkan1",
+  "libwayland-client0",
+  "libxcb1",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+]
+
+[package.metadata.packager.nsis]
+installer-icon = "../../packaging/icons/merle.ico"

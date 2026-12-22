@@ -118,6 +118,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// How many messages `mailbox` holds, read or not, snoozed ones aside.
+    pub fn message_count(&self, mailbox: MailboxId) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT count(*) FROM mailbox_messages c WHERE c.mailbox_id = ?1 AND NOT {SNOOZED}"
+        ))?;
+        Ok(stmt.query_row([mailbox.0], |row| row.get(0))?)
+    }
+
     /// The mailboxes of `account` by name, each with how many of its messages are unread.
     pub fn mailboxes_with_unread(&self, account: AccountId) -> Result<Vec<(MailboxId, Mailbox, usize)>> {
         let mut stmt = self.conn.prepare_cached(&format!(

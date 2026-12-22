@@ -86,9 +86,47 @@ pub enum Status {
     Stopped(String),
 }
 
+/// How far the fetch under way has got, as the last [`SyncEvent::Progress`] said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncProgress {
+    pub mailbox: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+impl SyncProgress {
+    /// "Fetching Inbox · 3,120 of 5,040".
+    pub fn line(&self) -> String {
+        let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
+            true => "Inbox",
+            false => &self.mailbox,
+        };
+        format!(
+            "Fetching {mailbox} · {} of {}",
+            grouped_digits(self.done),
+            grouped_digits(self.total)
+        )
+    }
+}
+
+/// `count` with its thousands grouped by commas, as in 5,040.
+fn grouped_digits(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 pub struct AccountState {
     pub account: Account,
     pub status: Status,
+    /// Kept while the account syncs, from its last progress report.
+    pub progress: Option<SyncProgress>,
     worker: Option<Worker>,
 }
 
@@ -107,7 +145,10 @@ impl AccountState {
     pub fn status_line(&self) -> Option<String> {
         match &self.status {
             Status::UpToDate => None,
-            Status::Syncing => Some("Syncing…".into()),
+            Status::Syncing => Some(self.progress.as_ref().map_or_else(
+                || format!("Connecting to {}…", self.account.host),
+                SyncProgress::line,
+            )),
             Status::NoPassword => Some("No password saved. Edit the account in Settings to sync it.".into()),
             Status::Offline => Some(format!(
                 "Can't reach {}. Working offline; changes will sync when it's back.",
@@ -373,6 +414,7 @@ impl Mail {
                 key: profile.key.clone(),
                 store: Arc::default(),
             };
+            let watching = watch_agents(&profile, cx);
             let mut mail = Mail {
                 profile,
                 store,
@@ -393,14 +435,7 @@ impl Mail {
                 waking: None,
                 agent_log_end: 0,
                 pending_send: None,
-                _watching_agents: cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(AGENT_CHECK).await;
-                        if this.update(cx, Mail::check_agents).is_err() {
-                            break;
-                        }
-                    }
-                }),
+                _watching_agents: watching,
             };
             mail.load_accounts();
             mail.wake_snoozed(cx);
@@ -682,6 +717,7 @@ impl Mail {
             self.accounts.push(AccountState {
                 account,
                 status: Status::NoPassword,
+                progress: None,
                 worker: None,
             });
             if let Some(password) = password {
@@ -945,17 +981,27 @@ impl Mail {
         });
     }
 
-    /// Picks up what agents did over MCP since the last look: a send that waits for the user's
-    /// approval, and drafts queued for the server, for the workers to save.
+    /// Picks up what agents did over MCP since the last look, as [`Mail::apply_agents`] does.
     pub(crate) fn check_agents(&mut self, cx: &mut Context<Self>) {
-        let end = self.store.agent_log_end().unwrap_or(self.agent_log_end);
-        let pending = self.store.pending_agent_send().ok().flatten();
-        let waiting = |pending: &Option<(AgentSend, LocalDraft)>| pending.as_ref().map(|(send, _)| send.id);
-        if end == self.agent_log_end && waiting(&pending) == waiting(&self.pending_send) {
+        let seen = (
+            self.agent_log_end,
+            self.pending_send.as_ref().map(|(send, _)| send.id),
+        );
+        if let Some(activity) = agent_activity(&self.store, seen) {
+            self.apply_agents(activity, cx);
+        }
+    }
+
+    /// Takes in what agents did over MCP: a send that waits for the user's approval, and drafts
+    /// queued for the server, for the workers to save.
+    fn apply_agents(&mut self, activity: AgentActivity, cx: &mut Context<Self>) {
+        let unchanged = activity.end == self.agent_log_end
+            && activity.waiting == self.pending_send.as_ref().map(|(send, _)| send.id);
+        if unchanged {
             return;
         }
-        self.agent_log_end = end;
-        self.pending_send = pending;
+        self.agent_log_end = activity.end;
+        self.pending_send = activity.pending;
         for state in &self.accounts {
             if let Some(worker) = &state.worker {
                 worker.wake.notify_one();
@@ -1256,6 +1302,7 @@ impl Mail {
         let account = Account {
             id: self.next_account_id(),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: new.host.clone(),
             port: new.port,
             tls: TlsMode::Implicit,
@@ -1303,6 +1350,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
+            protocol: engine::Protocol::Imap,
             smtp,
             host: edited.host,
             port: edited.port,
@@ -1523,6 +1571,7 @@ impl Mail {
                 self.accounts.push(AccountState {
                     account,
                     status: Status::NoPassword,
+                    progress: None,
                     worker: None,
                 });
                 self.accounts.len() - 1
@@ -1540,8 +1589,12 @@ impl Mail {
             match report {
                 Report::Sync(account, event) => {
                     changed = true;
+                    let mut progress = None;
                     let status = match event {
-                        SyncEvent::Progress { .. } => Status::Syncing,
+                        SyncEvent::Progress { mailbox, done, total } => {
+                            progress = Some(SyncProgress { mailbox, done, total });
+                            Status::Syncing
+                        }
                         SyncEvent::Watching => Status::UpToDate,
                         SyncEvent::Retrying { .. } => Status::Offline,
                         SyncEvent::Refused { action, error, .. } => {
@@ -1556,11 +1609,16 @@ impl Mail {
                             }
                             continue;
                         }
+                        SyncEvent::TooLarge { .. } => continue,
                     };
                     if status == Status::UpToDate {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                     }
                     self.set_status(account, status);
+                    let state = self.accounts.iter_mut().find(|state| state.account.id == account);
+                    if let (Some(progress), Some(state)) = (progress, state) {
+                        state.progress = Some(progress);
+                    }
                 }
                 Report::Stopped(account, status) => {
                     changed = true;
@@ -1626,8 +1684,16 @@ impl Mail {
 
     pub(crate) fn set_status(&mut self, account: AccountId, status: Status) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+            if status != Status::Syncing {
+                state.progress = None;
+            }
             state.status = status;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report_sync(&mut self, account: AccountId, event: SyncEvent, cx: &mut Context<Self>) {
+        self.receive(vec![Report::Sync(account, event)], cx);
     }
 
     #[cfg(test)]
@@ -2303,8 +2369,12 @@ impl Sender {
     }
 }
 
-/// Puts `draft` back among the drafts being written, as not sent because of `problem`.
+/// Puts `draft` back among the drafts being written, as not sent because of `problem`. An
+/// agent's send of it is given back to the agents' limits.
 fn not_sent(store: &mut Store, draft: LocalDraft, problem: &str) -> Sending {
+    if let Err(error) = store.give_back_agent_send(draft.id) {
+        log::warn!("agent send of draft {} stays counted: {error}", draft.id);
+    }
     let subject = back_in_drafts(store, draft);
     Sending::Failed(format!(
         "Couldn't send {subject}: {problem}. It's in your drafts."
@@ -2345,6 +2415,66 @@ fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<
         .into_iter()
         .map(|draft| (draft.id, not_sent(store, draft, &problem)))
         .collect()
+}
+
+/// What agents did over MCP, as the watcher sees it: the newest logged call, and the send that
+/// waits for the user with its message, if any.
+struct AgentActivity {
+    end: u64,
+    waiting: Option<u64>,
+    pending: Option<(AgentSend, LocalDraft)>,
+}
+
+/// What changed since `seen` (the newest logged call and the send waiting), or `None`. The
+/// waiting send's message is loaded only when the send is a different one.
+fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivity> {
+    let end = store.agent_log_end().unwrap_or(seen.0);
+    let waiting = store.pending_agent_send_id().ok().flatten();
+    if (end, waiting) == seen {
+        return None;
+    }
+    let pending = waiting.and_then(|_| store.pending_agent_send().ok().flatten());
+    Some(AgentActivity {
+        end,
+        waiting,
+        pending,
+    })
+}
+
+/// Looks for agent activity every [`AGENT_CHECK`] on a store connection of its own, off the UI
+/// thread, and applies what it finds.
+fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
+    let (database, key) = (profile.database.clone(), profile.key.clone());
+    let (found, changes) = async_channel::bounded(1);
+    let polling = cx.background_spawn({
+        let timers = cx.background_executor().clone();
+        async move {
+            let Ok(store) = Store::open(&database, &key) else {
+                return;
+            };
+            let mut seen = (0, None);
+            loop {
+                timers.timer(AGENT_CHECK).await;
+                if let Some(activity) = agent_activity(&store, seen) {
+                    seen = (activity.end, activity.waiting);
+                    if found.send(activity).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    cx.spawn(async move |this, cx| {
+        let _polling = polling;
+        while let Ok(activity) = changes.recv().await {
+            if this
+                .update(cx, |mail, cx| mail.apply_agents(activity, cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
 }
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read.
@@ -2445,6 +2575,30 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn sync_progress_reads_with_grouped_counts() {
+        let progress = |mailbox: &str, done, total| {
+            SyncProgress {
+                mailbox: mailbox.into(),
+                done,
+                total,
+            }
+            .line()
+        };
+        assert_eq!(
+            [
+                progress("INBOX", 3120, 5040),
+                progress("Lists/Rust", 7, 999),
+                progress("Archive", 0, 1_250_000),
+            ],
+            [
+                "Fetching Inbox · 3,120 of 5,040",
+                "Fetching Lists/Rust · 7 of 999",
+                "Fetching Archive · 0 of 1,250,000",
+            ]
+        );
+    }
+
     fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Mail>) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
@@ -2498,6 +2652,39 @@ mod tests {
                 Duration::from_secs(mail_store::UNDO_SEND_SECONDS.into()),
                 Some("Notes from Tuesday".to_owned())
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_agent_watch_loads_the_pending_message_only_when_it_changes(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked(cx);
+        let (unchanged, changed) = cx.update(|cx| {
+            let store = mail.read(cx).store();
+            let end = store.agent_log_end().unwrap();
+            let unchanged = agent_activity(store, (end, Some(send))).is_none();
+            let changed = agent_activity(store, (end, None)).and_then(|activity| activity.pending);
+            (unchanged, changed.map(|(asked, draft)| (asked.id, draft.subject)))
+        });
+        assert_eq!(
+            (unchanged, changed),
+            (true, Some((send, "Notes from Tuesday".to_owned())))
+        );
+    }
+
+    #[test]
+    fn a_send_that_fails_is_given_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 3).unwrap();
+        let send = crate::agents::ask_for_demo_send(&mut store).unwrap();
+        store.decide_agent_send(send, true).unwrap();
+        let asked = store.agent_send(send).unwrap().unwrap();
+        let draft = store.draft(asked.draft).unwrap().unwrap();
+        not_sent(&mut store, draft, "the server said no");
+        assert_eq!(
+            store.agent_send(send).unwrap().map(|send| send.state),
+            Some(mail_store::AgentSendState::Returned)
         );
     }
 
@@ -3050,6 +3237,7 @@ mod tests {
         Account {
             id: AccountId(7),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "127.0.0.1".into(),
             port,
             tls: TlsMode::Implicit,
@@ -3652,6 +3840,7 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,
@@ -3675,6 +3864,7 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,

@@ -633,6 +633,22 @@ mod tests {
         addr(Some("Me"), "me@example.com")
     }
 
+    #[test]
+    fn a_local_draft_is_built_as_the_identity_it_is_sent_as() {
+        let mut identities = Identities::new(identity("ada@example.org", "Ada"));
+        identities.add(identity("ada@work.example", "Ada, at work"));
+        let draft = LocalDraft {
+            plain: true,
+            subject: "Hi".into(),
+            ..LocalDraft::new(0, engine::AccountId(1), addr(None, "ADA@work.example"))
+        };
+        let built = Draft::from_local(&draft, &identities, Vec::new());
+        assert_eq!(
+            (built.signature.as_str(), built.subject.as_str(), built.rich),
+            ("Ada, at work", "Hi", false)
+        );
+    }
+
     fn identity(email: &str, signature: &str) -> Identity {
         Identity {
             name: None,
