@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
-    MailboxRole, MessageId, PartBytes, Query,
+    Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId, MailboxRole,
+    MessageId, PartBytes, Query,
 };
 use mail_mime::{
     AgentText, Draft, MessageReading, ParsedMessage, Pgp, TransferDecoder, display_address, parse,

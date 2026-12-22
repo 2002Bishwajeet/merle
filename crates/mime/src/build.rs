@@ -2,11 +2,11 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
-use mail_builder::{IoWriter, MessageBuilder};
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::mime::{MimePart, make_boundary};
+use mail_builder::{IoWriter, MessageBuilder};
 
 use crate::parse::rfc822_date;
 use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
@@ -112,7 +112,11 @@ impl<'f> MessageReading<'f> {
         parts.extend(draft.attachments.iter().map(attachment_part));
         let mut head = serialize(headers(draft).body(MimePart::new(mixed, parts)));
         head.truncate(head.len().saturating_sub(format!("\r\n--{boundary}--\r\n").len()));
-        Self { head, boundary, files }
+        Self {
+            head,
+            boundary,
+            files,
+        }
     }
 
     /// Its headers and text, before the files.
@@ -1075,7 +1079,10 @@ mod tests {
         (parsed.envelope.subject, parsed.text, attachments)
     }
 
-    fn written(message: &MessageReading<'_>, kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>) -> Vec<u8> {
+    fn written(
+        message: &MessageReading<'_>,
+        kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         message.write_to(&mut out, kept).unwrap();
         out
@@ -1113,7 +1120,10 @@ mod tests {
         let message = MessageReading::new(&draft, &files);
         let first = written(&message, |id| Ok(png(id)));
         assert_eq!(
-            (first.starts_with(message.head()), written(&message, |id| Ok(png(id)))),
+            (
+                first.starts_with(message.head()),
+                written(&message, |id| Ok(png(id)))
+            ),
             (true, first)
         );
     }

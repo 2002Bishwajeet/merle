@@ -153,7 +153,8 @@ fn kept_file(conn: &Connection, id: u64) -> Result<Option<(String, Vec<u8>)>> {
     let Some(content_type) = content_type else {
         return Ok(None);
     };
-    let mut chunks = conn.prepare_cached("SELECT bytes FROM kept_file_chunks WHERE file_id = ?1 ORDER BY seq")?;
+    let mut chunks =
+        conn.prepare_cached("SELECT bytes FROM kept_file_chunks WHERE file_id = ?1 ORDER BY seq")?;
     let mut data = Vec::new();
     let mut rows = chunks.query([id])?;
     while let Some(row) = rows.next()? {
@@ -251,7 +252,9 @@ mod tests {
     }
 
     /// Writes "head", then each of `files` as the store keeps it, as a draft's message.
-    fn write_files(files: &[u64]) -> impl FnMut(&mut dyn Write, &mut ReadKept<'_>) -> std::io::Result<()> + '_ {
+    fn write_files(
+        files: &[u64],
+    ) -> impl FnMut(&mut dyn Write, &mut ReadKept<'_>) -> std::io::Result<()> + '_ {
         move |out, kept| {
             out.write_all(b"head")?;
             for &id in files {

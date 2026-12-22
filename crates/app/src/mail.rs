@@ -1187,7 +1187,10 @@ impl Mail {
             .draft(asked.draft)
             .map_err(|error| error.to_string())?
             .ok_or("the agent's message is gone")?;
-        let listed = self.pending_send.as_ref().is_some_and(|(shown, _)| shown.id == send)
+        let listed = self
+            .pending_send
+            .as_ref()
+            .is_some_and(|(shown, _)| shown.id == send)
             && self.pending_files.len() == draft.attachments.len();
         if !draft.attachments.is_empty() && !listed {
             return Err("its attachments are still being read".into());
@@ -2857,7 +2860,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_agent_sends_files_are_read_off_the_ui_thread_before_it_can_be_approved(cx: &mut TestAppContext) {
+    async fn an_agent_sends_files_are_read_off_the_ui_thread_before_it_can_be_approved(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, mail) = open(cx);
         let send = mail.update(cx, |mail, cx| {
             crate::demo::seed(mail.store_mut(), 3).unwrap();
@@ -2883,7 +2888,9 @@ mod tests {
             })
         };
         let at_once = listed(cx);
-        let approved_early = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)).is_ok();
+        let approved_early = mail
+            .update(cx, |mail, cx| mail.approve_agent_send(send, cx))
+            .is_ok();
         cx.run_until_parked();
         assert_eq!(
             (at_once, approved_early, listed(cx)),

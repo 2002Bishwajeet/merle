@@ -355,7 +355,10 @@ async fn a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
         .unwrap();
     let peak = peak_rss(pid);
     client.cancel().await.unwrap();
-    println!("peak RSS of merle-mcp for a draft forwarding 19 MB: {} MiB", peak >> 20);
+    println!(
+        "peak RSS of merle-mcp for a draft forwarding 19 MB: {} MiB",
+        peak >> 20
+    );
     let queued = match store.next_action(AccountId(1)).unwrap().map(|next| next.action) {
         Some(engine::Action::AppendDraft { message, .. }) => mail_mime::parse(&message).attachments.len(),
         _ => 0,
