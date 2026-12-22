@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T07:25:20+01:00	start	new branch from origin/main	no remote branch for #271	git ls-remote exit 2	started
+2026-12-22T07:25:20+01:00	plan	keep .github/workflows/ci.yml unchanged	runner.protected_paths forbids agent edits to workflows; owner drops continue-on-error	.harness/config.toml [runner]	owner action
+2026-12-22T07:25:20+01:00	plan	fix Windows test failure with .gitattributes '* -text'	windows-2025 job: mime corpus snapshot differs by CRLF (64 vs 67 bytes) after autocrlf checkout	CI job 157406390330	planned
+2026-12-22T07:25:20+01:00	plan	toasts via windows 0.62 WinRT (safe API), not tauri-winrt-notification	need a tag per toast to withdraw it on read like Linux closes by id; windows 0.62 is the version GPUI builds; unsafe_code is denied	crates/app/src/desktop.rs:283	planned
+2026-12-22T07:25:20+01:00	plan	single instance: named pipe (tokio) that the first instance serves; second launch opens it and exits	tray close leaves no window, so the first instance must be asked to open one; file lock stays	crates/app/src/main.rs:31	planned
+2026-12-22T07:28:43+01:00	unit	store: profile path split into profile_directory_in; Windows path and Credential Manager tests (cfg windows)	criterion 4 wants a store test on the path; Windows-only asserts run in the platforms job	/tmp log store; crates/store/src/key.rs	2 neutral tests pass

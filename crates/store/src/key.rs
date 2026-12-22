@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -14,11 +15,16 @@ pub const DATABASE: &str = "mail.db";
 pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 
 /// The directory the user's profile lives in: `$RUST_MAIL_HOME`, else `rust-mail` in the
-/// platform's data directory.
+/// platform's data directory (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
+/// `$XDG_DATA_HOME` or `~/.local/share` elsewhere).
 pub fn profile_directory() -> Option<PathBuf> {
-    match std::env::var_os(HOME_VARIABLE) {
+    profile_directory_in(std::env::var_os(HOME_VARIABLE), dirs::data_dir())
+}
+
+fn profile_directory_in(home: Option<OsString>, data: Option<PathBuf>) -> Option<PathBuf> {
+    match home {
         Some(directory) => Some(PathBuf::from(directory)),
-        None => dirs::data_dir().map(|data| data.join("rust-mail")),
+        None => data.map(|data| data.join("rust-mail")),
     }
 }
 
@@ -142,6 +148,33 @@ mod tests {
         if std::env::var_os(HOME_VARIABLE).is_none() {
             assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
         }
+    }
+
+    #[test]
+    fn the_profile_lives_in_rust_mail_in_the_data_directory_unless_overridden() {
+        let data = PathBuf::from("data");
+        let overridden = profile_directory_in(Some("elsewhere".into()), Some(data.clone()));
+        assert_eq!(overridden, Some(PathBuf::from("elsewhere")));
+        assert_eq!(profile_directory_in(None, Some(data)), Some(PathBuf::from("data/rust-mail")));
+        assert_eq!(profile_directory_in(None, None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_profile_lives_in_rust_mail_in_appdata_on_windows() {
+        let appdata = PathBuf::from(std::env::var_os("APPDATA").expect("Windows sets APPDATA"));
+        assert_eq!(
+            profile_directory_in(None, dirs::data_dir()),
+            Some(appdata.join("rust-mail"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_keyring_is_windows_credential_manager() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().expect("keyring sets the default store");
+        assert!(store.vendor().contains("Windows Credential Manager"), "{}", store.vendor());
     }
 
     fn mock_entry() -> keyring::Entry {
