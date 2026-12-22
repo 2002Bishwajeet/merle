@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     Account, AccountId, Action, Address, Agents, Answer, Connect, LocalDraft, MailboxId, MailboxRole,
-    MessageId, Query,
+    MessageId, Query, is_format_char,
 };
 use mail_mime::{AgentText, Draft, ParsedMessage, Pgp, build_message, display_address, parse};
 use mail_pgp::{Fingerprint, SecretKeyStore};
@@ -24,7 +24,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
@@ -1282,12 +1281,6 @@ fn plain_email(email: &str) -> bool {
         && !email.contains(|c: char| {
             c.is_whitespace() || c.is_control() || is_format_char(c) || "<>,;:\"()[]\\".contains(c)
         })
-}
-
-/// Unicode category Cf: bidirectional overrides, zero-width characters and the like, which
-/// change how a recipient reads without changing what it is.
-fn is_format_char(c: char) -> bool {
-    c.general_category() == GeneralCategory::Format
 }
 
 /// Never the error itself: an IMAP error can quote the server, and with it a message.

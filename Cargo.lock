@@ -442,7 +442,6 @@ dependencies = [
  "skrifa 0.50.0",
  "tempfile",
  "tokio",
- "unicode-properties",
  "ureq",
  "zbus 6.7.0",
 ]
@@ -2817,6 +2816,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-properties",
  "ureq",
 ]
 

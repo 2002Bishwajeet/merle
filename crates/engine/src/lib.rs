@@ -49,7 +49,7 @@ pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_in
 pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,
     MessageId, MessageStructure, MessageSummary, ModSeq, Protocol, Section, SmtpServer, StoreMode, SyncState,
-    ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields, sent_in_bulk,
+    ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields, is_format_char, sent_in_bulk,
 };
 
 pub const fn version() -> &'static str {

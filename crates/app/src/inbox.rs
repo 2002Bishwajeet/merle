@@ -359,6 +359,8 @@ pub struct Inbox {
     compose: Option<Entity<Compose>>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
     agent_scroll: ScrollHandle,
+    /// The send `agent_scroll` belongs to, so a different card starts at the top, unseen.
+    agent_scroll_for: Option<u64>,
     compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
@@ -414,6 +416,7 @@ impl Inbox {
             marking_read: None,
             compose: None,
             agent_scroll: ScrollHandle::new(),
+            agent_scroll_for: None,
             compose_events: Vec::new(),
             opening: None,
             last_undo: None,
@@ -2605,11 +2608,30 @@ impl Inbox {
         self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)
     }
 
+    /// Gives each card its own scroll state, and asks for another frame until the card has been
+    /// laid out: before that the scroll range is unknown, and a long body must not count as seen.
+    fn sync_agent_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown_agent_send(cx);
+        if shown != self.agent_scroll_for {
+            self.agent_scroll = ScrollHandle::new();
+            self.agent_scroll_for = shown;
+        }
+        if shown.is_some() && !self.agent_card_laid_out() {
+            let inbox = cx.entity();
+            window.on_next_frame(move |_, cx| inbox.update(cx, |_, cx| cx.notify()));
+        }
+    }
+
+    fn agent_card_laid_out(&self) -> bool {
+        self.agent_scroll.bounds().size.height > Pixels::ZERO
+    }
+
     fn agent_body_seen(&self) -> bool {
-        agents::seen_whole_body(
-            f32::from(self.agent_scroll.offset().y),
-            f32::from(self.agent_scroll.max_offset().y),
-        )
+        self.agent_card_laid_out()
+            && agents::seen_whole_body(
+                f32::from(self.agent_scroll.offset().y),
+                f32::from(self.agent_scroll.max_offset().y),
+            )
     }
 
     fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
@@ -2770,6 +2792,7 @@ impl Inbox {
 
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_agent_scroll(window, cx);
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         if let Some(screen) = self
@@ -3241,6 +3264,48 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_long_agent_send_cannot_be_approved_before_its_end_is_shown(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let text = "A line of the agent's text.\n".repeat(2000);
+        let send = crate::agents::ask_for_demo_send_with(&mut store, text).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.run_until_parked();
+        let seen = cx
+            .update_window(window, |_, _, cx| view.read(cx).agent_body_seen())
+            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
+        assert_eq!((seen, state), (false, Some(mail_store::AgentSendState::Pending)));
+    }
+
+    #[gpui_kit::test]
     async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -3260,6 +3325,7 @@ mod tests {
             })
         });
         let (window, view) = opening.await.expect("open the inbox window");
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.new_message(&NewMessage, window, cx);

@@ -399,6 +399,13 @@ pub struct WantedBody {
     pub failures: u32,
 }
 
+/// Unicode category Cf: bidirectional overrides, zero-width characters and the like, which
+/// change how text reads without changing what it is.
+pub fn is_format_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    c.general_category() == GeneralCategory::Format
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

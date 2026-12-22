@@ -57,7 +57,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # downloads to before it replaces the chosen one.
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
-unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

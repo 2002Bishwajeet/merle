@@ -3,10 +3,9 @@
 
 use std::time::SystemTime;
 
-use engine::{Address, LocalDraft};
+use engine::{Address, LocalDraft, is_format_char};
 use mail_mime::display_address;
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
@@ -54,7 +53,7 @@ pub(crate) fn asker(send: &AgentSend) -> String {
         .client
         .trim()
         .chars()
-        .filter(|c| c.general_category() != GeneralCategory::Format)
+        .filter(|&c| !is_format_char(c))
         .collect();
     if client.is_empty() {
         "An agent".to_owned()
@@ -150,6 +149,17 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
 /// first account, waiting for approval.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
+    ask_for_demo_send_with(
+        store,
+        "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
+         14th, and the migration guide needs one more pass.\n\nThanks,\n"
+            .into(),
+    )
+}
+
+/// [`ask_for_demo_send`] with `text` as the body.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn ask_for_demo_send_with(store: &mut Store, text: String) -> Result<u64, String> {
     let account = store
         .accounts()
         .map_err(|error| error.to_string())?
@@ -166,9 +176,7 @@ pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
             email: "ada@example.org".into(),
         }],
         subject: "Notes from Tuesday".into(),
-        text: "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
-               14th, and the migration guide needs one more pass.\n\nThanks,\n"
-            .into(),
+        text,
         plain: true,
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
