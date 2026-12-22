@@ -6049,6 +6049,7 @@ dependencies = [
  "mail-parser",
  "markdown",
  "proptest",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

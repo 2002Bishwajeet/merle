@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::path::Path;
 
-use engine::{Address, Envelope, Identities, Identity, InlineImage};
+use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
@@ -47,7 +48,90 @@ pub struct NewAttachment {
     pub data: Vec<u8>,
 }
 
+/// A file attached to a draft that could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error("{name} can't be read ({source})")]
+pub struct AttachmentUnreadable {
+    pub name: String,
+    pub source: std::io::Error,
+}
+
+/// The files `files` name, read for sending. Blocks on disk: call it off the UI thread.
+pub fn read_attachments(files: &[AttachedFile]) -> Result<Vec<NewAttachment>, AttachmentUnreadable> {
+    files
+        .iter()
+        .map(|file| {
+            let data = std::fs::read(&file.path).map_err(|source| AttachmentUnreadable {
+                name: file.name.clone(),
+                source,
+            })?;
+            Ok(NewAttachment {
+                content_type: content_type(&file.name).to_owned(),
+                name: file.name.clone(),
+                data,
+            })
+        })
+        .collect()
+}
+
+/// The MIME type of a file by its extension.
+// Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
+// THIRD_PARTY_NOTICES.md.
+pub fn content_type(name: &str) -> &'static str {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("txt" | "md") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("ics") => "text/calendar",
+        Some("eml") => "message/rfc822",
+        Some("zip") => "application/zip",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("odt") => "application/vnd.oasis.opendocument.text",
+        _ => "application/octet-stream",
+    }
+}
+
 impl Draft {
+    /// `draft` as it goes out: from the identity of its address (or the default), with its
+    /// signature, `attachments` already read, and rich unless the draft is plain.
+    pub fn from_local(draft: &LocalDraft, identities: &Identities, attachments: Vec<NewAttachment>) -> Draft {
+        let identity = identities
+            .all()
+            .iter()
+            .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
+            .cloned()
+            .unwrap_or_else(|| identities.default_identity());
+        Draft {
+            from: draft.from.clone(),
+            to: draft.to.clone(),
+            cc: draft.cc.clone(),
+            subject: draft.subject.clone(),
+            text: draft.text.clone(),
+            quoted: draft.quoted.clone(),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+            attachments,
+            rich: !draft.plain,
+            quoted_html: draft.quoted_html.clone(),
+            inline: draft.inline.clone(),
+            ..Draft::new(&identity)
+        }
+    }
+
     /// A reply to `original` sent as the identity it was addressed to (or the default):
     /// threading headers, `Re:` subject and the quoted body. `all` also addresses the
     /// original's other recipients. None of `identities` is ever a recipient.
@@ -434,6 +518,109 @@ mod tests {
 
     use super::*;
     use crate::parse;
+
+    #[test]
+    fn from_local_carries_every_field() {
+        let identities = Identities::new(Identity {
+            name: None,
+            email: "ada@work.example".into(),
+            reply_to: None,
+            signature: "Ada, at work".into(),
+        });
+        let inline = InlineImage {
+            content_id: "pic@x".into(),
+            name: "pic.png".into(),
+            content_type: "image/png".into(),
+            data: vec![1, 2],
+        };
+        let attachment = NewAttachment {
+            name: "a.pdf".into(),
+            content_type: "application/pdf".into(),
+            data: vec![9],
+        };
+        let draft = LocalDraft {
+            to: vec![addr(None, "grace@example.org")],
+            cc: vec![addr(None, "cc@example.org")],
+            subject: "Notes".into(),
+            text: "Body".into(),
+            plain: false,
+            quoted: "> old".into(),
+            quoted_html: "<p>old</p>".into(),
+            inline: vec![inline.clone()],
+            in_reply_to: Some("a@x".into()),
+            references: vec!["a@x".into()],
+            ..LocalDraft::new(1, engine::AccountId(1), addr(None, "ADA@work.example"))
+        };
+        let built = Draft::from_local(&draft, &identities, vec![attachment.clone()]);
+        assert_eq!(
+            built,
+            Draft {
+                from: draft.from.clone(),
+                to: draft.to.clone(),
+                cc: draft.cc,
+                subject: "Notes".into(),
+                text: "Body".into(),
+                signature: "Ada, at work".into(),
+                quoted: "> old".into(),
+                in_reply_to: Some("a@x".into()),
+                references: vec!["a@x".into()],
+                reply_to: None,
+                attachments: vec![attachment],
+                rich: true,
+                quoted_html: "<p>old</p>".into(),
+                inline: vec![inline],
+            }
+        );
+    }
+
+    #[test]
+    fn from_local_of_a_plain_draft_is_not_rich() {
+        let identities = Identities::new(Identity {
+            name: None,
+            email: "ada@example.org".into(),
+            reply_to: None,
+            signature: String::new(),
+        });
+        let draft = LocalDraft {
+            plain: true,
+            ..LocalDraft::new(1, engine::AccountId(1), addr(None, "ada@example.org"))
+        };
+        assert!(!Draft::from_local(&draft, &identities, Vec::new()).rich);
+    }
+
+    #[test]
+    fn read_attachments_reads_and_types_the_files() {
+        let dir = std::env::temp_dir().join(format!("mime-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes");
+        std::fs::write(&path, b"%PDF-1.7").unwrap();
+        let file = AttachedFile {
+            path: path.display().to_string(),
+            name: "notes.PDF".into(),
+            size: 8,
+        };
+        let read = read_attachments(&[file]).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            read,
+            vec![NewAttachment {
+                name: "notes.PDF".into(),
+                content_type: "application/pdf".into(),
+                data: b"%PDF-1.7".to_vec(),
+            }]
+        );
+    }
+
+    #[test]
+    fn read_attachments_names_the_file_it_cannot_read() {
+        let gone = AttachedFile {
+            path: "/nonexistent/rust-mail/slides.odp".into(),
+            name: "slides.odp".into(),
+            size: 1,
+        };
+        let error = read_attachments(&[gone]).unwrap_err();
+        assert!(error.to_string().starts_with("slides.odp can't be read"));
+    }
 
     fn addr(name: Option<&str>, email: &str) -> Address {
         Address {
