@@ -20,22 +20,29 @@ env:
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
   CARGO_TARGET_DIR: target
+  # What the gate and test jobs cache (as Swatinem/rust-cache did): the registry, git deps and target/. One value, so
+  # the gate's restore of the test cache matches the test job's save (the paths are part of a cache's version).
+  CARGO_CACHE_PATHS: |
+    ~/.cargo/registry/index
+    ~/.cargo/registry/cache
+    ~/.cargo/git/db
+    target
 
 jobs:
-  # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run time
-  # from the release pinned in .claude/settings.json with the read-only deploy key. This job holds the key and runs
-  # nothing else (no third-party action, no PR build); the gate gets the helpers as an artifact. Fork PRs get no
-  # secrets, so no artifact is made and gate.sh skips both and says so.
-  ergane-helpers:
-    name: ergane-helpers
+  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, pinned actions, main sync,
+  # diff guard) and test. The gate job holds the Ergane deploy key, so it runs only GitHub-owned actions and this
+  # repo's scripts, never a third-party action (#402).
+  gate:
+    name: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 0
+      # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run
+      # time from the release pinned in .claude/settings.json into the runner's temp dir, with the read-only deploy
+      # key, which only this step sees. Fork PRs get no secrets, so gate.sh skips both and says so.
       - name: Ergane helpers
         id: ergane
         shell: bash
@@ -53,89 +60,30 @@ jobs:
           printf '%s\n' "$ERGANE_DEPLOY_KEY" > "$key"
           GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "git@github.com:$repo.git" "$dir"
           echo "Ergane helpers: $repo $ref"
-          # A tarball keeps the helpers' executable bits, which artifacts drop.
-          tar -C "$dir" --exclude=.git -czf "$RUNNER_TEMP/ergane.tgz" .
-          echo "file=$RUNNER_TEMP/ergane.tgz" >> "$GITHUB_OUTPUT"
-      - if: steps.ergane.outputs.file
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ergane-helpers
-          path: ${{ steps.ergane.outputs.file }}
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-
-  # Artifacts of a public repo can be downloaded by anyone signed in to GitHub, and Ergane is private: delete the
-  # helpers once the gate is done with them. A rerun of the gate alone then can't find them: rerun all jobs.
-  ergane-helpers-cleanup:
-    name: ergane-helpers-cleanup
-    needs: [ergane-helpers, gate]
-    if: always() && needs.ergane-helpers.outputs.artifact-id != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          ID: ${{ needs.ergane-helpers.outputs.artifact-id }}
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
-
-  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, pinned actions, main sync,
-  # diff guard) and test.
-  gate:
-    name: gate
-    needs: ergane-helpers
-    # Runs, and fails, when the helpers job fails: a skipped gate would read as green.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - if: needs.ergane-helpers.outputs.artifact-id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ergane-helpers
-          path: ${{ runner.temp }}/ergane-artifact
-      - name: Ergane helpers
-        id: ergane
-        shell: bash
-        env:
-          RESULT: ${{ needs.ergane-helpers.result }}
-          ARTIFACT: ${{ needs.ergane-helpers.outputs.artifact-id }}
-        run: |
-          if [ "$RESULT" != success ]; then echo "::error::the ergane-helpers job did not succeed ($RESULT)"; exit 1; fi
-          [ -n "$ARTIFACT" ] || exit 0
-          dir=$(mktemp -d "$RUNNER_TEMP/ergane.XXXXXX")
-          tar -C "$dir" -xzf "$RUNNER_TEMP/ergane-artifact/ergane.tgz"
           echo "bin=$dir/bin" >> "$GITHUB_OUTPUT"
-      - name: System libraries (GPUI)
-        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - name: System libraries (GPUI, mold)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config mold
+      - name: Make mold the default linker
+        run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
       # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
       # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
-      # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
-      # `test`). Read-only, and skipped on main, where red/green never runs.
+      # clippy's artifacts stale. The key is the test job's. Read-only, and skipped on main, where red/green never runs.
       - if: github.event_name != 'push'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          shared-key: test-test
-          save-if: false
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-test-${{ runner.os }}-
       - if: github.event_name != 'push'
         run: if [ -d target ]; then mv target target-redgreen; fi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-deny,cargo-nextest
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-lint-${{ runner.os }}-
+      - run: scripts/ci-tools.sh cargo-deny cargo-nextest
       # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
@@ -143,6 +91,13 @@ jobs:
           ERGANE_BIN: ${{ steps.ergane.outputs.bin }}
           # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
           REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   test:
     name: test
@@ -155,18 +110,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: System libraries (GPUI)
-        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - name: System libraries (GPUI, mold)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config mold
+      - name: Make mold the default linker
+        run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-nextest
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-test-${{ runner.os }}-
+      - run: scripts/ci-tools.sh cargo-nextest
       - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   ui:
     name: ui
