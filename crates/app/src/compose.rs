@@ -1294,12 +1294,16 @@ impl Compose {
         };
         let focused = |field: &Entity<RecipientInput>| field.read(cx).is_focused(window, cx);
         let to = row("To", focused(&self.to), self.to.clone().into_any_element())
-            .children(copy_toggle("compose-show-cc", "Cc", "Add Cc recipients", self.cc_shown).map(|cc| {
-                cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))
-            }))
-            .children(copy_toggle("compose-show-bcc", "Bcc", "Add Bcc recipients", self.bcc_shown).map(|bcc| {
-                bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))
-            }));
+            .children(
+                copy_toggle("compose-show-cc", "Cc", "Add Cc recipients", self.cc_shown).map(|cc| {
+                    cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))
+                }),
+            )
+            .children(
+                copy_toggle("compose-show-bcc", "Bcc", "Add Bcc recipients", self.bcc_shown).map(|bcc| {
+                    bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))
+                }),
+            );
         v_flex()
             .px(space.xl)
             .when_some(from, |rows, from| {
