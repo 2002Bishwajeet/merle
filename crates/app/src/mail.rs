@@ -21,7 +21,7 @@ use engine::{
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
-use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
+use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{AgentSend, Key, Store};
@@ -777,7 +777,7 @@ impl Mail {
             return;
         };
         let building = cx.background_spawn(async move {
-            let message = mime_draft(&account.identities, &draft).map(|built| build_message(&built));
+            let message = outgoing(&account.identities, &draft).map(|built| build_message(&built));
             (draft, message)
         });
         cx.spawn(async move |this, cx| {
@@ -2234,7 +2234,7 @@ impl Sender {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let built = mime_draft(&submission.account.identities, draft)?;
+        let built = outgoing(&submission.account.identities, draft)?;
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft
@@ -2367,52 +2367,9 @@ fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
 }
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read.
-fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
-    let attachments = draft
-        .attachments
-        .iter()
-        .map(|file| {
-            let data = std::fs::read(&file.path)
-                .map_err(|error| format!("{} can't be read ({error})", file.name))?;
-            Ok(NewAttachment {
-                content_type: content_type(&file.name).to_owned(),
-                name: file.name.clone(),
-                data,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(Draft::from_local(identities, draft, attachments))
-}
-
-/// The MIME type of a file by its extension.
-// Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
-// THIRD_PARTY_NOTICES.md.
-pub(crate) fn content_type(name: &str) -> &'static str {
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("txt" | "md") => "text/plain",
-        Some("csv") => "text/csv",
-        Some("ics") => "text/calendar",
-        Some("eml") => "message/rfc822",
-        Some("zip") => "application/zip",
-        Some("doc") => "application/msword",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("xls") => "application/vnd.ms-excel",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("ppt") => "application/vnd.ms-powerpoint",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("odt") => "application/vnd.oasis.opendocument.text",
-        _ => "application/octet-stream",
-    }
+fn outgoing(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
+    let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+    Ok(Draft::from_local(draft, identities, files))
 }
 
 /// Where an account stands once `watch_inbox` gave up with `error`.
@@ -3673,66 +3630,6 @@ mod tests {
             attachments,
             ..LocalDraft::new(41, account, from)
         }
-    }
-
-    #[test]
-    fn a_draft_goes_out_as_the_identity_it_is_from_with_its_files_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let notes = directory.path().join("notes.PDF");
-        std::fs::write(&notes, b"%PDF-1.7").unwrap();
-        let mut identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        identities.add(Identity {
-            name: Some("Ada Lovelace".into()),
-            email: "ada@work.example".into(),
-            reply_to: None,
-            signature: "Ada, at work".into(),
-        });
-        let file = engine::AttachedFile {
-            path: notes.display().to_string(),
-            name: "notes.PDF".into(),
-            size: 8,
-        };
-        let built = mime_draft(
-            &identities,
-            &local_draft(AccountId(1), "ADA@work.example", vec![file]),
-        )
-        .unwrap();
-        assert_eq!(
-            (built.signature.as_str(), &built.attachments[..]),
-            (
-                "Ada, at work",
-                &[NewAttachment {
-                    name: "notes.PDF".into(),
-                    content_type: "application/pdf".into(),
-                    data: b"%PDF-1.7".to_vec(),
-                }][..]
-            )
-        );
-    }
-
-    #[test]
-    fn a_draft_whose_file_is_gone_is_not_built() {
-        let identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        let gone = engine::AttachedFile {
-            path: "/nonexistent/rust-mail/slides.odp".into(),
-            name: "slides.odp".into(),
-            size: 1,
-        };
-        let built = mime_draft(
-            &identities,
-            &local_draft(AccountId(1), "ada@example.org", vec![gone]),
-        );
-        assert!(built.is_err_and(|problem| problem.starts_with("slides.odp can't be read")));
     }
 
     /// Answers each message with the next of its answers, then takes them all, keeping the

@@ -568,7 +568,8 @@ impl<C: Connect> MailServer<C> {
     /// Saves `draft`, written by `client`, in the store and queues saving it in the account's
     /// Drafts mailbox, which the app's outbox does once it reaches the server.
     fn save_version(&self, store: &mut Store, account: &Account, draft: &mut LocalDraft) -> Reply {
-        let message = build_message(&Draft::from_local(&account.identities, draft, Vec::new()));
+        let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+        let message = build_message(&Draft::from_local(draft, &account.identities, files));
         let message_id = engine::message_id(&message).unwrap_or_default();
         if !store
             .put_agent_draft(draft, &client(), &message_id)

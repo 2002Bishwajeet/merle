@@ -200,6 +200,16 @@ pub fn setup_form_width() -> Rems {
     rems(28.)
 }
 
+/// The width of the welcome card.
+pub fn welcome_card_width() -> Rems {
+    rems(440. / BASE_FONT_SIZE)
+}
+
+/// The side of the Merle mark on the welcome card, and its corner radius: 15 of the mark's 64.
+pub fn mark_size() -> (Pixels, Pixels) {
+    (px(64.), px(15.))
+}
+
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
     rems(8.)
