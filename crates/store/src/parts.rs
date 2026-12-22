@@ -148,6 +148,7 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "localhost".into(),
             port: 993,
             tls: TlsMode::Implicit,

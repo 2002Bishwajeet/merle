@@ -1,15 +1,13 @@
 # Beta releases: a `v*` tag builds Merle on Linux, macOS and Windows and publishes the archives as a GitHub
-# pre-release. Installers (AppImage, .deb, .dmg, NSIS) replace the archives with #272; signing with #270 and #273.
+# pre-release. The macOS programs are signed with the Developer ID certificate and notarised. Installers (AppImage,
+# .deb, .dmg, NSIS) replace the archives with #272. Signing secrets live in the `release` environment, which only
+# `v*` tags can use: re-run a release with `gh workflow run release.yml --ref <tag>`.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to build and publish
-        required: true
 
 permissions:
   contents: read
@@ -17,7 +15,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
 
 jobs:
   build:
@@ -30,6 +28,7 @@ jobs:
           - { name: macos-arm64, os: macos-15 }
           - { name: windows-x86_64, os: windows-2025 }
     runs-on: ${{ matrix.os }}
+    environment: release
     timeout-minutes: 90
     # Windows doesn't build yet (#271): its archive is left out of the release until it does.
     continue-on-error: ${{ matrix.os == 'windows-2025' }}
@@ -41,6 +40,51 @@ jobs:
       - if: runner.os == 'Linux'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
       - run: cargo build --release --locked -p app -p mail-mcp
+      - name: Sign and notarise (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kp=$(openssl rand -hex 24)
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          curl -fsSL -o "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/g2.cer" -k "$kc" >/dev/null
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$kc" | awk -v t="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($0, t) {print $2; exit}')
+          test -n "$identity"
+          for bin in target/release/merle target/release/merle-mcp; do
+            codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$bin"
+            codesign --verify --strict "$bin"
+          done
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/key.p8"
+          mkdir -p "$RUNNER_TEMP/notarise"
+          cp target/release/merle target/release/merle-mcp "$RUNNER_TEMP/notarise/"
+          ditto -c -k "$RUNNER_TEMP/notarise" "$RUNNER_TEMP/notarise.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" --key "$RUNNER_TEMP/key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --wait --output-format json > "$RUNNER_TEMP/notary.json"
+          rm -f "$RUNNER_TEMP/key.p8"
+          status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$RUNNER_TEMP/notary.json")
+          echo "notarisation: $status"
+          test "$status" = Accepted
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          security list-keychains -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/key.p8" "$RUNNER_TEMP/cert.p12"
       - name: Package
         shell: bash
         run: |

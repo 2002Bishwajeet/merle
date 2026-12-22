@@ -10,6 +10,7 @@ mod identity;
 mod imap;
 mod notifications;
 mod pacing;
+mod pop3;
 mod search;
 mod send;
 mod server_search;
@@ -36,15 +37,16 @@ pub use notifications::{
     is_automated,
 };
 pub use pacing::{Check, Pacing, server_busy};
+pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
 pub use search::{Day, Query, Searchable, Term};
-pub use send::{Delivery, Outbox, Outgoing, Rejected, Transport};
+pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{Accent, Acceptance, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings};
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,
-    MessageId, MessageStructure, MessageSummary, ModSeq, Section, SmtpServer, StoreMode, SyncState, ThreadId,
-    TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields, sent_in_bulk,
+    MessageId, MessageStructure, MessageSummary, ModSeq, Protocol, Section, SmtpServer, StoreMode, SyncState,
+    ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields, sent_in_bulk,
 };
 
 pub const fn version() -> &'static str {

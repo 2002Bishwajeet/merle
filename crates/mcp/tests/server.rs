@@ -11,7 +11,7 @@ use common::{call, connect, connect_as, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
-    Mailbox, MailboxRole, MessageId, MessageSummary, TlsMode, Uid,
+    Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
@@ -107,6 +107,7 @@ fn account() -> Account {
     Account {
         id: AccountId(1),
         name: None,
+        protocol: Protocol::Imap,
         host: "imap.example.com".into(),
         port: 993,
         tls: TlsMode::Implicit,
@@ -548,6 +549,41 @@ async fn draft_lands_in_drafts_unsent() {
             drafts[0].contains("Subject: Lunch?")
         ),
         (Some(false), 1, true)
+    );
+}
+
+#[tokio::test]
+async fn draft_of_a_pop3_account_lands_in_its_local_drafts_not_on_a_server() {
+    let setup = setup();
+    let pop3 = Account {
+        id: AccountId(2),
+        protocol: Protocol::Pop3 {
+            delete_after_days: None,
+        },
+        ..account()
+    };
+    setup.store().save_account(&pop3).unwrap();
+    let client = connect(setup.server()).await;
+    let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?", "account": 2});
+    let result = call(&client, "create_draft", args).await;
+    let reply: Value = serde_json::from_str(text(&result)).unwrap();
+    let store = setup.store();
+    let drafts = store
+        .mailboxes(pop3.id)
+        .unwrap()
+        .into_iter()
+        .find(|(_, m)| m.role == Some(MailboxRole::Drafts))
+        .unwrap()
+        .0;
+    let local = store.message_at(drafts, Uid::new(1).unwrap()).unwrap().unwrap();
+    assert_eq!(
+        (
+            reply["saved"].as_bool(),
+            local.envelope.subject.as_deref(),
+            local.flags.draft,
+            setup.drafts().await.len()
+        ),
+        (Some(true), Some("Lunch?"), true, 0)
     );
 }
 

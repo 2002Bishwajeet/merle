@@ -13,6 +13,7 @@ use crate::messages::{
     empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
     role_name, set_flags, unix_seconds,
 };
+use crate::pop3::{is_local, number_local_copies, save_draft_local};
 use crate::{Error, Result, Store};
 
 /// A draft save the server refused, kept so the draft isn't lost.
@@ -359,7 +360,7 @@ pub(crate) fn queued_on(conn: &Connection, mailbox: MailboxId) -> Result<Vec<Act
     Ok(actions.collect::<rusqlite::Result<_>>()?)
 }
 
-fn add_draft_versions(
+pub(crate) fn add_draft_versions(
     tx: &Transaction,
     account: AccountId,
     draft: u64,
@@ -379,7 +380,7 @@ fn add_draft_versions(
     Ok(())
 }
 
-fn draft_versions(conn: &Connection, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>> {
+pub(crate) fn draft_versions(conn: &Connection, account: AccountId, draft: u64) -> Result<Vec<SavedDraft>> {
     let mut stmt = conn.prepare_cached(
         "SELECT uid_validity, uid FROM draft_versions WHERE account_id = ?1 AND draft = ?2
          ORDER BY uid_validity, uid",
@@ -460,8 +461,11 @@ fn file_locally(
     }
 }
 
-/// Applies `action` to the stored messages and queues it, in `tx`.
+/// Applies `action` to the stored messages and queues it, in `tx`. The mailboxes of a POP3
+/// account are local, so its actions are only applied (SPEC §3.2a), and its undo applies the
+/// reverse.
 pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) -> Result<Undo> {
+    let local = is_local(tx, account)?;
     let mut filed_under = None;
     let (changed, reverse) = match action {
         Action::Flag {
@@ -568,6 +572,14 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             };
             (moved, reverse)
         }
+        Action::AppendDraft {
+            draft,
+            message,
+            replaces,
+        } if local => {
+            save_draft_local(tx, account, *draft, message, replaces)?;
+            (Vec::new(), Reverse::Nothing)
+        }
         Action::AppendDraft { draft, replaces, .. } => {
             tx.execute(
                 "DELETE FROM outbox WHERE account_id = ?1 AND action = 'draft' AND draft = ?2",
@@ -581,13 +593,21 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             (Vec::new(), Reverse::Nothing)
         }
     };
-    let queued = insert(tx, account, action, filed_under.as_deref(), &changed)?;
+    let queued = if local {
+        number_local_copies(tx, account)?;
+        NOT_QUEUED
+    } else {
+        insert(tx, account, action, filed_under.as_deref(), &changed)?
+    };
     Ok(Undo {
         account,
         queued,
         reverse,
     })
 }
+
+/// The [`Undo::queued`] of a local action: no outbox row has rowid 0, so undo applies the reverse.
+const NOT_QUEUED: u64 = 0;
 
 /// A message an action changed, as the `moved` column lists them: with its UID where the action
 /// took it by UID.

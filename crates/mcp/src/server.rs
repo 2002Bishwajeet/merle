@@ -109,8 +109,8 @@ fn client() -> String {
 }
 
 /// The MCP server (ADR-0006): reads come from the local store, drafts go to the account's
-/// Drafts mailbox over IMAP. It has no send, delete or move tools. Every call is appended to the
-/// store's agent activity log.
+/// Drafts mailbox over IMAP, or to the local one of a POP3 account. It has no send, delete or
+/// move tools. Every call is appended to the store's agent activity log.
 #[derive(Clone)]
 pub struct MailServer<C> {
     store: Shared,
