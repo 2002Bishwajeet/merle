@@ -1,5 +1,5 @@
 # Ergane harness config for rust-mail. Reference: the Ergane README and templates/config.toml.
-repo              = "2002Bishwajeet/rust-mail"   # REPO / R / repo in every script
+repo              = "2002Bishwajeet/merle"   # REPO / R / repo in every script
 default_branch    = "main"
 lanes             = 5                            # implement-epic.js LANES
 fix_rounds        = 5                            # MAX_FIX_ROUNDS
