@@ -1,4 +1,0 @@
-ts	phase	decision	why	evidence	result
-1797889625	start	new branch from origin/main	no earlier work	-	ok
-1797890238	impl	in-flight counter in server; Returned send state; Draft::from_local in mime; watcher thread with own store; card-gated shortcut; docs offline claim corrected	covers all five criteria	crates/mcp/src/server.rs, crates/store/src/agent_log.rs	mcp/store/mime tests pass, clippy clean
-1797893728	fix	watcher polls on the background executor instead of a std thread	foreign-thread wake panics the gpui test scheduler	crates/app/src/mail.rs watch_agents	changed
