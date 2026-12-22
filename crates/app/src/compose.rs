@@ -2323,11 +2323,8 @@ mod tests {
 
     #[gpui_kit::test]
     async fn the_headers_sum_up_once_the_text_has_focus_and_open_again_on_to(cx: &mut TestAppContext) {
-        let (_directory, _mail, _account, window, compose) = opened(cx, |_, account, _| LocalDraft {
-            account,
-            ..draft()
-        })
-        .await;
+        let (_directory, _mail, _account, window, compose) =
+            opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
         let mut expanded = vec![cx.update(|cx| compose.read(cx).expanded)];
         for in_text in [true, false] {
             cx.update_window(window, |_, window, cx| {
