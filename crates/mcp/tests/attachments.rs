@@ -117,7 +117,7 @@ fn setup() -> Setup {
     };
     let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();
     let report = store.add_messages(inbox, &[summary(1, "Report")]).unwrap()[0];
-    store.set_body(report, &with_report(), "").unwrap();
+    store.save_body(report, &with_report()).unwrap();
     let mut settings = store.settings().unwrap();
     settings.agents.enabled = true;
     settings.agents.send_with_approval = true;
@@ -261,6 +261,73 @@ async fn a_draft_forwards_an_attachment_of_a_visible_message() {
         ),
         (false, vec![vec![pdf("report.pdf")]])
     );
+}
+
+impl Setup {
+    /// Stores `raw` as message `uid` of the inbox, with its body.
+    fn stored(&self, uid: u32, raw: &[u8]) -> MessageId {
+        let mut store = self.store();
+        let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        let id = store.add_messages(inbox, &[summary(uid, "Files")]).unwrap()[0];
+        store.save_body(id, raw).unwrap();
+        id
+    }
+}
+
+#[tokio::test]
+async fn one_attachment_of_a_message_with_several_is_forwarded_alone() {
+    let setup = setup();
+    let photo: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+        .iter()
+        .copied()
+        .chain((0..=255).cycle().take(200_000))
+        .collect();
+    let file = |name: &str, content_type: &str, data: &[u8]| NewAttachment {
+        name: name.into(),
+        content_type: content_type.into(),
+        data: data.to_vec(),
+    };
+    let raw = build_message(&Draft {
+        to: vec![address("ada@example.com")],
+        subject: "Files".into(),
+        text: "Three files.".into(),
+        attachments: vec![
+            file("a.pdf", "application/pdf", PDF),
+            file("photo.png", "image/png", &photo),
+            file("b.pdf", "application/pdf", b"%PDF-1.4 other"),
+        ],
+        ..Draft::new(&identity())
+    });
+    let files = setup.stored(2, &raw);
+    let client = connect(setup.server()).await;
+    let attachments = json!([{"from_message": files.0, "index": 1}]);
+    let created = call(&client, "create_draft", lunch(&attachments)).await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (
+            failed(&created),
+            drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
+        ),
+        (
+            false,
+            vec![vec![(Some("photo.png".into()), "image/png".into(), Some(photo))]]
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_of_an_encrypted_message_is_refused() {
+    let setup = setup();
+    let encrypted = setup.stored(
+        2,
+        b"From: bob@example.com\r\nTo: ada@example.com\r\nMIME-Version: 1.0\r\n\
+          Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"p\"\r\n\r\n\
+          --p\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\
+          --p\r\nContent-Type: application/octet-stream; name=\"encrypted.asc\"\r\n\r\n\
+          -----BEGIN PGP MESSAGE-----\r\nhQEMA\r\n-----END PGP MESSAGE-----\r\n--p--\r\n",
+    );
+    let (refused, why, drafts) = refused(&setup, json!([{"from_message": encrypted.0, "index": 1}])).await;
+    assert_eq!((refused, why.contains("encrypted"), drafts), (true, true, 0), "{why}");
 }
 
 #[tokio::test]

@@ -278,8 +278,8 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
 }
 
 /// The most the server's peak resident memory may reach for a draft forwarding ten attachments
-/// of 1.9 MB, one from each of ten messages: one source message and one attachment at a time.
-/// It peaked at 47 MiB, and at 74 MiB when it built the draft's 26 MB message whole.
+/// of 1.9 MB out of one 51 MB message of twenty: one attachment at a time, never the
+/// source message whole. It peaked at 47 MiB.
 #[cfg(target_os = "linux")]
 const FORWARDING_DRAFT_PEAK: u64 = 60 << 20;
 
@@ -291,45 +291,43 @@ async fn a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
     let database = data_home.path().join("mail.db");
     let mut store = Store::open(&database, &TestKey.key().unwrap()).unwrap();
     let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
-    let summaries: Vec<MessageSummary> = (2..12)
-        .map(|uid| MessageSummary {
-            uid: Uid::new(uid).unwrap(),
-            flags: Flags::default(),
-            envelope: Envelope {
-                from: vec![ada()],
-                subject: Some(format!("Scan {uid}")),
-                message_id: Some(format!("scan{uid}@example.com")),
-                ..Envelope::default()
-            },
-            modseq: None,
-        })
-        .collect();
-    let scans = store.add_messages(inbox, &summaries).unwrap();
+    let summary = MessageSummary {
+        uid: Uid::new(2).unwrap(),
+        flags: Flags::default(),
+        envelope: Envelope {
+            from: vec![ada()],
+            subject: Some("Scans".into()),
+            message_id: Some("scans@example.com".into()),
+            ..Envelope::default()
+        },
+        modseq: None,
+    };
+    let scans = store.add_messages(inbox, &[summary]).unwrap()[0];
     let identity = Identity {
         name: None,
         email: "ada@example.com".into(),
         reply_to: None,
         signature: String::new(),
     };
-    let scan = build_message(&Draft {
+    let raw = build_message(&Draft {
         to: vec![ada()],
-        subject: "Scan".into(),
+        subject: "Scans".into(),
         text: "Attached.".into(),
-        attachments: vec![NewAttachment {
-            name: "scan.pdf".into(),
-            content_type: "application/pdf".into(),
-            data: b"%PDF-1.7\n"
-                .iter()
-                .copied()
-                .chain(std::iter::repeat_n(b'x', 1_900_000))
-                .collect(),
-        }],
+        attachments: (0..20)
+            .map(|n| NewAttachment {
+                name: format!("scan{n}.pdf"),
+                content_type: "application/pdf".into(),
+                data: b"%PDF-1.7\n"
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(b'x', 1_900_000))
+                    .collect(),
+            })
+            .collect(),
         ..Draft::new(&identity)
     });
-    for &id in &scans {
-        store.set_body(id, &scan, "Attached.").unwrap();
-    }
-    drop(scan);
+    store.save_body(scans, &raw).unwrap();
+    drop(raw);
     let mut settings = store.settings().unwrap();
     settings.agents.allow_recipient("bob@example.com", true);
     store.save_settings(&settings).unwrap();
@@ -337,9 +335,9 @@ async fn a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
     let pid = child.id().unwrap();
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = ().serve(io).await.unwrap();
-    let attachments: Vec<_> = scans
-        .iter()
-        .map(|id| serde_json::json!({"from_message": id.0, "index": 0}))
+    let attachments: Vec<_> = (0..20)
+        .step_by(2)
+        .map(|index| serde_json::json!({"from_message": scans.0, "index": index}))
         .collect();
     let arguments = serde_json::json!({
         "to": ["bob@example.com"],

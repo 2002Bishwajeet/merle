@@ -47,8 +47,9 @@ the error names the address.
 
 `create_draft`, `revise_draft` and `send_email` take `attachments`, each either
 `{filename, content_type, data_base64}` or `{from_message, index}`: attachment `index` (from 0,
-as `read_message` lists them) of a message the agent may read, downloaded from the server if the
-store doesn't hold it, so a PDF is forwarded without the agent holding its bytes. A forward's own
+as `read_message` lists them) of a message the agent may read, read out of the stored message on
+its own (never the whole message) or downloaded from the server if the store doesn't hold it, so
+a PDF is forwarded without the agent holding its bytes. A forward's own
 attachments are not carried over unless listed. `revise_draft` replaces the draft's attachments
 with the ones given; `[]` removes them. Each file is decoded, checked and kept in the encrypted
 store one at a time, and the draft or send refers to it there; a draft's files go with it. A

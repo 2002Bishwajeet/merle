@@ -10,6 +10,8 @@ use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::outbox::queued_on;
+use crate::parts::section;
+use crate::places::encoding_name;
 use crate::{Error, Result, Store, contacts, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
@@ -479,13 +481,20 @@ impl Store {
     /// Stores the raw message compressed and indexes `text`, its readable body, as a message
     /// without attachments.
     pub fn set_body(&mut self, id: MessageId, raw: &[u8], text: &str) -> Result<()> {
-        self.write_body(id, raw, text, &[], true)
+        self.write_body(id, raw, text, &[], false, true)
     }
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
-        self.write_body(id, raw, &parsed.agent_text().text, &parsed.attachments, true)
+        self.write_body(
+            id,
+            raw,
+            &parsed.agent_text().text,
+            &parsed.attachments,
+            parsed.is_encrypted(),
+            true,
+        )
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
@@ -497,6 +506,7 @@ impl Store {
             readable,
             &parsed.agent_text().text,
             &parsed.attachments,
+            parsed.is_encrypted(),
             false,
         )
     }
@@ -507,10 +517,11 @@ impl Store {
         body: &[u8],
         text: &str,
         attachments: &[Attachment],
+        sealed: bool,
         complete: bool,
     ) -> Result<()> {
         let tx = self.write()?;
-        write_body(&tx, id, body, text, attachments, complete)?;
+        write_body(&tx, id, body, text, attachments, sealed, complete)?;
         tx.commit()?;
         Ok(())
     }
@@ -570,18 +581,32 @@ impl Store {
     }
 }
 
-fn list_attachments(tx: &Transaction, id: MessageId, attachments: &[Attachment]) -> Result<()> {
+/// Lists the `attachments` of message `id` in place of those listed before, with where each
+/// sits; `sealed` when the message is encrypted.
+pub(crate) fn list_attachments(
+    tx: &Transaction,
+    id: MessageId,
+    attachments: &[Attachment],
+    sealed: bool,
+) -> Result<()> {
     tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id.0])?;
     for (position, attachment) in (1..).zip(attachments) {
+        let body = attachment.stored.then_some(&attachment.body);
         tx.execute(
-            "INSERT INTO attachments (message_id, part, filename, mime_type, size)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding,
+                 sealed, body_start, body_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id.0,
                 position.to_string(),
                 attachment.name,
                 attachment.content_type,
-                attachment.size
+                attachment.size,
+                section(&attachment.part),
+                encoding_name(attachment.encoding),
+                sealed,
+                body.map(|range| range.start),
+                body.map(|range| range.end),
             ],
         )?;
     }
@@ -666,6 +691,7 @@ pub(crate) fn write_body(
     body: &[u8],
     text: &str,
     attachments: &[Attachment],
+    sealed: bool,
     complete: bool,
 ) -> Result<()> {
     let message = load(tx, id)?.ok_or(Error::NoSuchMessage(id.0))?;
@@ -681,7 +707,7 @@ pub(crate) fn write_body(
             [id.0],
         )?;
         index(tx, id.0, &message.envelope, text)?;
-        list_attachments(tx, id, attachments)?;
+        list_attachments(tx, id, attachments, sealed)?;
     }
     Ok(())
 }

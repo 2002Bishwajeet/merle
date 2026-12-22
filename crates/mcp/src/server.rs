@@ -9,11 +9,10 @@ use engine::{
     MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, ParsedMessage, Pgp, TransferDecoder, display_address, parse,
-    part_content,
+    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, display_address, parse,
 };
 use mail_pgp::{Fingerprint, SecretKeyStore};
-use mail_store::{AgentCall, AgentSendState, Order, SendRefused, Store, StoredMessage};
+use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -421,7 +420,7 @@ impl<C: Connect> MailServer<C> {
         let raw = store.body(message.id).map_err(store_failed)?;
         let has_body = raw.is_some();
         let parsed = raw.as_deref().map_or_default(parse);
-        let encrypted = matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted));
+        let encrypted = parsed.is_encrypted();
         let (parsed, body) = match raw {
             None => (parsed, None),
             Some(raw) if encrypted => self.decrypt(store, account_of(message, places), &raw, parsed)?,
@@ -680,61 +679,67 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// The name, type and bytes of the attachment `forwarded` names, of a message agents may
-    /// read, refused past `room` bytes.
+    /// read, refused past `room` bytes. Only that attachment is read, never the whole message.
     async fn forwarded(&self, forwarded: &Forwarded, room: u64) -> Result<(String, String, Vec<u8>), String> {
         let id = forwarded.from_message;
         let (_, places) = self.readable(id).await?;
         let skipped = self.fetch_missing(&[id]).await?;
-        let (message, account, attachment, data) = {
-            let store = self.store();
+        let (message, account, place) = {
+            let mut store = self.store();
             let message = stored(&store, id)?;
-            let raw = store
-                .body(message.id)
+            if !message.body_fetched {
+                return Err(skipped.get(&id).cloned().unwrap_or_else(|| SKIPPED_GONE.into()));
+            }
+            let place = store
+                .attachment_place(message.id, forwarded.index)
                 .map_err(store_failed)?
-                .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| SKIPPED_GONE.into()))?;
-            let parsed = parse(&raw);
-            if matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
+                .ok_or(Refused::NoSuchAttachment {
+                    message: id,
+                    index: forwarded.index,
+                })?;
+            if place.sealed {
                 return Err(Refused::Encrypted(id).into());
             }
-            let attachment =
-                parsed
-                    .attachments
-                    .into_iter()
-                    .nth(forwarded.index)
-                    .ok_or(Refused::NoSuchAttachment {
-                        message: id,
-                        index: forwarded.index,
-                    })?;
-            if u64::try_from(attachment.size).unwrap_or(u64::MAX) > room {
+            if place.size > room {
                 return Err(Refused::TooLarge.into());
             }
-            let data = attachment
-                .stored
-                .then(|| part_content(&raw, &attachment.part))
-                .flatten();
-            (message.id, account_of(&message, &places), attachment, data)
+            (message.id, account_of(&message, &places), place)
         };
-        let data = match data {
-            Some(data) => data,
-            None => self.fetch_part(message, account, &attachment, room).await?,
+        let data = match &place.body {
+            Some(range) => {
+                let mut decoder = TransferDecoder::new(place.encoding);
+                let mut data = Vec::new();
+                let found = self
+                    .store()
+                    .stored_content(message, range.clone(), |chunk| {
+                        decoder.decode(chunk, &mut data);
+                        Ok::<_, mail_store::Error>(())
+                    })
+                    .map_err(store_failed)?;
+                if !found {
+                    return Err(SKIPPED_GONE.into());
+                }
+                data
+            }
+            None => self.fetch_part(message, account, &place, room).await?,
         };
-        let name = attachment.name.unwrap_or_else(|| "attachment".into());
-        Ok((name, attachment.content_type, data))
+        let name = place.name.unwrap_or_else(|| "attachment".into());
+        Ok((name, place.content_type, data))
     }
 
-    /// The decoded bytes of `attachment` of `message`, kept in the store or else downloaded,
-    /// refused past `room` bytes.
+    /// The decoded bytes of the attachment at `place` of `message`, kept in the store or else
+    /// downloaded, refused past `room` bytes.
     async fn fetch_part(
         &self,
         message: MessageId,
         account: Option<AccountId>,
-        attachment: &mail_mime::Attachment,
+        place: &AttachmentPlace,
         room: u64,
     ) -> Result<Vec<u8>, String> {
         let mut data = Vec::new();
         let cached = self
             .store()
-            .cached_part(message, &attachment.part, |chunk| {
+            .cached_part(message, &place.part, |chunk| {
                 data.extend_from_slice(chunk);
                 Ok::<_, mail_store::Error>(())
             })
@@ -748,7 +753,7 @@ impl<C: Connect> MailServer<C> {
             .find(|a| Some(a.id) == account)
             .ok_or_else(|| no_message(message.0))?;
         let _slot = self.imap_slot().await?;
-        let mut decoder = TransferDecoder::new(attachment.encoding);
+        let mut decoder = TransferDecoder::new(place.encoding);
         let mut store = self.store.clone();
         tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(account).await?;
@@ -756,7 +761,7 @@ impl<C: Connect> MailServer<C> {
                 &mut session,
                 &mut store,
                 message,
-                &attachment.part,
+                &place.part,
                 |chunk, bytes| {
                     match bytes {
                         PartBytes::Decoded => data.extend_from_slice(chunk),
@@ -933,7 +938,7 @@ impl<C: Connect> MailServer<C> {
             let mut missing = Vec::new();
             for id in ids {
                 let message = stored(&store, *id)?;
-                if store.body(message.id).map_err(store_failed)?.is_none()
+                if !message.body_fetched
                     && let Some(account) = account_of(&message, &places)
                 {
                     missing.push((message.id, account));

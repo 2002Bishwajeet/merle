@@ -10,6 +10,7 @@ mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod places;
 mod pop3;
 mod search;
 mod settings;
@@ -38,6 +39,7 @@ pub use listing::ThreadRow;
 pub use messages::StoredMessage;
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use places::AttachmentPlace;
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 
@@ -98,6 +100,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_agent_recipients.sql"),
     include_str!("../migrations/0026_pending_keys.sql"),
     include_str!("../migrations/0027_kept_files.sql"),
+    include_str!("../migrations/0028_attachment_places.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
