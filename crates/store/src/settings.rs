@@ -90,6 +90,12 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut recipients = self
+            .conn
+            .prepare("SELECT address FROM agent_recipients ORDER BY address")?;
+        agents.recipients = recipients
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(Settings {
             appearance: value(APPEARANCE)
                 .and_then(Appearance::from_key)
@@ -156,6 +162,13 @@ impl Store {
                 "INSERT INTO agent_mailboxes (account_id, mailbox, visible) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id, mailbox) DO UPDATE SET visible = ?3",
                 params![access.account.0, access.mailbox, access.visible],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_recipients", [])?;
+        for address in &agents.recipients {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_recipients (address) VALUES (?1)",
+                [address],
             )?;
         }
         tx.commit()?;

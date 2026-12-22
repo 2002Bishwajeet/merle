@@ -127,6 +127,7 @@ async fn fixture_an_agent_send_approved_in_the_app_reaches_the_fixture(cx: &mut 
             |settings| {
                 settings.agents.enabled = true;
                 settings.agents.send_with_approval = true;
+                settings.agents.allow_recipient(fixture::BOB.email, true);
             },
             cx,
         )
