@@ -2322,6 +2322,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_headers_sum_up_once_the_text_has_focus_and_open_again_on_to(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            ..draft()
+        })
+        .await;
+        let mut expanded = vec![cx.update(|cx| compose.read(cx).expanded)];
+        for in_text in [true, false] {
+            cx.update_window(window, |_, window, cx| {
+                let compose = compose.read(cx);
+                if in_text {
+                    let body = compose.body.clone();
+                    body.update(cx, |body, cx| body.focus(window, cx));
+                } else {
+                    let to = compose.to.clone();
+                    to.update(cx, |to, cx| to.focus(window, cx));
+                }
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            expanded.push(cx.update(|cx| compose.read(cx).expanded));
+        }
+        assert_eq!(expanded, [true, false, true]);
+    }
+
+    #[gpui_kit::test]
     async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
         press(window, &[PLAIN_TEXT_KEY], cx);

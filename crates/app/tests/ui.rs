@@ -1628,8 +1628,6 @@ async fn the_compose_headers_sum_up_in_one_line_until_focused(cx: &mut TestAppCo
     let collapsed = shown(cx);
     click(cx, window, "compose-header");
     let expanded = shown(cx);
-    click(cx, window, "compose-body");
-    let collapsed_again = shown(cx);
     assert_eq!(
         (
             summary.starts_with("To "),
@@ -1637,16 +1635,8 @@ async fn the_compose_headers_sum_up_in_one_line_until_focused(cx: &mut TestAppCo
             summary.contains(" \u{b7} "),
             collapsed,
             expanded,
-            collapsed_again
         ),
-        (
-            true,
-            true,
-            true,
-            [true, false, false],
-            [false, true, true],
-            [true, false, false]
-        )
+        (true, true, true, [true, false, false], [false, true, true])
     );
 }
 
