@@ -44,7 +44,9 @@ pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
 pub use search::{Day, Query, Searchable, Term};
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
-pub use settings::{Accent, Acceptance, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings};
+pub use settings::{
+    Accent, Acceptance, AgentTool, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings, ToolAccess,
+};
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
     Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,

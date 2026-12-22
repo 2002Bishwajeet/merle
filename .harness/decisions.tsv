@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T02:43:02+05:30	start	new branch from origin/main	no earlier branch on origin	git ls-remote rc=2	started
+2026-12-23T02:46:54+05:30	design	log agent changes in new tables agent_changes + agent_change_actions with the reverse in outbox columns	undo_action comes in a later call or process, so each queued Undo is kept; reuses outbox columns/queued() instead of a new encoding	crates/store/src/agent_changes.rs	chosen
+2026-12-23T02:46:54+05:30	design	limits count logged changes per client: 20 a minute, 500 a day, checked in the same transaction as the queue	per agent per ADR-0009 caller identity; same pattern as ask_to_send limits; undo_action not limited so damage can always be undone	crates/store/src/agent_changes.rs over_limit	chosen
+2026-12-23T02:46:54+05:30	unit	engine AgentTool + Agents.tools, store agent_tools table, queue/undo/limit API	store tests pass	/tmp/ergane-merle-386-store1.log	pass

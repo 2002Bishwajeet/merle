@@ -1,5 +1,6 @@
 //! The local mail database: SQLCipher-encrypted SQLite with an FTS5 search index (ADR-0003).
 
+mod agent_changes;
 mod agent_log;
 mod contacts;
 mod drafts;
@@ -21,6 +22,9 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
+pub use agent_changes::{
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Undone,
+};
 pub use agent_log::{
     AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
     AgentSendState, SendRefused,
@@ -95,6 +99,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_oauth.sql"),
     include_str!("../migrations/0025_agent_recipients.sql"),
     include_str!("../migrations/0026_pending_keys.sql"),
+    include_str!("../migrations/0027_agent_changes.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

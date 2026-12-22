@@ -56,6 +56,32 @@ keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
+keyed!(AgentTool {
+    MarkRead => "mark_read",
+    MarkUnread => "mark_unread",
+    Flag => "flag",
+    Unflag => "unflag",
+    Move => "move",
+    AddKeyword => "add_keyword",
+    RemoveKeyword => "remove_keyword",
+    Trash => "trash",
+});
+
+/// A tool through which agents change mail, each off until the user switches it on for an
+/// account. Its key is the MCP tool's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTool {
+    MarkRead,
+    MarkUnread,
+    Flag,
+    Unflag,
+    /// Moves to another mailbox agents see, or to the Archive mailbox; never into Junk or Trash.
+    Move,
+    AddKeyword,
+    RemoveKeyword,
+    /// Moves to the account's Trash mailbox, never deleting.
+    Trash,
+}
 
 /// What the user decided about a contact's OpenPGP key, as Thunderbird asks it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -130,6 +156,15 @@ pub struct Agents {
     /// The recipient allowlist (ADR-0008): the only addresses agents may draft or send to,
     /// lowercased. Empty, they may write to no one. Only the user adds to it, in the app.
     pub recipients: Vec<String>,
+    /// The tools agents may change mail with, per account.
+    pub tools: Vec<ToolAccess>,
+}
+
+/// A tool agents may use on an account's mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolAccess {
+    pub account: AccountId,
+    pub tool: AgentTool,
 }
 
 /// A mailbox agents see, or don't, whatever its role would have them do.
@@ -194,11 +229,24 @@ impl Agents {
         }
     }
 
+    pub fn allows_tool(&self, account: AccountId, tool: AgentTool) -> bool {
+        self.sees_account(account) && self.tools.contains(&ToolAccess { account, tool })
+    }
+
+    pub fn allow_tool(&mut self, account: AccountId, tool: AgentTool, allowed: bool) {
+        let access = ToolAccess { account, tool };
+        self.tools.retain(|&kept| kept != access);
+        if allowed {
+            self.tools.push(access);
+        }
+    }
+
     /// Drops what was set for `account`, as when it is removed.
     pub fn forget(&mut self, account: AccountId) {
         self.hidden_accounts.retain(|&hidden| hidden != account);
         self.decrypt_accounts.retain(|&allowed| allowed != account);
         self.mailboxes.retain(|access| access.account != account);
+        self.tools.retain(|access| access.account != account);
     }
 }
 
@@ -291,6 +339,7 @@ mod tests {
         agents.show_account(ADA, false);
         agents.allow_decryption(ADA, true);
         agents.show_mailbox(ADA, "Spam", true);
+        agents.allow_tool(ADA, AgentTool::Trash, true);
         agents.forget(ADA);
         assert_eq!(agents, enabled());
     }
@@ -325,6 +374,32 @@ mod tests {
     }
 
     #[test]
+    fn agent_tools_are_off_until_switched_on_per_account() {
+        let mut agents = enabled();
+        let off = AgentTool::ALL.iter().any(|&tool| agents.allows_tool(ADA, tool));
+        agents.allow_tool(ADA, AgentTool::MarkRead, true);
+        agents.allow_tool(ADA, AgentTool::MarkRead, true);
+        assert_eq!(
+            (
+                off,
+                agents.allows_tool(ADA, AgentTool::MarkRead),
+                agents.allows_tool(ADA, AgentTool::Trash),
+                agents.allows_tool(AccountId(2), AgentTool::MarkRead),
+                agents.tools.len()
+            ),
+            (false, true, false, false, 1)
+        );
+    }
+
+    #[test]
+    fn a_hidden_account_allows_no_tool() {
+        let mut agents = enabled();
+        agents.allow_tool(ADA, AgentTool::Flag, true);
+        agents.show_account(ADA, false);
+        assert!(!agents.allows_tool(ADA, AgentTool::Flag));
+    }
+
+    #[test]
     fn auto_encrypt_is_on_by_default() {
         assert!(Settings::default().auto_encrypt);
     }
@@ -341,6 +416,9 @@ mod tests {
                 && Accent::ALL
                     .iter()
                     .all(|&value| Accent::from_key(value.key()) == Some(value))
+                && AgentTool::ALL
+                    .iter()
+                    .all(|&value| AgentTool::from_key(value.key()) == Some(value))
         );
     }
 }
