@@ -1360,39 +1360,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_email_rejects_format_characters() {
-        for email in [
-            "ev\u{202e}moc.live@x.test",
-            "bob@rust\u{200b}-mail.test",
-            "b\u{200d}ob@rust-mail.test",
-            "bob@rust-mail.test\u{feff}",
-        ] {
-            assert!(!plain_email(email), "{email:?}");
-        }
-    }
-
-    #[test]
-    fn check_recipients_refuses_a_reversed_address() {
-        assert!(check_recipients(&["ev\u{202e}moc.live@x.test".to_owned()], 1).is_err());
-    }
-
-    #[test]
-    fn plain_email_keeps_international_addresses() {
-        assert!(plain_email("jos\u{e9}@b\u{fc}cher.example"));
-    }
-
-    #[test]
-    fn a_subject_taken_from_the_original_loses_format_characters() {
-        assert_eq!(plain_subject("Re: Re\u{202e}port\u{200b}\r\nx"), "Re: Report  x");
-    }
-
-    #[test]
-    fn check_subject_rejects_format_characters() {
-        assert!(check_subject("Re\u{202e}port").is_err());
-        assert!(check_subject("Report").is_ok());
-    }
-
-    #[test]
     fn plain_email_needs_both_halves() {
         assert!(!plain_email("@rust-mail.test"));
     }

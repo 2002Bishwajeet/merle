@@ -1916,3 +1916,58 @@ async fn no_tool_reads_or_writes_the_recipient_allowlist() {
         text(&refused)
     );
 }
+
+#[tokio::test]
+async fn recipients_with_format_characters_are_refused_but_international_ones_are_not() {
+    let setup = setup();
+    let client = connect(allowing(
+        &setup,
+        &["bob@example.com", "jos\u{e9}@b\u{fc}cher.example"],
+    ))
+    .await;
+    let mut refused = Vec::new();
+    for email in [
+        "ev\u{202e}moc.live@x.test",
+        "bob@exam\u{200b}ple.com",
+        "b\u{200d}ob@example.com",
+        "bob@example.com\u{feff}",
+    ] {
+        for tool in ["create_draft", "send_email"] {
+            let args = json!({"to": [email], "subject": "Lunch?", "body": "Noon?"});
+            refused.push(failed(&call(&client, tool, args).await));
+        }
+    }
+    let args = json!({"to": ["jos\u{e9}@b\u{fc}cher.example"], "subject": "Lunch?", "body": "Noon?"});
+    let international = call(&client, "create_draft", args).await;
+    assert_eq!(
+        (refused, failed(&international), setup.drafts().await.len()),
+        (vec![true; 8], false, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_subject_with_format_characters_is_refused() {
+    let setup = setup();
+    let client = connect(sending(&setup)).await;
+    let mut refused = Vec::new();
+    for tool in ["create_draft", "send_email"] {
+        let args = json!({"to": ["bob@example.com"], "subject": "Re\u{202e}port", "body": "Noon?"});
+        refused.push(failed(&call(&client, tool, args).await));
+    }
+    assert_eq!((refused, setup.drafts().await.len()), (vec![true, true], 0));
+}
+
+#[tokio::test]
+async fn a_reply_draft_without_a_subject_drops_format_characters_from_the_original() {
+    let setup = setup();
+    let id = setup.add(&[message(4, "Re\u{202e}port", "r4@example.com", None)])[0];
+    setup
+        .store()
+        .set_body(id, &raw("Re\u{202e}port", "Hello."), "")
+        .unwrap();
+    let client = connect(setup.server()).await;
+    let args = json!({"to": ["bob@example.com"], "body": "Got it.", "in_reply_to": id.0});
+    call(&client, "create_draft", args).await;
+    let draft = &setup.drafts().await[0];
+    assert!(draft.contains("Subject: Re: Report"), "{draft}");
+}

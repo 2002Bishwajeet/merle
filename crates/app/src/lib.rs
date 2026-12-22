@@ -1,6 +1,6 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
-mod agents;
+pub mod agents;
 mod assets;
 mod attachments;
 mod autoconfig;

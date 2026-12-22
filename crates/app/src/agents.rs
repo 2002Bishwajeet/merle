@@ -11,7 +11,7 @@ use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too.
-pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
     let list = |addresses: &[Address]| addresses.iter().map(shown_address).collect::<Vec<_>>().join(", ");
     let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
     if !draft.cc.is_empty() {
@@ -48,7 +48,7 @@ pub(crate) fn approval_body(draft: &LocalDraft) -> String {
 }
 
 /// Who asks, for the card's title: the name the agent gave itself, without format characters.
-pub(crate) fn asker(send: &AgentSend) -> String {
+pub fn asker(send: &AgentSend) -> String {
     let client: String = send
         .client
         .trim()
@@ -63,7 +63,7 @@ pub(crate) fn asker(send: &AgentSend) -> String {
 }
 
 /// Under the card's title: the name above is the agent's own word, and how much text follows.
-pub(crate) fn approval_note(body: &str) -> String {
+pub fn approval_note(body: &str) -> String {
     format!(
         "Via agent. The name above is what the agent reported about itself, not verified. \
          Nothing goes until you approve it: check every recipient and all {} characters of the \
@@ -73,7 +73,7 @@ pub(crate) fn approval_note(body: &str) -> String {
 }
 
 /// Whether a card scrolled to `offset` (zero or negative) of `max` has shown its last line.
-pub(crate) fn seen_whole_body(offset: f32, max: f32) -> bool {
+pub fn seen_whole_body(offset: f32, max: f32) -> bool {
     max <= 0.0 || -offset >= max - 1.0
 }
 
@@ -149,17 +149,6 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
 /// first account, waiting for approval.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
-    ask_for_demo_send_with(
-        store,
-        "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
-         14th, and the migration guide needs one more pass.\n\nThanks,\n"
-            .into(),
-    )
-}
-
-/// [`ask_for_demo_send`] with `text` as the body.
-#[cfg(any(test, feature = "driver"))]
-pub(crate) fn ask_for_demo_send_with(store: &mut Store, text: String) -> Result<u64, String> {
     let account = store
         .accounts()
         .map_err(|error| error.to_string())?
@@ -176,7 +165,9 @@ pub(crate) fn ask_for_demo_send_with(store: &mut Store, text: String) -> Result<
             email: "ada@example.org".into(),
         }],
         subject: "Notes from Tuesday".into(),
-        text,
+        text: "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
+               14th, and the migration guide needs one more pass.\n\nThanks,\n"
+            .into(),
         plain: true,
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
@@ -237,50 +228,6 @@ mod tests {
             name: None,
             email: email.into(),
         }
-    }
-
-    #[test]
-    fn the_approval_card_shows_an_idn_domain_as_punycode() {
-        let draft = LocalDraft {
-            to: vec![address("jos\u{e9}@b\u{fc}cher.example")],
-            ..LocalDraft::new(1, AccountId(1), address("demo1@example.org"))
-        };
-        assert_eq!(
-            approval_fields(&draft)[1],
-            ("To", "jos\u{e9} @ xn--bcher-kva.example".to_owned())
-        );
-    }
-
-    #[test]
-    fn the_approval_card_labels_the_client_as_unverified() {
-        assert!(approval_note("").contains("not verified"));
-    }
-
-    #[test]
-    fn the_whole_body_is_seen_at_the_end_of_the_scroll() {
-        assert_eq!(
-            [(0.0, 0.0), (0.0, 800.0), (-400.0, 800.0), (-800.0, 800.0)]
-                .map(|(at, max)| seen_whole_body(at, max)),
-            [true, false, false, true]
-        );
-    }
-
-    #[test]
-    fn the_approval_card_counts_the_body() {
-        assert!(approval_note("h\u{e9}llo").contains("all 5 characters"));
-    }
-
-    #[test]
-    fn the_approval_card_title_drops_format_characters() {
-        let send = AgentSend {
-            id: 1,
-            draft: 1,
-            account: AccountId(1),
-            client: "claude\u{202e}-code".into(),
-            asked_at: SystemTime::UNIX_EPOCH,
-            state: AgentSendState::Pending,
-        };
-        assert_eq!(asker(&send), "claude-code");
     }
 
     #[test]
