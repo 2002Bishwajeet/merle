@@ -19,6 +19,7 @@ mod labels;
 mod later;
 pub mod mail;
 mod markup;
+mod onboarding;
 mod openpgp;
 mod palette;
 pub mod profile;
