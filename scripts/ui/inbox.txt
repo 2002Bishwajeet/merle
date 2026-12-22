@@ -1,11 +1,6 @@
-# The account setup a new profile opens with, then the inbox over a demo account of 10,000
-# generated messages under the five corpus newsletters (#13): the shell (#251) at 1280x800 and at
-# 900x700, where the sidebar is an icon rail, in light and dark, then 5,000 rows down (thread 5000
-# selected).
-appearance light
-screenshot setup-first-run-light.png
-appearance dark
-screenshot setup-first-run-dark.png
+# The inbox over a demo account of 10,000 generated messages under the five corpus newsletters
+# (#13): the shell (#251) at 1280x800 and at 900x700, where the sidebar is an icon rail, in light
+# and dark, then 5,000 rows down (thread 5000 selected).
 seed 10000
 wait-idle
 resize 1280x800

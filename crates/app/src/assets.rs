@@ -15,6 +15,10 @@ const INTER: [&[u8]; 3] = [
 pub const MARK: &str = "brand/mark.svg";
 const MARK_SVG: &[u8] = include_bytes!("../assets/brand/mark.svg");
 
+/// The strokes of the Merle mark (`docs/brand/merle-mark.svg` without its square), drawn in a tint.
+pub const MARK_WAVE_PATH: &str = "merle-wave.svg";
+const MARK_WAVE: &[u8] = include_bytes!("../assets/merle-wave.svg");
+
 /// Registers the bundled faces with the text system. The system's faces stay loaded, so text in
 /// scripts Inter lacks (CJK, Arabic, Hebrew, Devanagari, Thai) falls back to them.
 pub fn load_fonts(cx: &App) -> Result<()> {
@@ -69,6 +73,9 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == MARK {
             return Ok(Some(Cow::Borrowed(MARK_SVG)));
+        }
+        if path == MARK_WAVE_PATH {
+            return Ok(Some(Cow::Borrowed(MARK_WAVE)));
         }
         match MailIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
@@ -149,6 +156,11 @@ mod tests {
         };
         assert_eq!(advance(FontWeight::SEMIBOLD), bundled.round());
         assert_ne!(advance(FontWeight::NORMAL), advance(FontWeight::SEMIBOLD));
+    }
+
+    #[test]
+    fn loads_the_mark() {
+        assert!(AppAssets.load(MARK_WAVE_PATH).unwrap().is_some());
     }
 
     #[test]

@@ -36,7 +36,6 @@ use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 use crate::smime;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long enough for a 25 MB message at 1 Mbit/s.
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 /// Long enough for a 1 MiB chunk of an attachment at 150 kbit/s.
@@ -336,6 +335,8 @@ pub struct NewAccount {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// The SMTP server autoconfig found for the IMAP server, when the form still holds it.
+    pub smtp: Option<SmtpServer>,
 }
 
 pub struct Mail {
@@ -1271,7 +1272,7 @@ impl Mail {
             port: new.port,
             tls: TlsMode::Implicit,
             username: new.username.clone(),
-            smtp: SmtpServer::named_like(&new.host, &new.username),
+            smtp: smtp_server(&new, None),
             identities: Identities::new(Identity {
                 name: None,
                 email: new.email.clone(),
@@ -1293,6 +1294,7 @@ impl Mail {
         let Some(previous) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
         };
+        let smtp = smtp_server(&edited, Some(&previous));
         let password = match edited.password.is_empty() {
             true => self.profile.passwords.get(&previous.host, &previous.username),
             false => Some(edited.password),
@@ -1313,7 +1315,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
-            smtp: SmtpServer::named_like(&edited.host, &edited.username),
+            smtp,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -1340,7 +1342,7 @@ impl Mail {
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
             let keep = move || {
-                passwords.set(&login.host, &login.username, &login.password)?;
+                passwords.set(&login.account.host, &login.account.username, &login.password)?;
                 match previous {
                     Some(previous) if !same_login(&previous, &checked) => {
                         passwords.delete(&previous.host, &previous.username)
@@ -1473,7 +1475,7 @@ impl Mail {
             if let Some(server) = fake {
                 let mut imap = server.session();
                 return imap
-                    .login(&login.username, &login.password)
+                    .login(&login.account.username, &login.password)
                     .await
                     .map_err(|error| explain(&error, &account));
             }
@@ -1707,6 +1709,25 @@ fn same_login(one: &Account, other: &Account) -> bool {
     one.host.eq_ignore_ascii_case(&other.host) && one.username == other.username
 }
 
+/// Where `new` submits mail: the server autoconfig found, else the one `stored` submits to while
+/// its IMAP server stays, else one named like the IMAP server. A stored server that logged in
+/// as the IMAP login follows it to the new one.
+fn smtp_server(new: &NewAccount, stored: Option<&Account>) -> SmtpServer {
+    if let Some(smtp) = &new.smtp {
+        return smtp.clone();
+    }
+    match stored {
+        Some(stored) if stored.host.eq_ignore_ascii_case(&new.host) => {
+            let mut smtp = stored.smtp.clone();
+            if smtp.username == stored.username {
+                smtp.username.clone_from(&new.username);
+            }
+            smtp
+        }
+        _ => SmtpServer::named_like(&new.host, &new.username),
+    }
+}
+
 /// One worker thread: the UI never waits on it, and mail is I/O bound.
 fn runtime() -> Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -1733,9 +1754,7 @@ fn explain(error: &Error, account: &Account) -> String {
 
 #[derive(Clone)]
 struct Login {
-    host: String,
-    port: u16,
-    username: String,
+    account: Account,
     password: String,
     tls: Arc<ClientConfig>,
 }
@@ -1743,21 +1762,20 @@ struct Login {
 impl Login {
     fn new(account: &Account, password: String, tls: Arc<ClientConfig>) -> Login {
         Login {
-            host: account.host.clone(),
-            port: account.port,
-            username: account.username.clone(),
+            account: account.clone(),
             password,
             tls,
         }
     }
 
     async fn connect(&self) -> engine::Result<Session> {
-        let connecting = async {
-            let mut session = Session::connect(&self.host, self.port, self.tls.clone()).await?;
-            session.login(&self.username, &self.password).await?;
-            Ok(session)
-        };
-        answer_within(CONNECT_TIMEOUT, connecting).await
+        imap::sign_in(
+            &self.account,
+            &self.password,
+            self.tls.clone(),
+            imap::CONNECT_TIMEOUT,
+        )
+        .await
     }
 }
 
@@ -3166,16 +3184,6 @@ mod tests {
         drop(server);
     }
 
-    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
-        NewAccount {
-            email: "ada@example.org".into(),
-            password: password.into(),
-            host: account.host.clone(),
-            port: account.port,
-            username: username.into(),
-        }
-    }
-
     /// Edits the [`silent_account`] saved with the password `secret`, with an INBOX and a
     /// delete queued for it, the login checked against a server that takes only `accepts`; what
     /// the edit answered, the keyring's passwords for `ada` and `grace` afterwards, and whether
@@ -3259,6 +3267,120 @@ mod tests {
                 None,
                 true
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, None, |account| NewAccount {
+            smtp: Some(office365()),
+            ..edited(account, "ada", "secret")
+        })
+        .await;
+        assert_eq!(smtp, office365());
+    }
+
+    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
+        NewAccount {
+            email: "ada@example.org".into(),
+            password: password.into(),
+            host: account.host.clone(),
+            port: account.port,
+            username: username.into(),
+            smtp: None,
+        }
+    }
+
+    fn office365() -> SmtpServer {
+        SmtpServer {
+            host: "smtp.office365.com".into(),
+            port: 587,
+            tls: TlsMode::StartTls,
+            username: "ada".into(),
+        }
+    }
+
+    /// The SMTP server saved for the account `submitted` adds, or edits once the
+    /// [`silent_account`] is saved submitting to `saved`; logins are checked against a server
+    /// that takes only `ada` with `secret`.
+    async fn saved_smtp(
+        cx: &mut TestAppContext,
+        saved: Option<SmtpServer>,
+        submitted: impl FnOnce(&Account) -> NewAccount,
+    ) -> SmtpServer {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let submitting = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+            let new = submitted(&account);
+            match saved {
+                Some(smtp) => {
+                    let account = Account { smtp, ..account };
+                    mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+                    mail.edit_account(account.id, new, cx)
+                }
+                None => mail.add_account(new, cx),
+            }
+        });
+        submitting.await.unwrap();
+        let smtp = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            mail.store.accounts().unwrap()[0].smtp.clone()
+        });
+        drop(server);
+        smtp
+    }
+
+    #[gpui_kit::test]
+    async fn an_edit_on_the_same_imap_server_keeps_its_smtp_server(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, Some(office365()), |account| edited(account, "ada", "secret")).await;
+        assert_eq!(smtp, office365());
+    }
+
+    #[test]
+    fn the_smtp_server_is_guessed_only_without_a_found_or_stored_one() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stored = Account {
+            host: "IMAP.example.org".into(),
+            smtp: office365(),
+            ..silent_account(&server)
+        };
+        let new = |host: &str, username: &str| NewAccount {
+            host: host.into(),
+            ..edited(&stored, username, "")
+        };
+        let found = SmtpServer {
+            host: "out.example.net".into(),
+            ..office365()
+        };
+        let other_login = SmtpServer {
+            username: "grace".into(),
+            ..office365()
+        };
+        let chosen = [
+            smtp_server(
+                &NewAccount {
+                    smtp: Some(found.clone()),
+                    ..new("imap.example.org", "ada")
+                },
+                Some(&stored),
+            ),
+            smtp_server(&new("imap.example.org", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "grace"), Some(&stored)),
+            smtp_server(&new("imap.example.net", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "ada"), None),
+        ];
+        assert_eq!(
+            chosen,
+            [
+                found,
+                office365(),
+                other_login,
+                SmtpServer::named_like("imap.example.net", "ada"),
+                SmtpServer::named_like("imap.example.org", "ada"),
+            ]
         );
     }
 
@@ -3885,13 +4007,12 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
-        let login = Login {
+        let unreachable = Account {
             host: "127.0.0.1".into(),
             port,
-            username: "demo1@example.org".into(),
-            password: "secret".into(),
-            tls: profile.tls,
+            ..submission.account.clone()
         };
+        let login = Login::new(&unreachable, "secret".into(), profile.tls);
         let mut sender = Sender::default();
         let outcomes = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -38,6 +38,9 @@ play() {
   (cd "$out" && GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$1") || { echo "FAIL ${1##*/}"; fail=1; }
 }
 for flow in "$PWD"/scripts/ui/*.txt; do play "$flow"; done
+root=$PWD; mkdir -p "$out/900x700"
+(cd "$out/900x700" && GPUI_KIT_DRIVER_SIZE=900x700 GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$root/scripts/ui/onboarding.txt") ||
+  { echo "FAIL onboarding.txt at 900x700"; fail=1; }
 fixture=0
 if ! command -v podman >/dev/null; then
   echo "ui-check: SKIP scripts/ui/fixture (podman is not installed)"
