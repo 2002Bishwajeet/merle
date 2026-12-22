@@ -111,6 +111,13 @@ fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: boo
     Ok(OpenedProfile { database, key, store })
 }
 
+/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
+pub fn account_password(account: &engine::Account) -> Result<String> {
+    Passwords::system()?
+        .get(&account.host, &account.username)?
+        .ok_or_else(|| Error::Key(format!("no password saved for account {}", account.id.0)))
+}
+
 /// Why the keyring kept or gave back no account password.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PasswordError {
@@ -212,30 +219,12 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
-    fn stored_names_are_unchanged() {
-        assert_eq!(KEYRING_SERVICE, "rust-mail");
-        if std::env::var_os(HOME_VARIABLE).is_none() {
-            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
-        }
-    }
-
-    fn mock_entry() -> keyring::Entry {
-        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
-        keyring::Entry {
-            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
-        }
-    }
-
-    #[test]
-    fn passwords_are_named_by_login_with_a_lowercase_host() {
-        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
-    }
-
-    #[test]
-    fn passwords_are_kept_per_login_whatever_the_account_id() {
+    fn a_keyring_keeps_passwords_per_login_and_has_none_for_another() {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.org", "ada", "one").unwrap();
         passwords.set("imap.example.org", "grace", "two").unwrap();
@@ -250,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_password_is_gone_and_deleting_it_again_is_fine() {
+    fn a_removed_password_reads_as_none_and_removing_it_again_is_fine() {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.org", "ada", "one").unwrap();
         passwords.delete("imap.example.org", "ada").unwrap();
@@ -330,6 +319,26 @@ mod tests {
     fn opening_without_a_profile_directory_is_refused() {
         let refused = open_profile_in(None, &TestKey, true).err();
         assert_eq!(refused, Some(Error::NoProfileDirectory));
+    }
+
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
+    }
+
+    fn mock_entry() -> keyring::Entry {
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        keyring::Entry {
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
+        }
+    }
+
+    #[test]
+    fn passwords_are_named_by_login_with_a_lowercase_host() {
+        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
     }
 
     #[test]

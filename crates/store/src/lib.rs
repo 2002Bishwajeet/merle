@@ -29,7 +29,7 @@ pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use key::TestKey;
 pub use key::{
     DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
-    PasswordError, Passwords, open_profile, password_login, profile_directory,
+    PasswordError, Passwords, account_password, open_profile, password_login, profile_directory,
 };
 pub use listing::ThreadRow;
 pub use messages::StoredMessage;
@@ -57,6 +57,8 @@ pub enum Error {
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
     Irreversible,
+    #[error(transparent)]
+    Password(#[from] PasswordError),
     #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
     NoProfileDirectory,
     #[error("there is no mail store at {0}. Start Merle and add an account first.")]

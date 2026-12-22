@@ -5,7 +5,7 @@ set -euo pipefail
 # against a mock keyring store."
 grep -q 'pub struct Passwords' crates/store/src/key.rs
 grep -q 'pub enum PasswordError' crates/store/src/key.rs
-cargo nextest run -p mail-store --lib -E 'test(passwords_are_kept_per_login_whatever_the_account_id) | test(a_deleted_password_is_gone_and_deleting_it_again_is_fine) | test(a_keyring_that_fails_to_save_or_remove_says_so)'
+cargo nextest run -p mail-store --lib -E 'test(a_keyring_keeps_passwords_per_login_and_has_none_for_another) | test(a_removed_password_reads_as_none_and_removing_it_again_is_fine) | test(a_keyring_that_fails_to_save_or_remove_says_so)'
 
 # "crates/app/Cargo.toml no longer lists keyring or keyring-core."
 if grep -nE '^keyring(-core)?\b' crates/app/Cargo.toml; then exit 1; fi
@@ -21,7 +21,7 @@ cargo nextest run -p mail-mcp --test binary -E 'test(refuses_to_start_without_a_
 
 # "Test: a keyring that fails to answer is reported as an error, distinct from 'no password
 # stored'."
-cargo nextest run -p mail-store --lib -E 'test(a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password)'
+cargo nextest run -p mail-store -p mail-mcp --lib -E 'test(a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password) | test(keyring_connect_with_a_keyring_that_fails_to_answer)'
 
 # "Behaviour-preserving apart from the bug named; existing tests and scripts/ui flows still pass."
 cargo nextest run -p mail-store -p mail-mcp -E 'not test(perf_)'

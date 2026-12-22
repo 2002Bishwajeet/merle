@@ -3137,7 +3137,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn saving_an_account_syncs_it_with_its_password_and_leaves_the_keyring_alone(
+    async fn saving_an_account_syncs_it_with_its_password_and_saves_none_to_the_keyring(
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
@@ -3255,7 +3255,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_removed_account_leaves_at_once_and_its_mail_and_password_follow(cx: &mut TestAppContext) {
+    async fn a_removed_account_leaves_at_once_and_its_mail_and_saved_password_follow(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
         let (_directory, mail) = open(cx);
         let (removed, removing) = mail.update(cx, |mail, cx| {
@@ -3292,7 +3294,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_account_whose_mail_could_not_be_removed_keeps_its_id_and_password(cx: &mut TestAppContext) {
+    async fn an_account_whose_mail_could_not_be_removed_keeps_its_id_and_saved_password(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
         let (directory, mail) = open(cx);
         let (removed, removing) = mail.update(cx, |mail, cx| {
