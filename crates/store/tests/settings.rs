@@ -15,6 +15,7 @@ fn changed() -> Settings {
         auto_encrypt: false,
         find_keys: false,
         compose_plain: true,
+        max_body: 10 * 1024 * 1024,
         check_updates: false,
         agents: Agents {
             enabled: true,

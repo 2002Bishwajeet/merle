@@ -18,6 +18,7 @@ pub struct BodyNotice {
     id: ElementId,
     text: SharedString,
     retry: Option<ClickHandler>,
+    download: Option<ClickHandler>,
 }
 
 impl BodyNotice {
@@ -26,11 +27,17 @@ impl BodyNotice {
             id: id.into(),
             text: text.into(),
             retry: None,
+            download: None,
         }
     }
 
     pub fn on_retry(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.retry = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_download(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.download = Some(Rc::new(handler));
         self
     }
 }
@@ -54,6 +61,14 @@ impl RenderOnce for BodyNotice {
                     Button::new("retry-download")
                         .small()
                         .label("Retry")
+                        .on_click(move |event, window, cx| handler(event, window, cx)),
+                )
+            })
+            .when_some(self.download, |notice, handler| {
+                notice.child(
+                    Button::new("download-anyway")
+                        .small()
+                        .label("Download anyway")
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             })

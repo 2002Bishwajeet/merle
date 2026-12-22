@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use engine::{Accent, Acceptance, AccountId, Address, Appearance, Density, Settings, is_valid_email};
+use engine::{
+    Accent, Acceptance, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings, is_valid_email,
+};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -36,6 +38,7 @@ use crate::update;
 actions!(settings, [CloseSettings]);
 
 const KEY_CONTEXT: &str = "Settings";
+const MIB: u64 = 1024 * 1024;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
@@ -755,10 +758,31 @@ impl SettingsScreen {
                     }),
             )
         }));
+        let mail = self.mail.clone();
+        let max_body = |bytes: u64, label: &'static str| Choice {
+            id: format!("max-body-{bytes}"),
+            label,
+            chosen: Rc::new(move |settings| settings.max_body == bytes),
+            choose: Rc::new(move |settings| settings.max_body = bytes),
+        };
+        let choices = vec![
+            max_body(10 * MIB, "10 MB"),
+            max_body(DEFAULT_MAX_BODY, "50 MB"),
+            max_body(200 * MIB, "200 MB"),
+            max_body(u64::MAX, "Any size"),
+        ];
+        let downloads = SettingGroup::new().item(
+            SettingItem::new(
+                "Download messages up to",
+                SettingField::render(move |_, _, cx| choose(&mail, choices.clone(), cx)),
+            )
+            .description("A larger message waits in the reader until you download it."),
+        );
         SettingPage::new("Accounts")
             .description("The accounts Merle syncs. Passwords stay in the system keyring.")
             .groups(groups)
             .group(add)
+            .group(downloads)
     }
 
     fn appearance_page(&self) -> SettingPage {
