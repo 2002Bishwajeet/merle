@@ -922,7 +922,14 @@ impl Inbox {
         window.open_dialog(cx, move |dialog, window, cx| {
             let space = cx.theme().spacing_tokens();
             let width = theme::welcome_card_width().to_pixels(window.rem_size()) + space.xl * 2.;
-            dialog.title(title).w(width).child(setup.clone())
+            let closable = !setup.read(cx).checking();
+            dialog
+                .title(title)
+                .w(width)
+                .keyboard(closable)
+                .overlay_closable(closable)
+                .close_button(closable)
+                .child(setup.clone())
         });
     }
 

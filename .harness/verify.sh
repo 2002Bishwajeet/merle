@@ -26,7 +26,7 @@ cargo nextest run -p app --lib -E 'test(connecting_disables_the_form_and_spins_t
 
 # "Edit account in Settings opens the same form as a dialog over Settings, with its own Save, not
 # a full-screen replacement."
-cargo nextest run -p app --test ui -E 'test(settings_add_account_opens_the_form_as_a_dialog_over_settings)'
+cargo nextest run -p app --test ui -E 'test(settings_add_account_opens_the_form_as_a_dialog_over_settings) | test(settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save)'
 
 # "scripts/ui/onboarding.txt produces screenshots of the empty form, found, edited (IMAP and SMTP
 # shown), auth error and connecting, in light and dark at 1280×800" (the ui job plays it; the

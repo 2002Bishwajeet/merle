@@ -1459,6 +1459,74 @@ async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut 
     );
 }
 
+#[gpui_kit::test]
+async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        let id = app::demo::seed(store, GENERATED).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = port;
+        store.save_account(&account).unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    let id = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].account.id);
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::Name(format!("edit-account-{}", id.0).into()), cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let (screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (inbox.setup().is_some(), inbox.settings().is_some())
+    });
+    let (dialog, closable, imap, smtp, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.try_find("setup-host").is_some(),
+                window.try_find("setup-smtp-host").is_some(),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "setup-password");
+    type_text(cx, *window, "app-password");
+    click(cx, *window, "add-account");
+    press(cx, *window, "escape");
+    let (open_while_saving, closable_while_saving, saving) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.find("add-account").disabled(),
+            )
+        })
+        .unwrap();
+    drop(silent);
+    assert_eq!(
+        (screen, settings, dialog, closable, imap, smtp, save),
+        (false, true, true, true, true, true, Some("Save".to_owned()))
+    );
+    assert_eq!(
+        (open_while_saving, closable_while_saving, saving),
+        (true, false, Some(true)),
+        "a dialog closed mid-check would drop it between keeping the password and saving"
+    );
+}
+
 fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: (&'static str, u64)) -> Option<bool> {
     cx.update_window(window, |_, window, _| window.find(id).focused())
         .unwrap()
