@@ -1,3 +1,5 @@
 ts	phase	decision	why	evidence	result
 2026-12-22T11:21:50+01:00	start	new branch from origin/main	no remote branch for #394	git ls-remote exit=2	started
 2026-12-22T11:29:24+01:00	implement	rank ISPDB above plain-HTTP autoconfig	plain HTTP answer chose the SMTP server above HTTPS ISPDB	crates/engine/src/autoconfig.rs; /tmp log engine	21 autoconfig tests pass
+2026-12-22T11:37:29+01:00	start	continue from wip commit c369e11	earlier run restarted mid-app work; engine ranking done	c369e11	picked up
+2026-12-22T11:50:36+01:00	implement	keep wip app changes: SMTP fields in setup and edit, confirmation names every untrusted host, plain agent max_redirects(0), Settings shows both servers	changes cover every criterion; clippy clean	/tmp/ergane-merle-394-clippy.log; c369e11	clippy app+engine exit=0; engine autoconfig 21 pass
