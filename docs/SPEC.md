@@ -19,8 +19,7 @@ Desktop: Linux (X11 + Wayland) first, then macOS and Windows. Mobile is later an
 
 ### 3.1 Accounts
 - Add an IMAP/SMTP or POP3/SMTP account with host, port, TLS mode, username and app password. Password stored in the OS keyring, never in the database or config.
-- Multiple accounts.
-- Gmail and Microsoft 365 sign in with OAuth2 (SASL XOAUTH2 or OAUTHBEARER) instead of an app password: the authorization code with PKCE in the system browser, on a loopback redirect, never an embedded web view. Autoconfig picks it for their servers. The refresh token is kept in the OS keyring like a password; access tokens are refreshed before they expire and after a refusal, and a revoked grant asks the user to sign in again without touching local mail. The client IDs come from build-time environment variables (`MERLE_GOOGLE_CLIENT_ID` with `MERLE_GOOGLE_CLIENT_SECRET`, `MERLE_MICROSOFT_CLIENT_ID`); a build without one asks for an app password for that provider.
+- Multiple accounts. OAuth2 (XOAUTH2) for Gmail/Outlook is post-MVP but the account model must allow it.
 
 ### 3.2 Sync
 - Mailbox list with special-use roles (Inbox, Sent, Drafts, Trash, Archive, Junk).
