@@ -3739,7 +3739,10 @@ mod tests {
         assert_eq!(
             (answered, kept),
             (
-                Err(AccountError::new(AccountField::Password, "Enter the app password.")),
+                Err(AccountError::new(
+                    AccountField::Password,
+                    "Enter the app password."
+                )),
                 (Some("refresh-1".to_owned()), Some(Provider::Google))
             )
         );
