@@ -1,8 +1,0 @@
-ts	phase	decision	why	evidence	result
-2026-12-22T02:09:50+01:00	start	new branch from origin/main	no remote branch for #306	git ls-remote exit 2	started
-2026-12-22T02:09:50+01:00	design	imap::sign_in free fn; unsupported TLS mode and timeout are Error::Network; shared imap::CONNECT_TIMEOUT	Network is what KeyringConnect used for TLS refusal and what the app timeout used; one const stops the two callers drifting	crates/mcp/src/run.rs:82 crates/app/src/mail.rs:1731	chosen
-2026-12-22T02:33:08+01:00	implement	imap::sign_in + tests; Connect moved to engine; app Login and KeyringConnect call sign_in	acceptance criteria 1-3	/tmp log imaptest: 4 passed	pass
-2026-12-22T02:33:08+01:00	design	KeyringConnect reads the password before sign_in refuses a non-implicit TLS mode; unit test uses a closure password	TLS check now lives only in imap::sign_in; the test no longer touches the OS keyring	crates/mcp/src/run.rs	chosen
-2026-12-22T02:40:58+01:00	verify	fixture_mcp Alice connects through imap::sign_in; unused imports removed	rg criterion found tests/fixture_mcp.rs:24	/tmp log mcptest 97 passed; clippy imap engine mail-mcp app clean	pass
-2026-12-22T02:45:12+01:00	fix-contract	verify.sh crate run excludes perf_ tests	perf_* assert wall-clock budgets and are CI-only; the local verify run failed one at 5.19ms vs 5ms in mail-store, untouched by this change	/tmp log cigate: contacts.rs:885	fixed
-2026-12-22T03:59:46+01:00	gate	ci-gate on fba5669	CI gate, test, ui, platforms all green	.harness/gate.json verdict pass	pass
