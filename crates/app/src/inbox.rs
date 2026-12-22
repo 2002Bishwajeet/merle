@@ -2361,7 +2361,7 @@ impl Inbox {
             .accessibility_label("Compose")
             .tooltip_with_action("Compose", &NewMessage, Some(WINDOW_KEY_CONTEXT))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewMessage), cx));
-        Sidebar::new("mailboxes")
+        let sidebar = Sidebar::new("mailboxes")
             .w(theme::sidebar_width())
             .border_r_0()
             .collapsed(compact)
@@ -2375,7 +2375,11 @@ impl Inbox {
                         window,
                         cx,
                     )),
-            )
+            );
+        h_flex()
+            .flex_shrink_0()
+            .when(compact, |rail| rail.w(theme::rail_width()).justify_center())
+            .child(sidebar)
     }
 
     fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {

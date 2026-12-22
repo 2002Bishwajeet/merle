@@ -241,6 +241,11 @@ pub fn sidebar_width() -> Pixels {
     px(232.)
 }
 
+/// The width of the icon rail the sidebar shrinks to; the sidebar itself is 48 px, centred in it.
+pub fn rail_width() -> Pixels {
+    px(56.)
+}
+
 /// The height of a sidebar row.
 pub fn sidebar_row_height() -> Rems {
     rems(36. / BASE_FONT_SIZE)
