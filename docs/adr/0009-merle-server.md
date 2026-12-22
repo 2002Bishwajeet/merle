@@ -1,6 +1,6 @@
 # ADR-0009: Merle server and headless secrets
 
-Status: proposed (2026-12-22)
+Status: accepted (2026-12-22)
 
 ## Context
 Epic #371 makes Merle a headless server as well as a desktop app. `merle serve` runs on the owner's always-on machine, serves agents over MCP, and later serves web and mobile clients. It has no desktop keyring, often no logged-in session, and it will be reachable from the internet. ADR-0003 keeps the store key in the OS keyring, ADR-0006 serves MCP over stdio, and ADR-0008 assumes approval happens in the desktop app. None of that holds on a server. The security audit (#403) adds that `merle-mcp` has no authentication of its own: the caller's identity is the self-reported `clientInfo.name`, which decides draft ownership, the activity log and the approval card title.
@@ -50,6 +50,11 @@ Decisions come from the owner (22 Dec 2026, #371 and #372). The prior-art resear
 - A typed yes in chat never counts, and neither does a form-mode elicitation answered inside the agent's app. Zero says the same ("never infer owner approval from a chat yes", [source](https://github.com/Mail-0/Zero/blob/main/apps/server/src/lib/assistant.ts)), and Nylas gates sends on the server ([Nylas](https://developer.nylas.com/docs/dev-guide/mcp/)).
 - Auto-send happens only for a grant where the owner turned it on, optionally limited to a recipient allowlist and a rate cap. ADR-0008's own recipient allowlist still applies. Every queue, approval, rejection, expiry and send is logged where no agent or client can edit it.
 - **ADR-0008 must change, and #384 does that.** The send-approval boundary becomes "a send is queued until the owner approves it in Merle, or the grant's auto-send policy allows it". The caller's identity becomes a boundary taken from the token. #384's "ask through the agent" becomes URL mode only. The residual risks gain the always-on networked machine (theft of the running box, remote compromise), remote agents, and approval away from the desktop (approval fatigue on a phone, look-alike approval links).
+
+### 6. Hashing and key derivation
+- **BLAKE3** (the `blake3` crate, CC0/Apache-2.0) wherever Merle picks the hash itself: stored token hashes (keyed mode, under a key derived from the root key, so a copied database can't be checked offline against guessed tokens), subkeys derived from the root key (`derive_key` with a fixed context string per use, instead of HKDF), and content addressing (attachment and cache ids, integrity checks of the key file).
+- **Standards keep their own hashes:** PKCE is S256 (SHA-256), WebAuthn and TLS use what their specs say, TOTP is HMAC-SHA1 per RFC 6238, and SQLCipher keeps its own KDF. Interoperability decides there, not preference.
+- **Never a fast hash for secrets a person chooses.** Passwords and passphrases go through Argon2id only (section 2 and 4). BLAKE3 is for high-entropy inputs: random tokens, keys and content.
 
 ## Alternatives considered
 - **Session-only secrets, Roundcube style.** No mail password is stored. The IMAP password sits in the session under `des_key`, which defaults to DES-EDE3-CBC ([defaults](https://github.com/roundcube/roundcubemail/blob/master/config/defaults.inc.php)). There is no sync and no agent access while nobody is signed in, which defeats the server.
