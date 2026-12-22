@@ -3290,7 +3290,7 @@ mod tests {
             .unwrap();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
-                inbox.approve_agent_send(&ApproveAgentSend, window, cx)
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx);
             });
         })
         .unwrap();
@@ -3344,6 +3344,12 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.close_compose(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
                 inbox.approve_agent_send(&ApproveAgentSend, window, cx);
             });
         })

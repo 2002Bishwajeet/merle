@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T16:45:58+01:00	start	picked up branch, main already merged	implementation present	5f21560	run ci-gate
 1797957709	fix	no code change for ui-check failure	ui-check was killed by the 6G memory cap during cargo build; environment, not code, and ui-check must not run locally	CI ui job covers it	none
 2026-12-22T18:30:00+01:00	start	picked up branch; review findings already fixed in c9d901d; mcp tests pass locally	app tests run on CI only	.harness/decisions.tsv	ci-gate next
+1797962314	fix	clippy semicolon; approve test waits for a frame after close_compose	card needs layout before it counts as seen	run 51125014992	pushed
