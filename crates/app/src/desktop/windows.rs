@@ -1,8 +1,8 @@
 //! Toasts over WinRT, the notification-area icon with tray-icon, and the pipe a second launch
 //! opens to bring up this instance's window.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 
 use ::windows::Data::Xml::Dom::XmlDocument;
 use ::windows::Foundation::TypedEventHandler;
@@ -12,7 +12,7 @@ use ::windows::UI::Notifications::{
 use ::windows::core::{HSTRING, IInspectable};
 use async_channel::Sender;
 use engine::Alert;
-use gpui_kit::{App, AppContext as _};
+use gpui_kit::App;
 use tokio::net::windows::named_pipe::ServerOptions;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -36,15 +36,10 @@ const KEEP_RUNNING: &str = "keep-running";
 const QUIT: &str = "quit";
 
 static NEXT_TAG: AtomicU32 = AtomicU32::new(1);
+static REGISTERED: Once = Once::new();
 
-/// Registers the toasts' sender, serves the pipe a second launch opens, and adds the tray icon.
+/// Serves the pipe a second launch opens, and adds the tray icon.
 pub(super) fn start(requests: Sender<Request>, cx: &mut App) {
-    cx.background_spawn(async {
-        if let Err(error) = register_app_id() {
-            log::warn!("can't register Merle for notifications: {error}");
-        }
-    })
-    .detach();
     listen(requests.clone());
     spawn_tray(requests, cx);
 }
@@ -56,8 +51,14 @@ fn register_app_id() -> windows_registry::Result<()> {
         .set_string("DisplayName", APP_NAME)
 }
 
-/// Shows `alert` as a toast; a click on it asks for its message.
+/// Shows `alert` as a toast; a click on it asks for its message. The first one registers
+/// [`APP_ID`].
 pub(super) fn show(alert: &Alert, requests: &Sender<Request>) {
+    REGISTERED.call_once(|| {
+        if let Err(error) = register_app_id() {
+            log::warn!("can't register Merle for notifications: {error}");
+        }
+    });
     if let Err(error) = toast(alert, requests) {
         log::warn!("can't show a notification: {error}");
     }

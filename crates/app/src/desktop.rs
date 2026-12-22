@@ -122,7 +122,11 @@ pub fn start(cx: &mut App) {
     })
     .detach();
     cx.on_app_quit(|cx| {
-        let ids = cx.global_mut::<Desktop>().take_on_screen();
+        let desktop = cx.global_mut::<Desktop>();
+        // Windows keeps a dropped process's tray icon until the pointer passes over it.
+        #[cfg(windows)]
+        desktop.tray.take();
+        let ids = desktop.take_on_screen();
         async move {
             #[cfg(target_os = "linux")]
             if !ids.is_empty() {
