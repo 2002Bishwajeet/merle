@@ -1332,7 +1332,8 @@ impl Mail {
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
-    /// one; the password under a login the account no longer uses leaves the keyring.
+    /// one while the account signs in the same way, so a refresh token never goes out as a
+    /// password; the password under a login the account no longer uses leaves the keyring.
     pub fn edit_account(
         &mut self,
         account: AccountId,
@@ -1344,6 +1345,7 @@ impl Mail {
         };
         let smtp = smtp_server(&edited, Some(&previous));
         let password = match edited.password.is_empty() {
+            true if previous.oauth != edited.oauth => None,
             true => self.profile.passwords.get(&previous.host, &previous.username),
             false => Some(edited.password),
         };
@@ -3511,6 +3513,47 @@ mod tests {
                 Err("Google refused the sign-in. Sign in again.".to_owned()),
                 Some("Google refused the sign-in. Edit the account in Settings to sign in again.".to_owned()),
                 true
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_oauth_account_moved_to_a_password_server_asks_for_a_password_and_never_sends_its_refresh_token(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            oauth: Some(Provider::Google),
+            ..silent_account(&server)
+        };
+        let editing = mail.update(cx, |mail, cx| {
+            mail.profile
+                .passwords
+                .set(&account.host, "ada", "refresh-1")
+                .unwrap();
+            mail.save_account(account.clone(), "refresh-1".into(), cx)
+                .unwrap();
+            mail.fake_imap = Some(FakeServer::new("ada", "refresh-1"));
+            let moved = NewAccount {
+                host: "imap.example.org".into(),
+                ..edited(&account, "ada", "")
+            };
+            mail.edit_account(account.id, moved, cx)
+        });
+        let answered = editing.await;
+        let kept = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            let oauth = mail.store.accounts().unwrap()[0].oauth;
+            (mail.profile.passwords.get(&account.host, "ada"), oauth)
+        });
+        drop(server);
+        assert_eq!(
+            (answered, kept),
+            (
+                Err("Enter the app password.".to_owned()),
+                (Some("refresh-1".to_owned()), Some(Provider::Google))
             )
         );
     }

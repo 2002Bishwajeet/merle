@@ -173,7 +173,8 @@ impl AccountSetup {
         }
     }
 
-    /// The form for changing `account`, filled in with it; an empty password keeps the saved one.
+    /// The form for changing `account`, filled in with it; an empty password keeps the saved
+    /// password of an account that signs in with one.
     pub fn edit(mail: Entity<Mail>, account: &Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut setup = Self::new(mail, true, window, cx);
         setup.editing = Some(account.id);
@@ -191,9 +192,11 @@ impl AccountSetup {
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
-        setup.password.update(cx, |password, cx| {
-            password.set_placeholder("Leave empty to keep the saved password", window, cx);
-        });
+        if account.oauth.is_none() {
+            setup.password.update(cx, |password, cx| {
+                password.set_placeholder("Leave empty to keep the saved password", window, cx);
+            });
+        }
         setup
     }
 
