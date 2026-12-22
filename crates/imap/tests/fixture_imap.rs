@@ -5,7 +5,7 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    AccountId, BodyPart, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole, PartBytes,
+    AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole, PartBytes,
     Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
 use fixture::Account;
@@ -104,7 +104,12 @@ fn account(tls: TlsMode) -> engine::Account {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     }
+}
+
+fn password(password: &str) -> Credential {
+    Credential::Password(password.into())
 }
 
 const SIGN_IN: Duration = Duration::from_secs(10);
@@ -116,7 +121,7 @@ async fn sign_in_opens_a_session_signed_in_as_the_account() {
     }
     let mut session = imap::sign_in(
         &account(TlsMode::Implicit),
-        fixture::ALICE.password,
+        &password(fixture::ALICE.password),
         fixture::tls_config(),
         SIGN_IN,
     )
@@ -132,7 +137,7 @@ async fn sign_in_with_a_wrong_password_is_an_auth_error() {
     }
     let result = imap::sign_in(
         &account(TlsMode::Implicit),
-        "wrong",
+        &password("wrong"),
         fixture::tls_config(),
         SIGN_IN,
     )
@@ -145,7 +150,7 @@ async fn sign_in_refuses_a_tls_mode_it_does_not_support() {
     for tls in [TlsMode::StartTls, TlsMode::Plain] {
         let result = imap::sign_in(
             &account(tls),
-            fixture::ALICE.password,
+            &password(fixture::ALICE.password),
             fixture::tls_config(),
             SIGN_IN,
         )
@@ -168,7 +173,7 @@ async fn sign_in_to_a_server_that_never_answers_times_out() {
     };
     let result = imap::sign_in(
         &server,
-        fixture::ALICE.password,
+        &password(fixture::ALICE.password),
         fixture::tls_config(),
         Duration::from_millis(100),
     )

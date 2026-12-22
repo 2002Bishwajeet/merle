@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T07:26:52Z	start	new branch from origin/main	no remote branch for #165; owner re-added agent-ready on 2026-12-22 after the 15 Dec deferral	gh issue 165 timeline	started
+2026-12-22T07:26:52Z	plan	no ADR conflict: desktop keeps refresh tokens in the OS keyring	ADR-0009 section 2 says the desktop keeps the OS keyring; the credentials table is for the server (#381)	docs/adr/0009-merle-server.md	proceed
+2026-12-22T07:26:52Z	plan	IMAP SASL via io-imap auth_oauthbearer/auth_xoauth2; SMTP XOAUTH2 via lettre, OAUTHBEARER as a raw AUTH command	io-imap 0.12 ships both coroutines; lettre 0.11 has no OAUTHBEARER mechanism	io-imap src/client.rs:795	decided
+2026-12-22T07:26:52Z	plan	engine::oauth owns providers, PKCE, loopback, token exchange and refresh (ureq, blocking); callers wrap it in spawn_blocking	app and mcp both sign in; engine is the shared layer both may use (boundaries.sh)	scripts/harness/boundaries.sh	decided
+2026-12-22T07:45:12Z	unit	engine::oauth (providers, PKCE, loopback, token exchange, Grant refresh) + IMAP and SMTP OAUTHBEARER/XOAUTH2 with one refresh-and-retry	criteria 1-4; SMTP OAUTHBEARER and refused XOAUTH2 are raw AUTH lines since lettre cannot end a 334 challenge	/tmp/ergane-merle-165-clippy1.log	engine 33, imap 91, smtp 26 tests pass; clippy clean

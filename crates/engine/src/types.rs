@@ -28,7 +28,8 @@ pub enum TlsMode {
     Plain,
 }
 
-/// An IMAP/SMTP account. The password lives in the OS keyring, never here.
+/// An IMAP/SMTP account. Its password, or its OAuth refresh token, lives in the OS keyring, never
+/// here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
@@ -41,6 +42,8 @@ pub struct Account {
     /// Where the account submits mail.
     pub smtp: SmtpServer,
     pub identities: Identities,
+    /// Signs in to IMAP and SMTP with this provider's OAuth 2.0 access tokens instead of a password.
+    pub oauth: Option<crate::Provider>,
 }
 
 /// Where and as whom an account submits mail. The password lives in the OS keyring, never here.

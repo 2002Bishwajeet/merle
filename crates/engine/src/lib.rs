@@ -9,6 +9,7 @@ mod error;
 mod identity;
 mod imap;
 mod notifications;
+pub mod oauth;
 mod pacing;
 mod search;
 mod send;
@@ -31,6 +32,7 @@ pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
 pub use imap::{Connect, IdleEvent, ImapSession, PartBytes};
+pub use oauth::{Credential, Provider};
 pub use notifications::{
     Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
     is_automated,
