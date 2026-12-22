@@ -12,3 +12,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T16:21:22+01:00	start	continue from d85afcf; merged origin/main (MCP recipient allowlist) cleanly	all criteria implemented and CI green on dcfde23; only the gate run is left	f96a2e8	picked up
 2026-12-22T16:46:40+01:00	start	continue from 9b35fbe; merged origin/main cleanly (aeafbea)	all criteria implemented and CI green on dcfde23; only the gate run is left	aeafbea	picked up
 2026-12-22T17:27:34+01:00	gate	ci-gate passed: local verify and CI gate, test, ui, platforms all green	verify.sh now runs under the throttle without the memory cap	CI run 51104108515; /tmp/ergane-merle-394-cigate4.log	pass
+2026-12-22T18:20:19+01:00	start	continue from bb1c7a0; merged origin/main cleanly (ec14606)	all criteria implemented; gate passed at 17:27 before this main merge; no needs-fix comment	ec14606	picked up
