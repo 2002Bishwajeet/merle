@@ -258,7 +258,10 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     };
-    let (sent, ()) = tokio::join!(client.call_tool(request), approve);
+    let asked = async { tokio::join!(client.call_tool(request), approve) };
+    let (sent, ()) = tokio::time::timeout(std::time::Duration::from_secs(120), asked)
+        .await
+        .expect("the send was answered");
     let peak = peak_rss(pid);
     client.cancel().await.unwrap();
     println!("peak RSS of merle-mcp for a 20 MB send: {} MiB", peak >> 20);
