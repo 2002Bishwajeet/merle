@@ -4,7 +4,8 @@ A release is a `v*` tag. The release workflow (`.github/workflows/release.yml`, 
 
 ## Cut a release
 
-1. Set the new version in `[workspace.package]` in `Cargo.toml`. Every crate takes it (`version.workspace = true`), and the installers are named after it. Run `cargo check` so `Cargo.lock` follows, and land the change through a PR.
+1. Set the new version in `[workspace.package]` in `Cargo.toml`. Every crate takes it (`version.workspace = true`), and the installers are named after it. Run `cargo update --workspace --offline` so `Cargo.lock` follows.
+   In the same PR, write `docs/releases/v<version>.md`: what changed for someone using Merle, in a few bullets, and the known gaps. The release notes are that file followed by the list of merged PRs, and the workflow fails without it. Land the PR.
 2. Tag the merged commit on `main` with the same version, and push the tag:
 
    ```sh
@@ -13,7 +14,9 @@ A release is a `v*` tag. The release workflow (`.github/workflows/release.yml`, 
    git push origin v0.2.0
    ```
 
-3. The tag starts the release workflow. To rebuild an existing tag, run the workflow by hand with that tag as its input.
+3. The tag starts the release workflow. To rebuild an existing tag, run it on the tag: `gh workflow run release.yml --ref v0.2.0`.
+
+Betas are cut often, at least after each harness run that merged something, so the owner can follow what changed.
 
 The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
 
