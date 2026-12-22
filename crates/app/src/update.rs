@@ -1,0 +1,878 @@
+//! Updates (#273): Merle checks the manifest on its latest GitHub release at start and once a day,
+//! downloads a newer package in the background, and installs it when the user restarts. Every
+//! package is checked against the minisign key compiled in, once when it downloads and again just
+//! before it is installed (docs/RELEASING.md, "Signing updates").
+
+use std::io::Write as _;
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use cargo_packager_updater::semver::Version;
+use cargo_packager_updater::url::Url;
+use cargo_packager_updater::{Config, Error, Update, UpdaterBuilder};
+use engine::Settings;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::{Anchor, App, AsyncApp, Entity, Global, WeakEntity};
+use tempfile::NamedTempFile;
+
+use crate::mail::Mail;
+use crate::settings;
+
+/// The manifest the release workflow attaches to every release. GitHub redirects this to the
+/// newest release that isn't a pre-release.
+const MANIFEST: &str = "https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json";
+/// The minisign public key releases are signed with, as `cargo packager signer generate` prints
+/// it. A build without one never checks.
+const PUBLIC_KEY: &str = include_str!("../../../packaging/updater.pub");
+const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest a check or a download may take before it counts as failed.
+const TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const RESTART: &str = "Restart to update";
+const PACKAGE_MANAGER: &str = "Update with your package manager";
+
+/// How this copy of Merle was installed, which decides whether it can replace itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Install {
+    AppImage,
+    /// `Merle.app` on macOS.
+    App,
+    /// The Windows NSIS installer.
+    Nsis,
+    /// The .deb, which belongs to the system's package manager.
+    Deb,
+    /// A build run from the source tree.
+    Unpackaged,
+}
+
+impl Install {
+    fn detect() -> Self {
+        let Ok(exe) = std::env::current_exe() else {
+            return Self::Unpackaged;
+        };
+        let uninstaller = exe.with_file_name("uninstall.exe").is_file();
+        install_kind(
+            std::env::consts::OS,
+            &exe,
+            std::env::var_os("APPIMAGE").is_some(),
+            uninstaller,
+        )
+    }
+
+    fn updates_itself(self) -> bool {
+        matches!(self, Self::AppImage | Self::App | Self::Nsis)
+    }
+}
+
+/// The install `exe` belongs to on `os`. An AppImage sets `APPIMAGE` for what it runs, the .deb
+/// puts Merle under `/usr`, and the NSIS installer leaves `uninstall.exe` beside it.
+fn install_kind(os: &str, exe: &Path, appimage: bool, uninstaller: bool) -> Install {
+    match os {
+        "linux" if appimage => Install::AppImage,
+        "linux" if exe.starts_with("/usr") => Install::Deb,
+        "macos"
+            if exe
+                .ancestors()
+                .any(|dir| dir.extension().is_some_and(|ext| ext == "app")) =>
+        {
+            Install::App
+        }
+        "windows" if uninstaller => Install::Nsis,
+        _ => Install::Unpackaged,
+    }
+}
+
+/// Whether `offered` is a later release than `current`, by semver: never a downgrade, and a
+/// pre-release comes before its release.
+fn newer(current: &Version, offered: &Version) -> bool {
+    offered > current
+}
+
+fn current_version() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package versions are semver")
+}
+
+/// Asks `config`'s manifest for a release newer than `current`. Blocks, so run it off the UI
+/// thread. The request carries no version, platform or other identifier.
+fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
+    UpdaterBuilder::new(current.clone(), config)
+        .version_comparator(|current, release| newer(&current, &release.version))
+        .timeout(TIMEOUT)
+        .build()?
+        .check()
+}
+
+/// An update downloaded and verified, waiting for the user to restart.
+pub(crate) struct Ready {
+    update: Update,
+    package: NamedTempFile,
+}
+
+/// Downloads `update`, which the updater checks against its signature first, into a temporary
+/// file, so the package doesn't stay in memory until the restart. Blocks.
+fn download(update: Update) -> Result<Ready, Error> {
+    let bytes = update.download()?;
+    let mut package = tempfile::Builder::new().prefix("merle-update-").tempfile()?;
+    package.write_all(&bytes)?;
+    package.flush()?;
+    Ok(Ready { update, package })
+}
+
+/// Checks the downloaded package against its signature again, as the file could have changed
+/// since, and only then puts it in place of this install. Blocks; on Windows the installer takes
+/// over and this process exits.
+fn install(ready: &Ready) -> Result<(), Error> {
+    let bytes = std::fs::read(ready.package.path())?;
+    verify(&bytes, &ready.update.signature, &ready.update.config.pubkey)?;
+    ready.update.install(bytes)
+}
+
+/// Checks `bytes` against a minisign `signature` by `public_key`, both base64 as the manifest and
+/// `cargo packager signer generate` give them.
+fn verify(bytes: &[u8], signature: &str, public_key: &str) -> Result<(), Error> {
+    let decode = |text: &str| {
+        String::from_utf8(BASE64.decode(text)?).map_err(|_| Error::SignatureUtf8(text.to_owned()))
+    };
+    let public_key = minisign_verify::PublicKey::decode(&decode(public_key)?)?;
+    let signature = minisign_verify::Signature::decode(&decode(signature)?)?;
+    Ok(public_key.verify(bytes, &signature, true)?)
+}
+
+/// Where the updater is.
+pub(crate) enum State {
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading(String),
+    Ready(Box<Ready>),
+    /// A newer release this install can't replace itself with.
+    Available(String),
+    Installing(String),
+    Failed,
+}
+
+impl State {
+    fn busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading(_) | Self::Ready(_) | Self::Installing(_)
+        )
+    }
+}
+
+/// What the About page says about updates.
+fn headline(state: Option<&State>) -> String {
+    match state {
+        None => "This build doesn't update itself".to_owned(),
+        Some(State::Idle) => "Merle hasn't checked for updates yet".to_owned(),
+        Some(State::Checking) => "Checking for updates…".to_owned(),
+        Some(State::UpToDate) => "Merle is up to date".to_owned(),
+        Some(State::Downloading(version)) => format!("Downloading Merle {version}…"),
+        Some(State::Ready(ready)) => format!("Merle {} is ready", ready.update.version),
+        Some(State::Available(version)) => format!("Merle {version} is out"),
+        Some(State::Installing(version)) => format!("Installing Merle {version}…"),
+        Some(State::Failed) => "Couldn't check for updates".to_owned(),
+    }
+}
+
+/// The one toast an update gets, once it is ready or, for an install that can't replace itself,
+/// once it is out.
+fn toast_text(state: &State) -> Option<String> {
+    let follow_up = match state {
+        State::Ready(_) => RESTART,
+        State::Available(_) => PACKAGE_MANAGER,
+        _ => return None,
+    };
+    Some(format!("{} · {follow_up}", headline(Some(state))))
+}
+
+/// What the checker is asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Request {
+    /// The daily check, which the user can turn off.
+    Scheduled,
+    /// The user chose Check now.
+    Now,
+}
+
+pub(crate) struct Updates {
+    state: State,
+    requests: async_channel::Sender<Request>,
+    toasted: bool,
+}
+
+impl Global for Updates {}
+
+impl Updates {
+    fn new(requests: async_channel::Sender<Request>) -> Self {
+        Self {
+            state: State::Idle,
+            requests,
+            toasted: false,
+        }
+    }
+}
+
+/// Starts checking for updates, at once and then daily, when this build has a public key and an
+/// install that updates. Call once, from `main`; the driver and the tests leave it out.
+pub fn start(mail: &Entity<Mail>, cx: &mut App) {
+    let public_key = PUBLIC_KEY.trim();
+    let install = Install::detect();
+    if public_key.is_empty() || install == Install::Unpackaged {
+        return;
+    }
+    let manifest = Url::parse(MANIFEST).expect("MANIFEST is a valid URL");
+    let config = Config {
+        endpoints: vec![manifest],
+        pubkey: public_key.to_owned(),
+        windows: None,
+    };
+    let (requests, received) = async_channel::bounded(1);
+    cx.set_global(Updates::new(requests.clone()));
+    schedule(requests, cx);
+    let mail = mail.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(request) = received.recv().await {
+            if cx.update(|cx| wanted(request, &mail, cx)) {
+                run(config.clone(), install, cx).await;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Asks for a scheduled check now and every [`EVERY`] after.
+fn schedule(requests: async_channel::Sender<Request>, cx: &App) {
+    cx.spawn(async move |cx| {
+        while !requests.is_closed() {
+            let _ = requests.try_send(Request::Scheduled);
+            cx.background_executor().timer(EVERY).await;
+        }
+    })
+    .detach();
+}
+
+fn wanted(request: Request, mail: &WeakEntity<Mail>, cx: &App) -> bool {
+    let idle = cx
+        .try_global::<Updates>()
+        .is_some_and(|updates| !updates.state.busy());
+    let automatic = || {
+        mail.upgrade()
+            .is_some_and(|mail| mail.read(cx).settings().check_updates)
+    };
+    idle && (request == Request::Now || automatic())
+}
+
+async fn run(config: Config, install: Install, cx: &mut AsyncApp) {
+    cx.update(|cx| set_state(State::Checking, cx));
+    let current = current_version();
+    let found = cx
+        .background_executor()
+        .spawn(async move { find(&current, config) })
+        .await;
+    let update = match found {
+        Ok(Some(update)) => update,
+        Ok(None) => return cx.update(|cx| set_state(State::UpToDate, cx)),
+        Err(error) => {
+            log::warn!("can't check for updates: {error}");
+            return cx.update(|cx| set_state(State::Failed, cx));
+        }
+    };
+    let version = update.version.clone();
+    if !install.updates_itself() {
+        return cx.update(|cx| set_state(State::Available(version), cx));
+    }
+    cx.update(|cx| set_state(State::Downloading(version.clone()), cx));
+    let downloaded = cx
+        .background_executor()
+        .spawn(async move { download(update) })
+        .await;
+    let state = downloaded.map_or_else(
+        |error| {
+            log::warn!("Merle {version} didn't download: {error}");
+            State::Failed
+        },
+        |ready| State::Ready(Box::new(ready)),
+    );
+    cx.update(|cx| set_state(state, cx));
+}
+
+fn set_state(state: State, cx: &mut App) {
+    if !cx.has_global::<Updates>() {
+        return;
+    }
+    let updates = cx.global_mut::<Updates>();
+    updates.state = state;
+    let toast = if updates.toasted {
+        None
+    } else {
+        toast_text(&updates.state)
+    };
+    updates.toasted |= toast.is_some();
+    cx.refresh_windows();
+    if let Some(text) = toast {
+        show_toast(text, cx);
+    }
+}
+
+struct UpdateToast;
+
+/// Shows `text` in the active window, or the first, at the bottom left like the undo toast.
+fn show_toast(text: String, cx: &mut App) {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
+    let toast = Notification::new()
+        .id::<UpdateToast>()
+        .placement(Anchor::BottomLeft)
+        .message(text)
+        .autohide(true);
+    let _ = window.update(cx, |_, window, cx| window.push_notification(toast, cx));
+}
+
+/// Shows `version` as downloaded and ready, for the driver's screenshots. Its package is empty
+/// and unsigned, so Restart to update fails the signature check and installs nothing.
+#[cfg(feature = "driver")]
+pub(crate) fn pretend_ready(version: &str, cx: &mut App) -> Result<(), Error> {
+    let update = Update {
+        config: Config::default(),
+        body: None,
+        current_version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: version.to_owned(),
+        date: None,
+        target: String::new(),
+        extract_path: std::path::PathBuf::new(),
+        download_url: Url::parse(MANIFEST)?,
+        signature: String::new(),
+        timeout: None,
+        headers: Default::default(),
+        format: cargo_packager_updater::UpdateFormat::AppImage,
+    };
+    let package = tempfile::NamedTempFile::new()?;
+    if !cx.has_global::<Updates>() {
+        let (requests, _) = async_channel::bounded(1);
+        cx.set_global(Updates::new(requests));
+    }
+    set_state(State::Ready(Box::new(Ready { update, package })), cx);
+    Ok(())
+}
+
+fn check_now(cx: &mut App) {
+    if let Some(updates) = cx.try_global::<Updates>() {
+        let _ = updates.requests.try_send(Request::Now);
+    }
+}
+
+/// Installs the update that is ready and starts Merle again. Only the user asks for this.
+fn restart(cx: &mut App) {
+    if !cx.has_global::<Updates>() {
+        return;
+    }
+    let updates = cx.global_mut::<Updates>();
+    let ready = match std::mem::replace(&mut updates.state, State::Idle) {
+        State::Ready(ready) => ready,
+        other => {
+            updates.state = other;
+            return;
+        }
+    };
+    updates.state = State::Installing(ready.update.version.clone());
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let installed = cx
+            .background_executor()
+            .spawn(async move { install(&ready) })
+            .await;
+        cx.update(|cx| match installed {
+            Ok(()) => {
+                if let Some(appimage) = std::env::var_os("APPIMAGE") {
+                    cx.set_restart_path(appimage.into());
+                }
+                cx.restart();
+            }
+            Err(error) => {
+                log::warn!("the update didn't install: {error}");
+                set_state(State::Failed, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// The About page's updates: the daily check's switch, where the updater is, and Check now, or
+/// Restart to update once an update is ready.
+pub(crate) fn about_group(mail: &Entity<Mail>, cx: &App) -> SettingGroup {
+    let state = cx.try_global::<Updates>().map(|updates| &updates.state);
+    let mut status = SettingItem::new(
+        headline(state),
+        SettingField::render(|_, _, cx| {
+            let state = cx.try_global::<Updates>().map(|updates| &updates.state);
+            if matches!(state, Some(State::Ready(_))) {
+                Button::new("restart-to-update")
+                    .primary()
+                    .small()
+                    .label(RESTART)
+                    .on_click(|_, _, cx| restart(cx))
+            } else {
+                Button::new("check-now")
+                    .small()
+                    .label("Check now")
+                    .disabled(state.is_none_or(State::busy))
+                    .on_click(|_, _, cx| check_now(cx))
+            }
+        }),
+    );
+    if matches!(state, Some(State::Available(_))) {
+        status = status.description(format!("{PACKAGE_MANAGER}."));
+    }
+    let mail = mail.clone();
+    SettingGroup::new()
+        .title("Updates")
+        .item(
+            SettingItem::new(
+                "Check for updates automatically",
+                SettingField::render(move |_, _, cx| {
+                    let mail = mail.clone();
+                    Switch::new("check-updates")
+                        .checked(mail.read(cx).settings().check_updates)
+                        .on_click(move |on, _, cx| {
+                            settings::change(&mail, cx, |settings: &mut Settings| {
+                                settings.check_updates = *on;
+                            });
+                        })
+                }),
+            )
+            .description(
+                "Once a day, from GitHub. Updates download in the background and install when you restart.",
+            ),
+        )
+        .item(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+
+    use super::*;
+    use crate::Profile;
+    use crate::settings::SettingsScreen;
+
+    /// Serves files by path over HTTP on a local port, and keeps the head of every request.
+    struct Server {
+        url: String,
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        /// Serves what `files` lists for the server's own URL.
+        fn start(files: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let files = files(&url);
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8];
+                    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                    seen.lock().unwrap().push(head);
+                    let response = match files.iter().find(|(served, _)| *served == path) {
+                        Some((_, body)) => {
+                            let mut response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            )
+                            .into_bytes();
+                            response.extend_from_slice(body);
+                            response
+                        }
+                        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec(),
+                    };
+                    let _ = stream.write_all(&response);
+                }
+            });
+            Self { url, requests }
+        }
+
+        fn config(&self, public_key: &str) -> Config {
+            Config {
+                endpoints: vec![format!("{}/latest.json", self.url).parse().unwrap()],
+                pubkey: public_key.to_owned(),
+                windows: None,
+            }
+        }
+
+        fn heads(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.heads()
+                .iter()
+                .map(|head| head.split_whitespace().nth(1).unwrap_or_default().to_owned())
+                .collect()
+        }
+    }
+
+    /// A throwaway minisign key pair, made in memory for the test and never written anywhere.
+    struct Signer(minisign::KeyPair);
+
+    impl Signer {
+        fn new() -> Self {
+            Self(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+        }
+
+        fn public_key(&self) -> String {
+            BASE64.encode(self.0.pk.to_box().unwrap().to_string())
+        }
+
+        fn sign(&self, data: &[u8]) -> String {
+            let signature = minisign::sign(Some(&self.0.pk), &self.0.sk, data, None, None).unwrap();
+            BASE64.encode(signature.to_string())
+        }
+    }
+
+    const PACKAGE: &[u8] = b"Merle 0.4.0 as an AppImage";
+
+    /// A release server whose manifest offers `version` as `served`, with `signature` for it.
+    fn release(version: &str, signature: String, served: &[u8]) -> Server {
+        let served = served.to_vec();
+        Server::start(move |url| {
+            let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            let manifest = serde_json::json!({
+                "version": version,
+                "platforms": {
+                    platform: {
+                        "url": format!("{url}/merle.AppImage"),
+                        "signature": signature,
+                        "format": "appimage",
+                    },
+                },
+            });
+            vec![
+                ("/latest.json", manifest.to_string().into_bytes()),
+                ("/merle.AppImage", served),
+            ]
+        })
+    }
+
+    fn version(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    /// Finds and downloads the update `server` offers to Merle 0.1.0.
+    fn fetch(server: &Server, signer: &Signer) -> Result<Ready, Error> {
+        let update = find(&version("0.1.0"), server.config(&signer.public_key()))?.expect("an update");
+        download(update)
+    }
+
+    #[test]
+    fn a_signed_update_is_downloaded_and_verified() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let ready = fetch(&server, &signer).unwrap();
+        let kept = std::fs::read(ready.package.path()).unwrap();
+        assert_eq!(
+            (ready.update.version.as_str(), kept.as_slice()),
+            ("0.4.0", PACKAGE)
+        );
+    }
+
+    #[test]
+    fn a_tampered_package_is_rejected_and_nothing_is_kept() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), b"Merle 0.4.0 with something added");
+        let fetched = fetch(&server, &signer);
+        assert!(matches!(fetched, Err(Error::Minisign(_))), "{:?}", fetched.err());
+    }
+
+    #[test]
+    fn a_manifest_signed_with_another_key_is_rejected() {
+        let signer = Signer::new();
+        let server = release("0.4.0", Signer::new().sign(PACKAGE), PACKAGE);
+        let fetched = fetch(&server, &signer);
+        assert!(matches!(fetched, Err(Error::Minisign(_))), "{:?}", fetched.err());
+    }
+
+    #[test]
+    fn a_package_changed_after_download_is_not_installed() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let ready = fetch(&server, &signer).unwrap();
+        std::fs::write(ready.package.path(), b"Merle 0.4.0, swapped on disk").unwrap();
+        let installed = install(&ready);
+        assert!(matches!(installed, Err(Error::Minisign(_))), "{installed:?}");
+    }
+
+    #[test]
+    fn an_older_or_equal_release_is_not_offered() {
+        let signer = Signer::new();
+        for offered in ["0.1.0", "0.0.9", "v0.1.0-rc.1"] {
+            let server = release(offered, signer.sign(PACKAGE), PACKAGE);
+            let found = find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
+            assert!(found.is_none(), "{offered} was offered to 0.1.0");
+            assert_eq!(server.paths(), ["/latest.json"]);
+        }
+    }
+
+    #[test]
+    fn the_check_sends_no_identifiers() {
+        let signer = Signer::new();
+        let server = release("0.1.0", signer.sign(PACKAGE), PACKAGE);
+        find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
+        let heads = server.heads();
+        let [head] = heads.as_slice() else {
+            panic!("expected one request: {heads:?}");
+        };
+        let mut lines = head.lines();
+        assert_eq!(lines.next(), Some("GET /latest.json HTTP/1.1"));
+        let headers: Vec<String> = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        assert!(
+            headers
+                .iter()
+                .all(|name| ["host", "accept", "accept-encoding"].contains(&name.as_str())),
+            "{headers:?}"
+        );
+    }
+
+    #[test]
+    fn versions_compare_by_semver_and_never_downgrade() {
+        let pairs = [
+            ("0.9.0", "0.10.0", true),
+            ("0.4.0-rc.1", "0.4.0", true),
+            ("0.4.0", "0.4.1", true),
+            ("0.4.0", "0.4.0", false),
+            ("0.4.0", "0.3.9", false),
+            ("0.4.0", "0.4.0-rc.1", false),
+            ("1.0.0", "0.99.0", false),
+        ];
+        for (current, offered, expected) in pairs {
+            assert_eq!(
+                newer(&version(current), &version(offered)),
+                expected,
+                "{current} -> {offered}"
+            );
+        }
+    }
+
+    #[test]
+    fn appimage_app_and_windows_installs_update_themselves_and_a_deb_does_not() {
+        let kinds = [
+            install_kind(
+                "linux",
+                Path::new("/tmp/.mount_merleX/usr/bin/merle"),
+                true,
+                false,
+            ),
+            install_kind(
+                "macos",
+                Path::new("/Applications/Merle.app/Contents/MacOS/merle"),
+                false,
+                false,
+            ),
+            install_kind(
+                "windows",
+                Path::new(r"C:\Users\ann\AppData\Local\Merle\merle.exe"),
+                false,
+                true,
+            ),
+            install_kind("linux", Path::new("/usr/bin/merle"), false, false),
+            install_kind(
+                "linux",
+                Path::new("/home/ann/merle/target/release/merle"),
+                false,
+                false,
+            ),
+            install_kind(
+                "windows",
+                Path::new(r"C:\src\merle\target\release\merle.exe"),
+                false,
+                false,
+            ),
+        ];
+        assert_eq!(
+            kinds,
+            [
+                Install::AppImage,
+                Install::App,
+                Install::Nsis,
+                Install::Deb,
+                Install::Unpackaged,
+                Install::Unpackaged,
+            ]
+        );
+        let updating: Vec<bool> = kinds.iter().map(|kind| kind.updates_itself()).collect();
+        assert_eq!(updating, [true, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_ready_update_says_restart_to_update() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let ready = State::Ready(Box::new(fetch(&server, &signer).unwrap()));
+        assert_eq!(
+            (headline(Some(&ready)), toast_text(&ready).as_deref()),
+            (
+                "Merle 0.4.0 is ready".to_owned(),
+                Some("Merle 0.4.0 is ready · Restart to update")
+            )
+        );
+    }
+
+    /// Runs the checker once for `install`, as `start` would, and waits for it.
+    fn run_once(cx: &mut TestAppContext, config: Config, install: Install) {
+        let (requests, _received) = async_channel::bounded(1);
+        cx.update(|cx| cx.set_global(Updates::new(requests)));
+        cx.update(|cx| cx.spawn(async move |cx| run(config, install, cx).await))
+            .detach();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_signed_update_is_downloaded_in_the_background(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        run_once(cx, server.config(&signer.public_key()), Install::AppImage);
+        let kept = cx.update(|cx| match &cx.global::<Updates>().state {
+            State::Ready(ready) => std::fs::read(ready.package.path()).ok(),
+            _ => None,
+        });
+        assert_eq!(kept.as_deref(), Some(PACKAGE));
+        assert_eq!(server.paths(), ["/latest.json", "/merle.AppImage"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_deb_install_is_told_to_use_its_package_manager(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        run_once(cx, server.config(&signer.public_key()), Install::Deb);
+        let toast = cx.update(|cx| toast_text(&cx.global::<Updates>().state));
+        assert_eq!(
+            toast.as_deref(),
+            Some("Merle 0.4.0 is out · Update with your package manager")
+        );
+        assert_eq!(server.paths(), ["/latest.json"]);
+    }
+
+    #[gpui_kit::test]
+    async fn checks_at_start_and_again_every_day(cx: &mut TestAppContext) {
+        let (requests, received) = async_channel::bounded(1);
+        cx.update(|cx| schedule(requests, cx));
+        cx.run_until_parked();
+        let at_start = received.try_recv().ok();
+        cx.executor().advance_clock(EVERY / 2);
+        cx.run_until_parked();
+        let half_a_day = received.try_recv().ok();
+        cx.executor().advance_clock(EVERY / 2);
+        cx.run_until_parked();
+        let a_day = received.try_recv().ok();
+        assert_eq!(
+            (at_start, half_a_day, a_day),
+            (Some(Request::Scheduled), None, Some(Request::Scheduled))
+        );
+    }
+
+    /// Opens Settings on a new profile, with an updater whose requests come out of the receiver.
+    async fn open_settings(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui_kit::AnyWindowHandle,
+        Entity<Mail>,
+        async_channel::Receiver<Request>,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mail = cx
+            .update(|cx| Mail::open(Profile::scratch(directory.path()), cx))
+            .unwrap();
+        let (requests, received) = async_channel::bounded(1);
+        cx.update(|cx| cx.set_global(Updates::new(requests)));
+        let shown = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| SettingsScreen::new(shown, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the settings window");
+        cx.run_until_parked();
+        (directory, window, mail, received)
+    }
+
+    fn click(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn about_checks_automatically_by_default_and_offers_check_now(cx: &mut TestAppContext) {
+        let (_directory, window, mail, received) = open_settings(cx).await;
+        click(cx, window, "0-6");
+        let saved =
+            |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).store().settings().unwrap().check_updates);
+        let by_default = (saved(cx), cx.update(|cx| mail.read(cx).settings().check_updates));
+        click(cx, window, "check-now");
+        let asked = received.try_recv().ok();
+        click(cx, window, "check-updates");
+        assert_eq!(
+            (by_default, asked, saved(cx)),
+            ((true, true), Some(Request::Now), false)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_ready_toast_shows_once(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, window, _mail, _received) = open_settings(cx).await;
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let toasts = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| window.notifications(cx).len())
+                .unwrap()
+        };
+        let first = fetch(&server, &signer).unwrap();
+        cx.update(|cx| set_state(State::Ready(Box::new(first)), cx));
+        cx.run_until_parked();
+        let shown = toasts(cx);
+        for wait in [Duration::from_secs(6), Duration::from_secs(1)] {
+            cx.executor().advance_clock(wait);
+            cx.run_until_parked();
+        }
+        let hidden = toasts(cx);
+        let again = fetch(&server, &signer).unwrap();
+        cx.update(|cx| {
+            set_state(State::Checking, cx);
+            set_state(State::Ready(Box::new(again)), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((shown, hidden, toasts(cx)), (1, 0, 0));
+    }
+}
