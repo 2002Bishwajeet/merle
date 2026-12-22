@@ -59,6 +59,7 @@ fn main() {
             match profile.and_then(|profile| Mail::open(profile, cx)) {
                 Ok(mail) => {
                     app::desktop::start(cx);
+                    app::update::start(&mail, cx);
                     app::keep_mail(mail, cx);
                     app::open_inbox(None, cx);
                 }

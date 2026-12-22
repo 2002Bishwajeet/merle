@@ -10,6 +10,7 @@
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
+//! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
@@ -91,6 +92,7 @@ enum Command {
     Seed(usize),
     Deliver(&'static [u8]),
     AgentSend,
+    UpdateReady(String),
     Key { key: String, count: usize },
     Type(String),
     Click(String),
@@ -140,6 +142,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
         "agent-send" => Command::AgentSend,
+        "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
+        "update-ready" => return Err("update-ready: missing version".into()),
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
             _ => return Err(format!("deliver: expected photos, got {argument:?}")),
@@ -431,6 +435,13 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"send\":{send}"))
+            }
+            Command::UpdateReady(version) => {
+                self.cx
+                    .update(|cx| crate::update::pretend_ready(&version, cx))
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
             }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {

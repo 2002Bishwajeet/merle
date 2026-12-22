@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T09:13:15+01:00	start	new branch from origin/main	no remote branch for #273	git ls-remote exit 2	started
+2026-12-22T09:13:15+01:00	design	keep the toggle in engine Settings (store key check_updates)	settings screen persists every change in the store; key/value table needs no migration	crates/store/src/settings.rs	chosen
+2026-12-22T09:13:15+01:00	design	download to a temp file, re-verify with minisign-verify before install, install only on Restart	updater download() returns bytes and NSIS install exits the process; keeping the package on disk keeps idle RSS flat	cargo-packager-updater 0.2.3 src/lib.rs download_extended_inner	chosen
+2026-12-22T09:34:31+01:00	verify	prototyped the updater core and its HTTP tests in a scratch crate	app tests run only on CI; the signature and server logic needed a local run	/tmp/ergane-merle-273-proto.log	8 passed
+2026-12-22T09:34:31+01:00	verify	driver screenshots of About and update-ready	UI change; settings.txt gains update-ready	evidence/273/update-ready-dark.png	read, no clipping
+2026-12-22T09:34:31+01:00	design	public key in packaging/updater.pub, blank until the owner generates the pair	the private half must never be made or seen by an agent; a blank key turns checks off	crates/app/src/update.rs PUBLIC_KEY	chosen
