@@ -309,7 +309,7 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// Looks up online the key of the address typed in Find key.
+    /// Adds the address typed in to the agents' recipient allowlist.
     fn allow_recipient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.allow.read(cx).value().trim().to_owned();
         if !is_valid_email(&email) {
@@ -321,6 +321,7 @@ impl SettingsScreen {
         self.allow.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
+    /// Looks up online the key of the address typed in Find key.
     fn find_key(&mut self, cx: &mut Context<Self>) {
         if self.finding.is_some() {
             return;
