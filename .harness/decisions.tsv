@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T02:56:13+05:30	design	encrypted messages reuse the per-account decryption switch	brief: simplest reading; no new key path	crates/mcp/src/server.rs decrypt()	chosen
 2026-12-23T03:30:12+05:30	unit	attachment extraction module with unit tests	pdf/docx/odt/text/images, bombs fail closed	/tmp log unit1	12 unit tests pass
 2026-12-23T03:30:12+05:30	unit	cargo deny licenses ok for lopdf zip quick-xml image	all MIT/Apache/BSD	cargo deny check	ok
+2026-12-23T03:41:16+05:30	unit	read_attachment wired in server, integration tests	all mail-mcp tests and verify.sh pass locally	/tmp log test1, verify	133 passed
