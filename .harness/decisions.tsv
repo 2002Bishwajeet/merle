@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1797935376	start	new branch from origin/main	no remote branch	-	ok
 1797935376	implement	trust line names signer by From address in openpgp and smime	display name is unsigned	crates/app/src/openpgp.rs	clippy clean
+1797935812	start	resume existing branch	prior agent finished impl; rerun gate	git log	ok
