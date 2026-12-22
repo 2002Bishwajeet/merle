@@ -316,7 +316,7 @@ impl SettingsScreen {
             return;
         }
         change(&self.mail, cx, |settings| {
-            settings.agents.allow_recipient(&email, true)
+            settings.agents.allow_recipient(&email, true);
         });
         self.allow.update(cx, |input, cx| input.set_value("", window, cx));
     }
