@@ -100,6 +100,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     })?;
     let total = count + NEWSLETTERS.len();
     let mut inbox = None;

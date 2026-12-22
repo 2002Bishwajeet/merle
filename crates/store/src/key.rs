@@ -93,12 +93,17 @@ pub fn account_credential(account: &engine::Account) -> Result<Credential> {
 }
 
 /// A refresh token the provider rotates replaces the one in `entry`.
-fn credential_in(entry: keyring::Entry, account: &engine::Account, client: Option<Client>) -> Result<Credential> {
+fn credential_in(
+    entry: keyring::Entry,
+    account: &engine::Account,
+    client: Option<Client>,
+) -> Result<Credential> {
     let secret = password_in(&entry, account.id)?;
     let Some(provider) = account.oauth else {
         return Ok(Credential::Password(secret));
     };
-    let client = client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
+    let client =
+        client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
     let grant = Grant::new(client, secret).keeping(move |rotated| {
         // ponytail: a failed save keeps the old token, which the provider still takes for a while.
         drop(entry.set_password(rotated));
@@ -207,7 +212,8 @@ mod tests {
         )]);
         let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
         let entry = || keyring::Entry {
-            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "ada@imap.example.com").unwrap(),
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "ada@imap.example.com")
+                .unwrap(),
         };
         let (saved, entry) = (entry(), entry());
         saved.set_password("first").unwrap();
@@ -221,7 +227,11 @@ mod tests {
         let access = grant.access_token().unwrap();
         let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
         assert_eq!(
-            (access.as_str(), sent.as_deref(), saved.get_password().unwrap().as_str()),
+            (
+                access.as_str(),
+                sent.as_deref(),
+                saved.get_password().unwrap().as_str()
+            ),
             ("access", Some("first"), "rotated")
         );
     }

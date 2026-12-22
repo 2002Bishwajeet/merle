@@ -5,8 +5,8 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole, PartBytes,
-    Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
+    AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole,
+    PartBytes, Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
 use fixture::Account;
 use imap::Session;

@@ -1002,7 +1002,10 @@ impl TokenEndpoint {
         use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free local port");
-        let url = format!("http://{}/token", listener.local_addr().expect("a bound listener has an address"));
+        let url = format!(
+            "http://{}/token",
+            listener.local_addr().expect("a bound listener has an address")
+        );
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
         std::thread::spawn(move || {
@@ -1046,7 +1049,10 @@ impl TokenEndpoint {
 
     /// The forms posted so far, in order, as sent.
     pub fn requests(&self) -> Vec<String> {
-        self.requests.lock().expect("no test panics while holding it").clone()
+        self.requests
+            .lock()
+            .expect("no test panics while holding it")
+            .clone()
     }
 
     /// The decoded value of `name` in the posted `form`.
@@ -1083,6 +1089,38 @@ pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
         extra: &[],
         redirect_host: "127.0.0.1",
     }
+}
+
+/// Comes back from the browser to the sign-in that opened `url`, as the provider's redirect
+/// with `answer` (such as `code=c0de`) and the sign-in's state; the page shown.
+pub fn redirect_back(url: &str, answer: &str) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            .map(crate::oauth::url_decode)
+            .expect("the sign-in URL carries it")
+    };
+    let redirect = param("redirect_uri");
+    let port: u16 = redirect
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.trim_end_matches('/').parse().ok())
+        .expect("a loopback redirect names its port");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the sign-in is listening");
+    let request = format!(
+        "GET /?state={}&{answer} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+        param("state")
+    );
+    stream
+        .write_all(request.as_bytes())
+        .expect("the sign-in takes the redirect");
+    let mut page = String::new();
+    drop(stream.read_to_string(&mut page));
+    page
 }
 
 #[cfg(test)]

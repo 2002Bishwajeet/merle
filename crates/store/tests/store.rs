@@ -76,7 +76,10 @@ fn the_store_keeps_how_an_account_signs_in() {
     let mut oauth = account(1);
     oauth.oauth = Some(Provider::Microsoft);
     fixture.store.save_account(&oauth).unwrap();
-    let reopened = Store::open(&fixture.path, &common::key()).unwrap().accounts().unwrap();
+    let reopened = Store::open(&fixture.path, &common::key())
+        .unwrap()
+        .accounts()
+        .unwrap();
     fixture.store.save_account(&account(1)).unwrap();
     assert_eq!(
         (reopened, fixture.store.accounts().unwrap()),

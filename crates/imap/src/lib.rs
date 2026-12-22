@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use engine::oauth::Grant;
 use engine::{
-    Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary,
-    ModSeq, PartBytes, Query, Result, Section, StoreMode, SyncState, TlsMode, Uid, UidRange, UidValidity,
+    Account, Credential, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure,
+    MessageSummary, ModSeq, PartBytes, Query, Result, Section, StoreMode, SyncState, TlsMode, Uid, UidRange,
+    UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -30,15 +31,15 @@ use io_imap::rfc3501::append::ImapMessageAppendOptions;
 use io_imap::rfc3501::copy::ImapMessageCopyOptions;
 use io_imap::rfc3501::fetch::ImapMessageFetchOptions;
 use io_imap::rfc3501::login::ImapLoginOptions;
-use io_imap::rfc7628::auth_oauthbearer::{ImapAuthOauthbearerError, ImapAuthOauthbearerOptions};
-use io_imap::sasl::auth_xoauth2::{ImapAuthXoauth2Error, ImapAuthXoauth2Options};
 use io_imap::rfc3501::search::ImapMessageSearchOptions;
 use io_imap::rfc3501::select::ImapMailboxSelectOptions;
 use io_imap::rfc3501::store::{ImapMessageStoreOptions, ImapMessageStoreSilent};
 use io_imap::rfc6851::r#move::ImapMessageMoveOptions;
+use io_imap::rfc7628::auth_oauthbearer::{ImapAuthOauthbearerError, ImapAuthOauthbearerOptions};
+use io_imap::sasl::auth_xoauth2::{ImapAuthXoauth2Error, ImapAuthXoauth2Options};
 use io_imap::send::ImapFetchPartial;
-use io_imap::types::command::{FetchModifier, SelectParameter};
 use io_imap::types::auth::AuthMechanism;
+use io_imap::types::command::{FetchModifier, SelectParameter};
 use io_imap::types::core::{AString, Atom, TagGenerator, Vec1};
 use io_imap::types::extensions::enable::CapabilityEnable;
 use io_imap::types::fetch::{
@@ -1215,7 +1216,13 @@ mod tests {
         .await;
         let token_of = |line: &str| decoded(line.rsplit_once(' ').unwrap().1);
         assert_eq!(
-            (accepted, token_of(&sent[0]), sent[1].as_str(), token_of(&sent[2]), asked),
+            (
+                accepted,
+                token_of(&sent[0]),
+                sent[1].as_str(),
+                token_of(&sent[2]),
+                asked
+            ),
             (
                 Ok(()),
                 "user=ada@example.org\x01auth=Bearer stale\x01\x01".into(),

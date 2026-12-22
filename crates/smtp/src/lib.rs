@@ -68,11 +68,15 @@ impl Smtp {
             _ => None,
         };
         let address = (self.host.as_str(), self.port);
-        let mut connection = AsyncSmtpConnection::connect_tokio1(address, Some(TIMEOUT), &hello, implicit, None)
-            .await
-            .map_err(engine_error)?;
+        let mut connection =
+            AsyncSmtpConnection::connect_tokio1(address, Some(TIMEOUT), &hello, implicit, None)
+                .await
+                .map_err(engine_error)?;
         if let Tls::Required(tls) = &self.tls {
-            connection.starttls(tls.clone(), &hello).await.map_err(engine_error)?;
+            connection
+                .starttls(tls.clone(), &hello)
+                .await
+                .map_err(engine_error)?;
         }
         match &self.credential {
             Credential::Password(password) => {
@@ -116,9 +120,17 @@ impl Smtp {
         }
     }
 
-    async fn offer_token(&self, connection: &mut AsyncSmtpConnection, bearer: bool, token: &str) -> Result<()> {
+    async fn offer_token(
+        &self,
+        connection: &mut AsyncSmtpConnection,
+        bearer: bool,
+        token: &str,
+    ) -> Result<()> {
         let (mechanism, response) = match bearer {
-            true => ("OAUTHBEARER", oauthbearer(&self.username, &self.host, self.port, token)),
+            true => (
+                "OAUTHBEARER",
+                oauthbearer(&self.username, &self.host, self.port, token),
+            ),
             false => ("XOAUTH2", xoauth2(&self.username, token)),
         };
         let command = format!("AUTH {mechanism} {}", STANDARD.encode(response));
@@ -745,7 +757,13 @@ mod tests {
         let (header, rest) = response.split_once("port=").unwrap();
         let (_, auth) = rest.split_once('\x01').unwrap();
         assert_eq!(
-            (sent, exchange.len(), exchange[0].starts_with("AUTH OAUTHBEARER "), header, auth),
+            (
+                sent,
+                exchange.len(),
+                exchange[0].starts_with("AUTH OAUTHBEARER "),
+                header,
+                auth
+            ),
             (
                 Ok(()),
                 1,
@@ -761,8 +779,18 @@ mod tests {
         let token = engine::testing::TokenEndpoint::tokens("tok", None, 3600);
         let (sent, exchange, _) = send_with_oauth("AUTH PLAIN XOAUTH2", &[], vec![(200, token)]).await;
         assert_eq!(
-            (sent, exchange.len(), exchange[0].starts_with("AUTH XOAUTH2 "), decoded(&exchange[0])),
-            (Ok(()), 1, true, "user=ada@example.org\x01auth=Bearer tok\x01\x01".to_owned())
+            (
+                sent,
+                exchange.len(),
+                exchange[0].starts_with("AUTH XOAUTH2 "),
+                decoded(&exchange[0])
+            ),
+            (
+                Ok(()),
+                1,
+                true,
+                "user=ada@example.org\x01auth=Bearer tok\x01\x01".to_owned()
+            )
         );
     }
 
@@ -779,7 +807,12 @@ mod tests {
         let (refused, _, _) = send_with_oauth("AUTH OAUTHBEARER", &[challenge], tokens()).await;
         assert_eq!(
             (sent, exchange.len(), decoded(&exchange[2]), asked),
-            (Ok(()), 3, "user=ada@example.org\x01auth=Bearer fresh\x01\x01".to_owned(), 2)
+            (
+                Ok(()),
+                3,
+                "user=ada@example.org\x01auth=Bearer fresh\x01\x01".to_owned(),
+                2
+            )
         );
         assert!(matches!(refused, Err(Error::Auth(_))), "{refused:?}");
     }

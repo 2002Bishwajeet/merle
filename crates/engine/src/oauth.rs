@@ -251,7 +251,13 @@ impl SignIn {
     }
 }
 
-fn authorization_url(client: &Client, redirect_uri: &str, state: &str, challenge: &str, email: &str) -> String {
+fn authorization_url(
+    client: &Client,
+    redirect_uri: &str,
+    state: &str,
+    challenge: &str,
+    email: &str,
+) -> String {
     let params = [
         ("response_type", "code"),
         ("client_id", client.client_id.as_str()),
@@ -342,6 +348,15 @@ impl Grant {
         Ok(tokens.access_token)
     }
 
+    /// The refresh token it holds: the one it was given, or the last the provider rotated to.
+    pub fn refresh_token(&self) -> String {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refresh_token
+            .clone()
+    }
+
     /// Forgets the access token a server refused, so the next one is refreshed.
     pub fn refused(&self) {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).access = None;
@@ -354,6 +369,16 @@ impl Grant {
 pub enum Credential {
     Password(String),
     OAuth(Grant),
+}
+
+impl Credential {
+    /// What the keyring keeps for it: the password, or the grant's current refresh token.
+    pub fn secret(&self) -> String {
+        match self {
+            Credential::Password(password) => password.clone(),
+            Credential::OAuth(grant) => grant.refresh_token(),
+        }
+    }
 }
 
 impl fmt::Debug for Credential {
@@ -405,9 +430,9 @@ fn tokens_from(status: u16, body: &str, asked: Instant) -> Result<Tokens> {
     if status != 200 {
         let code = text("error").unwrap_or("no error code");
         return Err(match (status, code) {
-            (_, "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied") => {
-                Error::Auth(format!("the provider refused the sign-in ({code}); sign in again"))
-            }
+            (_, "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied") => Error::Auth(
+                format!("the provider refused the sign-in ({code}); sign in again"),
+            ),
             (500.., _) => Error::Network(format!("token endpoint answered {status}")),
             _ => Error::Protocol(format!("token endpoint answered {status} ({code})")),
         });
@@ -415,7 +440,10 @@ fn tokens_from(status: u16, body: &str, asked: Instant) -> Result<Tokens> {
     let access_token = text("access_token")
         .ok_or_else(|| Error::Protocol("the token endpoint gave no access token".into()))?
         .to_owned();
-    let expires_in = json.get("expires_in").and_then(serde_json::Value::as_u64).unwrap_or(3600);
+    let expires_in = json
+        .get("expires_in")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(3600);
     Ok(Tokens {
         access_token,
         refresh_token: text("refresh_token").map(str::to_owned),
@@ -451,7 +479,9 @@ fn bind(both: bool) -> Result<(Vec<TcpListener>, u16)> {
         }
         return Ok((listeners, port));
     }
-    Err(Error::Network("no local port for the sign-in: every port tried was taken".into()))
+    Err(Error::Network(
+        "no local port for the sign-in: every port tried was taken".into(),
+    ))
 }
 
 /// The authorization code of the first request on `listeners` that is exactly `redirect`, once
@@ -476,7 +506,9 @@ fn wait_for_code(listeners: &[TcpListener], redirect: &Redirect, timeout: Durati
             std::thread::sleep(Duration::from_millis(80));
         }
     }
-    Err(Error::Network("the browser didn't come back from the sign-in in time".into()))
+    Err(Error::Network(
+        "the browser didn't come back from the sign-in in time".into(),
+    ))
 }
 
 /// Reads one request and, when it is the redirect, answers it with a page to close and returns
@@ -502,15 +534,17 @@ fn answer_redirect(mut stream: TcpStream, redirect: &Redirect) -> Option<Result<
          <body style=\"font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh\">\
          <p>{text}</p></body></html>"
     );
-    drop(stream.write_all(
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+    drop(
+        stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
              Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
              Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\r\n{page}",
-            page.len()
-        )
-        .as_bytes(),
-    ));
+                page.len()
+            )
+            .as_bytes(),
+        ),
+    );
     Some(code)
 }
 
@@ -577,7 +611,7 @@ fn url_encode(text: &str) -> String {
     out
 }
 
-fn url_decode(text: &str) -> String {
+pub(crate) fn url_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -610,8 +644,8 @@ mod tests {
     fn pkce_challenge_is_the_rfc_7636_example() {
         // RFC 7636 appendix B: these 32 octets give this verifier and challenge.
         let random = [
-            116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22, 212, 37, 77, 105, 214,
-            191, 240, 91, 88, 5, 88, 83, 132, 141, 121,
+            116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22, 212, 37, 77, 105,
+            214, 191, 240, 91, 88, 5, 88, 83, 132, 141, 121,
         ];
         let pkce = Pkce::from_random(&random);
         assert_eq!(
@@ -625,8 +659,16 @@ mod tests {
 
     #[test]
     fn the_authorization_url_asks_for_a_code_with_pkce_and_the_loopback_redirect() {
-        let client = Provider::Google.client_from(Some("id.apps"), Some("not-secret")).unwrap();
-        let url = authorization_url(&client, "http://127.0.0.1:4312/", "st@te", "chal", "ada@gmail.com");
+        let client = Provider::Google
+            .client_from(Some("id.apps"), Some("not-secret"))
+            .unwrap();
+        let url = authorization_url(
+            &client,
+            "http://127.0.0.1:4312/",
+            "st@te",
+            "chal",
+            "ada@gmail.com",
+        );
         let (base, query) = url.split_once('?').unwrap();
         let mut params: Vec<&str> = query.split('&').collect();
         params.sort_unstable();
@@ -700,7 +742,9 @@ mod tests {
             (
                 google.client_from(None, Some("secret")),
                 google.client_from(Some("  "), None),
-                google.client_from(Some(" id\n"), Some("")).map(|c| (c.client_id, c.client_secret)),
+                google
+                    .client_from(Some(" id\n"), Some(""))
+                    .map(|c| (c.client_id, c.client_secret)),
             ),
             (None, None, Some(("id".to_owned(), None)))
         );
@@ -726,7 +770,13 @@ mod tests {
                 .unwrap()
         };
         let redirect = param("redirect_uri");
-        let port = redirect.rsplit(':').next().unwrap().trim_end_matches('/').parse().unwrap();
+        let port = redirect
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .trim_end_matches('/')
+            .parse()
+            .unwrap();
         (port, param("state"))
     }
 
@@ -745,7 +795,10 @@ mod tests {
             format!("GET /?code=c&state={state} HTTP/1.1\r\nHost: evil.example\r\n\r\n"),
         ]
         .map(|request| browse(port, &request).starts_with("HTTP/1.1 400"));
-        let answered = browse(port, &format!("GET /?code=c0de&state={state} HTTP/1.1\r\n{host}\r\n\r\n"));
+        let answered = browse(
+            port,
+            &format!("GET /?code=c0de&state={state} HTTP/1.1\r\n{host}\r\n\r\n"),
+        );
         let tokens = waiting.join().unwrap().unwrap();
         assert_eq!(
             (
@@ -760,7 +813,10 @@ mod tests {
 
     #[test]
     fn the_browser_sign_in_exchanges_the_code_with_its_verifier() {
-        let endpoint = TokenEndpoint::start(vec![(200, TokenEndpoint::tokens("access-1", Some("refresh-1"), 3600))]);
+        let endpoint = TokenEndpoint::start(vec![(
+            200,
+            TokenEndpoint::tokens("access-1", Some("refresh-1"), 3600),
+        )]);
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
         let url = sign_in.url().to_owned();
         let (port, state) = redirect_parts(&url);
@@ -858,7 +914,11 @@ mod tests {
         let first = grant.access_token().unwrap();
         shared.refused();
         assert_eq!(
-            (first.as_str(), grant.access_token().unwrap().as_str(), endpoint.requests().len()),
+            (
+                first.as_str(),
+                grant.access_token().unwrap().as_str(),
+                endpoint.requests().len()
+            ),
             ("first", "second", 2)
         );
     }
@@ -866,7 +926,11 @@ mod tests {
     #[test]
     fn a_revoked_grant_asks_to_sign_in_again() {
         let endpoint = TokenEndpoint::start(vec![
-            (400, r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#.into()),
+            (
+                400,
+                r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#
+                    .into(),
+            ),
             (503, String::new()),
         ]);
         let grant = Grant::new(test_client(&endpoint), "revoked-refresh".into());
@@ -887,6 +951,7 @@ mod tests {
         let keeping = kept.clone();
         let grant = Grant::new(test_client(&endpoint), "r1".into())
             .keeping(move |token| keeping.lock().unwrap().push(token.to_owned()));
+        let credential = Credential::OAuth(grant.clone());
         grant.access_token().unwrap();
         grant.access_token().unwrap();
         let sent: Vec<Option<String>> = endpoint
@@ -895,8 +960,12 @@ mod tests {
             .map(|request| TokenEndpoint::field(request, "refresh_token"))
             .collect();
         assert_eq!(
-            (sent, kept.lock().unwrap().clone()),
-            (vec![Some("r1".to_owned()), Some("r2".to_owned())], vec!["r2".to_owned()])
+            (sent, kept.lock().unwrap().clone(), credential.secret()),
+            (
+                vec![Some("r1".to_owned()), Some("r2".to_owned())],
+                vec!["r2".to_owned()],
+                "r2".to_owned()
+            )
         );
     }
 
@@ -910,7 +979,9 @@ mod tests {
 
     #[test]
     fn secrets_stay_out_of_debug_output() {
-        let mut client = Provider::Google.client_from(Some("id"), Some("client-secret-value")).unwrap();
+        let mut client = Provider::Google
+            .client_from(Some("id"), Some("client-secret-value"))
+            .unwrap();
         client.token_url = "http://127.0.0.1:1/".into();
         let grant = Grant::new(client.clone(), "refresh-secret-value".into());
         let tokens = Tokens {

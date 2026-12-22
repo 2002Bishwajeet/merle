@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Account, AccountId, Action, Address, Provider, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId,
-    TlsMode, Uid, UidValidity, WantedBody,
+    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
+    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Provider, SmtpServer, StoreMode, SyncState,
+    ThreadId, TlsMode, Uid, UidValidity, WantedBody,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -113,8 +113,11 @@ impl Store {
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username), oauth) =
-                row?;
+            let (
+                (id, host, port, tls, username, name),
+                (smtp_host, smtp_port, smtp_tls, smtp_username),
+                oauth,
+            ) = row?;
             let oauth = match oauth.as_deref() {
                 None => None,
                 Some(key) => Some(
