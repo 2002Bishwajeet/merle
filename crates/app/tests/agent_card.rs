@@ -132,7 +132,7 @@ async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
 }
 
 impl Card {
-    fn approve_is_disabled(&self, cx: &mut TestAppContext) -> Option<bool> {
+    fn approve_is_disabled(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, _| {
             window
                 .try_find("approve-agent-send")
@@ -164,10 +164,7 @@ async fn a_long_text_cannot_be_approved_before_its_end_is_shown(cx: &mut TestApp
     let card = open_card(cx, "A line of the agent's text.\n".repeat(2000)).await;
     let disabled = card.approve_is_disabled(cx);
     card.press_approve(cx);
-    assert_eq!(
-        (disabled, card.state(cx)),
-        (Some(true), Some(AgentSendState::Pending))
-    );
+    assert_eq!((disabled, card.state(cx)), (true, Some(AgentSendState::Pending)));
 }
 
 #[gpui_kit::test]
@@ -177,6 +174,6 @@ async fn a_short_text_can_be_approved_once_the_card_is_shown(cx: &mut TestAppCon
     card.press_approve(cx);
     assert_eq!(
         (disabled, card.state(cx)),
-        (Some(false), Some(AgentSendState::Approved))
+        (false, Some(AgentSendState::Approved))
     );
 }
