@@ -3452,7 +3452,12 @@ mod tests {
                 window.render_frame(cx);
                 let line = window.try_find("sync-line/demo1@example.org");
                 let glyph = window.find("account-status/demo1@example.org");
-                let row = window.find_by_label("demo1@example.org").bounds();
+                let row = window
+                    .find_all("sidebar-item")
+                    .into_iter()
+                    .find(|item| item.label() == Some("demo1@example.org"))
+                    .expect("the account's row")
+                    .bounds();
                 let progress = "Fetching Inbox · 3,120 of 5,040";
                 let shown = window.find_all_by_label(progress).len();
                 (line, glyph.label().map(str::to_owned), row, shown)
