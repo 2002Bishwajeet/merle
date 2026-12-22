@@ -3,3 +3,4 @@ ts	phase	decision	why	evidence	result
 1797935376	implement	trust line names signer by From address in openpgp and smime	display name is unsigned	crates/app/src/openpgp.rs	clippy clean
 1797935812	start	resume existing branch	prior agent finished impl; rerun gate	git log	ok
 1797937944	blocker	gate verify step builds app crate locally and the memory cap kills it	app is a GUI crate, cannot be built locally	/tmp/ergane-merle-398-gate3.log	stopped
+1797941444	start	resume; reviewed existing fix, no changes needed	diff matches acceptance criteria	git log	ok
