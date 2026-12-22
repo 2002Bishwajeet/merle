@@ -1160,19 +1160,19 @@ impl SettingsScreen {
         let text = |value: SharedString| SettingField::render(move |_, _, _| div().child(value.clone()));
         SettingPage::new("About")
             .group(
-            SettingGroup::new()
-                .item(SettingItem::new(
-                    "Version",
-                    text(env!("CARGO_PKG_VERSION").into()),
-                ))
-                .item(
-                    SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
-                        .description("Merle is free software."),
-                )
-                .item(
-                    SettingItem::new("Mail store", text(database))
-                        .description("Encrypted with SQLCipher. Its key is in the system keyring."),
-                ),
+                SettingGroup::new()
+                    .item(SettingItem::new(
+                        "Version",
+                        text(env!("CARGO_PKG_VERSION").into()),
+                    ))
+                    .item(
+                        SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
+                            .description("Merle is free software."),
+                    )
+                    .item(
+                        SettingItem::new("Mail store", text(database))
+                            .description("Encrypted with SQLCipher. Its key is in the system keyring."),
+                    ),
             )
             .group(update::about_group(&self.mail, cx))
     }

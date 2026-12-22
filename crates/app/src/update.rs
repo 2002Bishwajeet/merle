@@ -75,7 +75,13 @@ fn install_kind(os: &str, exe: &Path, appimage: bool, uninstaller: bool) -> Inst
     match os {
         "linux" if appimage => Install::AppImage,
         "linux" if exe.starts_with("/usr") => Install::Deb,
-        "macos" if exe.ancestors().any(|dir| dir.extension().is_some_and(|ext| ext == "app")) => Install::App,
+        "macos"
+            if exe
+                .ancestors()
+                .any(|dir| dir.extension().is_some_and(|ext| ext == "app")) =>
+        {
+            Install::App
+        }
         "windows" if uninstaller => Install::Nsis,
         _ => Install::Unpackaged,
     }
@@ -435,15 +441,18 @@ pub(crate) fn about_group(mail: &Entity<Mail>, cx: &App) -> SettingGroup {
                     Switch::new("check-updates")
                         .checked(mail.read(cx).settings().check_updates)
                         .on_click(move |on, _, cx| {
-                            settings::change(&mail, cx, |settings: &mut Settings| settings.check_updates = *on);
+                            settings::change(&mail, cx, |settings: &mut Settings| {
+                                settings.check_updates = *on
+                            });
                         })
                 }),
             )
-            .description("Once a day, from GitHub. Updates download in the background and install when you restart."),
+            .description(
+                "Once a day, from GitHub. Updates download in the background and install when you restart.",
+            ),
         )
         .item(status)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -492,7 +501,8 @@ mod tests {
                             response.extend_from_slice(body);
                             response
                         }
-                        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec(),
                     };
                     let _ = stream.write_all(&response);
                 }
@@ -578,7 +588,10 @@ mod tests {
         let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
         let ready = fetch(&server, &signer).unwrap();
         let kept = std::fs::read(ready.package.path()).unwrap();
-        assert_eq!((ready.update.version.as_str(), kept.as_slice()), ("0.4.0", PACKAGE));
+        assert_eq!(
+            (ready.update.version.as_str(), kept.as_slice()),
+            ("0.4.0", PACKAGE)
+        );
     }
 
     #[test]
@@ -653,19 +666,48 @@ mod tests {
             ("1.0.0", "0.99.0", false),
         ];
         for (current, offered, expected) in pairs {
-            assert_eq!(newer(&version(current), &version(offered)), expected, "{current} -> {offered}");
+            assert_eq!(
+                newer(&version(current), &version(offered)),
+                expected,
+                "{current} -> {offered}"
+            );
         }
     }
 
     #[test]
     fn appimage_app_and_windows_installs_update_themselves_and_a_deb_does_not() {
         let kinds = [
-            install_kind("linux", Path::new("/tmp/.mount_merleX/usr/bin/merle"), true, false),
-            install_kind("macos", Path::new("/Applications/Merle.app/Contents/MacOS/merle"), false, false),
-            install_kind("windows", Path::new(r"C:\Users\ann\AppData\Local\Merle\merle.exe"), false, true),
+            install_kind(
+                "linux",
+                Path::new("/tmp/.mount_merleX/usr/bin/merle"),
+                true,
+                false,
+            ),
+            install_kind(
+                "macos",
+                Path::new("/Applications/Merle.app/Contents/MacOS/merle"),
+                false,
+                false,
+            ),
+            install_kind(
+                "windows",
+                Path::new(r"C:\Users\ann\AppData\Local\Merle\merle.exe"),
+                false,
+                true,
+            ),
             install_kind("linux", Path::new("/usr/bin/merle"), false, false),
-            install_kind("linux", Path::new("/home/ann/merle/target/release/merle"), false, false),
-            install_kind("windows", Path::new(r"C:\src\merle\target\release\merle.exe"), false, false),
+            install_kind(
+                "linux",
+                Path::new("/home/ann/merle/target/release/merle"),
+                false,
+                false,
+            ),
+            install_kind(
+                "windows",
+                Path::new(r"C:\src\merle\target\release\merle.exe"),
+                false,
+                false,
+            ),
         ];
         assert_eq!(
             kinds,
@@ -794,9 +836,8 @@ mod tests {
     async fn about_checks_automatically_by_default_and_offers_check_now(cx: &mut TestAppContext) {
         let (_directory, window, mail, received) = open_settings(cx).await;
         click(cx, window, "0-6");
-        let saved = |cx: &mut TestAppContext| {
-            cx.update(|cx| mail.read(cx).store().settings().unwrap().check_updates)
-        };
+        let saved =
+            |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).store().settings().unwrap().check_updates);
         let by_default = (saved(cx), cx.update(|cx| mail.read(cx).settings().check_updates));
         click(cx, window, "check-now");
         let asked = received.try_recv().ok();
@@ -821,8 +862,10 @@ mod tests {
         cx.update(|cx| set_state(State::Ready(Box::new(first)), cx));
         cx.run_until_parked();
         let shown = toasts(cx);
-        cx.update_window(window, |_, window, cx| window.remove_notification::<UpdateToast>(cx))
-            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.remove_notification::<UpdateToast>(cx)
+        })
+        .unwrap();
         let again = fetch(&server, &signer).unwrap();
         cx.update(|cx| {
             set_state(State::Checking, cx);
