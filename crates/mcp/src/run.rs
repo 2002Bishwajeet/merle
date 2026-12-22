@@ -1,25 +1,34 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{Account, AccountId, Connect, Credential};
+use engine::{Account, AccountId, AgentTool, Connect, Credential};
 use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
 
+const TOOLS_USAGE: &str = "usage: merle-mcp tools [on|off <account> <tool>...]";
+
 /// `merle-mcp`: serves MCP over stdio against the app's store, with its key from the OS
-/// keyring, until stdin closes.
+/// keyring, until stdin closes. `merle-mcp tools` lists or switches the tools agents may change
+/// each account's mail with, as the app's Settings do.
 pub fn run_default() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(feature = "testing")]
     if std::env::var_os("RUST_MAIL_TEST_KEY").is_some() {
-        return run(&mail_store::TestKey);
+        return run(&mail_store::TestKey, &args);
     }
-    run(&KeyringKey::new(PROFILE))
+    run(&KeyringKey::new(PROFILE), &args)
 }
 
-#[allow(clippy::print_stderr)] // guard: stdout carries MCP, so a startup failure goes to stderr
-fn run(keys: &dyn KeySource) -> i32 {
-    match serve(keys) {
+#[allow(clippy::print_stderr, clippy::print_stdout)] // guard: the CLI's output; MCP's startup failure goes to stderr
+fn run(keys: &dyn KeySource, args: &[String]) -> i32 {
+    let done = match args.split_first() {
+        None => serve(keys),
+        Some((command, rest)) if command == "tools" => switch_tools(keys, rest).map(|listed| print!("{listed}")),
+        Some(_) => Err(TOOLS_USAGE.into()),
+    };
+    match done {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("merle-mcp: {error}");
@@ -28,7 +37,7 @@ fn run(keys: &dyn KeySource) -> i32 {
     }
 }
 
-fn serve(keys: &dyn KeySource) -> Result<(), String> {
+fn open_store(keys: &dyn KeySource) -> Result<Store, String> {
     let path = profile_directory()
         .ok_or("cannot tell where the mail store is: set RUST_MAIL_HOME")?
         .join(DATABASE);
@@ -38,7 +47,55 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
             path.display()
         ));
     }
-    let store = Store::open_with(&path, keys).map_err(|e| e.to_string())?;
+    Store::open_with(&path, keys).map_err(|e| e.to_string())
+}
+
+/// Switches `tools` on or off for an account when `args` say so, and lists, a line per account,
+/// its id, address and the tools on.
+fn switch_tools(keys: &dyn KeySource, args: &[String]) -> Result<String, String> {
+    let mut store = open_store(keys)?;
+    let accounts = store.accounts().map_err(|e| e.to_string())?;
+    let mut settings = store.settings().map_err(|e| e.to_string())?;
+    match args {
+        [] => {}
+        [switch, account, tools @ ..] if matches!(switch.as_str(), "on" | "off") && !tools.is_empty() => {
+            let account = account
+                .parse()
+                .ok()
+                .map(AccountId)
+                .filter(|id| accounts.iter().any(|a| a.id == *id))
+                .ok_or_else(|| format!("there is no account {account}"))?;
+            for tool in tools {
+                let tool = AgentTool::from_key(tool).ok_or_else(|| {
+                    let known: Vec<&str> = AgentTool::ALL.iter().map(|tool| tool.key()).collect();
+                    format!("there is no tool {tool}; the tools are {}", known.join(", "))
+                })?;
+                settings.agents.allow_tool(account, tool, switch == "on");
+            }
+            store.save_settings(&settings).map_err(|e| e.to_string())?;
+        }
+        _ => return Err(TOOLS_USAGE.into()),
+    }
+    Ok(accounts
+        .iter()
+        .map(|account| {
+            let on: Vec<&str> = AgentTool::ALL
+                .iter()
+                .filter(|&&tool| settings.agents.tools.iter().any(|a| a.account == account.id && a.tool == tool))
+                .map(|tool| tool.key())
+                .collect();
+            format!(
+                "{}\t{}\t{}\n",
+                account.id.0,
+                account.identities.default_identity().email,
+                on.join(" ")
+            )
+        })
+        .collect())
+}
+
+fn serve(keys: &dyn KeySource) -> Result<(), String> {
+    let store = open_store(keys)?;
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), mail_store::account_credential),

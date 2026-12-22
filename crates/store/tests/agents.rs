@@ -336,7 +336,10 @@ fn change(store: &mut Store, client: &str, at: SystemTime) -> Result<u64, Change
         before: "[]".into(),
         after: "[]".into(),
     };
-    store.queue_agent_change(&change, at).unwrap()
+    match store.queue_agent_change(&change, at) {
+        Ok(queued) => queued,
+        Err(error) => panic!("the store failed: {error}"),
+    }
 }
 
 #[test]
