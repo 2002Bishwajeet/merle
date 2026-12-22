@@ -3,12 +3,15 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 pub use engine::SmtpServer;
-use engine::{Address, Error, Outgoing, Result, TlsMode, Transport};
+use engine::oauth::Grant;
+use engine::{Address, Credential, Error, Outgoing, Result, TlsMode, Transport};
 use lettre::address::Envelope;
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
 use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters, TlsParametersBuilder};
-use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::commands::{Data, Ehlo, Mail, Rcpt};
 use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 use lettre::transport::smtp::response::Severity;
 use mail_mime::{Draft, build_message};
@@ -21,26 +24,27 @@ pub struct Smtp {
     host: String,
     port: u16,
     tls: Tls,
-    credentials: Credentials,
+    username: String,
+    credential: Credential,
 }
 
 impl Smtp {
-    /// Logs in with `password` (an app password), trusting certificates that chain to the
-    /// Mozilla root store.
-    pub fn new(server: &SmtpServer, password: &str) -> Result<Self> {
-        Self::build(server, password, TlsParameters::builder(server.host.clone()))
+    /// Logs in with `credential` (an app password or an OAuth grant), trusting certificates that
+    /// chain to the Mozilla root store.
+    pub fn new(server: &SmtpServer, credential: &Credential) -> Result<Self> {
+        Self::build(server, credential, TlsParameters::builder(server.host.clone()))
     }
 
     /// Skips certificate checks. Only for the local test fixture's self-signed certificate.
     #[cfg(feature = "testing")]
-    pub fn accepting_any_certificate(server: &SmtpServer, password: &str) -> Result<Self> {
+    pub fn accepting_any_certificate(server: &SmtpServer, credential: &Credential) -> Result<Self> {
         let tls = TlsParameters::builder(server.host.clone())
             .dangerous_accept_invalid_certs(true)
             .dangerous_accept_invalid_hostnames(true);
-        Self::build(server, password, tls)
+        Self::build(server, credential, tls)
     }
 
-    fn build(server: &SmtpServer, password: &str, tls: TlsParametersBuilder) -> Result<Self> {
+    fn build(server: &SmtpServer, credential: &Credential, tls: TlsParametersBuilder) -> Result<Self> {
         let tls = tls.build_rustls().map_err(|e| Error::Protocol(e.to_string()))?;
         let tls = match server.tls {
             TlsMode::Implicit => Tls::Wrapper(tls),
@@ -51,12 +55,13 @@ impl Smtp {
             host: server.host.clone(),
             port: server.port,
             tls,
-            credentials: Credentials::new(server.username.clone(), password.to_owned()),
+            username: server.username.clone(),
+            credential: credential.clone(),
         })
     }
 
     /// A connection, encrypted as the server asks and logged in.
-    async fn connect(&self) -> std::result::Result<AsyncSmtpConnection, lettre::transport::smtp::Error> {
+    async fn connect(&self) -> Result<AsyncSmtpConnection> {
         let hello = ClientId::default();
         let implicit = match &self.tls {
             Tls::Wrapper(tls) => Some(tls.clone()),
@@ -64,12 +69,111 @@ impl Smtp {
         };
         let address = (self.host.as_str(), self.port);
         let mut connection =
-            AsyncSmtpConnection::connect_tokio1(address, Some(TIMEOUT), &hello, implicit, None).await?;
+            AsyncSmtpConnection::connect_tokio1(address, Some(TIMEOUT), &hello, implicit, None)
+                .await
+                .map_err(engine_error)?;
         if let Tls::Required(tls) = &self.tls {
-            connection.starttls(tls.clone(), &hello).await?;
+            connection
+                .starttls(tls.clone(), &hello)
+                .await
+                .map_err(engine_error)?;
         }
-        connection.auth(DEFAULT_MECHANISMS, &self.credentials).await?;
+        match &self.credential {
+            Credential::Password(password) => {
+                let credentials = Credentials::new(self.username.clone(), password.clone());
+                connection
+                    .auth(DEFAULT_MECHANISMS, &credentials)
+                    .await
+                    .map_err(engine_error)?;
+            }
+            Credential::OAuth(grant) => self.authenticate(&mut connection, &hello, grant).await?,
+        }
         Ok(connection)
+    }
+
+    /// Logs in with an OAuth access token: RFC 7628 OAUTHBEARER where the server offers it, else
+    /// Google's XOAUTH2. A token the server refuses is refreshed and tried once more.
+    async fn authenticate(
+        &self,
+        connection: &mut AsyncSmtpConnection,
+        hello: &ClientId,
+        grant: &Grant,
+    ) -> Result<()> {
+        // lettre drops the mechanisms it lacks from what it read of EHLO, so ask again.
+        let ehlo = connection
+            .command(Ehlo::new(hello.clone()))
+            .await
+            .map_err(engine_error)?;
+        let bearer = ehlo.message().any(|line| {
+            let mut words = line.split([' ', '=']);
+            words.next().is_some_and(|word| word.eq_ignore_ascii_case("AUTH"))
+                && words.any(|word| word.eq_ignore_ascii_case("OAUTHBEARER"))
+        });
+        let token = access_token(grant).await?;
+        match self.offer_token(connection, bearer, &token).await {
+            Err(Error::Auth(_)) => {
+                grant.refused();
+                let token = access_token(grant).await?;
+                self.offer_token(connection, bearer, &token).await
+            }
+            signed_in => signed_in,
+        }
+    }
+
+    async fn offer_token(
+        &self,
+        connection: &mut AsyncSmtpConnection,
+        bearer: bool,
+        token: &str,
+    ) -> Result<()> {
+        let (mechanism, response) = match bearer {
+            true => (
+                "OAUTHBEARER",
+                oauthbearer(&self.username, &self.host, self.port, token),
+            ),
+            false => ("XOAUTH2", xoauth2(&self.username, token)),
+        };
+        let command = format!("AUTH {mechanism} {}", STANDARD.encode(response));
+        let reply = connection.command(Line(&command)).await.map_err(engine_error)?;
+        if !reply.has_code(334) {
+            return Ok(());
+        }
+        // A refusal explained in a challenge, which the client ends with `%x01` (RFC 7628
+        // §3.2.3) or, for XOAUTH2, an empty line; the server then answers 535.
+        let end = if bearer { "AQ==" } else { "" };
+        match connection.command(Line(end)).await {
+            Ok(_) => Err(Error::Auth(format!("{mechanism} refused the token"))),
+            Err(error) => Err(engine_error(error)),
+        }
+    }
+}
+
+/// `grant`'s access token, from a thread that may block while it is refreshed.
+async fn access_token(grant: &Grant) -> Result<String> {
+    let grant = grant.clone();
+    tokio::task::spawn_blocking(move || grant.access_token())
+        .await
+        .map_err(|e| Error::Network(e.to_string()))?
+}
+
+/// The SASL XOAUTH2 initial response, before base64.
+fn xoauth2(user: &str, token: &str) -> String {
+    format!("user={user}\x01auth=Bearer {token}\x01\x01")
+}
+
+/// The SASL OAUTHBEARER initial response, before base64 (RFC 7628 §3.1): its GS2 header names
+/// the user with `=` and `,` escaped (RFC 5801 §4).
+fn oauthbearer(user: &str, host: &str, port: u16, token: &str) -> String {
+    let user = user.replace('=', "=3D").replace(',', "=2C");
+    format!("n,a={user},\x01host={host}\x01port={port}\x01auth=Bearer {token}\x01\x01")
+}
+
+/// One line of an AUTH exchange lettre has no mechanism for.
+struct Line<'a>(&'a str);
+
+impl std::fmt::Display for Line<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\r\n", self.0)
     }
 }
 
@@ -80,7 +184,7 @@ impl Transport for Smtp {
         point_of_no_return: &mut (dyn FnMut() + Send),
     ) -> Result<()> {
         let envelope = envelope(message)?;
-        let mut connection = self.connect().await.map_err(engine_error)?;
+        let mut connection = self.connect().await?;
         let sent = submit(&mut connection, &envelope, &message.message, point_of_no_return).await;
         connection.abort().await;
         sent
@@ -303,6 +407,10 @@ mod tests {
         }
     }
 
+    fn password() -> Credential {
+        Credential::Password("app-password".into())
+    }
+
     fn server(port: u16) -> SmtpServer {
         SmtpServer {
             host: "127.0.0.1".into(),
@@ -320,7 +428,8 @@ mod tests {
     }
 
     /// Serves one SMTP session on a free port, answering a command that starts with one of
-    /// `replies`' verbs with that reply, and any other with `250 OK`. The verb `.` scripts the
+    /// `replies`' verbs with that verb's next reply (its last one once they run out), an empty
+    /// line (the end of a SASL challenge) with 535, and any other with `250 OK`. The verb `.` scripts the
     /// answer to the end of the data, where an empty reply closes the connection unanswered.
     fn scripted(replies: &[(&str, &str)]) -> (u16, mpsc::Receiver<Session>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -341,6 +450,7 @@ mod tests {
         let mut writer = stream.try_clone().unwrap();
         let mut reader = BufReader::new(stream);
         let mut session = Session::default();
+        let mut answered = std::collections::HashMap::new();
         let mut say = |line: &str| writer.write_all(format!("{line}\r\n").as_bytes());
         say("220 test ESMTP").unwrap();
         let mut line = String::new();
@@ -350,7 +460,13 @@ mod tests {
             session.commands.push(command.clone());
             let scripted = replies
                 .iter()
-                .find(|(verb, _)| command.starts_with(verb.as_str()));
+                .find(|(verb, _)| command.starts_with(verb.as_str()))
+                .map(|(verb, _)| {
+                    let same: Vec<_> = replies.iter().filter(|(v, _)| v == verb).collect();
+                    let asked = answered.entry(verb.clone()).or_insert(0);
+                    *asked += 1;
+                    same[(*asked - 1).min(same.len() - 1)]
+                });
             let reply = match (scripted, command.as_str()) {
                 (Some((_, reply)), _) => reply.clone(),
                 (None, c) if c.starts_with("EHLO") => "250-test\r\n250 AUTH PLAIN LOGIN".into(),
@@ -372,6 +488,7 @@ mod tests {
                     break;
                 }
                 (None, c) if c.starts_with("AUTH") => "235 ok".into(),
+                (None, "" | "AQ==") => "535 5.7.8 authentication refused".into(),
                 (None, _) => "250 OK".into(),
             };
             if say(&reply).is_err() {
@@ -382,7 +499,7 @@ mod tests {
     }
 
     async fn send_to(port: u16, message: &Outgoing) -> Result<()> {
-        Smtp::new(&server(port), "app-password")?
+        Smtp::new(&server(port), &password())?
             .send(message, &mut || {})
             .await
     }
@@ -392,7 +509,7 @@ mod tests {
     async fn send_noting(replies: &[(&str, &str)]) -> (Result<()>, bool) {
         let (port, _seen) = scripted(replies);
         let mut passed = false;
-        let mut smtp = Smtp::new(&server(port), "app-password").unwrap();
+        let mut smtp = Smtp::new(&server(port), &password()).unwrap();
         let sent = smtp.send(&outgoing(&draft(), &[]), &mut || passed = true).await;
         (sent, passed)
     }
@@ -555,7 +672,7 @@ mod tests {
             tls: TlsMode::StartTls,
             ..server(port)
         };
-        let result = Smtp::new(&server, "app-password")
+        let result = Smtp::new(&server, &password())
             .unwrap()
             .send(&outgoing(&draft(), &[]), &mut || {})
             .await;
@@ -582,7 +699,7 @@ mod tests {
             tls: TlsMode::Implicit,
             ..server(port)
         };
-        let err = Smtp::new(&server, "app-password")
+        let err = Smtp::new(&server, &password())
             .unwrap()
             .send(&outgoing(&draft(), &[]), &mut || {})
             .await
@@ -596,6 +713,116 @@ mod tests {
         message.recipients.push("not an address".into());
         let err = send_to(1, &message).await.unwrap_err();
         assert!(matches!(err, Error::Rejected(_)), "{err:?}");
+    }
+
+    /// Sends through a server whose EHLO advertises `auth` and that answers AUTH with
+    /// `replies`, with an OAuth grant whose token endpoint answers `tokens`. Returns the outcome,
+    /// the AUTH exchange's lines, and how many token requests were made.
+    async fn send_with_oauth(
+        auth: &str,
+        replies: &[&str],
+        tokens: Vec<(u16, String)>,
+    ) -> (Result<()>, Vec<String>, usize) {
+        let endpoint = engine::testing::TokenEndpoint::start(tokens);
+        let grant = Grant::new(engine::testing::test_client(&endpoint), "refresh".into());
+        let ehlo = format!("250-test\r\n250 {auth}");
+        let mut script = vec![("EHLO", ehlo.as_str())];
+        script.extend(replies.iter().map(|reply| ("AUTH", *reply)));
+        let (port, seen) = scripted(&script);
+        let sent = Smtp::new(&server(port), &Credential::OAuth(grant))
+            .unwrap()
+            .send(&outgoing(&draft(), &[]), &mut || {})
+            .await;
+        let exchange = seen
+            .recv()
+            .unwrap()
+            .commands
+            .into_iter()
+            .filter(|c| c.is_empty() || c.starts_with("AUTH"))
+            .collect();
+        (sent, exchange, endpoint.requests().len())
+    }
+
+    fn decoded(line: &str) -> String {
+        let bytes = STANDARD.decode(line.rsplit_once(' ').unwrap().1).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn oauth_logs_in_with_oauthbearer_when_offered() {
+        let token = engine::testing::TokenEndpoint::tokens("tok", None, 3600);
+        let (sent, exchange, _) =
+            send_with_oauth("AUTH PLAIN XOAUTH2 OAUTHBEARER", &[], vec![(200, token)]).await;
+        let response = decoded(&exchange[0]);
+        let (header, rest) = response.split_once("port=").unwrap();
+        let (_, auth) = rest.split_once('\x01').unwrap();
+        assert_eq!(
+            (
+                sent,
+                exchange.len(),
+                exchange[0].starts_with("AUTH OAUTHBEARER "),
+                header,
+                auth
+            ),
+            (
+                Ok(()),
+                1,
+                true,
+                "n,a=ada@example.org,\x01host=127.0.0.1\x01",
+                "auth=Bearer tok\x01\x01"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_logs_in_with_xoauth2_otherwise() {
+        let token = engine::testing::TokenEndpoint::tokens("tok", None, 3600);
+        let (sent, exchange, _) = send_with_oauth("AUTH PLAIN XOAUTH2", &[], vec![(200, token)]).await;
+        assert_eq!(
+            (
+                sent,
+                exchange.len(),
+                exchange[0].starts_with("AUTH XOAUTH2 "),
+                decoded(&exchange[0])
+            ),
+            (
+                Ok(()),
+                1,
+                true,
+                "user=ada@example.org\x01auth=Bearer tok\x01\x01".to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_refreshes_a_refused_token_and_tries_once_more() {
+        let tokens = || {
+            vec![
+                (200, engine::testing::TokenEndpoint::tokens("stale", None, 3600)),
+                (200, engine::testing::TokenEndpoint::tokens("fresh", None, 3600)),
+            ]
+        };
+        let challenge = "334 eyJzdGF0dXMiOiI0MDAiLCJzY2hlbWVzIjoiQmVhcmVyIn0=";
+        let (sent, exchange, asked) = send_with_oauth("AUTH XOAUTH2", &[challenge, "235 ok"], tokens()).await;
+        let (refused, _, _) = send_with_oauth("AUTH OAUTHBEARER", &[challenge], tokens()).await;
+        assert_eq!(
+            (sent, exchange.len(), decoded(&exchange[2]), asked),
+            (
+                Ok(()),
+                3,
+                "user=ada@example.org\x01auth=Bearer fresh\x01\x01".to_owned(),
+                2
+            )
+        );
+        assert!(matches!(refused, Err(Error::Auth(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn oauthbearer_escapes_the_user_in_its_header() {
+        assert_eq!(
+            oauthbearer("a,b=c@example.org", "smtp.example.org", 587, "tok"),
+            "n,a=a=2Cb=3Dc@example.org,\x01host=smtp.example.org\x01port=587\x01auth=Bearer tok\x01\x01"
+        );
     }
 
     #[test]

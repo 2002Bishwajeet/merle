@@ -24,7 +24,7 @@ impl Connect for Alice {
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
         imap::sign_in(
             account,
-            fixture::ALICE.password,
+            &engine::Credential::Password(fixture::ALICE.password.into()),
             fixture::tls_config(),
             imap::CONNECT_TIMEOUT,
         )
@@ -48,6 +48,7 @@ fn alice() -> Account {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     }
 }
 

@@ -93,6 +93,8 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    /// Check for a new release once a day, and download it to install on restart.
+    pub check_updates: bool,
     pub agents: Agents,
 }
 
@@ -105,6 +107,7 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            check_updates: true,
             agents: Agents::default(),
         }
     }
