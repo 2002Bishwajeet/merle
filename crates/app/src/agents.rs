@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use engine::{Address, LocalDraft};
 use mail_mime::display_address;
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
@@ -15,11 +16,11 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
     let list = |addresses: &[Address]| {
         addresses
             .iter()
-            .map(display_address)
+            .map(shown_address)
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut fields = vec![("From", display_address(&draft.from)), ("To", list(&draft.to))];
+    let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
     if !draft.cc.is_empty() {
         fields.push(("Cc", list(&draft.cc)));
     }
@@ -30,17 +31,57 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
     fields
 }
 
+/// An address as the card shows it: a domain that is not plain ASCII appears as punycode and
+/// apart from the local part (`jose @ xn--bcher-kva.example`), so a look-alike of a colleague's
+/// domain cannot pass for it.
+fn shown_address(address: &Address) -> String {
+    let Some((local, domain)) = address.email.rsplit_once('@') else {
+        return display_address(address);
+    };
+    if domain.is_ascii() {
+        return display_address(address);
+    }
+    let ascii = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.escape_unicode().to_string());
+    let email = format!("{local} @ {ascii}");
+    match &address.name {
+        Some(name) => format!("{name} <{email}>"),
+        None => email,
+    }
+}
+
 /// The whole text that would go: the agent's words, and the quote or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft) -> String {
     format!("{}{}", draft.text, draft.quoted)
 }
 
-/// Who asks, for the card's title.
+/// Who asks, for the card's title: the name the agent gave itself, without format characters.
 pub(crate) fn asker(send: &AgentSend) -> String {
-    match send.client.trim() {
-        "" => "An agent".to_owned(),
-        client => client.to_owned(),
+    let client: String = send
+        .client
+        .trim()
+        .chars()
+        .filter(|c| c.general_category() != GeneralCategory::Format)
+        .collect();
+    if client.is_empty() {
+        "An agent".to_owned()
+    } else {
+        client
     }
+}
+
+/// Under the card's title: the name above is the agent's own word, and how much text follows.
+pub(crate) fn approval_note(body: &str) -> String {
+    format!(
+        "Via agent. The name above is what the agent reported about itself, not verified. \
+         Nothing goes until you approve it: check every recipient and all {} characters of the \
+         text.",
+        body.chars().count()
+    )
+}
+
+/// Whether a card scrolled to `offset` (zero or negative) of `max` has shown its last line.
+pub(crate) fn seen_whole_body(offset: f32, max: f32) -> bool {
+    max <= 0.0 || -offset >= max - 1.0
 }
 
 /// One line of the activity view.
@@ -194,6 +235,49 @@ mod tests {
             name: None,
             email: email.into(),
         }
+    }
+
+    #[test]
+    fn the_approval_card_shows_an_idn_domain_as_punycode() {
+        let draft = LocalDraft {
+            to: vec![address("jos\u{e9}@b\u{fc}cher.example")],
+            ..LocalDraft::new(1, AccountId(1), address("demo1@example.org"))
+        };
+        assert_eq!(
+            approval_fields(&draft)[1],
+            ("To", "jos\u{e9} @ xn--bcher-kva.example".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_approval_card_labels_the_client_as_unverified() {
+        assert!(approval_note("").contains("not verified"));
+    }
+
+    #[test]
+    fn the_whole_body_is_seen_at_the_end_of_the_scroll() {
+        assert_eq!(
+            [(0.0, 0.0), (0.0, 800.0), (-400.0, 800.0), (-800.0, 800.0)].map(|(at, max)| seen_whole_body(at, max)),
+            [true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn the_approval_card_counts_the_body() {
+        assert!(approval_note("h\u{e9}llo").contains("all 5 characters"));
+    }
+
+    #[test]
+    fn the_approval_card_title_drops_format_characters() {
+        let send = AgentSend {
+            id: 1,
+            draft: 1,
+            account: AccountId(1),
+            client: "claude\u{202e}-code".into(),
+            asked_at: SystemTime::UNIX_EPOCH,
+            state: AgentSendState::Pending,
+        };
+        assert_eq!(asker(&send), "claude-code");
     }
 
     #[test]

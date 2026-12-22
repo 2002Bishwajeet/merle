@@ -24,6 +24,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
@@ -1202,7 +1203,10 @@ fn plain_addresses(emails: &[String]) -> Vec<Address> {
 }
 
 fn check_subject(subject: &str) -> Result<(), String> {
-    if subject.contains(['\r', '\n']) || subject.chars().count() > SUBJECT_MAX_CHARS {
+    if subject.contains(['\r', '\n'])
+        || subject.contains(is_format_char)
+        || subject.chars().count() > SUBJECT_MAX_CHARS
+    {
         return Err(format!(
             "The subject must be one line of at most {SUBJECT_MAX_CHARS} characters."
         ));
@@ -1243,7 +1247,15 @@ fn plain_email(email: &str) -> bool {
         .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'));
     well_formed
         && email.len() <= 254
-        && !email.contains(|c: char| c.is_whitespace() || c.is_control() || "<>,;:\"()[]\\".contains(c))
+        && !email.contains(|c: char| {
+            c.is_whitespace() || c.is_control() || is_format_char(c) || "<>,;:\"()[]\\".contains(c)
+        })
+}
+
+/// Unicode category Cf: bidirectional overrides, zero-width characters and the like, which
+/// change how a recipient reads without changing what it is.
+fn is_format_char(c: char) -> bool {
+    c.general_category() == GeneralCategory::Format
 }
 
 /// Never the error itself: an IMAP error can quote the server, and with it a message.
@@ -1311,6 +1323,34 @@ mod tests {
     #[test]
     fn plain_email_rejects_a_list() {
         assert!(!plain_email("bob@rust-mail.test,eve@evil.test"));
+    }
+
+    #[test]
+    fn plain_email_rejects_format_characters() {
+        for email in [
+            "ev\u{202e}moc.live@x.test",
+            "bob@rust\u{200b}-mail.test",
+            "b\u{200d}ob@rust-mail.test",
+            "bob@rust-mail.test\u{feff}",
+        ] {
+            assert!(!plain_email(email), "{email:?}");
+        }
+    }
+
+    #[test]
+    fn check_recipients_refuses_a_reversed_address() {
+        assert!(check_recipients(&["ev\u{202e}moc.live@x.test".to_owned()], 1).is_err());
+    }
+
+    #[test]
+    fn plain_email_keeps_international_addresses() {
+        assert!(plain_email("jos\u{e9}@b\u{fc}cher.example"));
+    }
+
+    #[test]
+    fn check_subject_rejects_format_characters() {
+        assert!(check_subject("Re\u{202e}port").is_err());
+        assert!(check_subject("Report").is_ok());
     }
 
     #[test]

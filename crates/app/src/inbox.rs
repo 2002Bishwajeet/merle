@@ -23,7 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     div, prelude::FluentBuilder as _, svg,
 };
@@ -356,6 +356,8 @@ pub struct Inbox {
     marking_read: Option<Task<()>>,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
+    /// How far the agent-send card is scrolled: Approve waits for the end of the text.
+    agent_scroll: ScrollHandle,
     compose_events: Vec<Subscription>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
@@ -410,6 +412,7 @@ impl Inbox {
             opened: None,
             marking_read: None,
             compose: None,
+            agent_scroll: ScrollHandle::new(),
             compose_events: Vec::new(),
             opening: None,
             last_undo: None,
@@ -2513,8 +2516,12 @@ impl Inbox {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
+        let body = agents::approval_body(draft);
+        let seen = self.agent_body_seen();
         v_flex()
             .id("agent-send")
+            .track_scroll(&self.agent_scroll)
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -2526,9 +2533,12 @@ impl Inbox {
                     .text_role(TextRole::Subject)
                     .child(format!("{} asks to send this email", agents::asker(send))),
             )
-            .child(div().text_role(TextRole::Chrome).text_color(muted).child(
-                "Via agent. Nothing goes until you approve it: check every recipient and the whole text.",
-            ))
+            .child(
+                div()
+                    .text_role(TextRole::Chrome)
+                    .text_color(muted)
+                    .child(agents::approval_note(&body)),
+            )
             .child(
                 v_flex()
                     .gap(space.xs)
@@ -2540,12 +2550,19 @@ impl Inbox {
                     })),
             )
             .child(
+                div()
+                    .id("agent-send-body")
+                    .text_role(TextRole::Reader)
+                    .child(body),
+            )
+            .child(
                 h_flex()
                     .gap(space.sm)
                     .child(
                         Button::new("approve-agent-send")
                             .primary()
                             .small()
+                            .disabled(!seen)
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
                             .tooltip_with_action(
@@ -2569,12 +2586,6 @@ impl Inbox {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .id("agent-send-body")
-                    .text_role(TextRole::Reader)
-                    .child(agents::approval_body(draft)),
-            )
             .test_support()
     }
 
@@ -2587,10 +2598,22 @@ impl Inbox {
         self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)
     }
 
+    fn agent_body_seen(&self) -> bool {
+        agents::seen_whole_body(
+            f32::from(self.agent_scroll.offset().y),
+            f32::from(self.agent_scroll.max_offset().y),
+        )
+    }
+
     fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
         let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
+        if !self.agent_body_seen() {
+            window.push_notification("Scroll to the end of the email before approving it.", cx);
+            return;
+        }
+        self.agent_scroll = ScrollHandle::new();
         match self.mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)) {
             Ok((draft, hold)) => self.on_sent(
                 Sent {
@@ -2610,6 +2633,7 @@ impl Inbox {
         let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
+        self.agent_scroll = ScrollHandle::new();
         let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
             Ok(()) => "Rejected. The agent is told it wasn't sent.".to_owned(),
             Err(error) => format!("That didn't work: {error}."),

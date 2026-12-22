@@ -415,6 +415,7 @@ dependencies = [
  "fixture",
  "gpui-kit",
  "hickory-resolver",
+ "idna",
  "image",
  "imap",
  "jiff 1.1.1",
@@ -438,6 +439,7 @@ dependencies = [
  "skrifa 0.50.0",
  "tempfile",
  "tokio",
+ "unicode-properties",
  "ureq",
  "zbus 6.7.0",
 ]

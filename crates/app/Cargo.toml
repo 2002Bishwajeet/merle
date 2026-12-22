@@ -28,6 +28,8 @@ hickory-resolver = "0.26"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
 # these formats.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Punycode for the domains in the approval card.
+idna = "1"
 imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }
@@ -48,6 +50,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # downloads to before it replaces the chosen one.
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
