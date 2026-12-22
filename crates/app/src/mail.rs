@@ -1174,6 +1174,11 @@ impl Mail {
         }
     }
 
+    /// How `draft` would be signed and encrypted, and with which keys: the approval card's lines.
+    pub fn protection_lines(&self, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+        crate::openpgp::protection_lines(&self.store, draft)
+    }
+
     /// Sends the message of agent send `send`, as the user approved it: handed over as
     /// [`Mail::send`] does, so it waits out the undo-send window. Its draft and that window.
     pub fn approve_agent_send(

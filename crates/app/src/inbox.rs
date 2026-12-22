@@ -2524,6 +2524,8 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let files = self.mail.read(cx).pending_agent_files().to_vec();
+        let mut fields = agents::approval_fields(draft);
+        fields.extend(self.mail.read(cx).protection_lines(draft));
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
@@ -2547,7 +2549,7 @@ impl Inbox {
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .children(agents::approval_fields(draft).into_iter().map(|(label, value)| {
+                    .children(fields.into_iter().map(|(label, value)| {
                         h_flex()
                             .gap(space.sm)
                             .child(div().text_role(TextRole::Chrome).text_color(muted).child(label))

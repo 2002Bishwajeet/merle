@@ -70,6 +70,19 @@ pub enum Acceptance {
     Verified,
 }
 
+impl Acceptance {
+    /// Whether mail is encrypted to a key of `origin` the user decided this about: not when
+    /// they rejected it, nor when it was found online and they haven't accepted it yet. A key
+    /// mail offered in its Autocrypt header is used until the user rejects it.
+    pub fn encrypts(self, origin: KeyOrigin) -> bool {
+        match self {
+            Acceptance::Rejected => false,
+            Acceptance::Undecided => !matches!(origin, KeyOrigin::Wkd | KeyOrigin::Keyserver),
+            Acceptance::Accepted | Acceptance::Verified => true,
+        }
+    }
+}
+
 /// Where a contact's OpenPGP key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOrigin {
