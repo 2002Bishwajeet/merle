@@ -531,7 +531,8 @@ impl<C: Connect> MailServer<C> {
     /// Saves `draft`, written by `client`, in the store and queues saving it in the account's
     /// Drafts mailbox, which the app's outbox does once it reaches the server.
     fn save_version(&self, store: &mut Store, account: &Account, draft: &mut LocalDraft) -> Reply {
-        let message = build_message(&mime_draft(account, draft));
+        let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+        let message = build_message(&Draft::from_local(draft, &account.identities, files));
         let message_id = engine::message_id(&message).unwrap_or_default();
         if !store
             .put_agent_draft(draft, &client(), &message_id)
@@ -1168,29 +1169,6 @@ fn check_body(body: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// The message `draft` goes out as, as the app builds it: from the account's identity with
-/// `draft`'s address, with its signature.
-fn mime_draft(account: &Account, draft: &LocalDraft) -> Draft {
-    let identity = account
-        .identities
-        .all()
-        .iter()
-        .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
-        .cloned()
-        .unwrap_or_else(|| account.identities.default_identity());
-    Draft {
-        from: draft.from.clone(),
-        to: draft.to.clone(),
-        cc: draft.cc.clone(),
-        subject: draft.subject.clone(),
-        text: draft.text.clone(),
-        quoted: draft.quoted.clone(),
-        in_reply_to: draft.in_reply_to.clone(),
-        references: draft.references.clone(),
-        ..Draft::new(&identity)
-    }
 }
 
 fn pretty(value: &Value) -> String {

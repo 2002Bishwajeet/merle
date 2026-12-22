@@ -9,7 +9,7 @@
 
 *Open code. Sealed letters. Agents by invitation.*
 
-Merle is the product; `rust-mail` is the repository and crate workspace.
+Merle is the product and the repository; the crates keep the `rust-mail` workspace name for now.
 
 A desktop email client written entirely in Rust: GPUI for the UI, IMAP/SMTP, OpenPGP, an encrypted local store with instant search, and a built-in MCP server so agents can use your mail with your permission. Goal: the lowest memory footprint of any desktop mail client, and a better experience than Thunderbird.
 

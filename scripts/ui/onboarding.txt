@@ -1,0 +1,12 @@
+# The welcome card a new profile opens with, in light and dark (#255; ui-check.sh plays it again
+# at 900x700), then Enter on its focused button: the account setup.
+appearance light
+screenshot welcome-light.png
+appearance dark
+screenshot welcome-dark.png
+key enter
+wait-idle
+appearance light
+screenshot setup-first-run-light.png
+appearance dark
+screenshot setup-first-run-dark.png
