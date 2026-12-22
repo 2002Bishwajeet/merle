@@ -59,6 +59,7 @@ pub const fn version() -> &'static str {
 mod tests {
     #[test]
     fn reports_crate_version() {
-        assert_eq!(super::version(), "0.1.0");
+        let workspace = include_str!("../../../Cargo.toml");
+        assert!(workspace.contains(&format!("version = \"{}\"", super::version())));
     }
 }
