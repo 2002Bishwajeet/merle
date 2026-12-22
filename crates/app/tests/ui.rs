@@ -689,7 +689,7 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
             "Settings",
         ]
     );
-    let compose = bounds_of(cx, *window, "compose");
+    let compose = bounds_of(cx, *window, "sidebar-compose");
     let (first, new_folder) = cx
         .update_window(*window, |_, window, _| {
             (
@@ -732,7 +732,7 @@ async fn pressing_c_and_clicking_compose_open_a_new_message(cx: &mut TestAppCont
     let pressed = composing(cx);
     press(cx, *window, "escape");
     let closed = composing(cx);
-    click(cx, *window, "compose");
+    click(cx, *window, "sidebar-compose");
     assert_eq!((pressed, closed, composing(cx)), (true, false, true));
 }
 

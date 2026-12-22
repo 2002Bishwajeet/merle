@@ -2281,7 +2281,7 @@ impl Inbox {
             .id("open-settings")
             .item(cx)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
-        let compose = Button::new("compose")
+        let compose = Button::new("sidebar-compose")
             .primary()
             .icon(Icon::new(IconName::SquarePen))
             .when(!compact, |button| button.label("Compose").w_full())
