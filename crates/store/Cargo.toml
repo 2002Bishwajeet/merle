@@ -13,6 +13,8 @@ dirs = "6"
 engine = { path = "../engine" }
 getrandom = "0.4"
 keyring = "4"
+# Account passwords in a store of our choosing: the OS keyring, or memory for tests and scripted runs.
+keyring-core = "1"
 mail-mime = { path = "../mime" }
 miniz_oxide = "0.9"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache", "fallible_uint"] }
@@ -23,7 +25,6 @@ thiserror = "2"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 imap = { path = "../imap" }
-keyring-core = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 

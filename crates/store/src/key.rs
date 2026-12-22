@@ -1,7 +1,10 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use crate::{Error, Result};
+use keyring_core::CredentialStore;
+
+use crate::{Error, Result, Store};
 
 const KEY_LEN: usize = 32;
 /// The keyring service of the database key and the account passwords.
@@ -81,18 +84,95 @@ impl KeySource for KeyringKey {
     }
 }
 
-/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
-pub fn account_password(account: &engine::Account) -> Result<String> {
-    let login = password_login(&account.host, &account.username);
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &login).map_err(keyring_error)?;
-    password_in(&entry, account.id)
+/// The user's profile, opened by [`open_profile`].
+pub struct OpenedProfile {
+    pub database: PathBuf,
+    pub key: Key,
+    pub store: Store,
 }
 
-fn password_in(entry: &keyring::Entry, account: engine::AccountId) -> Result<String> {
-    entry.get_password().map_err(|error| match error {
-        keyring::Error::NoEntry => Error::Key(format!("no password saved for account {}", account.0)),
-        other => keyring_error(other),
-    })
+/// Opens the database in [`profile_directory`] with its key from `keys`. With `create`, a
+/// profile that doesn't exist yet is created; without, that is [`Error::NoProfile`].
+pub fn open_profile(keys: &dyn KeySource, create: bool) -> Result<OpenedProfile> {
+    open_profile_in(profile_directory(), keys, create)
+}
+
+fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: bool) -> Result<OpenedProfile> {
+    let directory = directory.ok_or(Error::NoProfileDirectory)?;
+    let database = directory.join(DATABASE);
+    if create {
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| Error::Database(format!("{}: {error}", directory.display())))?;
+    } else if !database.exists() {
+        return Err(Error::NoProfile(database.display().to_string()));
+    }
+    let store = Store::open_with(&database, keys)?;
+    let key = keys.key()?;
+    Ok(OpenedProfile { database, key, store })
+}
+
+/// Why the keyring kept or gave back no account password.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordError {
+    #[error("The system keyring is unavailable: {0}")]
+    Unavailable(String),
+    #[error("The keyring didn't read the password: {0}")]
+    Read(String),
+    #[error("The keyring didn't save the password: {0}")]
+    Save(String),
+    #[error("The keyring didn't remove the password: {0}")]
+    Remove(String),
+}
+
+/// Account passwords in a keyring, by [`password_login`].
+#[derive(Clone)]
+pub struct Passwords(Arc<CredentialStore>);
+
+impl Passwords {
+    /// The OS keyring.
+    pub fn system() -> std::result::Result<Passwords, PasswordError> {
+        keyring::Entry::store_status()
+            .as_ref()
+            .map_err(|error| PasswordError::Unavailable(error.to_string()))?;
+        keyring_core::get_default_store()
+            .map(Passwords)
+            .ok_or_else(|| PasswordError::Unavailable("it has no default store".into()))
+    }
+
+    /// A keyring in memory only, for tests and scripted runs.
+    pub fn in_memory() -> Passwords {
+        Passwords(keyring_core::mock::Store::new().expect("the in-memory keyring always opens"))
+    }
+
+    /// The password saved for `username` at `host`, or `None` if there is none.
+    pub fn get(&self, host: &str, username: &str) -> std::result::Result<Option<String>, PasswordError> {
+        match self.entry(host, username).and_then(|entry| entry.get_password()) {
+            Ok(password) => Ok(Some(password)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(error) => Err(PasswordError::Read(error.to_string())),
+        }
+    }
+
+    pub fn set(&self, host: &str, username: &str, password: &str) -> std::result::Result<(), PasswordError> {
+        self.entry(host, username)
+            .and_then(|entry| entry.set_password(password))
+            .map_err(|error| PasswordError::Save(error.to_string()))
+    }
+
+    /// Removes the password saved for `username` at `host`; removing one that isn't there is fine.
+    pub fn delete(&self, host: &str, username: &str) -> std::result::Result<(), PasswordError> {
+        match self
+            .entry(host, username)
+            .and_then(|entry| entry.delete_credential())
+        {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(PasswordError::Remove(error.to_string())),
+        }
+    }
+
+    fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
+        keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
+    }
 }
 
 fn key_in(entry: &keyring::Entry) -> Result<Key> {
@@ -132,8 +212,6 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
@@ -145,16 +223,10 @@ mod tests {
     }
 
     fn mock_entry() -> keyring::Entry {
-        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
         keyring::Entry {
             inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
         }
-    }
-
-    #[test]
-    fn a_missing_account_password_says_which_account() {
-        let error = password_in(&mock_entry(), engine::AccountId(7)).unwrap_err();
-        assert_eq!(error, Error::Key("no password saved for account 7".into()));
     }
 
     #[test]
@@ -163,22 +235,101 @@ mod tests {
     }
 
     #[test]
-    fn a_password_saved_the_way_the_app_saves_it_is_returned() {
-        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
-        let login = password_login("imap.example.com", "ada");
-        let saved = keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, &login).unwrap();
-        saved.set_password("hunter2").unwrap();
-        let entry = keyring::Entry {
-            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, &login).unwrap(),
-        };
-        assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
+    fn passwords_are_kept_per_login_whatever_the_account_id() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.set("imap.example.org", "grace", "two").unwrap();
+        assert_eq!(
+            (
+                passwords.get("IMAP.example.org", "ada"),
+                passwords.get("imap.example.org", "grace"),
+                passwords.get("imap.example.com", "ada")
+            ),
+            (Ok(Some("one".to_owned())), Ok(Some("two".to_owned())), Ok(None))
+        );
     }
 
     #[test]
-    fn a_saved_account_password_is_returned() {
-        let entry = mock_entry();
-        entry.set_password("hunter2").unwrap();
-        assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
+    fn a_deleted_password_is_gone_and_deleting_it_again_is_fine() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.delete("imap.example.org", "ada").unwrap();
+        assert_eq!(
+            (
+                passwords.get("imap.example.org", "ada"),
+                passwords.delete("imap.example.org", "ada")
+            ),
+            (Ok(None), Ok(()))
+        );
+    }
+
+    /// Makes the keyring fail the next call on `username`'s entry at `host`.
+    fn fail_next(passwords: &Passwords, host: &str, username: &str) {
+        let entry = passwords.entry(host, username).unwrap();
+        let credential: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+        credential.set_error(keyring_core::Error::PlatformFailure("locked".into()));
+    }
+
+    #[test]
+    fn a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        fail_next(&passwords, "imap.example.org", "ada");
+        let failed = passwords.get("imap.example.org", "ada");
+        assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
+    }
+
+    #[test]
+    fn a_keyring_that_fails_to_save_or_remove_says_so() {
+        let passwords = Passwords::in_memory();
+        fail_next(&passwords, "imap.example.org", "ada");
+        let saved = passwords.set("imap.example.org", "ada", "one");
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        fail_next(&passwords, "imap.example.org", "ada");
+        let removed = passwords.delete("imap.example.org", "ada");
+        assert!(
+            matches!(
+                (&saved, &removed),
+                (Err(PasswordError::Save(_)), Err(PasswordError::Remove(_)))
+            ),
+            "{saved:?} {removed:?}"
+        );
+    }
+
+    #[test]
+    fn opening_the_profile_creates_its_directory_and_database() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("profile");
+        let opened = open_profile_in(Some(directory.clone()), &TestKey, true).unwrap();
+        assert_eq!(
+            (opened.database, opened.key, directory.join(DATABASE).exists()),
+            (directory.join(DATABASE), TestKey.key().unwrap(), true)
+        );
+    }
+
+    #[test]
+    fn opening_a_profile_that_has_no_database_without_creating_it_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join(DATABASE);
+        let refused = open_profile_in(Some(home.path().to_owned()), &TestKey, false).err();
+        assert_eq!(
+            (refused, database.exists()),
+            (Some(Error::NoProfile(database.display().to_string())), false)
+        );
+    }
+
+    #[test]
+    fn opening_an_existing_profile_without_creating_it_opens_its_database() {
+        let home = tempfile::tempdir().unwrap();
+        open_profile_in(Some(home.path().to_owned()), &TestKey, true).unwrap();
+        let opened = open_profile_in(Some(home.path().to_owned()), &TestKey, false);
+        assert!(opened.is_ok());
+    }
+
+    #[test]
+    fn opening_without_a_profile_directory_is_refused() {
+        let refused = open_profile_in(None, &TestKey, true).err();
+        assert_eq!(refused, Some(Error::NoProfileDirectory));
     }
 
     #[test]

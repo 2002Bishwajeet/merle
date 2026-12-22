@@ -658,10 +658,13 @@ impl Mail {
             if self.accounts.iter().any(|state| state.account.id == account.id) {
                 continue;
             }
-            let password = self.profile.passwords.get(&account.host, &account.username);
+            let (status, password) = match self.profile.passwords.get(&account.host, &account.username) {
+                Ok(password) => (Status::NoPassword, password),
+                Err(error) => (Status::Stopped(error.to_string()), None),
+            };
             self.accounts.push(AccountState {
                 account,
-                status: Status::NoPassword,
+                status,
                 worker: None,
             });
             if let Some(password) = password {
@@ -1253,10 +1256,12 @@ impl Mail {
         };
         let password = match edited.password.is_empty() {
             true => self.profile.passwords.get(&previous.host, &previous.username),
-            false => Some(edited.password),
+            false => Ok(Some(edited.password)),
         };
-        let Some(password) = password else {
-            return Task::ready(Err("Enter the app password.".into()));
+        let password = match password {
+            Ok(Some(password)) => password,
+            Ok(None) => return Task::ready(Err("Enter the app password.".into())),
+            Err(error) => return Task::ready(Err(error.to_string())),
         };
         let default = previous.identities.default_identity();
         let mut identities = Identities::new(Identity {
@@ -1309,6 +1314,7 @@ impl Mail {
             tokio::task::spawn_blocking(keep)
                 .await
                 .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())
         });
         cx.spawn(async move |this, cx| {
             check.await.map_err(|error| error.to_string())??;
@@ -1361,8 +1367,10 @@ impl Mail {
         let Some(account) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
         };
-        let Some(password) = self.profile.passwords.get(&account.host, &account.username) else {
-            return Task::ready(Err("No password saved. Edit the account to enter it.".into()));
+        let password = match self.profile.passwords.get(&account.host, &account.username) {
+            Ok(Some(password)) => password,
+            Ok(None) => return Task::ready(Err("No password saved. Edit the account to enter it.".into())),
+            Err(error) => return Task::ready(Err(error.to_string())),
         };
         let logging_in = self.log_in(Login::new(&account, password, self.profile.tls.clone()), account);
         let checking = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
@@ -3138,7 +3146,11 @@ mod tests {
         let (started, kept) = mail.update(cx, |mail, cx| {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
             let state = &mail.accounts()[0];
-            let kept = mail.profile.passwords.get(&account.host, &account.username);
+            let kept = mail
+                .profile
+                .passwords
+                .get(&account.host, &account.username)
+                .unwrap();
             ((state.status.clone(), state.worker.is_some()), kept)
         });
         assert_eq!((started, kept), ((Status::Syncing, true), None));
@@ -3205,8 +3217,8 @@ mod tests {
             let synced = !mail.store.mailboxes(account.id).unwrap().is_empty()
                 && mail.store.next_action(account.id).unwrap().is_some();
             (
-                passwords.get(&account.host, "ada"),
-                passwords.get(&account.host, "grace"),
+                passwords.get(&account.host, "ada").unwrap(),
+                passwords.get(&account.host, "grace").unwrap(),
                 synced,
             )
         });
@@ -3269,7 +3281,10 @@ mod tests {
             (
                 mail.store.accounts().unwrap().len(),
                 mail.store.message(MessageId(1)).unwrap().is_some(),
-                mail.profile.passwords.get(&removed.host, &removed.username),
+                mail.profile
+                    .passwords
+                    .get(&removed.host, &removed.username)
+                    .unwrap(),
                 mail.busy(),
             )
         });
@@ -3295,7 +3310,10 @@ mod tests {
         let after = mail.update(cx, |mail, _| {
             (
                 mail.next_account_id() == removed.id,
-                mail.profile.passwords.get(&removed.host, &removed.username),
+                mail.profile
+                    .passwords
+                    .get(&removed.host, &removed.username)
+                    .unwrap(),
                 mail.busy(),
             )
         });

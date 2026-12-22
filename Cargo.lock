@@ -419,8 +419,6 @@ dependencies = [
  "imap",
  "jiff 1.1.1",
  "jpeg-decoder",
- "keyring",
- "keyring-core",
  "ksni",
  "log",
  "mail-mcp",

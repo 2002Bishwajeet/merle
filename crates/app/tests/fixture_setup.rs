@@ -30,7 +30,7 @@ fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Mail>, app::profile::Passwo
 }
 
 fn alice_password(passwords: &app::profile::Passwords) -> Option<String> {
-    passwords.get(fixture::HOST, fixture::ALICE.email)
+    passwords.get(fixture::HOST, fixture::ALICE.email).unwrap()
 }
 
 #[gpui_kit::test]

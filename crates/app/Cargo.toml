@@ -32,8 +32,6 @@ imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-keyring = "4"
-keyring-core = "1"
 log = "0.4"
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }

@@ -5,16 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::autoconfig::Net;
-use keyring_core::CredentialStore;
 use mail_pgp::{HttpsKeys, KeyClient};
 use mail_smtp::{Smtp, SmtpServer};
-use mail_store::{Key, KeySource as _, KeyringKey, Store};
+use mail_store::{DATABASE, Key, KeyringKey, OpenedProfile, PROFILE, open_profile};
 use rustls::ClientConfig;
 
 use crate::autoconfig::{HttpNet, Offline};
 
-pub use mail_store::HOME_VARIABLE;
-use mail_store::{DATABASE, KEYRING_SERVICE, PROFILE, password_login, profile_directory};
+pub use mail_store::{HOME_VARIABLE, Passwords};
 
 pub struct Profile {
     pub database: PathBuf,
@@ -34,20 +32,12 @@ impl Profile {
     /// its key and the account passwords in the OS keyring, and TLS that trusts the web's root
     /// certificates.
     pub fn user() -> Result<Profile, String> {
-        let directory = profile_directory().ok_or("There is no data directory to keep mail in.")?;
-        std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-        let database = directory.join(DATABASE);
-        let keys = KeyringKey::new(PROFILE);
-        Store::open_with(&database, &keys).map_err(|error| error.to_string())?;
-        let key = keys.key().map_err(|error| error.to_string())?;
-        keyring::Entry::store_status()
-            .as_ref()
-            .map_err(|error| format!("The system keyring is unavailable: {error}"))?;
-        let passwords = keyring_core::get_default_store().ok_or("The system keyring is unavailable.")?;
+        let OpenedProfile { database, key, .. } =
+            open_profile(&KeyringKey::new(PROFILE), true).map_err(|error| error.to_string())?;
         Ok(Profile {
             database,
             key,
-            passwords: Passwords(passwords),
+            passwords: Passwords::system().map_err(|error| error.to_string())?,
             tls: imap::web_tls(),
             smtp: Smtp::new,
             autoconfig: Arc::new(HttpNet::new()),
@@ -58,83 +48,14 @@ impl Profile {
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
     /// kept in memory only, and no autoconfig or key lookups.
     pub fn scratch(directory: &Path) -> Profile {
-        let passwords: Arc<CredentialStore> =
-            keyring_core::mock::Store::new().expect("the in-memory keyring always opens");
         Profile {
             database: directory.join(DATABASE),
             key: Key::from_bytes([0x5a; 32]),
-            passwords: Passwords(passwords),
+            passwords: Passwords::in_memory(),
             tls: imap::web_tls(),
             smtp: Smtp::new,
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),
         }
-    }
-}
-
-/// Account passwords in a keyring, by login: every profile shares the OS keyring, and account
-/// ids are only unique within one profile.
-#[derive(Clone)]
-pub struct Passwords(Arc<CredentialStore>);
-
-impl Passwords {
-    pub fn get(&self, host: &str, username: &str) -> Option<String> {
-        self.entry(host, username).ok()?.get_password().ok()
-    }
-
-    pub fn set(&self, host: &str, username: &str, password: &str) -> Result<(), String> {
-        self.entry(host, username)
-            .and_then(|entry| entry.set_password(password))
-            .map_err(|error| format!("The keyring didn't save the password: {error}"))
-    }
-
-    pub fn delete(&self, host: &str, username: &str) -> Result<(), String> {
-        match self
-            .entry(host, username)
-            .and_then(|entry| entry.delete_credential())
-        {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!("The keyring didn't remove the password: {error}")),
-        }
-    }
-
-    fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
-        keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn passwords_are_kept_per_login_whatever_the_account_id() {
-        let directory = tempfile::tempdir().unwrap();
-        let passwords = Profile::scratch(directory.path()).passwords;
-        passwords.set("imap.example.org", "ada", "one").unwrap();
-        passwords.set("imap.example.org", "grace", "two").unwrap();
-        assert_eq!(
-            (
-                passwords.get("IMAP.example.org", "ada"),
-                passwords.get("imap.example.org", "grace"),
-                passwords.get("imap.example.com", "ada")
-            ),
-            (Some("one".to_owned()), Some("two".to_owned()), None)
-        );
-    }
-
-    #[test]
-    fn a_deleted_password_is_gone_and_deleting_it_again_is_fine() {
-        let directory = tempfile::tempdir().unwrap();
-        let passwords = Profile::scratch(directory.path()).passwords;
-        passwords.set("imap.example.org", "ada", "one").unwrap();
-        passwords.delete("imap.example.org", "ada").unwrap();
-        assert_eq!(
-            (
-                passwords.get("imap.example.org", "ada"),
-                passwords.delete("imap.example.org", "ada")
-            ),
-            (None, Ok(()))
-        );
     }
 }
