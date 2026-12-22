@@ -93,6 +93,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_full_compare_owed.sql"),
     include_str!("../migrations/0023_pop3.sql"),
     include_str!("../migrations/0024_oauth.sql"),
+    include_str!("../migrations/0025_agent_recipients.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
