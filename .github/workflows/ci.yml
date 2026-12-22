@@ -22,18 +22,20 @@ env:
   CARGO_TARGET_DIR: target
 
 jobs:
-  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, main sync, diff guard) and test.
-  gate:
-    name: gate
+  # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run time
+  # from the release pinned in .claude/settings.json with the read-only deploy key. This job holds the key and runs
+  # nothing else (no third-party action, no PR build); the gate gets the helpers as an artifact. Fork PRs get no
+  # secrets, so no artifact is made and gate.sh skips both and says so.
+  ergane-helpers:
+    name: ergane-helpers
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run
-      # time from the release pinned in .claude/settings.json into the runner's temp dir, with the read-only deploy
-      # key, which only this step sees. Fork PRs get no secrets, so gate.sh skips both and says so.
+          persist-credentials: false
       - name: Ergane helpers
         id: ergane
         shell: bash
@@ -51,17 +53,75 @@ jobs:
           printf '%s\n' "$ERGANE_DEPLOY_KEY" > "$key"
           GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "git@github.com:$repo.git" "$dir"
           echo "Ergane helpers: $repo $ref"
+          # A tarball keeps the helpers' executable bits, which artifacts drop.
+          tar -C "$dir" --exclude=.git -czf "$RUNNER_TEMP/ergane.tgz" .
+          echo "file=$RUNNER_TEMP/ergane.tgz" >> "$GITHUB_OUTPUT"
+      - if: steps.ergane.outputs.file
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ergane-helpers
+          path: ${{ steps.ergane.outputs.file }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  # Artifacts of a public repo can be downloaded by anyone signed in to GitHub, and Ergane is private: delete the
+  # helpers once the gate is done with them. A rerun of the gate alone then can't find them: rerun all jobs.
+  ergane-helpers-cleanup:
+    name: ergane-helpers-cleanup
+    needs: [ergane-helpers, gate]
+    if: always() && needs.ergane-helpers.outputs.artifact-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.ergane-helpers.outputs.artifact-id }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
+
+  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, pinned actions, main sync,
+  # diff guard) and test.
+  gate:
+    name: gate
+    needs: ergane-helpers
+    # Runs, and fails, when the helpers job fails: a skipped gate would read as green.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: needs.ergane-helpers.outputs.artifact-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ergane-helpers
+          path: ${{ runner.temp }}/ergane-artifact
+      - name: Ergane helpers
+        id: ergane
+        shell: bash
+        env:
+          RESULT: ${{ needs.ergane-helpers.result }}
+          ARTIFACT: ${{ needs.ergane-helpers.outputs.artifact-id }}
+        run: |
+          if [ "$RESULT" != success ]; then echo "::error::the ergane-helpers job did not succeed ($RESULT)"; exit 1; fi
+          [ -n "$ARTIFACT" ] || exit 0
+          dir=$(mktemp -d "$RUNNER_TEMP/ergane.XXXXXX")
+          tar -C "$dir" -xzf "$RUNNER_TEMP/ergane-artifact/ergane.tgz"
           echo "bin=$dir/bin" >> "$GITHUB_OUTPUT"
       - name: System libraries (GPUI)
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@v1
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
       - run: rustup show active-toolchain || rustup toolchain install
       # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
       # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
       # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
       # `test`). Read-only, and skipped on main, where red/green never runs.
       - if: github.event_name != 'push'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         with:
@@ -69,11 +129,11 @@ jobs:
           save-if: false
       - if: github.event_name != 'push'
         run: if [ -d target ]; then mv target target-redgreen; fi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-deny,cargo-nextest
       # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
@@ -92,18 +152,18 @@ jobs:
       # Line tables are enough for backtraces; full debug info makes GPUI test binaries slow to link.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: System libraries (GPUI)
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@v1
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest
       - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
@@ -113,7 +173,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Does this change touch the app?
@@ -131,11 +191,11 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
       - if: steps.scope.outputs.run == 'true'
-        uses: rui314/setup-mold@v1
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
       - if: steps.scope.outputs.run == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - if: steps.scope.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ui
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -144,7 +204,7 @@ jobs:
         run: |
           if [ -x scripts/ui-check.sh ]; then scripts/ui-check.sh
           else echo "no UI yet"; fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: evidence
@@ -164,13 +224,13 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: platforms
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest
       # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and

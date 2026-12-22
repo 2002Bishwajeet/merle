@@ -10,6 +10,7 @@
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
+- pinned actions (`scripts/harness/pinned-actions.sh`): every `uses:` in `.github/workflows` names a full 40-hex commit SHA (with `# vX.Y.Z`), local `./` actions excepted. Dependabot bumps the pins;
 - main sync (Ergane's `main-sync.sh`): the branch merges cleanly into `origin/main`;
 - red/green (in the diff guard, off `main`): every test function the branch adds or changes must fail on the base commit and pass on the branch. It builds only the crates in the gate's scope, on both commits;
 - on `agent/*` branches, the diff guard also fails on edits to accepted decisions (`docs/adr/*`, `docs/SPEC.md`). They change in owner-approved docs PRs.
@@ -72,9 +73,10 @@ Real STOP conditions (stop and report, don't improvise):
 
 For environment problems, run `ergane report-problem "<what is wrong>"`.
 
-The harness itself is the Ergane plugin (`/ergane:implement`, `/ergane:harness-status`, `ergane <helper>`), configured by `.harness/config.toml`. `ergane metrics` prints the last runs' rounds, stalls and idle lanes. Ergane is private, so none of its code is committed here (`ci.public = true`; `config.mjs check` fails if `.harness/bin/` holds files). Its CI helpers (`main-sync.sh`, `diff-guard.sh` with `red-green.mjs`) are fetched at run time: the gate job's "Ergane helpers" step shallow-clones the Ergane release pinned in `.claude/settings.json` into the runner's temp dir with the `ERGANE_DEPLOY_KEY` secret (a read-only deploy key on the Ergane repo) and passes the bin dir to `scripts/gate.sh` as `ERGANE_BIN`. Bumping the pin's `ref` moves CI too. Without `ERGANE_BIN`, `gate.sh` runs them through the installed plugin (`~/.local/share/ergane/bin/ergane-run`, else `ergane` on PATH), and with neither, as on fork PRs (no secrets), it skips main sync and the diff guard and says so.
+The harness itself is the Ergane plugin (`/ergane:implement`, `/ergane:harness-status`, `ergane <helper>`), configured by `.harness/config.toml`. `ergane metrics` prints the last runs' rounds, stalls and idle lanes. Ergane is private, so none of its code is committed here (`ci.public = true`; `config.mjs check` fails if `.harness/bin/` holds files). Its CI helpers (`main-sync.sh`, `diff-guard.sh` with `red-green.mjs`) are fetched at run time: the `ergane-helpers` job shallow-clones the Ergane release pinned in `.claude/settings.json` with the `ERGANE_DEPLOY_KEY` secret (a read-only deploy key on the Ergane repo) and hands it to the gate job as a short-lived artifact; that job runs no third-party action and no PR build, so nothing else shares a runner with the key (#402). The gate job unpacks it into the runner's temp dir and passes the bin dir to `scripts/gate.sh` as `ERGANE_BIN`; `ergane-helpers-cleanup` deletes the artifact when the gate finishes, since a public repo's artifacts are downloadable. Bumping the pin's `ref` moves CI too. Without `ERGANE_BIN`, `gate.sh` runs them through the installed plugin (`~/.local/share/ergane/bin/ergane-run`, else `ergane` on PATH), and with neither, as on fork PRs (no secrets), it skips main sync and the diff guard and says so.
 
 rust-mail keeps its own checks in `scripts/harness/`:
 - `migrations.sh` (+ `migrations-test.sh`): migration numbers;
 - `boundaries.sh`: crate edges;
+- `pinned-actions.sh`: workflow actions pinned to commit SHAs;
 - `serial.sh`: the machine-wide build lock (Ergane's `throttle.command`).
