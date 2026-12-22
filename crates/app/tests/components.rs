@@ -12,7 +12,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels,
-    SharedString, TestAppContext, Window, WindowBounds, WindowOptions, actions,
+    SharedString, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions, actions,
 };
 
 actions!(bench, [Archive, Delete, Unbound]);
@@ -292,12 +292,12 @@ async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppCo
     );
 }
 
-/// Message rows listed one under another, the first `row-0`.
+/// Message rows listed one under another as wide as the message list, the first `row-0`.
 struct Rows(Vec<MessageRow>);
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        v_flex().children(
+        v_flex().w(app::theme::message_list_width()).children(
             self.0
                 .iter()
                 .enumerate()
@@ -440,4 +440,25 @@ async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
         assert!(ringed >= 2, "keyboard focus in each density");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_long_subject_leaves_room_in_the_list(cx: &mut TestAppContext) {
+    let long = |density| {
+        MessageRow::new(
+            "Margaret Hamilton",
+            "Notes from the planning call about the next release (9998)",
+            "18:00",
+        )
+        .address("margaret@example.org")
+        .snippet("Thanks, the second option reads better to me.")
+        .density(density)
+    };
+    let window = open_rows(cx, vec![long(Density::Comfortable), long(Density::Compact)]).await;
+    let subject = bounds_in_row(cx, window, 0, "message-subject");
+    let snippet = bounds_in_row(cx, window, 0, "message-snippet");
+    assert!(snippet.top() < subject.bottom(), "{snippet:?} beside {subject:?}");
+    assert!(f32::from(snippet.size.width) >= 56., "{snippet:?}");
+    let subject = bounds_in_row(cx, window, 1, "message-subject");
+    assert!(f32::from(subject.size.width) >= 56., "compact {subject:?}");
 }

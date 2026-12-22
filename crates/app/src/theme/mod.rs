@@ -14,8 +14,8 @@ use std::sync::{Arc, LazyLock};
 use engine::{Accent, Appearance, Density, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription,
-    Window, px, rems, size,
+    App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
+    Subscription, Window, px, relative, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -255,6 +255,18 @@ pub fn sender_column_width() -> Rems {
     rems(12.)
 }
 
+/// The most of a compact row's text the sender column takes, so a narrow list keeps room for
+/// the subject.
+pub fn sender_column_max_width() -> DefiniteLength {
+    relative(0.35)
+}
+
+/// The most of a comfortable row's second line the subject takes when a snippet follows it, so
+/// the snippet shows beside a long subject.
+pub fn subject_max_width() -> DefiniteLength {
+    relative(0.7)
+}
+
 /// The height of a message row: about 84 px with two lines comfortable, 36 px compact.
 pub fn message_row_height(density: Density) -> Rems {
     match density {
@@ -306,7 +318,7 @@ pub fn label_tint(theme: &Theme, index: usize) -> Hsla {
 /// The narrowest a message row's snippet draws. With less room beside the subject it wraps onto a
 /// hidden second line rather than drawing a lone ellipsis.
 pub fn snippet_min_width() -> Rems {
-    rems(6.)
+    rems(4.)
 }
 
 /// The height of the gallery's mailbox frame. The sidebar lists its rows virtually, so it needs

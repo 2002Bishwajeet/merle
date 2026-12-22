@@ -255,7 +255,13 @@ impl RenderOnce for MessageRow {
             .gap(space.sm)
             .child(
                 div()
+                    .id("message-subject")
+                    .test_support()
                     .min_w_0()
+                    .when(
+                        self.density == Density::Comfortable && !self.snippet.is_empty(),
+                        |subject| subject.max_w(theme::subject_max_width()),
+                    )
                     .truncate()
                     .text_color(ink)
                     .font_weight(weight)
@@ -264,6 +270,8 @@ impl RenderOnce for MessageRow {
             .when(!self.snippet.is_empty(), |summary| {
                 summary.child(
                     div()
+                        .id("message-snippet")
+                        .test_support()
                         .flex_1()
                         .min_w(theme::snippet_min_width())
                         .truncate()
@@ -308,7 +316,12 @@ impl RenderOnce for MessageRow {
                     .flex_1()
                     .min_w_0()
                     .gap(space.md)
-                    .child(sender.w(theme::sender_column_width()).flex_shrink_0())
+                    .child(
+                        sender
+                            .w(theme::sender_column_width())
+                            .max_w(theme::sender_column_max_width())
+                            .flex_shrink_0(),
+                    )
                     .child(summary)
                     .child(h_flex().flex_shrink_0().gap(space.sm).child(flag).child(time))
                     .into_any_element(),
