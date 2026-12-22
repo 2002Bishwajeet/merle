@@ -13,13 +13,7 @@ pub(crate) const ACTIVITY_SHOWN: usize = 100;
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too.
 pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
-    let list = |addresses: &[Address]| {
-        addresses
-            .iter()
-            .map(shown_address)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let list = |addresses: &[Address]| addresses.iter().map(shown_address).collect::<Vec<_>>().join(", ");
     let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
     if !draft.cc.is_empty() {
         fields.push(("Cc", list(&draft.cc)));
@@ -257,7 +251,8 @@ mod tests {
     #[test]
     fn the_whole_body_is_seen_at_the_end_of_the_scroll() {
         assert_eq!(
-            [(0.0, 0.0), (0.0, 800.0), (-400.0, 800.0), (-800.0, 800.0)].map(|(at, max)| seen_whole_body(at, max)),
+            [(0.0, 0.0), (0.0, 800.0), (-400.0, 800.0), (-800.0, 800.0)]
+                .map(|(at, max)| seen_whole_body(at, max)),
             [true, false, false, true]
         );
     }
