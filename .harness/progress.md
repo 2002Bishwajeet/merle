@@ -8,10 +8,8 @@
 - Driver flows: `scripts/ui/onboarding.txt` (empty, found, edited, connecting; light and dark), `scripts/ui/fixture/alice.txt` (auth error), other flows submit with Enter where Sign in is below the fold, and wait for the dialog's fade.
 
 ## Last CI results
-- Gate at ffaf8d8: pass on CI (test, ui, clippy, platforms, all green).
-- Fix stage: the auth-error shots are named `setup-auth-error-{light,dark}.png` (taken in `scripts/ui/fixture/alice.txt`, which needs the mail fixture).
+- Merged origin/main (#394): every untrusted IMAP and SMTP host still in the form must be ticked before connecting; the single inline notice's checkbox names them ("I trust imap.example.com and smtp.office365.com").
+- The edit-dialog UI test allows parking (the silent login woke the foreground task from the mail-sync thread, which the test scheduler rejected). Locally: both dialog UI tests and all setup:: lib tests pass.
 
 ## Next
-- Fix the 40 px test. Run it with its output visible (`cargo nextest run -p app --lib -E 'test(the_address_and_app_password_fields_are_40_px)'` under the throttle with HEAVY_ALLOW_GUI_TESTS, or a CI run) to read the real height. Then fix the sizing, or measure the input frame instead of the `named` wrapper, without weakening the 40 px criterion.
-- Run `ci-gate.sh` so `.harness/gate.json` is written. Its local verify builds the app tests, which takes a long time on this machine.
-- Look at the settings-09/10 and settings-fixture-02 screenshots now that the flows wait 500 ms for the dialog to fade in.
+- CI ui job: open the setup-* screenshots (onboarding.txt, fixture/alice.txt) and check them against docs/DESIGN.md's Review checklist; say so in the PR body.

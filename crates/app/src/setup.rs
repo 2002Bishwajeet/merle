@@ -1288,9 +1288,21 @@ mod tests {
                 )
             })
             .unwrap();
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.example.net");
+        let imap_only = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("setup-servers-checked").label().map(str::to_owned)
+            })
+            .unwrap();
         assert_eq!(
-            (notice.origin.y >= line.bottom(), label, warnings),
-            (true, Some("I trust imap.example.com".to_owned()), [false, false])
+            (notice.origin.y >= line.bottom(), label, imap_only, warnings),
+            (
+                true,
+                Some("I trust imap.example.com and smtp.office365.com".to_owned()),
+                Some("I trust imap.example.com".to_owned()),
+                [false, false]
+            )
         );
     }
 
