@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1797883840	start	new branch from origin/main	doc-only drift	-	ok
 1797883840	unit	docs: Dusk in FEATURES; kbd==field in DESIGN	palette and test already agree	docs/DESIGN.md:158	done
+1797900400	start	continue existing branch, merged main	gate previously OOM-killed	-	ok
