@@ -56,7 +56,7 @@ grep -q 'docs/brand/merle-mark.svg' scripts/release/icons.sh
 # "The product name is Merle, the binary is merle (after #267), the bundle id is a reverse-DNS id the PR
 # states, and the version comes from the workspace version."
 packager=$(cargo metadata --format-version 1 --no-deps --locked | jq -c '.packages[] | select(.name == "app") | .metadata.packager')
-jq -e '.productName == "Merle"' <<<"$packager"
+jq -e '.["product-name"] == "Merle"' <<<"$packager"
 jq -e '.identifier == "io.github.2002bishwajeet.merle"' <<<"$packager"
 jq -e '[.binaries[] | select(.main)] == [{"path": "merle", "main": true}]' <<<"$packager"
 grep -qx 'version.workspace = true' crates/app/Cargo.toml

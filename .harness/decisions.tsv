@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T06:26:00Z	start	new branch from origin/main	no remote branch existed	git ls-remote exit 2	started
+2026-12-22T06:26:00Z	plan	config in crates/app/Cargo.toml [package.metadata.packager]; package.sh passes it to cargo-packager as JSON via jq from cargo metadata	cargo-packager reads no APPLE_SIGNING_IDENTITY env (only macos.signingIdentity config), and its --binaries-dir CLI flag is unused, so one composed config serves signed and unsigned runs on every OS	cargo-packager-0.11.8 src/package/app/mod.rs:145 src/cli/mod.rs:72	chosen
+2026-12-22T06:26:00Z	plan	bundle id io.github.2002bishwajeet.merle	reverse-DNS of the owner GitHub Pages domain; no project domain exists in the repo; Apple allows digit-led segments	docs/brand/BRAND.md	chosen
+2026-12-22T06:26:00Z	plan	icons in packaging/icons from scripts/release/icons.sh (rsvg-convert + python3 Pillow); 16 and 32 px from mark-small.svg	BRAND.md says the 16 and 32 px icons use the small mark; Pillow writes .icns and .ico on Linux; ImageMagick has no ICNS writer	docs/brand/BRAND.md Files table	chosen
+2026-12-22T06:26:00Z	contract	acceptance contract committed	first commit before code	257e51d	done
+2026-12-22T06:47:04Z	contract	verify reads product-name, not productName	cargo metadata keeps the TOML key as written (kebab-case); the check tested a key that never exists	.harness/verify.sh product-name line	fixed
