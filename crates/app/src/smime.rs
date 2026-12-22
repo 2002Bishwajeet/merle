@@ -139,10 +139,9 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
                     .unwrap_or_else(|| cert.name())
                     .into(),
             ),
-            (SignatureStatus::Uncheckable, Some(_)) => Signature::Unverified(
-                sender.into(),
-                "the signature can't be checked".into(),
-            ),
+            (SignatureStatus::Uncheckable, Some(_)) => {
+                Signature::Unverified(sender.into(), "the signature can't be checked".into())
+            }
             (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
                 Signature::Unverified(sender.into(), distrusted(distrust).into())
@@ -400,7 +399,12 @@ mod tests {
             name: Some("Trusted Name".into()),
             email: ANN.into(),
         };
-        let read = read(raw, Some(&named), &mut bob_store, std::slice::from_ref(&ca.certificate));
+        let read = read(
+            raw,
+            Some(&named),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
         let line = read.trust.summary().to_string();
         assert!(line.contains(ANN) && !line.contains("Trusted Name"), "{line}");
     }
@@ -584,10 +588,7 @@ mod tests {
         );
         assert_eq!(
             (read.trust.signature, certificate(&bob_store, ANN)),
-            (
-                Signature::Verified(ANN.into()),
-                Some(valid.certificate().clone())
-            )
+            (Signature::Verified(ANN.into()), Some(valid.certificate().clone()))
         );
     }
 

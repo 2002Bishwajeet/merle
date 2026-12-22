@@ -627,7 +627,10 @@ mod tests {
         };
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
         import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
-        let line = read(raw, Some(&named), None, &mut bob_store).trust.summary().to_string();
+        let line = read(raw, Some(&named), None, &mut bob_store)
+            .trust
+            .summary()
+            .to_string();
         assert!(
             line.contains("ann@example.org") && !line.contains("Trusted Name"),
             "{line}"
@@ -988,7 +991,10 @@ mod tests {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Accepted);
         let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Accepted("ann@example.org".into()));
+        assert_eq!(
+            read.trust.signature,
+            Signature::Accepted("ann@example.org".into())
+        );
     }
 
     #[test]
@@ -996,7 +1002,10 @@ mod tests {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Rejected);
         let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Rejected("ann@example.org".into()));
+        assert_eq!(
+            read.trust.signature,
+            Signature::Rejected("ann@example.org".into())
+        );
     }
 
     #[test]
