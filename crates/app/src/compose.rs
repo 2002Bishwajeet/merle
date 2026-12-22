@@ -29,6 +29,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _,
 };
 
+use crate::keys;
 use crate::labels;
 use crate::mail::Mail;
 use crate::markup::{self, Format};
@@ -68,85 +69,27 @@ actions!(
 pub(crate) const KEY_CONTEXT: &str = "Compose";
 /// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
 const BODY_CONTEXT: &str = "ComposeBody";
-const SEND_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-enter"
-} else {
-    "ctrl-enter"
-};
-const SEND_LATER_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-enter"
-} else {
-    "ctrl-shift-enter"
-};
-const ATTACH_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-a"
-} else {
-    "ctrl-shift-a"
-};
-const DISCARD_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-d"
-} else {
-    "ctrl-shift-d"
-};
-const EDIT_RECIPIENTS_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-t"
-} else {
-    "ctrl-shift-t"
-};
-const ENCRYPT_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-e"
-} else {
-    "ctrl-shift-e"
-};
-const SIGN_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-s"
-} else {
-    "ctrl-shift-s"
-};
-/// `key` with Cmd on macOS and Ctrl elsewhere.
-macro_rules! secondary {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
-const PLAIN_TEXT_KEY: &str = secondary!("shift-p");
 /// Each format: its key, toolbar button, label and icon.
 const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
-    (
-        Format::Bold,
-        secondary!("b"),
-        "compose-bold",
-        "Bold",
-        IconName::Bold,
-    ),
+    (Format::Bold, keys::BOLD, "compose-bold", "Bold", IconName::Bold),
     (
         Format::Italic,
-        secondary!("i"),
+        keys::ITALIC,
         "compose-italic",
         "Italic",
         IconName::Italic,
     ),
-    (
-        Format::Link,
-        secondary!("k"),
-        "compose-link",
-        "Link",
-        IconName::Link,
-    ),
+    (Format::Link, keys::LINK, "compose-link", "Link", IconName::Link),
     (
         Format::Bullets,
-        secondary!("shift-8"),
+        keys::BULLETS,
         "compose-bullets",
         "Bulleted list",
         IconName::List,
     ),
     (
         Format::Numbers,
-        secondary!("shift-7"),
+        keys::NUMBERS,
         "compose-numbers",
         "Numbered list",
         IconName::ListOrdered,
@@ -166,15 +109,15 @@ const QUOTE_LINES_SHOWN: usize = 200;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(SEND_KEY, Send, Some(KEY_CONTEXT)),
-        KeyBinding::new(SEND_LATER_KEY, SendLater, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::SEND, Send, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::SEND_LATER, SendLater, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
-        KeyBinding::new(ATTACH_KEY, AttachFiles, Some(KEY_CONTEXT)),
-        KeyBinding::new(DISCARD_KEY, Discard, Some(KEY_CONTEXT)),
-        KeyBinding::new(EDIT_RECIPIENTS_KEY, EditRecipients, Some(KEY_CONTEXT)),
-        KeyBinding::new(ENCRYPT_KEY, ToggleEncrypt, Some(KEY_CONTEXT)),
-        KeyBinding::new(SIGN_KEY, ToggleSign, Some(KEY_CONTEXT)),
-        KeyBinding::new(PLAIN_TEXT_KEY, TogglePlainText, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::ATTACH, AttachFiles, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::DISCARD, Discard, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::EDIT_RECIPIENTS, EditRecipients, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::ENCRYPT, ToggleEncrypt, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::SIGN, ToggleSign, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, Some(KEY_CONTEXT)),
     ]);
     cx.bind_keys(FORMATS.map(|(format, key, ..)| match format {
         Format::Bold => KeyBinding::new(key, Bold, Some(BODY_CONTEXT)),
@@ -2319,7 +2262,7 @@ mod tests {
         opened
     }
 
-    const SELECT_ALL: &str = secondary!("a");
+    const SELECT_ALL: &str = crate::keys::command!("a");
 
     fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
@@ -2386,7 +2329,7 @@ mod tests {
     #[gpui_kit::test]
     async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
-        press(window, &[PLAIN_TEXT_KEY], cx);
+        press(window, &[keys::PLAIN_TEXT], cx);
         let draft = cx.update(|cx| compose.read(cx).draft(cx));
         assert_eq!((draft.text.as_str(), draft.plain), ("Hi Ada", true));
     }

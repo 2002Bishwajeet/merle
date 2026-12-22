@@ -1,9 +1,15 @@
-//! Desktop integration (#22): a notification for new Inbox mail, the tray icon with the unread
-//! count, and the app kept running in the tray when its window closes. The engine's [`Notifier`]
-//! decides what to show; this module shows it.
+//! Desktop integration (#22, #270): a notification for new Inbox mail, the tray icon with the
+//! unread count on Linux, and the app kept running in the tray (the Dock on macOS) when its window
+//! closes. The engine's [`Notifier`] decides what to show; this module shows it.
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +19,8 @@ use gpui_kit::{App, AppContext as _, Global};
 
 use crate::labels;
 
-/// More notifications than this on screen close the oldest: each one holds a D-Bus connection.
+/// More notifications than this on screen close the oldest: on Linux each one holds a D-Bus
+/// connection.
 const MAX_SHOWN: usize = 5;
 const STATE_FILE: &str = "rust-mail/notifications";
 /// The line the state file carries when closing the window quits the app.
@@ -27,7 +34,7 @@ enum Request {
     Quit,
     SetQuiet(bool),
     SetKeepRunning(bool),
-    /// The notification server shows `AlertId` under this id.
+    /// The notification server shows `AlertId` under this id; macOS shows every one under 0.
     Shown(AlertId, u32),
     Closed(AlertId),
 }
@@ -201,7 +208,13 @@ impl Desktop {
         self.tray.is_some()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// The Dock keeps a macOS app running with no window, as the tray does on Linux.
+    #[cfg(target_os = "macos")]
+    fn has_tray(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn has_tray(&self) -> bool {
         false
     }
@@ -226,7 +239,11 @@ impl Desktop {
 
 fn handle(request: &Request, cx: &mut App) {
     match *request {
-        Request::Open(key) => crate::open_inbox(key, cx),
+        Request::Open(key) => {
+            #[cfg(target_os = "macos")]
+            cx.activate(true);
+            crate::open_inbox(key, cx);
+        }
         Request::Quit => cx.quit(),
         Request::SetQuiet(quiet) => {
             cx.global_mut::<Desktop>().notifier.quiet = quiet;
@@ -269,14 +286,14 @@ fn withdraw(gone: &[MailKey], cx: &mut App) {
 }
 
 fn show(alerts: Vec<Alert>, cx: &mut App) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let requests = cx.global::<Desktop>().requests.clone();
         for alert in alerts {
-            linux::show(&alert, requests.clone());
+            platform::show(&alert, requests.clone());
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = (alerts, cx);
 }
 
@@ -440,6 +457,28 @@ mod tests {
     fn an_encrypted_message_says_so_instead_of_a_subject() {
         let alert = message(Some(grace(None)), None, true);
         assert_eq!(text(&alert).1, "Encrypted message");
+    }
+
+    #[test]
+    fn a_click_on_a_message_opens_it() {
+        let alert = message(Some(grace(None)), Some("Lunch?"), false);
+        let AlertKind::Message { key, .. } = alert.kind else {
+            unreachable!("message() makes a message alert");
+        };
+        assert_eq!(target(&alert), Some(key));
+    }
+
+    #[test]
+    fn a_click_on_a_summary_opens_the_inbox() {
+        let alert = Alert {
+            id: AlertId(1),
+            kind: AlertKind::Summary {
+                account: AccountId(1),
+                count: 5,
+            },
+            sound: false,
+        };
+        assert_eq!(target(&alert), None);
     }
 
     #[test]

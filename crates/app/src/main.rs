@@ -36,40 +36,41 @@ fn main() {
         }
     };
 
-    gpui_kit::application()
-        .with_assets(app::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            app::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if !app::desktop::keeps_running(cx) {
-                    cx.quit();
-                }
+    let application = gpui_kit::application().with_assets(app::AppAssets);
+    // macOS reopens the running app, not a second one, when it is launched again.
+    application.on_reopen(|cx| app::open_inbox(None, cx));
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        app::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if !app::desktop::keeps_running(cx) {
+                cx.quit();
+            }
+        })
+        .detach();
+        #[cfg(any(debug_assertions, feature = "driver"))]
+        if gallery {
+            gpui_kit::open_window(app::window_options(cx), cx, |window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+                cx.new(|cx| app::gallery::Gallery::new(window, cx))
             })
-            .detach();
-            #[cfg(any(debug_assertions, feature = "driver"))]
-            if gallery {
-                gpui_kit::open_window(app::window_options(cx), cx, |window, cx| {
+            .detach_and_log_err(cx);
+            return;
+        }
+        match profile.and_then(|profile| Mail::open(profile, cx)) {
+            Ok(mail) => {
+                app::desktop::start(cx);
+                app::update::start(&mail, cx);
+                app::keep_mail(mail, cx);
+                app::open_inbox(None, cx);
+            }
+            Err(error) => {
+                gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {
                     Theme::sync_system_appearance(Some(window), cx);
-                    cx.new(|cx| app::gallery::Gallery::new(window, cx))
+                    cx.new(|_| StartupError(format!("Merle can't open its mail: {error}").into()))
                 })
                 .detach_and_log_err(cx);
-                return;
             }
-            match profile.and_then(|profile| Mail::open(profile, cx)) {
-                Ok(mail) => {
-                    app::desktop::start(cx);
-                    app::update::start(&mail, cx);
-                    app::keep_mail(mail, cx);
-                    app::open_inbox(None, cx);
-                }
-                Err(error) => {
-                    gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {
-                        Theme::sync_system_appearance(Some(window), cx);
-                        cx.new(|_| StartupError(format!("Merle can't open its mail: {error}").into()))
-                    })
-                    .detach_and_log_err(cx);
-                }
-            }
-        });
+        }
+    });
 }
