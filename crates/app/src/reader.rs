@@ -514,6 +514,12 @@ impl Reader {
                 message.body = parsed.body;
                 message.unsubscribe = parsed.unsubscribe;
                 message.trust = parsed.trust;
+                if message.trust.as_ref().is_some_and(|trust| trust.encrypted) {
+                    message.loads_remote_content = false;
+                    self.remote = Remote::Blocked;
+                    self.session.cancel();
+                    self.session = Session::default();
+                }
                 drop_previews(
                     std::mem::replace(&mut message.attachments, parsed.attachments),
                     cx,
@@ -623,7 +629,7 @@ impl Reader {
 
     /// Flips remote content, but only while the remote content bar is on screen to show it.
     pub fn toggle_remote_content(&mut self, cx: &mut Context<Self>) {
-        if !self.remote_bar_shown() {
+        if !self.remote_bar_shown() || self.decrypted() {
             return;
         }
         self.remote = match self.remote {
@@ -637,6 +643,9 @@ impl Reader {
     /// Loads remote content in this message and, from now on, in all mail from its sender; or
     /// with `load` false blocks it and asks again for the sender's mail.
     pub fn load_remote_content_from_sender(&mut self, load: bool, cx: &mut Context<Self>) {
+        if load && self.decrypted() {
+            return;
+        }
         let Some(message) = self.message.as_mut() else {
             return;
         };
@@ -699,6 +708,15 @@ impl Reader {
     /// Some remote content failed for a reason other than the message's limits.
     fn can_retry(&self) -> bool {
         matches!(self.remote_content_state(), RemoteState::Failed(failed) if failed.over_limit < failed.total())
+    }
+
+    /// The shown message was encrypted. Decrypting gives no integrity check, so remote content
+    /// could carry the plaintext out (EFAIL): it never loads.
+    fn decrypted(&self) -> bool {
+        self.message
+            .as_ref()
+            .and_then(|message| message.trust.as_ref())
+            .is_some_and(|trust| trust.encrypted)
     }
 
     fn remote_bar_shown(&self) -> bool {
@@ -1713,8 +1731,12 @@ impl Reader {
         }
         let state = self.remote_content_state();
         let sender = message.sender_email.clone();
+        let decrypted = self.decrypted();
         let always = message.loads_remote_content && self.remote == Remote::Allowed;
         let text: Cow<str> = match (&state, &sender) {
+            (RemoteState::Blocked, _) if decrypted => {
+                "Remote images and styles never load in encrypted mail: a tampered message could use them to leak what it says.".into()
+            }
             (RemoteState::Blocked, _) => "Remote images and styles are blocked.".into(),
             (RemoteState::Loading, _) => "Loading remote content…".into(),
             (RemoteState::Loaded, Some(sender)) if always => {
@@ -1753,7 +1775,7 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                     )
                 })
-                .when(!always, |bar| {
+                .when(!always && !decrypted, |bar| {
                     let action = if blocked {
                         "Load remote content"
                     } else {
@@ -1769,7 +1791,7 @@ impl Reader {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                     )
                 })
-                .when_some(sender.filter(|_| blocked), |bar, sender| {
+                .when_some(sender.filter(|_| blocked && !decrypted), |bar, sender| {
                     bar.child(
                         button(
                             "always-load-remote-content",
@@ -2432,6 +2454,68 @@ mod tests {
             cx.run_until_parked();
             cx.update(|cx| self.reader.read(cx).remote())
         }
+    }
+
+    /// A message from a sender set to always load remote content, whose body arrives decrypted.
+    fn decrypted_from_always_sender(url: String) -> (OpenMessage, Parsed) {
+        let mut shown = message(1, Body::Preparing);
+        shown.loads_remote_content = true;
+        let arrived = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
+        let parsed = Parsed {
+            trust: Some(Trust {
+                encrypted: true,
+                ..Trust::default()
+            }),
+            ..arrived.body.into()
+        };
+        (shown, parsed)
+    }
+
+    #[gpui_kit::test]
+    async fn a_decrypted_message_from_an_always_load_sender_opens_with_remote_content_blocked(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, requests) = missing_image_server();
+        let (shown, parsed) = decrypted_from_always_sender("http://127.0.0.1:9/p.png".into());
+        let reader = cx.new(Reader::new);
+        let remote = reader.update(cx, |reader, cx| {
+            reader.show(shown, cx);
+            reader.set_body(key(1), MessageId(1), parsed, cx);
+            reader.remote()
+        });
+        cx.run_until_parked();
+        assert_eq!((remote, requests.load(Ordering::SeqCst)), (Remote::Blocked, 0));
+    }
+
+    #[gpui_kit::test]
+    async fn remote_content_actions_are_refused_on_a_decrypted_message(cx: &mut TestAppContext) {
+        let (shown, parsed) = decrypted_from_always_sender("http://127.0.0.1:9/p.png".into());
+        let reader = cx.new(Reader::new);
+        let (remote, saved) = reader.update(cx, |reader, cx| {
+            reader.show(shown, cx);
+            reader.set_body(key(1), MessageId(1), parsed, cx);
+            reader.toggle_remote_content(cx);
+            reader.load_remote_content_from_sender(true, cx);
+            (
+                reader.remote(),
+                reader.message.as_ref().map(|message| message.loads_remote_content),
+            )
+        });
+        assert_eq!((remote, saved), (Remote::Blocked, Some(false)));
+    }
+
+    #[gpui_kit::test]
+    async fn a_decrypted_message_makes_no_network_request(cx: &mut TestAppContext) {
+        let (url, requests) = missing_image_server();
+        let (shown, parsed) = decrypted_from_always_sender(url);
+        let (_window, reader) = open_reader(cx, shown).await;
+        reader.update(cx, |reader, cx| {
+            reader.set_body(key(1), MessageId(1), parsed, cx);
+            reader.toggle_remote_content(cx);
+        });
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
     }
 
     #[gpui_kit::test]

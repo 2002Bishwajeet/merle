@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1797940392	start	new branch from origin/main	no earlier work	-	ok
+1797940392	implement	block on trust.encrypted in set_body; refuse toggle/always; bar explains	EFAIL: decrypt has no integrity	crates/app/src/reader.rs	cargo check ok; tests run on CI
