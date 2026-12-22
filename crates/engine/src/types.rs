@@ -29,7 +29,7 @@ pub enum TlsMode {
 }
 
 /// An IMAP/SMTP or POP3/SMTP account. `host`, `port` and `tls` name the incoming server. The
-/// password lives in the OS keyring, never here.
+/// password, or the OAuth refresh token, lives in the OS keyring, never here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: AccountId,
@@ -43,6 +43,8 @@ pub struct Account {
     /// Where the account submits mail.
     pub smtp: SmtpServer,
     pub identities: Identities,
+    /// Signs in to IMAP and SMTP with this provider's OAuth 2.0 access tokens instead of a password.
+    pub oauth: Option<crate::Provider>,
 }
 
 /// How an account receives mail.

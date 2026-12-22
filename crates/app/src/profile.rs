@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::autoconfig::Net;
+use engine::oauth::Client;
+use engine::{Credential, Provider};
 use keyring_core::CredentialStore;
 use mail_pgp::{HttpsKeys, KeyClient};
 use mail_smtp::{Smtp, SmtpServer};
@@ -21,8 +23,10 @@ pub struct Profile {
     pub key: Key,
     pub passwords: Passwords,
     pub tls: Arc<ClientConfig>,
-    /// Logs in to an SMTP server with an account's password.
-    pub smtp: fn(&SmtpServer, &str) -> engine::Result<Smtp>,
+    /// Logs in to an SMTP server with an account's password or OAuth grant.
+    pub smtp: fn(&SmtpServer, &Credential) -> engine::Result<Smtp>,
+    /// The OAuth client each provider's accounts sign in with, if this build has one.
+    pub oauth: Arc<dyn Fn(Provider) -> Option<Client> + Send + Sync>,
     /// Where account setup looks up an address's server.
     pub autoconfig: Arc<dyn Net>,
     /// Where recipients' OpenPGP keys are looked up.
@@ -50,13 +54,14 @@ impl Profile {
             passwords: Passwords(passwords),
             tls: imap::web_tls(),
             smtp: Smtp::new,
+            oauth: Arc::new(Provider::client),
             autoconfig: Arc::new(HttpNet::new()),
             keys: Arc::new(HttpsKeys::default()),
         })
     }
 
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
-    /// kept in memory only, and no autoconfig or key lookups.
+    /// kept in memory only, and no OAuth clients, autoconfig or key lookups.
     pub fn scratch(directory: &Path) -> Profile {
         let passwords: Arc<CredentialStore> =
             keyring_core::mock::Store::new().expect("the in-memory keyring always opens");
@@ -66,6 +71,7 @@ impl Profile {
             passwords: Passwords(passwords),
             tls: imap::web_tls(),
             smtp: Smtp::new,
+            oauth: Arc::new(|_| None),
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),
         }
