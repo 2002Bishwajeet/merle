@@ -1,6 +1,6 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -50,8 +50,9 @@ const SEND_RECIPIENTS_MAX: usize = 20;
 const IMAP_SESSIONS: usize = 2;
 const IMAP_WAIT: Duration = Duration::from_secs(30);
 const IMAP_WORK: Duration = Duration::from_secs(60);
-/// How long reading one attachment's text or image may take before it is given up as unreadable.
-const READ_WORK: Duration = Duration::from_secs(30);
+/// How long one read_attachment call may fetch and read attachments; those left are refused.
+const READ_WORK: Duration = Duration::from_secs(60);
+const ATTACHMENTS_MAX: usize = 20;
 const LOG_TEXT_MAX_CHARS: usize = 256;
 const LOG_LIST_MAX: usize = RECIPIENTS_MAX;
 const CLIENT_MAX_CHARS: usize = 64;
@@ -504,6 +505,18 @@ impl<C: Connect> MailServer<C> {
     /// a fenced list of their text, the images they hold and why the others were refused,
     /// followed by those images.
     async fn read_attachments(&self, id: u64, wanted: &[usize]) -> Result<Vec<ContentBlock>, String> {
+        let mut seen = HashSet::new();
+        let wanted: Vec<usize> = wanted
+            .iter()
+            .copied()
+            .filter(|&index| seen.insert(index))
+            .collect();
+        if wanted.len() > ATTACHMENTS_MAX {
+            return Err(format!(
+                "A call reads at most {ATTACHMENTS_MAX} attachments; read the others in another call."
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + READ_WORK;
         let (_, places) = self.readable(id).await?;
         let skipped = self.fetch_missing(&[id]).await?;
         let (message, attachments, source) = {
@@ -527,17 +540,27 @@ impl<C: Connect> MailServer<C> {
         };
         let (mut chars, mut images) = (0, Vec::new());
         let mut listed = Vec::new();
-        for &index in wanted {
+        for index in wanted {
             let Some(attachment) = attachments.get(index) else {
                 listed.push(refused(index, None, Refusal::NoSuchAttachment, None));
                 continue;
             };
             let read = match &source {
                 None => Err((Refusal::Encrypted, None)),
+                Some(_) if tokio::time::Instant::now() >= deadline => Err((Refusal::TimedOut, None)),
                 Some(raw) => {
                     let chars_left = TEXT_MAX_CHARS.saturating_sub(chars);
-                    self.attachment_content(&message, attachment, raw, chars_left, images.len())
+                    let read = self.attachment_content(
+                        &message,
+                        attachment,
+                        raw,
+                        chars_left,
+                        images.len(),
+                        deadline,
+                    );
+                    tokio::time::timeout_at(deadline, read)
                         .await
+                        .unwrap_or(Err((Refusal::TimedOut, None)))
                 }
             };
             let (key, value) = match read {
@@ -579,8 +602,8 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// What an agent gets of `attachment` of `message`, whose stored copy is `raw`, while
-    /// `chars_left` characters of text are left to the call and `images` images were returned
-    /// before it.
+    /// `chars_left` characters of text are left to the call, `images` images were returned
+    /// before it and the call ends at `deadline`.
     async fn attachment_content(
         &self,
         message: &StoredMessage,
@@ -588,20 +611,25 @@ impl<C: Connect> MailServer<C> {
         raw: &[u8],
         chars_left: usize,
         images: usize,
+        deadline: tokio::time::Instant,
     ) -> Result<Content, (Refusal, Option<String>)> {
         let kind = Kind::of(&attachment.content_type, attachment.name.as_deref()).map_err(|r| (r, None))?;
-        if kind == Kind::Image && images >= IMAGES_MAX {
-            return Err((Refusal::ImageLimit, None));
+        match kind {
+            Kind::Image if images >= IMAGES_MAX => return Err((Refusal::ImageLimit, None)),
+            Kind::Image => {}
+            _ if chars_left == 0 => return Err((Refusal::TextLimit, None)),
+            _ => {}
         }
         if attachment.size > FETCH_MAX {
             return Err((Refusal::TooLarge, None));
         }
         let bytes = self.attachment_bytes(message, attachment, raw).await?;
-        let read = tokio::task::spawn_blocking(move || crate::attachment::read(kind, &bytes, chars_left));
-        match tokio::time::timeout(READ_WORK, read).await {
-            Ok(Ok(read)) => read.map_err(|r| (r, None)),
-            Ok(Err(_)) | Err(_) => Err((Refusal::Unreadable, None)),
-        }
+        let read = tokio::task::spawn_blocking(move || {
+            crate::attachment::read(kind, &bytes, chars_left, deadline.into_std())
+        });
+        read.await
+            .unwrap_or(Err(Refusal::Unreadable))
+            .map_err(|r| (r, None))
     }
 
     /// The decoded content of `attachment` of `message`: from `raw` when that holds it, else
@@ -1048,7 +1076,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Reads attachments of a message, each by the index read_message lists it with. Text files, CSV, calendars, PDF, DOCX and ODT come back as plain text; PNG, JPEG, GIF and WebP images as images, at most 1600 px on the long side. Other types, SVG and encrypted files are refused, each with a typed reason. At most 25 MB an attachment, 200 000 characters of text and 5 images a call.",
+        description = "Reads attachments of a message, each by the index read_message lists it with. Text files, CSV, calendars, PDF, DOCX and ODT come back as plain text; PNG, JPEG, GIF and WebP images as images, at most 1600 px on the long side. Other types, SVG and encrypted files are refused, each with a typed reason. At most 25 MB an attachment; at most 20 attachments, 200 000 characters of text, 5 images and 60 seconds a call.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_attachment(

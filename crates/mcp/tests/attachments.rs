@@ -408,6 +408,23 @@ async fn text_over_200000_characters_in_a_call_is_refused() {
 }
 
 #[tokio::test]
+async fn an_index_named_twice_is_read_once_and_a_call_names_at_most_20() {
+    let setup = setup();
+    let id = setup.stored(&with_files(vec![file("report.csv", "text/csv", CSV)]));
+    let twice = read(setup.server(), id, &[0, 0, 0]).await;
+    let many: Vec<usize> = (0..21).collect();
+    let too_many = read(setup.server(), id, &many).await;
+    assert_eq!(
+        (
+            refusals(&twice),
+            failed(&too_many),
+            text(&too_many).contains("at most 20 attachments")
+        ),
+        (vec![None], true, true)
+    );
+}
+
+#[tokio::test]
 async fn encrypted_message_attachments_are_refused_until_decryption_is_allowed() {
     let setup = setup();
     let mut keys = Keys::default();
