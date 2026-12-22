@@ -1575,12 +1575,6 @@ fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str)
         .bounds()
 }
 
-fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
-    cx.update_window(window, |_, window, cx| window.click(id, cx))
-        .unwrap();
-    settle(cx, window);
-}
-
 /// The demo inbox with the compose pane open on a reply to the newest message.
 async fn replying(cx: &mut TestAppContext) -> Opened {
     let opened = open_inbox(cx).await;
