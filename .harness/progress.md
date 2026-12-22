@@ -7,19 +7,18 @@ Done (commits on this branch):
   as text toggles at the right of To; borderless body (Textarea appearance off); bottom bar with
   Send + Send later split (ButtonGroup, primary = cta / cta-ink), attach, formatting toggle (shows the
   format row), Encrypt and Sign icon toggles with state and reason in the tooltip, Discard far right.
+  The headers follow focus on every frame (`follow_focus`): text focused sums them up, a field opens them.
 - recipients.rs: suggestions as a deferred popover under the field (popover_style), fields no longer move.
 - inbox.rs: render_compose keeps the reader above the pane for a reply or forward of the shown message,
   and tells the pane to leave out its quote then.
 - theme: compose_row_height (40 px control height).
-- tests/ui.rs: six UI tests named in verify.sh.
-- scripts/ui/compose.txt: new, suggestions, reply, written, attachments, closed, resumed, checks; light and dark.
+- tests/ui.rs: six UI tests named in verify.sh; compose.rs unit test for collapse on text focus.
+- scripts/ui/compose.txt: new, suggestions, reply, written, attachments, closed, resumed, checks; light and
+  dark. Run under xvfb with the driver build; all 18 shots opened (evidence/262/, not committed).
 
-Last gate result: none. ci-gate's local verify was terminated (SIGTERM, not this lane) mid-build after a
-60 min wait for the machine-wide build lock; the retry was still queued behind four lanes at the run
-deadline. CI never ran, and the code has not been compiled yet: expect compile or clippy fixes first.
+Gate: verify passed locally at d5e5a3c; CI at d5e5a3c failed only on the new compose unit test (it was
+order-dependent and got quarantined as a flip, issue #357). 756cb79 makes the collapse deterministic.
 
-Next:
-- Get `ci-gate.sh` green.
-- Run scripts/ui/compose.txt under xvfb with the driver build, save to evidence/262/, open every shot.
+Next: confirm ci-gate green on 756cb79.
 
 Open questions: none.
