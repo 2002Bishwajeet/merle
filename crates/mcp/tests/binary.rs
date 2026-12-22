@@ -201,3 +201,70 @@ async fn shows_a_placeholder_when_the_decryption_setting_is_unset() {
     let text = read_encrypted_message(data_home.path()).await;
     assert!(!text.contains(SECRET) && text.contains("encrypted"), "{text}");
 }
+
+/// The most the server's peak resident memory may reach for one send of 20 MB of attachments:
+/// the request's base64 as read and as parsed, and one attachment decoded.
+#[cfg(target_os = "linux")]
+const TWENTY_MB_SEND_PEAK: u64 = 160 << 20;
+
+/// The peak resident set of process `pid`, from `/proc`.
+#[cfg(target_os = "linux")]
+fn peak_rss(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let kib: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap();
+    kib << 10
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
+    use base64::Engine as _;
+    let data_home = TempDir::new().unwrap();
+    store_with_encrypted_message(data_home.path(), false);
+    let database = data_home.path().join("mail.db");
+    let mut store = Store::open(&database, &TestKey.key().unwrap()).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.agents.send_with_approval = true;
+    settings.agents.allow_recipient("bob@example.com", true);
+    store.save_settings(&settings).unwrap();
+    let mut child = spawn(data_home.path());
+    let pid = child.id().unwrap();
+    let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let client = ().serve(io).await.unwrap();
+    let pdf: Vec<u8> = b"%PDF-1.7\n".iter().copied().chain(std::iter::repeat_n(b'x', 19_999_000)).collect();
+    let arguments = serde_json::json!({
+        "to": ["bob@example.com"],
+        "subject": "Scans",
+        "body": "Attached.",
+        "attachments": [{
+            "filename": "scans.pdf",
+            "content_type": "application/pdf",
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(&pdf),
+        }],
+    });
+    drop(pdf);
+    let request = CallToolRequestParams::new("send_email").with_arguments(arguments.as_object().unwrap().clone());
+    drop(arguments);
+    let approve = async {
+        loop {
+            if let Some((send, _)) = store.pending_agent_send().unwrap() {
+                store.decide_agent_send(send.id, true).unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    let (sent, ()) = tokio::join!(client.call_tool(request), approve);
+    let peak = peak_rss(pid);
+    client.cancel().await.unwrap();
+    println!("peak RSS of merle-mcp for a 20 MB send: {} MiB", peak >> 20);
+    assert!(
+        sent.unwrap().is_error != Some(true) && peak < TWENTY_MB_SEND_PEAK,
+        "peak {} MiB",
+        peak >> 20
+    );
+}

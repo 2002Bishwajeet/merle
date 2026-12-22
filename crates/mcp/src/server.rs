@@ -1102,7 +1102,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let (tool, _) = cut(request.name.to_string(), LOG_TEXT_MAX_CHARS);
-        let arguments = logged_arguments(&tool, request.arguments.clone());
+        let arguments = logged_arguments(&tool, request.arguments.as_ref());
         let client = context
             .peer
             .peer_info()
@@ -1344,21 +1344,40 @@ fn date(date: Option<SystemTime>) -> Option<String> {
     jiff::Timestamp::try_from(date?).ok().map(|t| t.to_string())
 }
 
-fn logged_arguments(tool: &str, arguments: Option<JsonObject>) -> String {
-    let mut arguments = arguments.unwrap_or_default();
-    if matches!(tool, "create_draft" | "revise_draft" | "send_email") {
-        if let Some(body) = arguments.remove("body") {
-            let chars = body.as_str().map(|body| body.chars().count());
-            arguments.insert("body_chars".into(), json!(chars));
-        }
-        let files = arguments.get_mut("attachments").and_then(Value::as_array_mut);
-        for file in files.into_iter().flatten().filter_map(Value::as_object_mut) {
-            if let Some(data) = file.remove("data_base64") {
-                file.insert("data_base64_chars".into(), json!(data.as_str().map(str::len)));
+/// The call's arguments as the log keeps them: long text cut, a draft's body as its length and
+/// an attachment's data as the length of its base64, copied without the rest.
+fn logged_arguments(tool: &str, arguments: Option<&JsonObject>) -> String {
+    let writes = matches!(tool, "create_draft" | "revise_draft" | "send_email");
+    let mut logged = JsonObject::new();
+    for (name, value) in arguments.into_iter().flatten() {
+        match (name.as_str(), value) {
+            ("body", body) if writes => {
+                let chars = body.as_str().map(|body| body.chars().count());
+                logged.insert("body_chars".into(), json!(chars));
+            }
+            ("attachments", Value::Array(files)) if writes => {
+                let files = files.iter().take(LOG_LIST_MAX).map(logged_file).collect();
+                logged.insert(name.clone(), Value::Array(files));
+            }
+            _ => {
+                logged.insert(name.clone(), bounded(value));
             }
         }
     }
-    bounded(Value::Object(arguments)).to_string()
+    Value::Object(logged).to_string()
+}
+
+fn logged_file(file: &Value) -> Value {
+    let Value::Object(fields) = file else {
+        return bounded(file);
+    };
+    fields
+        .iter()
+        .map(|(name, value)| match name.as_str() {
+            "data_base64" => ("data_base64_chars".to_owned(), json!(value.as_str().map(str::len))),
+            _ => (name.clone(), bounded(value)),
+        })
+        .collect()
 }
 
 fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
@@ -1373,12 +1392,15 @@ fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
     }
 }
 
-fn bounded(value: Value) -> Value {
+fn bounded(value: &Value) -> Value {
     match value {
-        Value::String(text) => Value::String(cut(text, LOG_TEXT_MAX_CHARS).0),
-        Value::Array(items) => items.into_iter().take(LOG_LIST_MAX).map(bounded).collect(),
-        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, bounded(v))).collect(),
-        other => other,
+        Value::String(text) => Value::String(text.chars().take(LOG_TEXT_MAX_CHARS).collect()),
+        Value::Array(items) => items.iter().take(LOG_LIST_MAX).map(bounded).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), bounded(value)))
+            .collect(),
+        other => other.clone(),
     }
 }
 
@@ -1475,13 +1497,31 @@ mod tests {
     #[test]
     fn logged_arguments_are_bounded() {
         let long = "x".repeat(LOG_TEXT_MAX_CHARS + 1);
-        let logged = bounded(json!({ "query": long, "to": vec!["a"; LOG_LIST_MAX + 1] }));
+        let logged = bounded(&json!({ "query": long, "to": vec!["a"; LOG_LIST_MAX + 1] }));
         assert_eq!(
             (
                 logged["query"].as_str().unwrap().len(),
                 logged["to"].as_array().unwrap().len()
             ),
             (LOG_TEXT_MAX_CHARS, LOG_LIST_MAX)
+        );
+    }
+
+    #[test]
+    fn logged_arguments_keep_an_attachments_name_without_its_data() {
+        let arguments = json!({
+            "to": ["bob@example.com"],
+            "body": "Noon?",
+            "attachments": [{"filename": "a.pdf", "content_type": "application/pdf", "data_base64": "JVBERg=="}],
+        });
+        let logged = logged_arguments("create_draft", arguments.as_object());
+        assert_eq!(
+            serde_json::from_str::<Value>(&logged).unwrap(),
+            json!({
+                "to": ["bob@example.com"],
+                "body_chars": 5,
+                "attachments": [{"filename": "a.pdf", "content_type": "application/pdf", "data_base64_chars": 8}],
+            })
         );
     }
 
