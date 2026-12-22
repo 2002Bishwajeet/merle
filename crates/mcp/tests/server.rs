@@ -1381,6 +1381,69 @@ async fn a_message_also_in_a_hidden_folder_is_hidden() {
     assert_eq!((found.contains(&1), failed(&read)), (false, true));
 }
 
+fn hide_junk_messages(setup: &Setup, messages: &[MessageSummary]) {
+    let mut store = setup.store();
+    let junk = Mailbox {
+        name: "Junk".into(),
+        delimiter: Some('/'),
+        role: Some(MailboxRole::Junk),
+        sync: None,
+    };
+    let junk = store.save_mailbox(AccountId(1), &junk).unwrap();
+    store.add_messages(junk, messages).unwrap();
+}
+
+async fn agent_search(setup: &Setup, query: serde_json::Value) -> serde_json::Value {
+    let client = connect(follow_settings(setup, |agents| agents.enabled = true)).await;
+    unfenced(&call(&client, "search", query).await)
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search() {
+    let without = setup();
+    let with = setup();
+    for setup in [&without, &with] {
+        let mut store = setup.store();
+        let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        store
+            .add_messages(inbox, &[message(20, "alpha", "a1@example.com", None)])
+            .unwrap();
+    }
+    hide_junk_messages(&with, &[message(9, "alpha beta", "h1@example.com", None)]);
+    let query = json!({"query": "alpha beta"});
+    let a = agent_search(&without, query.clone()).await;
+    let b = agent_search(&with, query).await;
+    assert_eq!(a["matched_any_word"], json!(true));
+    assert_eq!(
+        (a["matched_any_word"].clone(), found_ids_of(&a)),
+        (b["matched_any_word"].clone(), found_ids_of(&b))
+    );
+}
+
+fn found_ids_of(value: &serde_json::Value) -> Vec<u64> {
+    value["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search_limit_for_newest() {
+    let setup = setup();
+    let newer: Vec<MessageSummary> = (100..150)
+        .map(|uid| message(uid, "Quarterly spam", &format!("n{uid}@example.com"), None))
+        .collect();
+    hide_junk_messages(&setup, &newer);
+    let found = agent_search(
+        &setup,
+        json!({"query": "quarterly", "order": "newest", "limit": 2}),
+    )
+    .await;
+    assert_eq!(found_ids_of(&found), [2, 1]);
+}
+
 #[tokio::test]
 async fn calls_over_the_per_minute_cap_are_refused() {
     let setup = setup();
