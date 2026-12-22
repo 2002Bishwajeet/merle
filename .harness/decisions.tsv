@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T12:25:15+01:00	decide	dismiss clears pending_key but keeps pending_at; only newer mail raises another	keys are collected on every read, so rereading would bring a dismissed key back	crates/store/src/settings.rs dismiss_pending_key	added test
 2026-12-22T12:25:15+01:00	decide	use_pending_key adopts the pending key as accepted	the user chose it explicitly	crates/store/src/settings.rs use_pending_key	done
 2026-12-22T12:25:15+01:00	unit	store: pending Autocrypt key change	criteria 1 3 4	/tmp log: mail-store settings 33/33 lib 90/90, migrations clean	pass
+2026-12-22T12:30:48+01:00	unit	app: KeyStatus.pending warns in compose, ContactKey.pending and Use new key / Keep this key in Settings	criterion 2; recipient_key unchanged so mail still encrypts to the decided key	clippy -p mail-store -p app clean; app tests run on CI only	pass

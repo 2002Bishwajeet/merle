@@ -224,6 +224,8 @@ pub struct ContactKey {
     pub fingerprint: Fingerprint,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// The fingerprint of a different key Autocrypt offered since, until the user reviews it.
+    pub pending: Option<Fingerprint>,
 }
 
 /// Every contact's key. Reads and checks each one, and Autocrypt adds one for every sender that
@@ -238,6 +240,9 @@ pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
                 fingerprint: PublicKey::from_bytes(&kept.key).ok()?.fingerprint(),
                 origin: kept.origin,
                 acceptance: kept.acceptance,
+                pending: kept
+                    .pending
+                    .and_then(|pending| Some(PublicKey::from_bytes(&pending).ok()?.fingerprint())),
             })
         })
         .collect())
@@ -328,6 +333,8 @@ pub struct KeyStatus {
     pub unaccepted: Vec<String>,
     /// Those of `missing` with no key kept at all, to look up.
     pub unknown: Vec<String>,
+    /// The recipients whose mail offered a different key than the one the user decided on.
+    pub pending: Vec<String>,
 }
 
 /// The keys there are for a draft from `from` to `recipients`: S/MIME certificates when the
@@ -344,6 +351,14 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
     let mut status = KeyStatus::default();
     for address in recipients {
         let email = &address.email;
+        if store
+            .public_key(email)
+            .ok()
+            .flatten()
+            .is_some_and(|kept| kept.pending.is_some())
+        {
+            status.pending.push(email.clone());
+        }
         if recipient_key(store, &own, email).is_some_and(|key| key.can_encrypt()) {
             continue;
         }
@@ -466,6 +481,7 @@ mod tests {
             fingerprint: key.fingerprint(),
             origin: KeyOrigin::Imported,
             acceptance: Acceptance::Verified,
+            pending: None,
         }
     }
 
@@ -701,6 +717,7 @@ mod tests {
                 smime: false,
                 unaccepted: Vec::new(),
                 unknown: vec!["carol@example.org".into()],
+                pending: Vec::new(),
             }
         );
     }
@@ -969,6 +986,45 @@ mod tests {
         assert_eq!(
             (before.unaccepted, before.unknown, after.missing),
             (vec!["bob@example.org".to_owned()], Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_pending_key_change_warns_and_keeps_encrypting_to_the_accepted_key() {
+        let (_dir, mut store, _) = with_key(&ann());
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        let (_forger_dir, _, forged) = with_key(&bob());
+        let offer = |store: &mut Store, key: &PublicKey, secs: u64| {
+            let sent = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            store
+                .collect_autocrypt_key("bob@example.org", &key.to_bytes().unwrap(), sent)
+                .unwrap();
+        };
+        offer(&mut store, &bob_key, 100);
+        store
+            .set_acceptance("bob@example.org", Acceptance::Accepted)
+            .unwrap();
+        offer(&mut store, &forged, 200);
+        let status = key_status(&mut store, "ann@example.org", &[bob()]);
+        let own = own_keys(&mut store).unwrap();
+        assert_eq!(
+            (
+                status.pending,
+                status.missing,
+                recipient_key(&store, &own, "bob@example.org").map(|key| key.fingerprint()),
+                contact_keys(&store).unwrap()
+            ),
+            (
+                vec!["bob@example.org".to_owned()],
+                Vec::new(),
+                Some(bob_key.fingerprint()),
+                vec![ContactKey {
+                    origin: KeyOrigin::Autocrypt,
+                    acceptance: Acceptance::Accepted,
+                    pending: Some(forged.fingerprint()),
+                    ..contact("bob@example.org", &bob_key)
+                }]
+            )
         );
     }
 

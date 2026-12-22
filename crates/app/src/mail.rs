@@ -651,6 +651,16 @@ impl Mail {
             .map_err(|error| error.to_string())
     }
 
+    /// Uses the key pending for `email` in place of the one kept, or drops it, as the user chose.
+    pub fn decide_pending_key(&mut self, email: &str, use_it: bool) -> Result<(), String> {
+        let decided = if use_it {
+            self.store.use_pending_key(email)
+        } else {
+            self.store.dismiss_pending_key(email)
+        };
+        decided.map_err(|error| error.to_string())
+    }
+
     /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
     /// `passphrase`, readable by the user alone. Protecting it runs the key's S2K, so it happens
     /// off the UI thread on a store connection of its own.

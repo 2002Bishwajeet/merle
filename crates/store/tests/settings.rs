@@ -471,7 +471,10 @@ fn a_dismissed_key_stays_dismissed_until_newer_mail_offers_one() {
     assert_eq!(
         (
             after_rereading.and_then(|kept| kept.pending),
-            store.public_key("bob@example.org").unwrap().and_then(|kept| kept.pending)
+            store
+                .public_key("bob@example.org")
+                .unwrap()
+                .and_then(|kept| kept.pending)
         ),
         (None, Some(b"third key".to_vec()))
     );
