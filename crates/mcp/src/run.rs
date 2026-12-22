@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyring_connect_fails_fast_for_an_account_whose_sign_in_was_refused() {
+    async fn keyring_connect_fails_fast_for_a_secret_that_was_refused() {
         let connect = KeyringConnect::new(imap::web_tls(), |_| Ok(password("old")));
         connect.refused().insert(AccountId(1), "old".into());
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
@@ -189,7 +189,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_a_refusal() {
+    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_what_it_refused() {
         if !fixture::start() {
             return;
         }

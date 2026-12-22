@@ -3624,7 +3624,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_revoked_oauth_sign_in_asks_to_sign_in_again_and_keeps_the_mail(cx: &mut TestAppContext) {
+    async fn a_revoked_oauth_grant_stops_the_sync_worker_and_asks_to_sign_in_again(cx: &mut TestAppContext) {
         if !fixture::start() {
             return;
         }

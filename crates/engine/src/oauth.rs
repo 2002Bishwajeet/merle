@@ -738,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn providers_sign_in_to_their_own_servers_with_their_mail_scopes() {
+    fn providers_sign_in_to_their_own_servers_with_their_mail_scopes_and_redirect_hosts() {
         let found: Vec<Option<Provider>> = [
             "imap.gmail.com",
             "IMAP.googlemail.com.",
@@ -1014,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rotated_refresh_token_is_kept() {
+    fn a_rotated_refresh_token_is_handed_to_its_keeper() {
         let endpoint = TokenEndpoint::start(vec![
             (200, TokenEndpoint::tokens("a1", Some("r2"), 60)),
             (200, TokenEndpoint::tokens("a2", Some("r2"), 60)),
@@ -1054,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_stay_out_of_debug_output() {
+    fn secrets_stay_out_of_the_debug_output_of_every_oauth_type() {
         let mut client = Provider::Google
             .client_from(Some("id"), Some("client-secret-value"))
             .unwrap();
