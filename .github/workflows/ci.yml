@@ -245,19 +245,40 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup show active-toolchain || rustup toolchain install
+        with:
+          fetch-depth: 0
+      # PRs build here only when platform-specific code can change: the app (notifications, tray, paths, single
+      # instance), the store (data directory, keyring), packaging, dependencies, toolchain or this workflow. Main runs
+      # it after every merge. Fails closed: if the diff can't be computed, it runs.
+      - name: Does this change touch platform code?
+        id: scope
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
+            echo "diff failed; running"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if grep -qE '^(crates/(app|store)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|packaging/|scripts/release/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else echo "no platform-relevant change; skipping"; fi
+      - if: steps.scope.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
         with:
           key: platforms
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-nextest
       # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
       # main's status ignore it. Drop the continue-on-error once #271 lands.
       - name: Build the app
+        if: steps.scope.outputs.run == 'true'
         continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo build -p app --locked
       - name: Test the platform-neutral crates
+        if: steps.scope.outputs.run == 'true'
         continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp
