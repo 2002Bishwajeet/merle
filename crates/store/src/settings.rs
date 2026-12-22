@@ -17,6 +17,7 @@ const FIND_KEYS: &str = "find_keys";
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
 const MAX_BODY: &str = "max_body";
+const CHECK_UPDATES: &str = "check_updates";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 
@@ -102,6 +103,7 @@ impl Store {
             max_body: value(MAX_BODY)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
+            check_updates: flag(CHECK_UPDATES, defaults.check_updates),
             agents,
         })
     }
@@ -120,6 +122,7 @@ impl Store {
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (MAX_BODY, max_body.as_str()),
+            (CHECK_UPDATES, flag(settings.check_updates)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
         ] {

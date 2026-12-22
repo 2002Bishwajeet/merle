@@ -31,6 +31,7 @@ fn pop3_account(port: u16, tls: TlsMode) -> engine::Account {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     }
 }
 

@@ -33,6 +33,7 @@ use crate::desktop;
 use crate::mail::Mail;
 use crate::openpgp::{ContactKey, origin_label};
 use crate::theme::{self, StyledText as _, TextRole};
+use crate::update;
 
 actions!(settings, [CloseSettings]);
 
@@ -1181,21 +1182,23 @@ impl SettingsScreen {
     fn about_page(&self, cx: &App) -> SettingPage {
         let database: SharedString = self.mail.read(cx).database().display().to_string().into();
         let text = |value: SharedString| SettingField::render(move |_, _, _| div().child(value.clone()));
-        SettingPage::new("About").group(
-            SettingGroup::new()
-                .item(SettingItem::new(
-                    "Version",
-                    text(env!("CARGO_PKG_VERSION").into()),
-                ))
-                .item(
-                    SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
-                        .description("Merle is free software."),
-                )
-                .item(
-                    SettingItem::new("Mail store", text(database))
-                        .description("Encrypted with SQLCipher. Its key is in the system keyring."),
-                ),
-        )
+        SettingPage::new("About")
+            .group(
+                SettingGroup::new()
+                    .item(SettingItem::new(
+                        "Version",
+                        text(env!("CARGO_PKG_VERSION").into()),
+                    ))
+                    .item(
+                        SettingItem::new("Licence", text("AGPL-3.0-or-later".into()))
+                            .description("Merle is free software."),
+                    )
+                    .item(
+                        SettingItem::new("Mail store", text(database))
+                            .description("Encrypted with SQLCipher. Its key is in the system keyring."),
+                    ),
+            )
+            .group(update::about_group(&self.mail, cx))
     }
 }
 
@@ -1228,7 +1231,7 @@ fn choose(mail: &Entity<Mail>, choices: Vec<Choice>, cx: &App) -> RadioGroup {
         })
 }
 
-fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings)) {
+pub(crate) fn change(mail: &Entity<Mail>, cx: &mut App, change: impl FnOnce(&mut Settings)) {
     mail.update(cx, |mail, cx| {
         if let Err(error) = mail.change_settings(change, cx) {
             log::warn!("can't save the settings: {error}");

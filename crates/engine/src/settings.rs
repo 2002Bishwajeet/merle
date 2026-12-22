@@ -95,6 +95,8 @@ pub struct Settings {
     pub compose_plain: bool,
     /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
     pub max_body: u64,
+    /// Check for a new release once a day, and download it to install on restart.
+    pub check_updates: bool,
     pub agents: Agents,
 }
 
@@ -108,6 +110,7 @@ impl Default for Settings {
             find_keys: true,
             compose_plain: false,
             max_body: DEFAULT_MAX_BODY,
+            check_updates: true,
             agents: Agents::default(),
         }
     }

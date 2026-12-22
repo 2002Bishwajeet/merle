@@ -9,6 +9,7 @@ mod error;
 mod identity;
 mod imap;
 mod notifications;
+pub mod oauth;
 mod pacing;
 mod pop3;
 mod search;
@@ -37,6 +38,7 @@ pub use notifications::{
     Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
     is_automated,
 };
+pub use oauth::{Credential, Provider};
 pub use pacing::{Check, Pacing, server_busy};
 pub use pop3::{Download, Listed, Pop3Session, Pop3Store, poll_pop3, watch_pop3};
 pub use search::{Day, Query, Searchable, Term};
@@ -58,6 +60,7 @@ pub const fn version() -> &'static str {
 mod tests {
     #[test]
     fn reports_crate_version() {
-        assert_eq!(super::version(), "0.1.0");
+        let workspace = include_str!("../../../Cargo.toml");
+        assert!(workspace.contains(&format!("version = \"{}\"", super::version())));
     }
 }

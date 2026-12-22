@@ -36,6 +36,7 @@ fn alice() -> NewAccount {
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
         smtp: None,
+        oauth: None,
     }
 }
 
