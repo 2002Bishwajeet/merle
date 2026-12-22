@@ -32,6 +32,7 @@ pub mod theme;
 mod thread_list;
 mod thumbnail;
 mod unsubscribe;
+pub mod update;
 
 use engine::MailKey;
 use gpui_kit::{
