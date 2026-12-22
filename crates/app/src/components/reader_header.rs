@@ -7,6 +7,7 @@ use gpui_kit::{
     App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use mail_mime::ProtectedPart;
 
 use crate::theme::{StyledText as _, TextRole};
 
@@ -44,6 +45,10 @@ pub struct Trust {
     pub undecryptable: Option<SharedString>,
     /// The message has attachments its protection doesn't cover, beside an inline PGP block.
     pub unprotected_attachments: bool,
+    /// The signature covers the Subject, through protected headers (RFC 9788) that match it.
+    pub subject_signed: bool,
+    /// A signed or encrypted part inside a message that isn't protected as a whole.
+    pub protected_part: Option<ProtectedPart>,
     pub remote_content_blocked: bool,
 }
 
@@ -73,12 +78,22 @@ impl Trust {
             Signature::Bad => "Signature failed: it doesn't match the message".to_owned(),
             Signature::Unverified(signer, reason) => format!("Signed by {signer}, unverified: {reason}"),
         };
+        let subject = if self.subject_signed || matches!(self.signature, Signature::None | Signature::Bad) {
+            ""
+        } else {
+            " · Subject not signed"
+        };
         let attachments = if self.unprotected_attachments {
             " · Attachments not protected"
         } else {
             ""
         };
-        format!("{encryption} · {signature}{attachments}").into()
+        let part = match self.protected_part {
+            None => "",
+            Some(ProtectedPart::Signed) => " · Contains a signed part, not checked",
+            Some(ProtectedPart::Encrypted) => " · Contains an encrypted part, not opened",
+        };
+        format!("{encryption} · {signature}{subject}{attachments}{part}").into()
     }
 
     /// Whether the line warns: the signature failed or the message can't be read.
@@ -236,9 +251,60 @@ mod tests {
         Trust {
             encrypted,
             signature,
+            subject_signed: true,
             ..Trust::default()
         }
         .summary()
+    }
+
+    #[test]
+    fn the_subject_is_said_not_to_be_signed() {
+        let trust = Trust {
+            signature: Signature::Verified("Alice".into()),
+            ..Trust::default()
+        };
+        assert_eq!(
+            trust.summary(),
+            "Not encrypted · Signed by Alice \u{2713} · Subject not signed"
+        );
+    }
+
+    #[test]
+    fn a_signed_subject_is_not_flagged() {
+        assert_eq!(
+            summary(false, Signature::Verified("Alice".into())),
+            "Not encrypted · Signed by Alice \u{2713}"
+        );
+    }
+
+    #[test]
+    fn a_nested_signed_part_is_labelled_on_its_own() {
+        let trust = Trust {
+            protected_part: Some(ProtectedPart::Signed),
+            ..Trust::default()
+        };
+        assert_eq!(
+            (trust.summary(), trust.icon()),
+            (
+                "Not encrypted · Not signed · Contains a signed part, not checked".into(),
+                IconName::LockOpen
+            )
+        );
+    }
+
+    #[test]
+    fn a_nested_encrypted_part_is_labelled_on_its_own() {
+        let trust = Trust {
+            protected_part: Some(ProtectedPart::Encrypted),
+            ..Trust::default()
+        };
+        assert_eq!(
+            (trust.summary(), trust.icon()),
+            (
+                "Not encrypted · Not signed · Contains an encrypted part, not opened".into(),
+                IconName::LockOpen
+            )
+        );
     }
 
     #[test]
@@ -293,6 +359,7 @@ mod tests {
     fn a_rejected_key_warns() {
         let trust = Trust {
             signature: Signature::Rejected("Alice".into()),
+            subject_signed: true,
             ..Trust::default()
         };
         assert_eq!(
@@ -333,6 +400,7 @@ mod tests {
         let trust = Trust {
             signature: Signature::Verified("Alice".into()),
             unprotected_attachments: true,
+            subject_signed: true,
             ..Trust::default()
         };
         assert_eq!(
