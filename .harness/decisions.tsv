@@ -1,3 +1,0 @@
-ts	phase	decision	why	evidence	result
-1797903449	start	new branch from origin/main	no remote branch	-	ok
-1797903449	implement	Draft::from_local + read_attachments + content_type in mail-mime; app wrapper outgoing()	one conversion, caller reads files	crates/mime/src/build.rs	verify.sh pass
