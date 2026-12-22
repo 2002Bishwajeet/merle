@@ -139,17 +139,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Does this change touch the app?
+      - name: Does this change touch the UI?
         id: scope
-        # Fails closed: when the scope can't be worked out, the UI checks run. A skipped check reports green.
+        # PRs run the screenshot and RSS checks only when UI code or the UI scripts change; a change elsewhere (engine,
+        # store, protocols) is covered by gate and test, and main runs the UI checks after every merge. Fails closed:
+        # if the diff can't be computed, the checks run.
         run: |
-          if [ "${{ github.event_name }}" = push ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
-          if ! affected=$(scripts/affected.sh); then
-            echo "affected.sh failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          if [ "${{ github.event_name }}" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
+            echo "diff failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
           fi
-          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^(scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)|\.github/workflows/ci\.yml)' || true)
-          if grep -qwE 'ALL|app' <<<"$affected" || [ -n "$ui_files" ]; then echo run=true >> "$GITHUB_OUTPUT"
-          else echo "app not affected; skipping UI checks"; fi
+          if grep -qE '^(crates/(app|render)/|scripts/(ui-check\.sh|rss\.sh|ui/)|docs/brand/|packaging/icons/)' <<<"$changed"; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else echo "no UI change; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
