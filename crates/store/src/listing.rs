@@ -70,9 +70,7 @@ impl Store {
             }
         }
         listed.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
-        let mut threads = Vec::with_capacity(listed.len());
-        threads.extend(listed.into_iter().map(|(_, thread)| thread));
-        Ok(threads)
+        Ok(listed.into_iter().map(|(_, thread)| thread).collect())
     }
 
     /// The rows of `threads` in `mailbox`, in the order given. A thread with no message there is
