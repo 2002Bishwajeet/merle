@@ -853,19 +853,46 @@ impl Inbox {
         self.show_setup(setup, window, cx);
     }
 
-    fn edit_account(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the account form as a dialog over the settings: for `account`, or a new one.
+    fn open_setup_dialog(&mut self, account: Option<AccountId>, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
-        let Some(state) = mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .find(|state| state.account.id == account)
-        else {
-            return;
+        let account = match account {
+            None => None,
+            Some(id) => {
+                let Some(state) = mail.read(cx).accounts().iter().find(|state| state.account.id == id) else {
+                    return;
+                };
+                Some(state.account.clone())
+            }
         };
-        let account = state.account.clone();
-        let setup = cx.new(|cx| AccountSetup::edit(mail, &account, window, cx));
-        self.show_setup(setup, window, cx);
+        let title = match account {
+            Some(_) => "Edit account",
+            None => "Add a mail account",
+        };
+        let setup = cx.new(|cx| {
+            match &account {
+                Some(account) => AccountSetup::edit(mail, account, window, cx),
+                None => AccountSetup::new(mail, true, window, cx),
+            }
+            .in_dialog()
+        });
+        self._subscriptions.push(cx.subscribe_in(
+            &setup,
+            window,
+            |this, _, event: &SetupEvent, window, cx| {
+                window.close_dialog(cx);
+                if *event == SetupEvent::Added {
+                    this.reload(window, cx);
+                }
+                this.focus_main(window, cx);
+                cx.notify();
+            },
+        ));
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let space = cx.theme().spacing_tokens();
+            let width = theme::welcome_card_width().to_pixels(window.rem_size()) + space.xl * 2.;
+            dialog.title(title).w(width).child(setup.clone())
+        });
     }
 
     fn show_setup(&mut self, setup: Entity<AccountSetup>, window: &mut Window, cx: &mut Context<Self>) {
@@ -908,8 +935,8 @@ impl Inbox {
                     this.focus_main(window, cx);
                     cx.notify();
                 }
-                SettingsEvent::AddAccount => this.open_setup(true, window, cx),
-                SettingsEvent::EditAccount(account) => this.edit_account(account, window, cx),
+                SettingsEvent::AddAccount => this.open_setup_dialog(None, window, cx),
+                SettingsEvent::EditAccount(account) => this.open_setup_dialog(Some(account), window, cx),
             },
         ));
         self.settings = Some(settings);

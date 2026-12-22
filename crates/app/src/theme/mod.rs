@@ -195,9 +195,10 @@ pub fn compact_sidebar_below() -> Rems {
     rems(1120. / BASE_FONT_SIZE)
 }
 
-/// The width of the account setup form.
-pub fn setup_form_width() -> Rems {
-    rems(28.)
+/// How far below the window's top edge the account setup form starts. It is anchored there, not
+/// centred, so lines appearing under its fields never move them.
+pub fn setup_top_margin() -> Rems {
+    rems(96. / BASE_FONT_SIZE)
 }
 
 /// The width of the welcome card.

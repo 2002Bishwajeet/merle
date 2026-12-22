@@ -1,26 +1,27 @@
-//! The account setup screen: the address and app password, the IMAP server with its port and
-//! security, and the username. The server is looked up from the address while the user hasn't
-//! typed one (`engine::autoconfig`). The login is checked against the server before the account
-//! is saved, with its password in the keyring (SPEC §3.1). The same form edits an account.
+//! The account setup form, step 2 of docs/DESIGN.md "Onboarding": the address and app password,
+//! then one line with the servers autoconfig found (`engine::autoconfig`), whose Edit reveals the
+//! IMAP and SMTP fields. The login is checked against the server before the account is saved,
+//! with its password in the keyring (SPEC §3.1). The same form edits an account, in a dialog.
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use engine::{Account, AccountId, SmtpServer, TlsMode};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
-use crate::mail::{Mail, NewAccount};
+use crate::mail::{AccountError, AccountField, Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
+const SMTPS_PORT: &str = "465";
 
 /// What the user typed, before it is checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,39 +33,77 @@ pub struct AccountForm {
     pub starttls: bool,
     /// Empty for the email address.
     pub username: String,
+    /// Empty for the SMTP server named like the IMAP server.
+    pub smtp_host: String,
+    pub smtp_port: String,
+    pub smtp_starttls: bool,
+    /// Empty for the IMAP username.
+    pub smtp_username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
     pub editing: bool,
 }
 
 impl AccountForm {
-    pub fn validate(&self) -> Result<NewAccount, String> {
+    pub fn validate(&self) -> Result<NewAccount, AccountError> {
         let email = self.email.trim();
         let host = self.host.trim();
-        let username = self.username.trim();
+        let server = |message: &str| Err(AccountError::new(AccountField::Server, message));
         if !email.contains('@') {
-            return Err("Enter your email address, like ada@example.org.".into());
+            return Err(AccountError::new(
+                AccountField::Email,
+                "Enter your email address, like ada@example.org.",
+            ));
         }
         if self.password.is_empty() && !self.editing {
-            return Err("Enter the app password.".into());
+            return Err(AccountError::new(AccountField::Password, "Enter the app password."));
         }
         if host.is_empty() {
-            return Err("Enter the IMAP server, like imap.example.org.".into());
+            return server("Enter the IMAP server, like imap.example.org.");
         }
-        let port = match self.port.trim().parse::<u16>() {
-            Ok(port) if port > 0 => port,
-            _ => return Err("The port is a number, usually 993.".into()),
+        let Some(port) = port(&self.port) else {
+            return server("The IMAP port is a number, usually 993.");
         };
         if self.starttls {
-            return Err("STARTTLS isn't supported yet. Use the server's TLS port, usually 993.".into());
+            return server("STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993.");
         }
+        let username = Some(self.username.trim()).filter(|name| !name.is_empty()).unwrap_or(email);
+        let named = SmtpServer::named_like(host, username);
+        let Some(smtp_port) = port(&self.smtp_port) else {
+            return server("The SMTP port is a number, usually 465.");
+        };
+        let smtp = SmtpServer {
+            host: Some(self.smtp_host.trim())
+                .filter(|host| !host.is_empty())
+                .map_or(named.host, str::to_owned),
+            port: smtp_port,
+            tls: if self.smtp_starttls {
+                TlsMode::StartTls
+            } else {
+                TlsMode::Implicit
+            },
+            username: Some(self.smtp_username.trim())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(username)
+                .to_owned(),
+        };
         Ok(NewAccount {
             email: email.to_owned(),
             password: self.password.clone(),
             host: host.to_owned(),
             port,
-            username: if username.is_empty() { email } else { username }.to_owned(),
+            username: username.to_owned(),
+            smtp,
         })
     }
+}
+
+fn port(typed: &str) -> Option<u16> {
+    typed.trim().parse::<u16>().ok().filter(|port| *port > 0)
+}
+
+/// "993 TLS": a port and how it is secured, as the found line says them.
+fn security(port: u16, starttls: bool) -> String {
+    format!("{port} {}", if starttls { "STARTTLS" } else { "TLS" })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +121,17 @@ pub struct AccountSetup {
     port: Entity<InputState>,
     username: Entity<InputState>,
     starttls: bool,
+    smtp_host: Entity<InputState>,
+    smtp_port: Entity<InputState>,
+    smtp_username: Entity<InputState>,
+    smtp_starttls: bool,
     cancellable: bool,
-    error: Option<SharedString>,
+    /// Shown inside a dialog, which carries the title.
+    in_dialog: bool,
+    /// The IMAP and SMTP fields are shown.
+    servers_shown: bool,
+    error: Option<AccountError>,
+    details_shown: bool,
     checking: Option<Task<()>>,
     /// The address last looked up, and the server found for it.
     looked_up: Option<(String, Option<Found>)>,
@@ -91,7 +139,7 @@ pub struct AccountSetup {
     /// The server fields as the latest lookup filled them, to tell whether the user changed
     /// them. The next lookup empties them, so they never outlive the answer they came from.
     filled: Option<Servers>,
-    /// The user ticked that they checked servers found over plain HTTP or by DNS.
+    /// The user ticked that they trust servers found over plain HTTP or by DNS.
     servers_checked: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -117,16 +165,28 @@ impl AccountSetup {
         let host = input("imap.example.org", window, cx);
         let port = cx.new(|cx| InputState::new(window, cx).default_value(IMAPS_PORT));
         let username = input("Same as the email address", window, cx);
-        let mut subscriptions: Vec<Subscription> = [&email, &password, &host, &port, &username]
-            .into_iter()
-            .map(|input| {
-                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit(window, cx);
-                    }
-                })
+        let smtp_host = input("smtp.example.org", window, cx);
+        let smtp_port = cx.new(|cx| InputState::new(window, cx).default_value(SMTPS_PORT));
+        let smtp_username = input("Same as the IMAP username", window, cx);
+        let mut subscriptions: Vec<Subscription> = [
+            &email,
+            &password,
+            &host,
+            &port,
+            &username,
+            &smtp_host,
+            &smtp_port,
+            &smtp_username,
+        ]
+        .into_iter()
+        .map(|input| {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit(window, cx);
+                }
             })
-            .collect();
+        })
+        .collect();
         subscriptions.push(
             cx.subscribe_in(&email, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Blur = event {
@@ -144,8 +204,15 @@ impl AccountSetup {
             port,
             username,
             starttls: false,
+            smtp_host,
+            smtp_port,
+            smtp_username,
+            smtp_starttls: false,
             cancellable,
+            in_dialog: false,
+            servers_shown: false,
             error: None,
+            details_shown: false,
             checking: None,
             looked_up: None,
             looking_up: None,
@@ -159,24 +226,36 @@ impl AccountSetup {
     pub fn edit(mail: Entity<Mail>, account: &Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut setup = Self::new(mail, true, window, cx);
         setup.editing = Some(account.id);
+        setup.servers_shown = true;
         let email = account.identities.default_identity().email;
-        let username = if account.username == email {
-            String::new()
-        } else {
-            account.username.clone()
+        let unless = |value: &str, default: &str| match value == default {
+            true => String::new(),
+            false => value.to_owned(),
         };
+        let username = unless(&account.username, &email);
+        let smtp_username = unless(&account.smtp.username, &account.username);
         for (input, value) in [
             (&setup.email, email),
             (&setup.host, account.host.clone()),
             (&setup.port, account.port.to_string()),
             (&setup.username, username),
+            (&setup.smtp_host, account.smtp.host.clone()),
+            (&setup.smtp_port, account.smtp.port.to_string()),
+            (&setup.smtp_username, smtp_username),
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        setup.smtp_starttls = account.smtp.tls == TlsMode::StartTls;
         setup.password.update(cx, |password, cx| {
             password.set_placeholder("Leave empty to keep the saved password", window, cx);
         });
         setup
+    }
+
+    /// Shown in a dialog, which carries the title.
+    pub fn in_dialog(mut self) -> Self {
+        self.in_dialog = true;
+        self
     }
 
     pub fn form(&self, cx: &App) -> AccountForm {
@@ -188,6 +267,10 @@ impl AccountSetup {
             port: value(&self.port),
             starttls: self.starttls,
             username: value(&self.username),
+            smtp_host: value(&self.smtp_host),
+            smtp_port: value(&self.smtp_port),
+            smtp_starttls: self.smtp_starttls,
+            smtp_username: value(&self.smtp_username),
             editing: self.editing.is_some(),
         }
     }
@@ -195,6 +278,11 @@ impl AccountSetup {
     /// Whether the address's server is being looked up.
     pub fn looking_up(&self) -> bool {
         self.looking_up.is_some()
+    }
+
+    /// Whether the IMAP and SMTP fields show.
+    pub fn servers_shown(&self) -> bool {
+        self.servers_shown
     }
 
     fn servers(&self, cx: &App) -> Servers {
@@ -221,11 +309,17 @@ impl AccountSetup {
             .is_some_and(|(host, ..)| *host == self.servers(cx).0)
     }
 
-    /// A server found over plain HTTP or by DNS, still in the form and not yet checked.
+    /// A server found over plain HTTP or by DNS, still in the form and not yet trusted.
     fn unchecked_servers(&self, cx: &App) -> Option<&Found> {
+        let found = self.untrusted(cx)?;
+        (!self.servers_checked).then_some(found)
+    }
+
+    /// A server found over plain HTTP or by DNS, still in the form.
+    fn untrusted(&self, cx: &App) -> Option<&Found> {
         let (_, found) = self.looked_up.as_ref()?;
         let found = found.as_ref().filter(|found| !found.trusted())?;
-        (self.guessed_host_in_form(cx) && !self.servers_checked).then_some(found)
+        self.guessed_host_in_form(cx).then_some(found)
     }
 
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,6 +334,7 @@ impl AccountSetup {
                 window,
                 cx,
             );
+            self.set_smtp(None, window, cx);
         }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
@@ -260,6 +355,7 @@ impl AccountSetup {
         *answer = found.clone();
         let email = email.clone();
         let Some(found) = found.filter(|_| self.untouched(cx)) else {
+            self.servers_shown = true;
             return;
         };
         let username = if found.username.eq_ignore_ascii_case(&email) {
@@ -267,6 +363,7 @@ impl AccountSetup {
         } else {
             found.username.clone()
         };
+        self.set_smtp(Some(&found.smtp), window, cx);
         let servers = (found.host, found.port.to_string(), username, found.starttls);
         self.set_servers(servers, window, cx);
         self.servers_checked = false;
@@ -285,45 +382,74 @@ impl AccountSetup {
         self.starttls = starttls;
     }
 
-    /// The line under the address about its lookup, and whether it asks the user to check.
-    fn lookup_line(&self, cx: &App) -> Option<(SharedString, bool)> {
+    /// Fills the SMTP fields with `smtp`, or empties them.
+    fn set_smtp(&mut self, smtp: Option<&SmtpServer>, window: &mut Window, cx: &mut Context<Self>) {
+        let (host, port, username) = smtp.map_or_else(
+            || (String::new(), SMTPS_PORT.to_owned(), String::new()),
+            |smtp| (smtp.host.clone(), smtp.port.to_string(), smtp.username.clone()),
+        );
+        let imap_username = self.username.read(cx).value().trim().to_owned();
+        let email = self.email.read(cx).value().trim().to_owned();
+        let username = match username.eq_ignore_ascii_case(&email) || username == imap_username {
+            true => String::new(),
+            false => username,
+        };
+        for (input, value) in [
+            (&self.smtp_host, host),
+            (&self.smtp_port, port),
+            (&self.smtp_username, username),
+        ] {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.smtp_starttls = smtp.is_some_and(|smtp| smtp.tls == TlsMode::StartTls);
+    }
+
+    /// The line under the password about the lookup: "Found settings for example.com · IMAP 993
+    /// TLS · SMTP 465 TLS".
+    pub fn lookup_line(&self, cx: &App) -> Option<SharedString> {
         if self.looking_up.is_some() {
-            return Some(("Looking up the server…".into(), false));
+            return Some("Looking up the server…".into());
         }
         let (email, found) = self.looked_up.as_ref()?;
         let domain = email.rsplit('@').next().unwrap_or_default();
         let Some(found) = found else {
-            return Some((
-                format!("No settings found for {domain}. Enter the server from your provider.").into(),
-                false,
-            ));
+            return Some(format!("No settings found for {domain}. Enter the servers from your provider.").into());
         };
         if !self.guessed_host_in_form(cx) {
             return None;
         }
-        let line = match &found.source {
-            Source::Domain => format!("Found in {domain}'s own settings."),
-            Source::Ispdb => format!(
-                "Found in Thunderbird's provider database{}.",
-                found
-                    .provider
-                    .as_ref()
-                    .map_or_default(|provider| format!(" ({provider})"))
-            ),
-            Source::DomainOverHttp => format!(
-                "Found in {domain}'s settings over an unencrypted connection, which someone on \
-                 the network could have changed. Check the server before connecting."
-            ),
-            Source::Mx(exchanger) => format!(
-                "Guessed from {domain}'s mail server, {exchanger}, which someone on the network \
-                 could have changed. Check the server before connecting."
-            ),
-        };
-        Some((line.into(), !found.trusted()))
+        let smtp = &found.smtp;
+        Some(
+            format!(
+                "Found settings for {domain} · IMAP {} · SMTP {}",
+                security(found.port, found.starttls),
+                security(smtp.port, smtp.tls == TlsMode::StartTls)
+            )
+            .into(),
+        )
     }
 
-    /// The sentence under the form when the account can't be added.
-    pub fn error(&self) -> Option<&SharedString> {
+    /// Why the found server can't be trusted, as the notice under the server line says it.
+    fn untrusted_notice(&self, found: &Found) -> String {
+        let domain = self
+            .looked_up
+            .as_ref()
+            .and_then(|(email, _)| email.rsplit('@').next())
+            .unwrap_or_default();
+        match &found.source {
+            Source::Mx(exchanger) => format!(
+                "Guessed from {domain}'s mail server, {exchanger}. Someone on the network could have \
+                 changed it, so check it with your provider."
+            ),
+            _ => format!(
+                "{domain} sent these settings over an unencrypted connection. Someone on the network \
+                 could have changed them, so check them with your provider."
+            ),
+        }
+    }
+
+    /// Why the account can't be added, under the field it concerns.
+    pub fn error(&self) -> Option<&AccountError> {
         self.error.as_ref()
     }
 
@@ -336,22 +462,27 @@ impl AccountSetup {
         self.checking.is_some()
     }
 
+    fn fail(&mut self, error: AccountError, cx: &mut Context<Self>) {
+        if error.field == AccountField::Server {
+            self.servers_shown = true;
+        }
+        self.error = Some(error);
+        self.details_shown = false;
+        cx.notify();
+    }
+
     fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.checking.is_some() {
             return;
         }
-        if self.unchecked_servers(cx).is_some() {
-            self.error = Some("Check the server, then tick \u{201c}I checked this server\u{201d}.".into());
-            cx.notify();
+        if let Some(found) = self.unchecked_servers(cx) {
+            let message = format!("Check the server, then tick \u{201c}I trust {}\u{201d}.", found.host);
+            self.fail(AccountError::new(AccountField::Server, message), cx);
             return;
         }
         let account = match self.form(cx).validate() {
             Ok(account) => account,
-            Err(error) => {
-                self.error = Some(error.into());
-                cx.notify();
-                return;
-            }
+            Err(error) => return self.fail(error, cx),
         };
         self.error = None;
         let editing = self.editing;
@@ -365,13 +496,116 @@ impl AccountSetup {
                 this.checking = None;
                 match added {
                     Ok(()) => cx.emit(SetupEvent::Added),
-                    Err(error) => this.error = Some(error.into()),
+                    Err(error) => this.fail(error, cx),
                 }
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The error under `field`, with what the OS said behind "Details".
+    fn error_under(&self, field: AccountField, cx: &Context<Self>) -> Option<AnyElement> {
+        let error = self.error.as_ref().filter(|error| error.field == field)?;
+        let theme = cx.theme();
+        let id = match field {
+            AccountField::Email => "setup-error-email",
+            AccountField::Password => "setup-error-password",
+            AccountField::Server => "setup-error-server",
+            AccountField::Form => "setup-error",
+        };
+        Some(
+            v_flex()
+                .id(id)
+                .test_support()
+                .gap(theme.spacing_tokens().xs)
+                .text_role(TextRole::Chrome)
+                .child(
+                    h_flex()
+                        .gap(theme.spacing_tokens().sm)
+                        .flex_wrap()
+                        .child(div().text_color(theme.danger).child(error.message.clone()))
+                        .when(error.detail.is_some(), |line| {
+                            line.child(
+                                Button::new("setup-error-details")
+                                    .link()
+                                    .label(if self.details_shown { "Hide details" } else { "Details" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.details_shown = !this.details_shown;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .when_some(error.detail.clone().filter(|_| self.details_shown), |error, detail| {
+                    error.child(
+                        div()
+                            .id("setup-error-detail")
+                            .test_support()
+                            .text_role(TextRole::Chrome)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn server_fields(&self, protocol: &'static str, cx: &Context<Self>) -> impl IntoElement {
+        let checking = self.checking.is_some();
+        let smtp = protocol == "SMTP";
+        let (host, port, username, starttls) = match smtp {
+            true => (&self.smtp_host, &self.smtp_port, &self.smtp_username, self.smtp_starttls),
+            false => (&self.host, &self.port, &self.username, self.starttls),
+        };
+        let ids = match smtp {
+            true => ["setup-smtp-host", "setup-smtp-port", "setup-smtp-security", "setup-smtp-username"],
+            false => ["setup-host", "setup-port", "setup-security", "setup-username"],
+        };
+        let [host_id, port_id, security_id, username_id] = ids;
+        v_form()
+            .child(
+                field()
+                    .label(format!("{protocol} server"))
+                    .child(named(host_id, Input::new(host).large().disabled(checking))),
+            )
+            .child(
+                field()
+                    .label("Port")
+                    .child(named(port_id, Input::new(port).large().disabled(checking))),
+            )
+            .child(
+                field().label("Security").child(
+                    ButtonGroup::new(security_id)
+                        .outline()
+                        .disabled(checking)
+                        .child(
+                            Button::new(SharedString::from(format!("{security_id}-tls")))
+                                .label("TLS")
+                                .selected(!starttls),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("{security_id}-starttls")))
+                                .label("STARTTLS")
+                                .selected(starttls),
+                        )
+                        .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+                            let starttls = picked.first() == Some(&1);
+                            match smtp {
+                                true => this.smtp_starttls = starttls,
+                                false => this.starttls = starttls,
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                field()
+                    .label("Username")
+                    .child(named(username_id, Input::new(username).large().disabled(checking))),
+            )
     }
 }
 
@@ -381,122 +615,140 @@ impl Render for AccountSetup {
         let space = theme.spacing_tokens();
         let checking = self.checking.is_some();
         let lookup_line = self.lookup_line(cx);
-        let confirm = lookup_line.as_ref().is_some_and(|(_, warning)| *warning);
-        let (title, commit) = match self.editing {
-            Some(_) => ("Edit account", "Save"),
-            None => ("Add a mail account", "Add account"),
+        let found_line = lookup_line.is_some() && self.guessed_host_in_form(cx);
+        let notice = self.untrusted(cx).map(|found| (self.untrusted_notice(found), found.host.clone()));
+        let (title, commit, back) = match self.editing {
+            Some(_) => ("Edit account", "Save", "Cancel"),
+            None => ("Add a mail account", "Sign in", "Back"),
         };
+        let form = v_flex()
+            .id("setup-form")
+            .test_support()
+            .w(theme::welcome_card_width())
+            .max_w_full()
+            .gap(space.lg)
+            .when(!self.in_dialog, |form| {
+                form.child(
+                    v_flex()
+                        .gap(space.xs)
+                        .child(div().text_role(TextRole::ViewTitle).child(title))
+                        .child(
+                            div()
+                                .text_role(TextRole::Chrome)
+                                .text_color(theme.muted_foreground)
+                                .child("Use an app password from your mail provider. It is kept in the system keyring."),
+                        ),
+                )
+            })
+            .child(
+                v_form()
+                    .child(
+                        field()
+                            .label("Email address")
+                            .child(named("setup-email", Input::new(&self.email).large().disabled(checking))),
+                    )
+                    .children(self.error_under(AccountField::Email, cx))
+                    .child(
+                        field().label("App password").child(named(
+                            "setup-password",
+                            Input::new(&self.password)
+                                .large()
+                                .mask_toggle()
+                                .disabled(checking),
+                        )),
+                    )
+                    .children(self.error_under(AccountField::Password, cx)),
+            )
+            .when_some(lookup_line, |form, line| {
+                form.child(
+                    h_flex()
+                        .id("setup-lookup")
+                        .test_support()
+                        .gap(space.sm)
+                        .text_role(TextRole::Chrome)
+                        .text_color(theme.muted_foreground)
+                        .child(line)
+                        .when(found_line && !self.servers_shown, |line| {
+                            line.child(
+                                Button::new("setup-edit-servers")
+                                    .link()
+                                    .label("Edit")
+                                    .disabled(checking)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.servers_shown = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .when_some(notice, |form, (notice, host)| {
+                form.child(
+                    v_flex()
+                        .id("setup-untrusted")
+                        .test_support()
+                        .gap(space.sm)
+                        .p(space.md)
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_role(TextRole::Chrome)
+                        .child(notice)
+                        .child(
+                            Checkbox::new("setup-servers-checked")
+                                .label(format!("I trust {host}"))
+                                .checked(self.servers_checked)
+                                .disabled(checking)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.servers_checked = *checked;
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .when(self.servers_shown, |form| {
+                form.child(self.server_fields("IMAP", cx))
+                    .child(self.server_fields("SMTP", cx))
+            })
+            .children(self.error_under(AccountField::Server, cx))
+            .children(self.error_under(AccountField::Form, cx))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(space.sm)
+                    .when(self.cancellable, |buttons| {
+                        buttons.child(
+                            Button::new("cancel-setup")
+                                .ghost()
+                                .large()
+                                .label(back)
+                                .disabled(checking)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
+                        )
+                    })
+                    .child(
+                        Button::new("add-account")
+                            .primary()
+                            .large()
+                            .label(commit)
+                            .loading(checking)
+                            .disabled(checking)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            );
+        if self.in_dialog {
+            return form.into_any_element();
+        }
         v_flex()
             .id("account-setup")
             .size_full()
             .items_center()
-            .justify_center()
             .overflow_y_scroll()
             .p(space.xl)
-            .child(
-                v_flex()
-                    .w(theme::setup_form_width())
-                    .max_w_full()
-                    .gap(space.lg)
-                    .child(
-                        v_flex()
-                            .gap(space.xs)
-                            .child(div().text_role(TextRole::ViewTitle).child(title))
-                            .child(
-                                div()
-                                    .text_role(TextRole::Chrome)
-                                    .text_color(theme.muted_foreground)
-                                    .child("Use an app password from your mail provider. It is kept in the system keyring."),
-                            ),
-                    )
-                    .child(
-                        v_form()
-                            .child(
-                                field()
-                                    .label("Email address")
-                                    .child(named("setup-email", Input::new(&self.email)))
-                                    .when_some(lookup_line, |field, (line, warning)| {
-                                        let colour = if warning {
-                                            theme.warning
-                                        } else {
-                                            theme.muted_foreground
-                                        };
-                                        field.description_fn(move |_, _| {
-                                            div()
-                                                .id("setup-lookup")
-                                                .test_support()
-                                                .text_color(colour)
-                                                .child(line.clone())
-                                        })
-                                    }),
-                            )
-                            .child(
-                                field()
-                                    .label("App password")
-                                    .child(named("setup-password", Input::new(&self.password).mask_toggle())),
-                            )
-                            .child(field().label("IMAP server").child(named("setup-host", Input::new(&self.host))))
-                            .child(field().label("Port").child(named("setup-port", Input::new(&self.port))))
-                            .child(
-                                field().label("Security").child(
-                                    RadioGroup::horizontal("security")
-                                        .child(Radio::new("tls").label("TLS"))
-                                        .child(Radio::new("starttls").label("STARTTLS"))
-                                        .selected_index(Some(usize::from(self.starttls)))
-                                        .on_click(cx.listener(|this, index: &usize, _, cx| {
-                                            this.starttls = *index == 1;
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                            .child(field().label("Username").child(named("setup-username", Input::new(&self.username))))
-                            .when(confirm, |form| {
-                                form.child(
-                                    field().child(
-                                        Checkbox::new("setup-servers-checked")
-                                            .label("I checked this server")
-                                            .checked(self.servers_checked)
-                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                                this.servers_checked = *checked;
-                                                this.error = None;
-                                                cx.notify();
-                                            })),
-                                    ),
-                                )
-                            }),
-                    )
-                    .when_some(self.error.clone(), |form, error| {
-                        form.child(
-                            div()
-                                .id("setup-error")
-                                .test_support()
-                                .text_role(TextRole::Chrome)
-                                .text_color(theme.danger)
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap(space.sm)
-                            .when(self.cancellable, |buttons| {
-                                buttons.child(
-                                    Button::new("cancel-setup")
-                                        .ghost()
-                                        .label("Cancel")
-                                        .disabled(checking)
-                                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
-                                )
-                            })
-                            .child(
-                                Button::new("add-account")
-                                    .primary()
-                                    .label(if checking { "Connecting…" } else { commit })
-                                    .disabled(checking)
-                                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                            ),
-                    ),
-            )
+            .pt(theme::setup_top_margin())
+            .child(form)
+            .into_any_element()
     }
 }
 
@@ -662,6 +914,192 @@ mod tests {
         );
     }
 
+    /// Renders the form; for each id, whether it shows.
+    fn shown<const N: usize>(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        ids: [&'static str; N],
+    ) -> [bool; N] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            ids.map(|id| window.try_find(id).is_some())
+        })
+        .unwrap()
+    }
+
+    fn top(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> gpui_kit::Pixels {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds().origin.y
+        })
+        .unwrap()
+    }
+
+    const FIELDS: [&str; 6] = [
+        "setup-email",
+        "setup-password",
+        "setup-host",
+        "setup-smtp-host",
+        "setup-smtp-security",
+        "setup-edit-servers",
+    ];
+
+    #[gpui_kit::test]
+    async fn only_the_address_and_app_password_show_until_edit_reveals_imap_and_smtp(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let empty = shown(cx, window, FIELDS);
+        let height = cx
+            .update_window(window, |_, window, _| window.find("setup-email").bounds().size.height)
+            .unwrap();
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let line = cx.update(|cx| setup.read(cx).lookup_line(cx));
+        let found = shown(cx, window, FIELDS);
+        cx.update_window(window, |_, window, cx| window.click("setup-edit-servers", cx))
+            .unwrap();
+        let edited = shown(cx, window, FIELDS);
+        let form = cx.update(|cx| setup.read(cx).form(cx));
+        assert_eq!(
+            (
+                empty,
+                height,
+                line,
+                found,
+                edited,
+                (form.host, form.port, form.smtp_host, form.smtp_port)
+            ),
+            (
+                [true, true, false, false, false, false],
+                gpui_kit::px(40.),
+                Some("Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS".into()),
+                [true, true, false, false, false, true],
+                [true, true, true, true, true, false],
+                (
+                    "imap.example.com".to_owned(),
+                    "993".to_owned(),
+                    "smtp.example.com".to_owned(),
+                    "465".to_owned()
+                )
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_guessed_server_is_one_notice_with_a_trust_checkbox(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        let (line, notice, label, warnings) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.find("setup-lookup").bounds(),
+                    window.find("setup-untrusted").bounds(),
+                    window
+                        .find("setup-servers-checked")
+                        .label()
+                        .map(str::to_owned),
+                    ["setup-error", "setup-error-server"].map(|id| window.try_find(id).is_some()),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            (notice.origin.y >= line.bottom(), label, warnings),
+            (true, Some("I trust imap.example.com".to_owned()), [false, false])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_form_stays_put_as_the_lookup_line_appears(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let before = (top(cx, window, "setup-email"), top(cx, window, "setup-password"));
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        let [line, notice] = shown(cx, window, ["setup-lookup", "setup-untrusted"]);
+        let after = (top(cx, window, "setup-email"), top(cx, window, "setup-password"));
+        assert_eq!((line, notice, after), (true, true, before));
+    }
+
+    #[gpui_kit::test]
+    async fn errors_sit_under_their_field_with_details_behind_a_toggle(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup
+                    .email
+                    .update(cx, |input, cx| input.set_value("grace@example.org", window, cx));
+                setup.submit(window, cx);
+            });
+        })
+        .unwrap();
+        let password = top(cx, window, "setup-password");
+        let refused = top(cx, window, "setup-error-password");
+        cx.update(|cx| {
+            setup.update(cx, |setup, cx| {
+                setup.fail(
+                    AccountError {
+                        field: AccountField::Server,
+                        message: "Can't reach imap.example.org:993. Check the server and port.".into(),
+                        detail: Some("Connection refused (os error 111)".into()),
+                    },
+                    cx,
+                );
+            });
+        });
+        let [password_error, server_error, detail] = shown(
+            cx,
+            window,
+            ["setup-error-password", "setup-error-server", "setup-error-detail"],
+        );
+        let username = top(cx, window, "setup-smtp-username");
+        let unreachable = top(cx, window, "setup-error-server");
+        cx.update_window(window, |_, window, cx| window.click("setup-error-details", cx))
+            .unwrap();
+        let [detail_shown] = shown(cx, window, ["setup-error-detail"]);
+        assert_eq!(
+            (
+                refused > password,
+                password_error,
+                server_error,
+                unreachable > username,
+                detail,
+                detail_shown
+            ),
+            (true, false, true, true, false, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn connecting_disables_the_form_and_spins_the_sign_in_button(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup
+                    .host
+                    .update(cx, |input, cx| input.set_value("127.0.0.1", window, cx));
+                setup.port.update(cx, |input, cx| input.set_value("9", window, cx));
+            });
+        })
+        .unwrap();
+        let (connecting, ..) = submit(cx, window, &setup);
+        let label = cx
+            .update_window(window, |_, window, _| {
+                window.find("add-account").label().map(str::to_owned)
+            })
+            .unwrap();
+        let again = cx
+            .update_window(window, |_, window, cx| {
+                setup.update(cx, |setup, cx| setup.submit(window, cx));
+                setup.read(cx).checking()
+            })
+            .unwrap();
+        assert_eq!((connecting, label, again), (true, Some("Sign in".to_owned()), true));
+    }
+
     fn alice() -> AccountForm {
         AccountForm {
             email: " alice@example.org ".into(),
@@ -670,6 +1108,10 @@ mod tests {
             port: "993".into(),
             starttls: false,
             username: String::new(),
+            smtp_host: String::new(),
+            smtp_port: "465".into(),
+            smtp_starttls: false,
+            smtp_username: String::new(),
             editing: false,
         }
     }
@@ -694,6 +1136,7 @@ mod tests {
                 host: "imap.example.org".into(),
                 port: 993,
                 username: "alice@example.org".into(),
+                smtp: SmtpServer::named_like("imap.example.org", "alice@example.org"),
             })
         );
     }
@@ -704,7 +1147,13 @@ mod tests {
             port: "imaps".into(),
             ..alice()
         };
-        assert_eq!(form.validate(), Err("The port is a number, usually 993.".into()));
+        assert_eq!(
+            form.validate(),
+            Err(AccountError::new(
+                AccountField::Server,
+                "The IMAP port is a number, usually 993."
+            ))
+        );
     }
 
     #[test]
@@ -713,10 +1162,10 @@ mod tests {
             email: "alice".into(),
             ..alice()
         };
+        let error = form.validate().unwrap_err();
         assert!(
-            form.validate()
-                .unwrap_err()
-                .starts_with("Enter your email address")
+            error.field == AccountField::Email && error.message.starts_with("Enter your email address"),
+            "{error:?}"
         );
     }
 
@@ -726,7 +1175,10 @@ mod tests {
             password: String::new(),
             ..alice()
         };
-        assert_eq!(form.validate(), Err("Enter the app password.".into()));
+        assert_eq!(
+            form.validate(),
+            Err(AccountError::new(AccountField::Password, "Enter the app password."))
+        );
     }
 
     #[test]
@@ -738,7 +1190,30 @@ mod tests {
         };
         assert_eq!(
             form.validate(),
-            Err("STARTTLS isn't supported yet. Use the server's TLS port, usually 993.".into())
+            Err(AccountError::new(
+                AccountField::Server,
+                "STARTTLS isn't supported for IMAP yet. Use the server's TLS port, usually 993."
+            ))
+        );
+    }
+
+    #[test]
+    fn smtp_takes_its_own_server_port_security_and_username() {
+        let form = AccountForm {
+            smtp_host: "submit.example.org".into(),
+            smtp_port: "587".into(),
+            smtp_starttls: true,
+            smtp_username: "alice.smtp".into(),
+            ..alice()
+        };
+        assert_eq!(
+            form.validate().map(|account| account.smtp),
+            Ok(SmtpServer {
+                host: "submit.example.org".into(),
+                port: 587,
+                tls: TlsMode::StartTls,
+                username: "alice.smtp".into(),
+            })
         );
     }
 }

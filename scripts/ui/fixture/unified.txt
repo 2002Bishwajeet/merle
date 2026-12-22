@@ -10,6 +10,7 @@ click setup-email
 type bob@rust-mail.test
 click setup-password
 type bob-fixture-pw
+wait-idle
 click setup-host
 type 127.0.0.1
 click setup-port

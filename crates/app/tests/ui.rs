@@ -1101,16 +1101,34 @@ async fn enter_on_the_welcome_opens_the_account_setup(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_add_account_skips_the_welcome(cx: &mut TestAppContext) {
+async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "settings-add-account");
+    let (welcome, screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (
+            inbox.welcome().is_some(),
+            inbox.setup().is_some(),
+            inbox.settings().is_some(),
+        )
+    });
+    let (dialog, form, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("setup-form").is_some(),
+                window.try_find("add-account").and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "cancel-setup");
+    let closed = cx
+        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
     assert_eq!(
-        cx.update(|cx| {
-            let inbox = inbox.read(cx);
-            (inbox.welcome().is_some(), inbox.setup().is_some())
-        }),
-        (false, true)
+        (welcome, screen, settings, dialog, form, save, closed),
+        (false, false, true, true, true, Some("Sign in".to_owned()), false)
     );
 }
 

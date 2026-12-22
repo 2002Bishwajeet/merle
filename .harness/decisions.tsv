@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T06:12:31+01:00	start	new branch from origin/main	no remote branch for #257	git ls-remote exit 2	started
+2026-12-22T06:12:31+01:00	implement	AccountError{field,message,detail} returned by add/edit_account	place errors under their field and keep OS detail apart for Details	crates/app/src/mail.rs	done
+2026-12-22T06:12:31+01:00	implement	NewAccount carries SmtpServer (engine type) instead of named_like in Mail	Edit reveals SMTP fields; no engine change needed	crates/app/src/mail.rs	done
+2026-12-22T06:12:31+01:00	implement	auth-error screenshot in fixture/alice.txt, not onboarding.txt	onboarding.txt runs without the mail fixture; a refused login needs a server	scripts/ui/fixture/alice.txt	done
+2026-12-22T06:12:31+01:00	implement	settings Add/Edit account open AccountSetup in a gpui-kit dialog; first-run stays full-screen	DESIGN.md Settings: account edits are a dialog with one Save	crates/app/src/inbox.rs	done
+2026-12-22T06:12:31+01:00	implement	new layout constant theme::setup_top_margin (96px) replaces unused setup_form_width	form must be top-anchored; DESIGN.md gives no top offset	crates/app/src/theme/mod.rs	done
