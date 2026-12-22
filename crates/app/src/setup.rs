@@ -65,7 +65,7 @@ impl AccountForm {
         if host.is_empty() {
             return server("Enter the IMAP server, like imap.example.org.");
         }
-        let Some(port) = port(&self.port) else {
+        let Some(port) = parse_port(&self.port) else {
             return server("The IMAP port is a number, usually 993.");
         };
         if self.starttls {
@@ -75,7 +75,7 @@ impl AccountForm {
             .filter(|name| !name.is_empty())
             .unwrap_or(email);
         let named = SmtpServer::named_like(host, username);
-        let Some(smtp_port) = port(&self.smtp_port) else {
+        let Some(smtp_port) = parse_port(&self.smtp_port) else {
             return server("The SMTP port is a number, usually 465.");
         };
         let smtp = SmtpServer {
@@ -104,7 +104,7 @@ impl AccountForm {
     }
 }
 
-fn port(typed: &str) -> Option<u16> {
+fn parse_port(typed: &str) -> Option<u16> {
     typed.trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
@@ -675,19 +675,21 @@ impl Render for AccountSetup {
                     .child(
                         field()
                             .label("Email address")
-                            .child(named("setup-email", Input::new(&self.email).large().disabled(checking))),
+                            .child(named("setup-email", Input::new(&self.email).large().disabled(checking)))
+                            .children(self.error_under(AccountField::Email, cx)),
                     )
-                    .children(self.error_under(AccountField::Email, cx))
                     .child(
-                        field().label("App password").child(named(
-                            "setup-password",
-                            Input::new(&self.password)
-                                .large()
-                                .mask_toggle()
-                                .disabled(checking),
-                        )),
-                    )
-                    .children(self.error_under(AccountField::Password, cx)),
+                        field()
+                            .label("App password")
+                            .child(named(
+                                "setup-password",
+                                Input::new(&self.password)
+                                    .large()
+                                    .mask_toggle()
+                                    .disabled(checking),
+                            ))
+                            .children(self.error_under(AccountField::Password, cx)),
+                    ),
             )
             .when_some(lookup_line, |form, line| {
                 form.child(

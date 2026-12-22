@@ -335,7 +335,10 @@ impl From<String> for AccountError {
 
 impl std::fmt::Display for AccountError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        match &self.detail {
+            Some(detail) => write!(f, "{} ({detail})", self.message),
+            None => f.write_str(&self.message),
+        }
     }
 }
 
@@ -1413,7 +1416,12 @@ impl Mail {
         };
         let logging_in = self.log_in(Login::new(&account, password, self.profile.tls.clone()), account);
         let checking = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
-        cx.background_spawn(async move { checking.await.unwrap_or_else(|error| Err(error.to_string())) })
+        cx.background_spawn(async move {
+            checking
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Stops syncing `account` and takes it away at once, then removes it with all its mail

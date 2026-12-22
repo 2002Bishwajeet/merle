@@ -7,3 +7,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T06:12:31+01:00	implement	new layout constant theme::setup_top_margin (96px) replaces unused setup_form_width	form must be top-anchored; DESIGN.md gives no top offset	crates/app/src/theme/mod.rs	done
 2026-12-22T06:25:58+01:00	implement	inbox idle check also waits on the dialog setup (WeakEntity)	driver wait-idle must cover lookups in the Settings dialog (settings.txt)	crates/app/src/inbox.rs	done
 2026-12-22T06:25:58+01:00	verify	stopped local clippy; ci-gate verify runs the tests under the throttle	machine lock held by other lanes for 45+ min	/tmp log	waiting
+2026-12-22T06:36:57+01:00	fix	CI round 1: errors inside their Field, parse_port rename, test_account maps AccountError	compile errors E0271 E0618 E0308	CI run 50981606893	fixed
