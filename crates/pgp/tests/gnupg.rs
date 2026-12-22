@@ -56,6 +56,62 @@ fn text(opened: &Opened) -> String {
     opened.message.text.clone().unwrap_or_default()
 }
 
+/// A throwaway GnuPG home holding Alice's secret key; `None` when `gpg` is not installed. `gpg`
+/// runs in the home and is given only paths relative to it: the MSYS build Git for Windows ships
+/// reads `C:\...` as a relative path.
+struct GnuPg(PathBuf);
+
+impl GnuPg {
+    #[allow(clippy::print_stderr, clippy::unwrap_in_result)] // guard: a skipped test says why on the test console; a non-UTF-8 temp path is a setup error that must fail
+    fn with_alice(name: &str) -> Option<GnuPg> {
+        if Command::new("gpg").arg("--version").output().is_err() {
+            eprintln!("gpg not installed; skipping");
+            return None;
+        }
+        let home = std::env::temp_dir().join(format!("rm-pgp-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let gpg = GnuPg(home);
+        let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
+        let import = gpg.run(&["--import", &key]);
+        assert!(import.status.success(), "{import:?}");
+        Some(gpg)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new("gpg")
+            .current_dir(&self.0)
+            .args(["--homedir", "."])
+            .args([
+                "--batch",
+                "--yes",
+                "--pinentry-mode",
+                "loopback",
+                "--trust-model",
+                "always",
+            ])
+            .args(["--passphrase", ALICE_PASSPHRASE, "--status-fd", "2"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Writes `name` in the home and returns the path to give `gpg`.
+    fn write(&self, name: &str, data: &[u8]) -> String {
+        std::fs::write(self.0.join(name), data).unwrap();
+        name.to_owned()
+    }
+}
+
+impl Drop for GnuPg {
+    fn drop(&mut self) {
+        let _ = Command::new("gpgconf")
+            .current_dir(&self.0)
+            .args(["--homedir", ".", "--kill", "all"])
+            .output();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn imports_passphrase_protected_secret_key() {
     let mut store = MemoryStore::default();
@@ -307,62 +363,6 @@ fn inline_encrypted_decrypts_and_verifies() {
         ),
         (true, Some(by_bob(SignatureStatus::Valid)), true, false)
     );
-}
-
-/// A throwaway GnuPG home holding Alice's secret key; `None` when `gpg` is not installed. `gpg`
-/// runs in the home and is given only paths relative to it: the MSYS build Git for Windows ships
-/// reads `C:\...` as a relative path.
-struct GnuPg(PathBuf);
-
-impl GnuPg {
-    #[allow(clippy::print_stderr, clippy::unwrap_in_result)] // guard: a skipped test says why on the test console; a non-UTF-8 temp path is a setup error that must fail
-    fn with_alice(name: &str) -> Option<GnuPg> {
-        if Command::new("gpg").arg("--version").output().is_err() {
-            eprintln!("gpg not installed; skipping");
-            return None;
-        }
-        let home = std::env::temp_dir().join(format!("rm-pgp-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let gpg = GnuPg(home);
-        let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
-        let import = gpg.run(&["--import", &key]);
-        assert!(import.status.success(), "{import:?}");
-        Some(gpg)
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new("gpg")
-            .current_dir(&self.0)
-            .args(["--homedir", "."])
-            .args([
-                "--batch",
-                "--yes",
-                "--pinentry-mode",
-                "loopback",
-                "--trust-model",
-                "always",
-            ])
-            .args(["--passphrase", ALICE_PASSPHRASE, "--status-fd", "2"])
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    /// Writes `name` in the home and returns the path to give `gpg`.
-    fn write(&self, name: &str, data: &[u8]) -> String {
-        std::fs::write(self.0.join(name), data).unwrap();
-        name.to_owned()
-    }
-}
-
-impl Drop for GnuPg {
-    fn drop(&mut self) {
-        let _ = Command::new("gpgconf")
-            .current_dir(&self.0)
-            .args(["--homedir", ".", "--kill", "all"])
-            .output();
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn alice_to_bob() -> mail_mime::Draft {

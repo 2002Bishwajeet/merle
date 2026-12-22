@@ -489,6 +489,20 @@ mod tests {
         }
     }
 
+    fn desktop() -> Desktop {
+        Desktop {
+            notifier: Notifier::default(),
+            keep_running: true,
+            viewing: Vec::new(),
+            unread: 0,
+            saves: None,
+            shown: BTreeMap::new(),
+            requests: async_channel::unbounded().0,
+            #[cfg(any(target_os = "linux", windows))]
+            tray: None,
+        }
+    }
+
     #[test]
     fn a_message_shows_its_sender_name_and_subject() {
         let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
@@ -555,20 +569,6 @@ mod tests {
         std::fs::write(&blocker, "").unwrap();
         let held = lock(&blocker.join("state/notifications.lock"));
         assert!(matches!(held, Ok(None)));
-    }
-
-    fn desktop() -> Desktop {
-        Desktop {
-            notifier: Notifier::default(),
-            keep_running: true,
-            viewing: Vec::new(),
-            unread: 0,
-            saves: None,
-            shown: BTreeMap::new(),
-            requests: async_channel::unbounded().0,
-            #[cfg(any(target_os = "linux", windows))]
-            tray: None,
-        }
     }
 
     fn new_mail(uid: u32) -> NewMail {
@@ -659,16 +659,6 @@ mod tests {
         };
         let opened = [message(None, None, false), summary].map(|alert| target(&alert));
         assert_eq!(opened, [Some(new_mail(1).key), None]);
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    #[test]
-    fn the_tooltip_counts_unread_mail() {
-        let labels: Vec<String> = [0, 1, 42].into_iter().map(unread_label).collect();
-        assert_eq!(
-            labels,
-            ["No unread mail", "1 unread message", "42 unread messages"]
-        );
     }
 
     #[gpui_kit::test]

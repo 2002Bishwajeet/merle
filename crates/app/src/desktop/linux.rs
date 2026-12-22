@@ -178,3 +178,17 @@ impl ksni::Tray for Tray {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tooltip_counts_unread_mail() {
+        let labels: Vec<String> = [0, 1, 42].into_iter().map(unread_label).collect();
+        assert_eq!(
+            labels,
+            ["No unread mail", "1 unread message", "42 unread messages"]
+        );
+    }
+}

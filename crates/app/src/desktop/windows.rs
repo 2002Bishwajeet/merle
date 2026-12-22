@@ -12,7 +12,7 @@ use ::windows::UI::Notifications::{
 use ::windows::core::{HSTRING, IInspectable};
 use async_channel::Sender;
 use engine::Alert;
-use gpui_kit::App;
+use gpui_kit::{App, AppContext as _};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
