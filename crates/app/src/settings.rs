@@ -364,6 +364,17 @@ impl SettingsScreen {
         cx.notify();
     }
 
+    fn decide_pending_key(&mut self, email: &str, use_it: bool, cx: &mut Context<Self>) {
+        if let Err(error) = self
+            .mail
+            .update(cx, |mail, _| mail.decide_pending_key(email, use_it))
+        {
+            self.keys_note = Some((error.into(), true));
+        }
+        self.reload_keys(cx);
+        cx.notify();
+    }
+
     fn copy_contact_key(&mut self, email: &str, cx: &mut Context<Self>) {
         let armored = self.mail.read(cx).armored_contact_key(email);
         self.copy(armored, cx);
@@ -1345,12 +1356,32 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
         move |key, cx| {
             let (email, this) = (key.email.clone(), this.clone());
             let (decided, on_decide) = (email.clone(), this.clone());
+            let mut description = format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin));
+            if let Some(pending) = &key.pending {
+                description.push_str(&format!(" · Mail offered a new key: {}", spaced(&pending.0)));
+            }
+            let pending = key.pending.is_some().then(|| {
+                let decide = |use_it: bool, label: &'static str| {
+                    let (email, this) = (email.clone(), this.clone());
+                    let id = if use_it { "use" } else { "dismiss" };
+                    Button::new(SharedString::from(format!("{id}-pending-key-{email}")))
+                        .outline()
+                        .small()
+                        .label(label)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| this.decide_pending_key(&email, use_it, cx))
+                                .ok();
+                        })
+                };
+                [decide(true, "Use new key"), decide(false, "Keep this key")]
+            });
             (
                 key.email.clone(),
-                format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin)),
+                description,
                 h_flex()
                     .flex_none()
                     .gap(cx.theme().spacing_tokens().sm)
+                    .children(pending.into_iter().flatten())
                     .child(
                         RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
                             .children(Acceptance::ALL.iter().map(|acceptance| {
