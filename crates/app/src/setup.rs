@@ -500,7 +500,10 @@ impl AccountSetup {
         if self.checking.is_some() {
             return;
         }
-        if let Some(confirmation) = self.confirmation(cx).filter(|_| self.unchecked_servers(cx).is_some()) {
+        if let Some(confirmation) = self
+            .confirmation(cx)
+            .filter(|_| self.unchecked_servers(cx).is_some())
+        {
             self.error = Some(format!("Check the servers, then tick \u{201c}{confirmation}\u{201d}.").into());
             cx.notify();
             return;
@@ -663,7 +666,11 @@ impl Render for AccountSetup {
                                         })),
                                 ),
                             )
-                            .child(field().label("Username").child(named("setup-username", Input::new(&self.username))))
+                            .child(
+                                field()
+                                    .label("Username")
+                                    .child(named("setup-username", Input::new(&self.username))),
+                            )
                             .child(
                                 field()
                                     .label("SMTP server")
