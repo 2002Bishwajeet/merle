@@ -13,10 +13,10 @@ pub enum Appearance {
     Dusk,
 }
 
-/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
+/// How much of each message the list shows (docs/DESIGN.md, "List row").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Density {
-    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
+    /// Two lines beside the avatar, about 84 px: sender and time, then subject and a muted snippet.
     #[default]
     Comfortable,
     /// One line, about 36 px.

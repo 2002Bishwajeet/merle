@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings, is_valid_email,
+    Accent, Acceptance, Account, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings,
+    TlsMode, is_valid_email,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -663,11 +664,7 @@ impl SettingsScreen {
                 let label: SharedString = state.label().into();
                 let email: SharedString = state.email().into();
                 let name: SharedString = state.account.name.clone().unwrap_or_default().into();
-                let server: SharedString = format!(
-                    "{}:{} as {}",
-                    state.account.host, state.account.port, state.account.username
-                )
-                .into();
+                let [imap, smtp] = server_lines(&state.account).map(SharedString::from);
                 let status: SharedString = state
                     .status_line()
                     .unwrap_or_else(|| "Up to date.".to_owned())
@@ -694,7 +691,8 @@ impl SettingsScreen {
                             .when(!name.is_empty(), |column| {
                                 column.child(div().text_role(TextRole::Chrome).child(email.clone()))
                             })
-                            .child(div().text_role(TextRole::Chrome).child(server.clone()))
+                            .child(div().text_role(TextRole::Chrome).child(imap.clone()))
+                            .child(div().text_role(TextRole::Chrome).child(smtp.clone()))
                             .child(
                                 div()
                                     .text_role(TextRole::Chrome)
@@ -1883,9 +1881,72 @@ impl Render for SettingsScreen {
     }
 }
 
+/// The account's incoming and SMTP servers, each with its security and login.
+fn server_lines(account: &Account) -> [String; 2] {
+    let security = |tls: TlsMode| match tls {
+        TlsMode::Implicit => "TLS",
+        TlsMode::StartTls => "STARTTLS",
+        TlsMode::Plain => "unencrypted",
+    };
+    let incoming = match account.protocol {
+        engine::Protocol::Imap => "IMAP",
+        engine::Protocol::Pop3 { .. } => "POP3",
+    };
+    let smtp = &account.smtp;
+    [
+        format!(
+            "{incoming} {}:{}, {}, as {}",
+            account.host,
+            account.port,
+            security(account.tls),
+            account.username
+        ),
+        format!(
+            "SMTP {}:{}, {}, as {}",
+            smtp.host,
+            smtp.port,
+            security(smtp.tls),
+            smtp.username
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accounts_servers_read_with_their_security() {
+        let account = Account {
+            id: AccountId(1),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: engine::SmtpServer {
+                host: "smtp.office365.com".into(),
+                port: 587,
+                tls: TlsMode::StartTls,
+                username: "ada@example.org".into(),
+            },
+            oauth: None,
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+        };
+        assert_eq!(
+            server_lines(&account),
+            [
+                "IMAP imap.example.org:993, TLS, as ada",
+                "SMTP smtp.office365.com:587, STARTTLS, as ada@example.org"
+            ]
+        );
+    }
 
     #[test]
     fn settings_text_names_merle_and_its_mcp_binary() {

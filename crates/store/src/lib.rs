@@ -36,7 +36,7 @@ pub use key::{
     password_login, profile_directory,
 };
 pub use listing::ThreadRow;
-pub use messages::StoredMessage;
+pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use places::AttachmentPlace;
@@ -99,13 +99,16 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_oauth.sql"),
     include_str!("../migrations/0025_agent_recipients.sql"),
     include_str!("../migrations/0026_pending_keys.sql"),
-    include_str!("../migrations/0027_kept_files.sql"),
-    include_str!("../migrations/0028_attachment_places.sql"),
+    include_str!("../migrations/0027_snippets.sql"),
+    include_str!("../migrations/0028_kept_files.sql"),
+    include_str!("../migrations/0029_attachment_places.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
 /// counted as contacts.
 const CONTACTS_BACKFILLED: usize = 9;
+/// Stores older than this schema version hold bodies stored before messages had a snippet.
+const SNIPPETS_BACKFILLED: usize = 27;
 
 /// One profile's database. Not `Sync`: give each thread its own `Store`.
 pub struct Store {
@@ -165,6 +168,9 @@ impl Store {
         }
         if applied < CONTACTS_BACKFILLED {
             contacts::backfill(&tx)?;
+        }
+        if applied < SNIPPETS_BACKFILLED {
+            messages::backfill_snippets(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -319,6 +325,41 @@ mod tests {
             let uids = store.uids(MailboxId(1)).unwrap();
             assert_eq!(uids, [Uid::new(7).unwrap()], "from version {applied}");
         }
+    }
+
+    #[test]
+    fn a_body_stored_before_snippets_gets_one_on_upgrade() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN snippet"))
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');",
+        )
+        .unwrap();
+        let raw = b"Subject: Invoice\r\nContent-Type: text/plain\r\n\r\nYour invoice is ready.\r\n";
+        conn.execute(
+            "INSERT INTO bodies (message_id, raw, complete) VALUES (1, ?1, 1)",
+            [miniz_oxide::deflate::compress_to_vec(raw, 6)],
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let snippet: String = store
+            .conn
+            .query_row("SELECT snippet FROM messages WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snippet, "Your invoice is ready.");
     }
 
     #[test]

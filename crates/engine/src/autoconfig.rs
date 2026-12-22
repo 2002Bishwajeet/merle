@@ -1,9 +1,10 @@
 //! Finding an address's IMAP and SMTP servers (docs/prior-art/flectar.md §2.10): the domain's own
-//! configuration over HTTPS, then over plain HTTP, then Thunderbird's provider database (ISPDB),
-//! then the ISPDB entry of the provider that receives the domain's mail (its MX). The lookups
-//! run at once, and a lower-ranked answer is used only once every higher-ranked one has failed.
-//! Only the domain is sent, never the address. Answers over plain HTTP or chosen by DNS can be
-//! forged on the network, so the user confirms them before connecting.
+//! configuration over HTTPS, then Thunderbird's provider database (ISPDB), then the domain's own
+//! configuration over plain HTTP, then the ISPDB entry of the provider that receives the domain's
+//! mail (its MX). The lookups run at once, and a lower-ranked answer is used only once every
+//! higher-ranked one has failed. Only the domain is sent, never the address. Answers over plain
+//! HTTP or chosen by DNS can be forged on the network, so the user confirms them before
+//! connecting.
 //!
 //! The ISPDB parser is ported from Overlook (MIT), `overlook-provider/src/autoconfig.rs`.
 
@@ -76,11 +77,11 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
             format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
             Source::Domain,
         ),
+        Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
         Candidate::Get(
             format!("http://autoconfig.{domain}/mail/config-v1.1.xml"),
             Source::DomainOverHttp,
         ),
-        Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
         Candidate::Mx(domain),
     ];
     let count = candidates.len();
@@ -536,6 +537,17 @@ mod tests {
         assert_eq!(
             (found.host.as_str(), found.trusted()),
             ("listed.example.org", true)
+        );
+    }
+
+    #[test]
+    fn the_database_outranks_the_domains_configuration_over_plain_http() {
+        let net = FakeNet::default()
+            .page(OVER_HTTP, config("plain.example.org"), Duration::ZERO)
+            .page(LISTED, config("listed.example.org"), Duration::from_millis(200));
+        assert_eq!(
+            host_and_source(found(net)),
+            Some(("listed.example.org".into(), Source::Ispdb))
         );
     }
 
