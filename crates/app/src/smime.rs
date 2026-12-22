@@ -11,7 +11,6 @@ use mail_smime::{Certificate, Distrust, Error, Identity, Opened, Protection, Sig
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::labels;
 use crate::openpgp::{KeyStatus, Readable};
 
 /// The user's own certificates with their private keys, leaving out, and logging, any that
@@ -141,12 +140,12 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
                     .into(),
             ),
             (SignatureStatus::Uncheckable, Some(_)) => Signature::Unverified(
-                labels::sender(from).into(),
+                sender.into(),
                 "the signature can't be checked".into(),
             ),
-            (SignatureStatus::Valid, Some(_)) => Signature::Verified(labels::sender(from).into()),
+            (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
-                Signature::Unverified(labels::sender(from).into(), distrusted(distrust).into())
+                Signature::Unverified(sender.into(), distrusted(distrust).into())
             }
         },
     };
@@ -387,8 +386,23 @@ mod tests {
                 read.message.text,
                 certificates(&bob_store).unwrap().len()
             ),
-            (Signature::Verified("ann".into()), Some("Meet at noon.".into()), 1)
+            (Signature::Verified(ANN.into()), Some("Meet at noon.".into()), 1)
         );
+    }
+
+    #[test]
+    fn trust_line_omits_display_name_smime() {
+        let ca = Ca::new("Test CA");
+        let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
+        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        let named = Address {
+            name: Some("Trusted Name".into()),
+            email: ANN.into(),
+        };
+        let read = read(raw, Some(&named), &mut bob_store, std::slice::from_ref(&ca.certificate));
+        let line = read.trust.summary().to_string();
+        assert!(line.contains(ANN) && !line.contains("Trusted Name"), "{line}");
     }
 
     #[test]
@@ -425,7 +439,7 @@ mod tests {
         );
         assert_eq!(
             (read.trust.signature, certificates(&bob_store).unwrap()),
-            (Signature::Verified("ann".into()), Vec::new())
+            (Signature::Verified(ANN.into()), Vec::new())
         );
     }
 
@@ -464,7 +478,7 @@ mod tests {
         assert_eq!(
             (read.trust.signature, certificates(&bob_store).unwrap()),
             (
-                Signature::Unverified("ann".into(), "the certificate is self-signed".into()),
+                Signature::Unverified(ANN.into(), "the certificate is self-signed".into()),
                 Vec::new()
             )
         );
@@ -486,7 +500,7 @@ mod tests {
         assert_eq!(
             (read.trust.signature, certificates(&bob_store).unwrap()),
             (
-                Signature::Unverified("ann".into(), "no trusted authority issued the certificate".into()),
+                Signature::Unverified(ANN.into(), "no trusted authority issued the certificate".into()),
                 Vec::new()
             )
         );
@@ -571,7 +585,7 @@ mod tests {
         assert_eq!(
             (read.trust.signature, certificate(&bob_store, ANN)),
             (
-                Signature::Verified("ann".into()),
+                Signature::Verified(ANN.into()),
                 Some(valid.certificate().clone())
             )
         );
@@ -652,7 +666,7 @@ mod tests {
             ),
             (
                 Some(true),
-                Signature::Verified("ann".into()),
+                Signature::Verified(ANN.into()),
                 Some(encryption.certificate().clone()),
                 true,
                 Some("Meet at noon.".into())
@@ -701,7 +715,7 @@ mod tests {
             (read.trust.encrypted, read.trust.signature, read.message.text),
             (
                 true,
-                Signature::Verified("ann".into()),
+                Signature::Verified(ANN.into()),
                 Some("Meet at noon.".into())
             )
         );

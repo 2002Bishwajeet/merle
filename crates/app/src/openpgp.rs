@@ -13,7 +13,7 @@ use mail_pgp::{
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::{labels, smime};
+use crate::smime;
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
 pub struct Keys<'a>(pub &'a mut Store);
@@ -141,7 +141,7 @@ fn trust(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Op
                             .filter(|contact| signed(&contact.key))
                             .map(|contact| (&contact.key, contact.acceptance, contact.origin))
                     });
-                let name = || SharedString::from(labels::sender(from));
+                let name = || SharedString::from(sender.clone());
                 match signer {
                     Some((key, acceptance, origin)) if key.has_email(&sender) => match acceptance {
                         Acceptance::Verified => Signature::Verified(name()),
@@ -585,9 +585,52 @@ mod tests {
             (read.trust.encrypted, read.trust.signature, read.message.text),
             (
                 true,
-                Signature::Verified("Ann".into()),
+                Signature::Verified("ann@example.org".into()),
                 Some("Meet at noon.".into())
             )
+        );
+    }
+
+    #[test]
+    fn signer_named_by_address_in_every_state() {
+        let named = Address {
+            name: Some("Trusted Name".into()),
+            email: "ann@example.org".into(),
+        };
+        let lines: Vec<String> = [
+            Acceptance::Verified,
+            Acceptance::Accepted,
+            Acceptance::Undecided,
+            Acceptance::Rejected,
+        ]
+        .into_iter()
+        .map(|acceptance| {
+            let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
+            found(&mut bob_store, "ann@example.org", &ann_key, acceptance);
+            let read = read(without_autocrypt(&raw), Some(&named), None, &mut bob_store);
+            read.trust.summary().to_string()
+        })
+        .collect();
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("ann@example.org") && !line.contains("Trusted Name")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn trust_line_omits_display_name_pgp() {
+        let named = Address {
+            name: Some("Trusted Name".into()),
+            email: "ann@example.org".into(),
+        };
+        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
+        import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
+        let line = read(raw, Some(&named), None, &mut bob_store).trust.summary().to_string();
+        assert!(
+            line.contains("ann@example.org") && !line.contains("Trusted Name"),
+            "{line}"
         );
     }
 
@@ -597,7 +640,7 @@ mod tests {
         let read = read(raw, Some(&ann()), None, &mut bob_store);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided("Ann".into(), "Autocrypt")
+            Signature::Undecided("ann@example.org".into(), "Autocrypt")
         );
     }
 
@@ -912,7 +955,7 @@ mod tests {
         let read = read(without_autocrypt(&raw), Some(&ann()), None, &mut bob_store);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided("Ann".into(), "Web Key Directory")
+            Signature::Undecided("ann@example.org".into(), "Web Key Directory")
         );
     }
 
@@ -923,7 +966,7 @@ mod tests {
         let read = read(raw, Some(&ann()), None, &mut bob_store);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided("Ann".into(), "Autocrypt")
+            Signature::Undecided("ann@example.org".into(), "Autocrypt")
         );
     }
 
@@ -945,7 +988,7 @@ mod tests {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Accepted);
         let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Accepted("Ann".into()));
+        assert_eq!(read.trust.signature, Signature::Accepted("ann@example.org".into()));
     }
 
     #[test]
@@ -953,7 +996,7 @@ mod tests {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
         found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Rejected);
         let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Rejected("Ann".into()));
+        assert_eq!(read.trust.signature, Signature::Rejected("ann@example.org".into()));
     }
 
     #[test]
