@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use engine::{AccountId, Action, AgentTool, Agents, Connect, Flags, MailboxRole, Messages, SNOOZED, StoreMode};
+use engine::{
+    AccountId, Action, AgentTool, Agents, Connect, Flags, MailboxRole, Messages, SNOOZED, StoreMode,
+};
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, Store, Undone,
 };
@@ -16,8 +18,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AGENTS_OFF, MailServer, Places, Reply, Touched, client, date, places, pretty, store_failed, stored, touched,
-    visible,
+    AGENTS_OFF, MailServer, Places, Reply, Touched, client, date, places, pretty, store_failed, stored,
+    touched, visible,
 };
 
 /// The most messages one change takes.
@@ -25,7 +27,15 @@ const CHANGE_MAX_MESSAGES: usize = 50;
 const KEYWORD_MAX_CHARS: usize = 64;
 /// Keywords that file a message as junk or not, on servers and in other clients, and the one a
 /// snooze keeps.
-const RESERVED_KEYWORDS: [&str; 7] = ["$Junk", "$NotJunk", "Junk", "NonJunk", "NotJunk", "$Phishing", SNOOZED];
+const RESERVED_KEYWORDS: [&str; 7] = [
+    "$Junk",
+    "$NotJunk",
+    "Junk",
+    "NonJunk",
+    "NotJunk",
+    "$Phishing",
+    SNOOZED,
+];
 /// RFC 9051 atom-specials besides space and controls: a keyword is an atom.
 const ATOM_SPECIALS: &str = "(){%*\"\\]";
 
@@ -128,7 +138,10 @@ fn check_keyword(keyword: &str) -> Result<(), String> {
             "A keyword is at most 64 ASCII letters, digits or punctuation, without spaces or ( ) { } % * \" \\ ].",
         ));
     }
-    if RESERVED_KEYWORDS.iter().any(|reserved| reserved.eq_ignore_ascii_case(keyword)) {
+    if RESERVED_KEYWORDS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(keyword))
+    {
         return Err(refused(
             "reserved_keyword",
             "Agents may not set or clear junk keywords or the snooze keyword.",
@@ -148,19 +161,20 @@ fn target<'a>(
 ) -> Result<(engine::MailboxId, &'a str), String> {
     let in_account = || places.iter().filter(|(_, (a, ..))| *a == account);
     let found = match target {
-        Target::Named(name) => in_account()
-            .find(|(_, (_, n, _))| n == name)
-            .or_else(|| {
-                name.eq_ignore_ascii_case("archive")
-                    .then(|| in_account().find(|(_, (.., role))| *role == Some(MailboxRole::Archive)))
-                    .flatten()
-            }),
+        Target::Named(name) => in_account().find(|(_, (_, n, _))| n == name).or_else(|| {
+            name.eq_ignore_ascii_case("archive")
+                .then(|| in_account().find(|(_, (.., role))| *role == Some(MailboxRole::Archive)))
+                .flatten()
+        }),
         Target::Role(role) => in_account().find(|(_, (.., r))| *r == Some(*role)),
     };
     let unseen = || {
         refused(
             "no_visible_mailbox",
-            &format!("Account {} has no mailbox by that name that agents may see.", account.0),
+            &format!(
+                "Account {} has no mailbox by that name that agents may see.",
+                account.0
+            ),
         )
     };
     let Some((id, (_, name, role))) = found else {
@@ -212,7 +226,12 @@ impl<C: Connect> MailServer<C> {
         AgentTool::ALL
             .iter()
             .copied()
-            .filter(|&tool| agents.tools.iter().any(|a| a.tool == tool && agents.sees_account(a.account)))
+            .filter(|&tool| {
+                agents
+                    .tools
+                    .iter()
+                    .any(|a| a.tool == tool && agents.sees_account(a.account))
+            })
             .collect()
     }
 
@@ -259,7 +278,9 @@ impl<C: Connect> MailServer<C> {
             let (Some(uid), Some(uid_validity)) = (message.uid, validity) else {
                 return Err(refused(
                     "not_synced",
-                    &format!("Message {id} is not on the mail server yet. Try again once the app has synced."),
+                    &format!(
+                        "Message {id} is not on the mail server yet. Try again once the app has synced."
+                    ),
                 ));
             };
             let (flags_after, moved_to) = match change {
@@ -274,7 +295,12 @@ impl<C: Connect> MailServer<C> {
                 }
             };
             before.push(state(id, account, name, &message.flags));
-            after.push(state(id, account, moved_to.unwrap_or(name.as_str()), &flags_after));
+            after.push(state(
+                id,
+                account,
+                moved_to.unwrap_or(name.as_str()),
+                &flags_after,
+            ));
             if matches!(change, Change::Move(_)) && moved_to.is_none() {
                 continue;
             }
@@ -341,7 +367,9 @@ impl<C: Connect> MailServer<C> {
             Undone::Undone => Ok(pretty(&json!({ "undone": true, "change": change }))),
             Undone::NoSuchChange => Err(refused(
                 "no_such_change",
-                &format!("There is no change {change} of yours. undo_action takes the change a tool returned."),
+                &format!(
+                    "There is no change {change} of yours. undo_action takes the change a tool returned."
+                ),
             )),
             Undone::AlreadyUndone => Err(refused(
                 "already_undone",
@@ -384,58 +412,117 @@ fn over_limit(limit: ChangeRefused, now: SystemTime) -> String {
 impl<C: Connect> MailServer<C> {
     #[tool(
         description = "Marks messages read (\\Seen), at most 50 by id. Only where the user switched mark_read on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn mark_read(&self, Parameters(args): Parameters<ChangeArgs>) -> Reply {
-        self.change(AgentTool::MarkRead, &args.ids, &flag(StoreMode::Add, flags(true, false, Vec::new())))
+        self.change(
+            AgentTool::MarkRead,
+            &args.ids,
+            &flag(StoreMode::Add, flags(true, false, Vec::new())),
+        )
     }
 
     #[tool(
         description = "Marks messages unread, at most 50 by id. Only where the user switched mark_unread on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn mark_unread(&self, Parameters(args): Parameters<ChangeArgs>) -> Reply {
-        self.change(AgentTool::MarkUnread, &args.ids, &flag(StoreMode::Remove, flags(true, false, Vec::new())))
+        self.change(
+            AgentTool::MarkUnread,
+            &args.ids,
+            &flag(StoreMode::Remove, flags(true, false, Vec::new())),
+        )
     }
 
     #[tool(
         description = "Flags (stars) messages (\\Flagged), at most 50 by id. Only where the user switched flag on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn flag(&self, Parameters(args): Parameters<ChangeArgs>) -> Reply {
-        self.change(AgentTool::Flag, &args.ids, &flag(StoreMode::Add, flags(false, true, Vec::new())))
+        self.change(
+            AgentTool::Flag,
+            &args.ids,
+            &flag(StoreMode::Add, flags(false, true, Vec::new())),
+        )
     }
 
     #[tool(
         description = "Removes the flag (star) from messages, at most 50 by id. Only where the user switched unflag on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn unflag(&self, Parameters(args): Parameters<ChangeArgs>) -> Reply {
-        self.change(AgentTool::Unflag, &args.ids, &flag(StoreMode::Remove, flags(false, true, Vec::new())))
+        self.change(
+            AgentTool::Unflag,
+            &args.ids,
+            &flag(StoreMode::Remove, flags(false, true, Vec::new())),
+        )
     }
 
     #[tool(
         description = "Adds a user keyword (a tag) to messages, at most 50 by id. Only where the user switched add_keyword on for the account; system flags and junk keywords are refused. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn add_keyword(&self, Parameters(args): Parameters<KeywordArgs>) -> Reply {
         check_keyword(&args.keyword)?;
-        self.change(AgentTool::AddKeyword, &args.ids, &flag(StoreMode::Add, flags(false, false, vec![args.keyword])))
+        self.change(
+            AgentTool::AddKeyword,
+            &args.ids,
+            &flag(StoreMode::Add, flags(false, false, vec![args.keyword])),
+        )
     }
 
     #[tool(
         description = "Removes a user keyword (a tag) from messages, at most 50 by id. Only where the user switched remove_keyword on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn remove_keyword(&self, Parameters(args): Parameters<KeywordArgs>) -> Reply {
         check_keyword(&args.keyword)?;
-        self.change(AgentTool::RemoveKeyword, &args.ids, &flag(StoreMode::Remove, flags(false, false, vec![args.keyword])))
+        self.change(
+            AgentTool::RemoveKeyword,
+            &args.ids,
+            &flag(StoreMode::Remove, flags(false, false, vec![args.keyword])),
+        )
     }
 
     #[tool(
         name = "move",
         description = "Moves messages, at most 50 by id, to another mailbox of their own account that agents may see: give its name as list_mailboxes shows it, or \"archive\" for the account's Archive mailbox. Never into Junk or Trash. Only where the user switched move on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn move_messages(&self, Parameters(args): Parameters<MoveArgs>) -> Reply {
         self.change(AgentTool::Move, &args.ids, &Change::Move(Target::Named(args.to)))
@@ -443,15 +530,29 @@ impl<C: Connect> MailServer<C> {
 
     #[tool(
         description = "Moves messages, at most 50 by id, to their account's Trash mailbox. Nothing is ever deleted: a message already in Trash stays there. Only where the user switched trash on for the account. Returns the change, which undo_action takes back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn trash(&self, Parameters(args): Parameters<ChangeArgs>) -> Reply {
-        self.change(AgentTool::Trash, &args.ids, &Change::Move(Target::Role(MailboxRole::Trash)))
+        self.change(
+            AgentTool::Trash,
+            &args.ids,
+            &Change::Move(Target::Role(MailboxRole::Trash)),
+        )
     }
 
     #[tool(
         description = "Takes back a change you made with mark_read, mark_unread, flag, unflag, add_keyword, remove_keyword, move or trash, by the change it returned, on the mail server too. Says so when the server's change can't be taken back.",
-        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn undo_action(&self, Parameters(args): Parameters<UndoArgs>) -> Reply {
         self.undo_change(args.change)

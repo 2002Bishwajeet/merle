@@ -67,7 +67,8 @@ fn account(id: AccountId, protocol: Protocol) -> Account {
 
 fn raw(subject: &str, message_id: Option<&str>) -> Vec<u8> {
     let id = message_id.map_or_else(String::new, |id| format!("Message-ID: <{id}>\r\n"));
-    format!("From: bob@example.com\r\nTo: ada@example.com\r\nSubject: {subject}\r\n{id}\r\nHello.\r\n").into_bytes()
+    format!("From: bob@example.com\r\nTo: ada@example.com\r\nSubject: {subject}\r\n{id}\r\nHello.\r\n")
+        .into_bytes()
 }
 
 struct Setup {
@@ -92,18 +93,18 @@ async fn setup() -> Setup {
         imap.add_mailbox(name, role);
     }
     for n in 1..=3 {
-        imap.deliver("INBOX", &raw(&format!("Message {n}"), Some(&format!("m{n}@example.com"))))
-            .unwrap();
+        imap.deliver(
+            "INBOX",
+            &raw(&format!("Message {n}"), Some(&format!("m{n}@example.com"))),
+        )
+        .unwrap();
     }
     let setup = Setup {
         _dir: dir,
         path,
         imap,
     };
-    setup
-        .store()
-        .save_account(&account(ADA, Protocol::Imap))
-        .unwrap();
+    setup.store().save_account(&account(ADA, Protocol::Imap)).unwrap();
     setup.sync().await;
     setup
 }
@@ -243,10 +244,20 @@ async fn mark_read_and_mark_unread_reach_the_server_on_replay() {
     let ids = setup.ids();
     change(&call(&client, "mark_read", json!({"ids": [ids[0], ids[1]]})).await);
     setup.replay().await;
-    let read: Vec<bool> = setup.on_server("INBOX").await.iter().map(|m| m.flags.seen).collect();
+    let read: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.seen)
+        .collect();
     change(&call(&client, "mark_unread", json!({"ids": [ids[0]]})).await);
     setup.replay().await;
-    let unread: Vec<bool> = setup.on_server("INBOX").await.iter().map(|m| m.flags.seen).collect();
+    let unread: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.seen)
+        .collect();
     assert_eq!(
         (read, unread),
         (vec![true, true, false], vec![false, true, false])
@@ -260,10 +271,20 @@ async fn flag_and_unflag_reach_the_server_on_replay() {
     let ids = setup.ids();
     change(&call(&client, "flag", json!({"ids": [ids[1], ids[2]]})).await);
     setup.replay().await;
-    let flagged: Vec<bool> = setup.on_server("INBOX").await.iter().map(|m| m.flags.flagged).collect();
+    let flagged: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.flagged)
+        .collect();
     change(&call(&client, "unflag", json!({"ids": [ids[2]]})).await);
     setup.replay().await;
-    let unflagged: Vec<bool> = setup.on_server("INBOX").await.iter().map(|m| m.flags.flagged).collect();
+    let unflagged: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.flagged)
+        .collect();
     assert_eq!(
         (flagged, unflagged),
         (vec![false, true, true], vec![false, true, false])
@@ -278,10 +299,20 @@ async fn add_and_remove_keyword_reach_the_server_on_replay() {
     let tag = |ids: Vec<u64>| json!({"ids": ids, "keyword": "Receipts"});
     change(&call(&client, "add_keyword", tag(vec![ids[0], ids[1]])).await);
     setup.replay().await;
-    let added: Vec<Vec<String>> = setup.on_server("INBOX").await.into_iter().map(|m| m.flags.keywords).collect();
+    let added: Vec<Vec<String>> = setup
+        .on_server("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.flags.keywords)
+        .collect();
     change(&call(&client, "remove_keyword", tag(vec![ids[0]])).await);
     setup.replay().await;
-    let removed: Vec<Vec<String>> = setup.on_server("INBOX").await.into_iter().map(|m| m.flags.keywords).collect();
+    let removed: Vec<Vec<String>> = setup
+        .on_server("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.flags.keywords)
+        .collect();
     let receipts = || vec!["Receipts".to_owned()];
     assert_eq!(
         (added, removed),
@@ -368,7 +399,12 @@ fn pop3_message(setup: &Setup) -> u64 {
         ))
         .unwrap();
     store
-        .append_local(POP, MailboxRole::Inbox, &raw("Local", Some("l1@example.com")), Flags::default())
+        .append_local(
+            POP,
+            MailboxRole::Inbox,
+            &raw("Local", Some("l1@example.com")),
+            Flags::default(),
+        )
         .unwrap();
     setup.ids_in(POP, "INBOX")[0]
 }
@@ -485,7 +521,14 @@ async fn every_change_is_logged_with_its_state_before_and_after() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::Move])).await;
     let ids = setup.ids();
-    change(&call(&client, "add_keyword", json!({"ids": [ids[0]], "keyword": "Receipts"})).await);
+    change(
+        &call(
+            &client,
+            "add_keyword",
+            json!({"ids": [ids[0]], "keyword": "Receipts"}),
+        )
+        .await,
+    );
     change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
     let log = setup.store().agent_changes(10).unwrap();
     let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
@@ -538,7 +581,14 @@ async fn undo_action_takes_back_keywords() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::AddKeyword])).await;
     let ids = setup.ids();
-    let made = change(&call(&client, "add_keyword", json!({"ids": [ids[0]], "keyword": "Receipts"})).await);
+    let made = change(
+        &call(
+            &client,
+            "add_keyword",
+            json!({"ids": [ids[0]], "keyword": "Receipts"}),
+        )
+        .await,
+    );
     setup.replay().await;
     let undone = call(&client, "undo_action", json!({ "change": made })).await;
     setup.replay().await;
@@ -601,11 +651,7 @@ async fn undo_action_takes_back_a_change_only_once() {
     let unknown = call(&client, "undo_action", json!({ "change": made + 1 })).await;
     assert_eq!(
         (failed(&first), reason(&again), reason(&unknown)),
-        (
-            false,
-            "already_undone".to_owned(),
-            "no_such_change".to_owned()
-        )
+        (false, "already_undone".to_owned(), "no_such_change".to_owned())
     );
 }
 
@@ -633,7 +679,10 @@ async fn trash_moves_to_trash_and_undo_action_brings_messages_back() {
 #[tokio::test]
 async fn trash_never_deletes_a_message_already_in_trash() {
     let setup = setup().await;
-    setup.imap.deliver("Trash", &raw("Old", Some("t1@example.com"))).unwrap();
+    setup
+        .imap
+        .deliver("Trash", &raw("Old", Some("t1@example.com")))
+        .unwrap();
     setup.sync().await;
     let client = connect(setup.server_with(|agents| {
         agents.show_mailbox(ADA, "Trash", true);
@@ -660,7 +709,12 @@ async fn moves_into_junk_are_refused() {
     let setup = setup().await;
     let id = setup.ids()[0];
     let to_junk = json!({"ids": [id], "to": "Junk"});
-    let hidden = call(&connect(setup.allowing(&[AgentTool::Move])).await, "move", to_junk.clone()).await;
+    let hidden = call(
+        &connect(setup.allowing(&[AgentTool::Move])).await,
+        "move",
+        to_junk.clone(),
+    )
+    .await;
     let shown = setup.server_with(|agents| {
         agents.show_mailbox(ADA, "Junk", true);
         agents.allow_tool(ADA, AgentTool::Move, true);
@@ -668,11 +722,7 @@ async fn moves_into_junk_are_refused() {
     let visible = call(&connect(shown).await, "move", to_junk).await;
     assert_eq!(
         (reason(&hidden), reason(&visible), setup.queued()),
-        (
-            "no_visible_mailbox".to_owned(),
-            "junk".to_owned(),
-            false
-        )
+        ("no_visible_mailbox".to_owned(), "junk".to_owned(), false)
     );
 }
 
@@ -689,7 +739,9 @@ async fn system_flags_are_refused_as_keywords() {
         ("add_keyword", "$Junk"),
         ("add_keyword", "two words"),
     ] {
-        reasons.push(reason(&call(&client, tool, json!({"ids": [id], "keyword": keyword})).await));
+        reasons.push(reason(
+            &call(&client, tool, json!({"ids": [id], "keyword": keyword})).await,
+        ));
     }
     assert_eq!(
         (reasons, setup.queued()),

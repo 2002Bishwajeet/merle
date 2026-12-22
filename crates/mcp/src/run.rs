@@ -25,7 +25,9 @@ pub fn run_default() -> i32 {
 fn run(keys: &dyn KeySource, args: &[String]) -> i32 {
     let done = match args.split_first() {
         None => serve(keys),
-        Some((command, rest)) if command == "tools" => switch_tools(keys, rest).map(|listed| print!("{listed}")),
+        Some((command, rest)) if command == "tools" => {
+            switch_tools(keys, rest).map(|listed| print!("{listed}"))
+        }
         Some(_) => Err(TOOLS_USAGE.into()),
     };
     match done {
@@ -81,7 +83,13 @@ fn switch_tools(keys: &dyn KeySource, args: &[String]) -> Result<String, String>
         .map(|account| {
             let on: Vec<&str> = AgentTool::ALL
                 .iter()
-                .filter(|&&tool| settings.agents.tools.iter().any(|a| a.account == account.id && a.tool == tool))
+                .filter(|&&tool| {
+                    settings
+                        .agents
+                        .tools
+                        .iter()
+                        .any(|a| a.account == account.id && a.tool == tool)
+                })
                 .map(|tool| tool.key())
                 .collect();
             format!(

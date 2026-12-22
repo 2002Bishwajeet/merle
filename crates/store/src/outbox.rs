@@ -870,9 +870,15 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         Action::Delete { messages } => ("delete", Some(messages), None, None, None, None, None),
         Action::Trash { messages } => ("trash", Some(messages), None, None, filed_under, None, None),
         Action::Archive { messages } => ("archive", Some(messages), None, None, filed_under, None, None),
-        Action::AppendDraft { draft, message, .. } => {
-            ("draft", None, None, None, None, Some(*draft), Some(message.as_slice()))
-        }
+        Action::AppendDraft { draft, message, .. } => (
+            "draft",
+            None,
+            None,
+            None,
+            None,
+            Some(*draft),
+            Some(message.as_slice()),
+        ),
     };
     let (mailbox, message_ids) = match action {
         Action::MoveBack {
