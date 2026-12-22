@@ -684,6 +684,20 @@ impl Compose {
         }
     }
 
+    /// Opens the fields while one of them has focus and sums them up once the text has it,
+    /// however the focus got there.
+    fn follow_focus(&mut self, window: &Window, cx: &App) {
+        if self.body.focus_handle(cx).is_focused(window) {
+            self.expanded = false;
+        } else if self.subject.focus_handle(cx).is_focused(window)
+            || [&self.to, &self.cc, &self.bcc]
+                .iter()
+                .any(|field| field.read(cx).is_focused(window, cx))
+        {
+            self.expanded = true;
+        }
+    }
+
     /// The original this draft answers or forwards.
     pub fn answers(&self) -> Option<MessageId> {
         self.draft.answers.map(|(message, _)| message)
@@ -1477,6 +1491,7 @@ impl Compose {
 
 impl Render for Compose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_focus(window, cx);
         let space = cx.theme().spacing_tokens();
         let this = cx.weak_entity();
         v_flex()
