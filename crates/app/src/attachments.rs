@@ -787,6 +787,28 @@ mod tests {
     }
 
     #[test]
+    fn windows_paths_in_attachment_names_become_one_file_name() {
+        let names = [
+            r"C:\Users\grace\report.pdf",
+            r"C:report.pdf",
+            r"\\server\share\report.pdf",
+            r"..\..\Windows\System32\report.dll",
+            "D:/Downloads/report.pdf",
+        ];
+        for windows in [false, true] {
+            for name in names {
+                let saved = sanitize_filename_for(name, windows);
+                let components: Vec<_> = Path::new(&saved).components().collect();
+                assert!(
+                    !saved.contains([':', '\\', '/'])
+                        && matches!(components[..], [std::path::Component::Normal(_)]),
+                    "{name} became {saved}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn strips_control_and_bidi_formatting_characters() {
         assert_eq!(
             sanitize_filename_for("invoice\u{202E}fdp.exe", false),

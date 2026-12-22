@@ -1,3 +1,6 @@
+// A release build on Windows opens no console window beside the app's own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use app::Mail;
 use app::components::EmptyState;
 use gpui_kit::component::Theme;
@@ -31,7 +34,9 @@ fn main() {
     let _instance = match app::desktop::claim_instance() {
         Ok(instance) => instance,
         Err(app::desktop::AlreadyRunning) => {
-            eprintln!("Merle is already running");
+            if !app::desktop::wake_running() {
+                eprintln!("Merle is already running");
+            }
             return;
         }
     };

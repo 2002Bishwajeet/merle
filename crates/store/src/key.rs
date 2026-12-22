@@ -155,7 +155,10 @@ mod tests {
         let data = PathBuf::from("data");
         let overridden = profile_directory_in(Some("elsewhere".into()), Some(data.clone()));
         assert_eq!(overridden, Some(PathBuf::from("elsewhere")));
-        assert_eq!(profile_directory_in(None, Some(data)), Some(PathBuf::from("data/rust-mail")));
+        assert_eq!(
+            profile_directory_in(None, Some(data)),
+            Some(PathBuf::from("data/rust-mail"))
+        );
         assert_eq!(profile_directory_in(None, None), None);
     }
 
@@ -174,7 +177,11 @@ mod tests {
     fn the_keyring_is_windows_credential_manager() {
         assert!(keyring::Entry::store_status().is_ok());
         let store = keyring_core::get_default_store().expect("keyring sets the default store");
-        assert!(store.vendor().contains("Windows Credential Manager"), "{}", store.vendor());
+        assert!(
+            store.vendor().contains("Windows Credential Manager"),
+            "{}",
+            store.vendor()
+        );
     }
 
     fn mock_entry() -> keyring::Entry {

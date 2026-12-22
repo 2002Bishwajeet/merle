@@ -309,7 +309,9 @@ fn inline_encrypted_decrypts_and_verifies() {
     );
 }
 
-/// A throwaway GnuPG home holding Alice's secret key; `None` when `gpg` is not installed.
+/// A throwaway GnuPG home holding Alice's secret key; `None` when `gpg` is not installed. `gpg`
+/// runs in the home and is given only paths relative to it: the MSYS build Git for Windows ships
+/// reads `C:\...` as a relative path.
 struct GnuPg(PathBuf);
 
 impl GnuPg {
@@ -322,21 +324,16 @@ impl GnuPg {
         let home = std::env::temp_dir().join(format!("rm-pgp-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let gpg = GnuPg(home);
-        let key = gpg.home().join("alice.sec.asc");
-        std::fs::write(&key, fixture("alice.sec.asc")).unwrap();
-        let import = gpg.run(&["--import", key.to_str().unwrap()]);
+        let key = gpg.write("alice.sec.asc", fixture("alice.sec.asc").as_bytes());
+        let import = gpg.run(&["--import", &key]);
         assert!(import.status.success(), "{import:?}");
         Some(gpg)
     }
 
-    fn home(&self) -> &PathBuf {
-        &self.0
-    }
-
     fn run(&self, args: &[&str]) -> Output {
         Command::new("gpg")
-            .arg("--homedir")
-            .arg(&self.0)
+            .current_dir(&self.0)
+            .args(["--homedir", "."])
             .args([
                 "--batch",
                 "--yes",
@@ -351,19 +348,18 @@ impl GnuPg {
             .unwrap()
     }
 
+    /// Writes `name` in the home and returns the path to give `gpg`.
     fn write(&self, name: &str, data: &[u8]) -> String {
-        let path = self.0.join(name);
-        std::fs::write(&path, data).unwrap();
-        path.to_string_lossy().into_owned()
+        std::fs::write(self.0.join(name), data).unwrap();
+        name.to_owned()
     }
 }
 
 impl Drop for GnuPg {
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
-            .arg("--homedir")
-            .arg(&self.0)
-            .args(["--kill", "all"])
+            .current_dir(&self.0)
+            .args(["--homedir", ".", "--kill", "all"])
             .output();
         let _ = std::fs::remove_dir_all(&self.0);
     }
