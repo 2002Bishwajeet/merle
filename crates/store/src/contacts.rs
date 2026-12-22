@@ -403,6 +403,7 @@ mod tests {
                     username: "me".into(),
                     smtp: engine::SmtpServer::named_like("localhost", "me"),
                     identities: Identities::new(identity),
+                    oauth: None,
                 })
                 .unwrap();
         }

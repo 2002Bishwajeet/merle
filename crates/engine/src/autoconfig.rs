@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use crate::{SmtpServer, TlsMode};
+use crate::{Provider, SmtpServer, TlsMode};
 
 pub const ISPDB: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
@@ -38,6 +38,9 @@ pub struct Found {
     pub smtp: SmtpServer,
     pub provider: Option<String>,
     pub source: Source,
+    /// The provider whose IMAP server this is, when it signs in with OAuth 2.0 (Gmail, Microsoft
+    /// 365): it is offered instead of a password where the build has the provider's client.
+    pub oauth: Option<Provider>,
 }
 
 impl Found {
@@ -166,13 +169,14 @@ pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
     let username = username(text_in(server, "username").as_deref(), email);
     let smtp = smtp_server(xml, email).unwrap_or_else(|| SmtpServer::named_like(&host, &username));
     Some(Found {
-        host,
         port: port(server, if starttls { 143 } else { 993 }),
         starttls,
         username,
         smtp,
         provider: text_in(xml, "displayName").filter(|name| !name.is_empty()),
         source,
+        oauth: Provider::for_host(&host),
+        host,
     })
 }
 
@@ -354,7 +358,28 @@ mod tests {
                 },
                 provider: Some("Example & Co".into()),
                 source: Source::Ispdb,
+                oauth: None,
             }
+        );
+    }
+
+    #[test]
+    fn gmail_and_office365_servers_sign_in_with_oauth() {
+        let found = |imap: &str, smtp: &str| {
+            let xml = config(imap).replace("smtp.example.org", smtp);
+            parse(&xml, "ada@example.org", Source::Ispdb).map(|found| (found.oauth, found.smtp.host))
+        };
+        assert_eq!(
+            [
+                found("imap.gmail.com", "smtp.gmail.com"),
+                found("outlook.office365.com", "smtp.office365.com"),
+                found("imap.example.org", "smtp.example.org"),
+            ],
+            [
+                Some((Some(Provider::Google), "smtp.gmail.com".into())),
+                Some((Some(Provider::Microsoft), "smtp.office365.com".into())),
+                Some((None, "smtp.example.org".into())),
+            ]
         );
     }
 

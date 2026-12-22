@@ -15,6 +15,7 @@ fn changed() -> Settings {
         auto_encrypt: false,
         find_keys: false,
         compose_plain: true,
+        check_updates: false,
         agents: Agents {
             enabled: true,
             send_with_approval: true,

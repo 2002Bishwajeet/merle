@@ -212,6 +212,7 @@ mod tests {
                 reply_to: None,
                 signature: String::new(),
             }),
+            oauth: None,
         };
         assert!(matches!(
             open(&account, "secret", fixture::tls_config()).await,

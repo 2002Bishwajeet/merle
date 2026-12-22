@@ -59,6 +59,16 @@ Every OS runs the same steps:
 
 The publish job then downloads every artifact, writes `SHA256SUMS` and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
 
+Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
+
+```yaml
+env:
+  CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+  CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+```
+
+The publish job runs `scripts/release/manifest.sh <artifact-dir> <tag>` before `gh release create` and attaches the `latest.json` it writes.
+
 ### Linux
 
 On `ubuntu-24.04`, install the system libraries first:
@@ -119,9 +129,53 @@ With the identity set and no API key variables, the app is signed but not notari
 
 The secrets live only in the repository's Actions secrets. They never go in the repo, a log or a test fixture. `package.sh` never prints them, and GitHub masks them in workflow logs.
 
+## Signing updates
+
+Merle keeps itself up to date from GitHub Releases (`crates/app/src/update.rs`). At start and once a day, unless Settings → About turns it off, it reads `latest.json` from the latest release, downloads the package for how it was installed in the background, and installs it when the user chooses **Restart to update**. Nothing restarts without the user.
+
+Every update package is signed with one minisign key. The app checks the signature with the public key compiled into it, once when the package downloads and again just before installing it, and installs nothing that fails. A tampered package, or a manifest that names another key's signature, is rejected.
+
+### Make the key
+
+Once, on the owner's machine:
+
+```sh
+cargo packager signer generate --path ~/merle-signing/updater.key
+```
+
+It asks for a password and writes two files: `updater.key`, the private key encrypted with that password, and `updater.key.pub`, the public key.
+
+- **The public half** goes in `packaging/updater.pub`, as the one line `updater.key.pub` holds. Land it through a PR. The app compiles it in, so every build from then on checks against it. While the file is empty, Merle never checks for updates.
+- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
+
+The tests sign with a key pair they make in memory and never write down, served from a local HTTP server.
+
+### What the release publishes
+
+With the key set, cargo-packager writes a `<package>.sig` beside every package it builds and, on macOS, packs `Merle.app` as `Merle.app.tar.gz`, the package the updater installs there. Upload these with the installers:
+
+| OS | Update package | Signature |
+|---|---|---|
+| Linux | `merle_<version>_x86_64.AppImage` | `merle_<version>_x86_64.AppImage.sig` |
+| macOS | `Merle.app.tar.gz` | `Merle.app.tar.gz.sig` |
+| Windows | `merle_<version>_x64-setup.exe` | `merle_<version>_x64-setup.exe.sig` |
+
+`scripts/release/manifest.sh <dir> <tag>` writes `<dir>/latest.json` from them: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature.
+
+The app reads `https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json`. GitHub's `latest` is the newest release that isn't a pre-release, so an update reaches users only once its release is published as a full release (`gh release create --latest`).
+
+### What updates itself
+
+- **AppImage:** the new AppImage replaces the old file, and Merle starts again from it.
+- **macOS `.app`:** the new bundle replaces `Merle.app`. macOS asks for an administrator's password when the user can't write to its folder.
+- **Windows:** the new NSIS installer runs with a progress bar and starts Merle again.
+- **.deb:** the package manager owns these files, so About and a toast say **Update with your package manager** when a newer release is out, and Merle downloads nothing.
+
+The check is a plain GET of the manifest, with no version, platform or other identifier in it; the download is a plain GET of the package.
+
 ## Opening an unsigned build
 
-Builds from PRs and local runs are unsigned, and so are Windows builds until #270 and #273 land.
+Builds from PRs and local runs are unsigned, and so are the Windows installers: the update signature above is Merle's own check, not Authenticode, so SmartScreen still warns.
 
 - **macOS.** Gatekeeper refuses to open an unsigned app with a double-click. Open the `.dmg` and drag Merle to Applications. Then, in Applications, right-click (or Control-click) Merle, choose **Open**, and choose **Open** again in the dialog. macOS remembers the choice. On macOS 15 and later, that dialog has no **Open** button. Instead, try to open Merle once, then go to System Settings → Privacy & Security and choose **Open Anyway** next to the message about Merle.
 - **Windows.** SmartScreen shows "Windows protected your PC" for an unsigned installer. Choose **More info**, then **Run anyway**.

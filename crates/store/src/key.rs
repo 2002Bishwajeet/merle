@@ -1,6 +1,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use engine::oauth::{Client, Grant};
+use engine::{Credential, Provider};
+
 use crate::{Error, Result};
 
 const KEY_LEN: usize = 32;
@@ -81,11 +84,31 @@ impl KeySource for KeyringKey {
     }
 }
 
-/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
-pub fn account_password(account: &engine::Account) -> Result<String> {
+/// How `account` signs in, from the secret the app saved in the OS keyring at sign-in: its
+/// password, or the refresh token of its OAuth grant, with this build's client.
+pub fn account_credential(account: &engine::Account) -> Result<Credential> {
     let login = password_login(&account.host, &account.username);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &login).map_err(keyring_error)?;
-    password_in(&entry, account.id)
+    credential_in(entry, account, account.oauth.and_then(Provider::client))
+}
+
+/// A refresh token the provider rotates replaces the one in `entry`.
+fn credential_in(
+    entry: keyring::Entry,
+    account: &engine::Account,
+    client: Option<Client>,
+) -> Result<Credential> {
+    let secret = password_in(&entry, account.id)?;
+    let Some(provider) = account.oauth else {
+        return Ok(Credential::Password(secret));
+    };
+    let client =
+        client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
+    let grant = Grant::new(client, secret).keeping(move |rotated| {
+        // ponytail: a failed save keeps the old token, which the provider still takes for a while.
+        drop(entry.set_password(rotated));
+    });
+    Ok(Credential::OAuth(grant))
 }
 
 fn password_in(entry: &keyring::Entry, account: engine::AccountId) -> Result<String> {
@@ -179,6 +202,67 @@ mod tests {
         let entry = mock_entry();
         entry.set_password("hunter2").unwrap();
         assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn an_oauth_account_signs_in_with_its_refresh_token_and_keeps_a_rotated_one() {
+        let endpoint = engine::testing::TokenEndpoint::start(vec![(
+            200,
+            engine::testing::TokenEndpoint::tokens("access", Some("rotated"), 3600),
+        )]);
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let entry = || keyring::Entry {
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "ada@imap.example.com")
+                .unwrap(),
+        };
+        let (saved, entry) = (entry(), entry());
+        saved.set_password("first").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Google);
+        let Credential::OAuth(grant) =
+            credential_in(entry, &account, Some(engine::testing::test_client(&endpoint))).unwrap()
+        else {
+            panic!("an OAuth account signs in with a grant");
+        };
+        let access = grant.access_token().unwrap();
+        let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
+        assert_eq!(
+            (
+                access.as_str(),
+                sent.as_deref(),
+                saved.get_password().unwrap().as_str()
+            ),
+            ("access", Some("first"), "rotated")
+        );
+    }
+
+    #[test]
+    fn an_oauth_account_in_a_build_without_its_client_cannot_sign_in() {
+        let entry = mock_entry();
+        entry.set_password("refresh").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Microsoft);
+        assert!(matches!(credential_in(entry, &account, None), Err(Error::Key(_))));
+    }
+
+    fn account(id: u64) -> engine::Account {
+        engine::Account {
+            id: engine::AccountId(id),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.com".into(),
+            port: 993,
+            tls: engine::TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.com".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+            oauth: None,
+        }
     }
 
     #[test]
