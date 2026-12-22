@@ -230,9 +230,7 @@ fn office_text(
                 broken(name.as_ref()).map(String::from)
             }
             Event::Empty(element) => broken(element.name().as_ref()).map(String::from),
-            Event::Text(data) if inside => {
-                Some(data.decode().map_err(|_| Refusal::Unreadable)?.into_owned())
-            }
+            Event::Text(data) if inside => Some(data.decode().map_err(|_| Refusal::Unreadable)?.into_owned()),
             Event::CData(data) if inside => {
                 Some(data.decode().map_err(|_| Refusal::Unreadable)?.into_owned())
             }
