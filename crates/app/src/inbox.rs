@@ -19,7 +19,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
@@ -2521,7 +2521,7 @@ impl Inbox {
         v_flex()
             .id("agent-send")
             .track_scroll(&self.agent_scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
