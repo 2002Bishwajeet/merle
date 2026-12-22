@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T14:29:42+01:00	implement	label nested parts and the unsigned Subject on the trust line, not per attachment	simplest place the reader already says what protection covers; the part content still shows as body or attachment	crates/app/src/components/reader_header.rs	clippy clean; app tests run on CI
 2026-12-22T14:29:42+01:00	implement	RFC 9788 check: hp parameter on the signed entity root plus Subject equal to the outer one	minimal reading of present and match; hp=cipher with an obscured outer Subject still reads as not signed	crates/pgp/src/open.rs crates/smime/src/open.rs	tests pass
 2026-12-22T14:29:42+01:00	scope	inline PGP left as is	an armored block has no header protection by nature; the Subject note now covers it; not in Scope	crates/mime/src/parse.rs inline_pgp	unchanged
+2026-12-22T15:49:32+01:00	verify	ci-gate on ad14f80	done criterion	CI run 51074395221; .harness/gate.json verdict pass	pass
