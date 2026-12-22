@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, MailboxRole};
+use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +93,8 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
+    pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
     pub check_updates: bool,
     pub agents: Agents,
@@ -107,6 +109,7 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            max_body: DEFAULT_MAX_BODY,
             check_updates: true,
             agents: Agents::default(),
         }
