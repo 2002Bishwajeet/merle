@@ -122,6 +122,195 @@ fn rows(cx: &mut TestAppContext, inbox: &Entity<Inbox>, mailbox: MailboxId) -> V
     })
 }
 
+fn find_in(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) -> Option<ElementSnapshot> {
+    let id = id.into();
+    cx.update_window(window, |_, window, _| window.try_find(id))
+        .unwrap()
+}
+
+fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Bounds<gpui_kit::Pixels> {
+    find_in(cx, window, id)
+        .unwrap_or_else(|| panic!("no element {id}"))
+        .bounds()
+}
+
+/// The demo inbox with the compose pane open on a reply to the newest message.
+async fn replying(cx: &mut TestAppContext) -> Opened {
+    let opened = open_inbox(cx).await;
+    press(cx, opened.window, "r");
+    settle(cx, opened.window);
+    opened
+}
+
+/// The demo inbox with the compose pane open on a new message.
+async fn composing(cx: &mut TestAppContext) -> Opened {
+    let opened = open_inbox(cx).await;
+    press(cx, opened.window, "c");
+    settle(cx, opened.window);
+    opened
+}
+
+#[gpui_kit::test]
+async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
+    let opened = replying(cx).await;
+    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
+    let subject = rows(cx, &opened.inbox, inbox_id)[0].subject.clone();
+    let original =
+        find_in(cx, opened.window, ("message-body", NEWEST_NEWSLETTER)).expect("the original is shown");
+    let compose = bounds_of(cx, opened.window, "compose");
+    assert_eq!(
+        (
+            original.visible(),
+            original.label().map(str::to_owned),
+            original.bounds().size.height > px(0.),
+            original.bounds().bottom() <= compose.top()
+        ),
+        (true, subject, true, true)
+    );
+}
+
+#[gpui_kit::test]
+async fn the_compose_headers_sum_up_in_one_line_until_focused(cx: &mut TestAppContext) {
+    let opened = replying(cx).await;
+    let window = opened.window;
+    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
+    let subject = rows(cx, &opened.inbox, inbox_id)[0]
+        .subject
+        .clone()
+        .unwrap_or_default();
+    let shown = |cx: &mut TestAppContext| {
+        ["compose-header", "compose-to", "compose-subject"].map(|id| find_in(cx, window, id).is_some())
+    };
+    let summary = find_in(cx, window, "compose-header")
+        .and_then(|header| header.label().map(str::to_owned))
+        .unwrap_or_default();
+    let collapsed = shown(cx);
+    click(cx, window, "compose-header");
+    let expanded = shown(cx);
+    assert_eq!(
+        (
+            summary.starts_with("To "),
+            summary.ends_with(&subject),
+            summary.contains(" \u{b7} "),
+            collapsed,
+            expanded,
+        ),
+        (true, true, true, [true, false, false], [false, true, true])
+    );
+}
+
+#[gpui_kit::test]
+async fn cc_and_bcc_are_text_toggles_at_the_right_of_to(cx: &mut TestAppContext) {
+    let opened = composing(cx).await;
+    let window = opened.window;
+    let to = bounds_of(cx, window, "compose-to");
+    let cc = bounds_of(cx, window, "compose-show-cc");
+    let bcc = bounds_of(cx, window, "compose-show-bcc");
+    let subject = bounds_of(cx, window, "compose-subject");
+    let rows_before = find_in(cx, window, "compose-cc").is_some();
+    click(cx, window, "compose-show-cc");
+    let cc_row = find_in(cx, window, "compose-cc").map(|row| row.bounds());
+    let subject_after = bounds_of(cx, window, "compose-subject");
+    assert_eq!(
+        (
+            cc.left() >= to.right(),
+            bcc.left() >= cc.right(),
+            cc.bottom() <= subject.top(),
+            rows_before,
+            cc_row.is_some_and(|row| row.top() >= to.bottom() && row.bottom() <= subject_after.top()),
+            find_in(cx, window, "compose-show-cc").is_some(),
+        ),
+        (true, true, true, false, true, false)
+    );
+}
+
+#[gpui_kit::test]
+async fn recipient_suggestions_float_over_the_fields_without_moving_them(cx: &mut TestAppContext) {
+    let opened = composing(cx).await;
+    let window = opened.window;
+    let subject = bounds_of(cx, window, "compose-subject");
+    type_text(cx, window, "ada");
+    settle(cx, window);
+    let suggestions = find_in(cx, window, "compose-to-suggestions").map(|popover| popover.bounds());
+    let to = bounds_of(cx, window, "compose-to");
+    assert_eq!(
+        (
+            suggestions.is_some_and(|popover| popover.top() >= to.bottom()),
+            bounds_of(cx, window, "compose-subject"),
+        ),
+        (true, subject)
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_enter_sends_the_draft(cx: &mut TestAppContext) {
+    let opened = replying(cx).await;
+    let body = bounds_of(cx, opened.window, "compose-body");
+    let send = bounds_of(cx, opened.window, "compose-send");
+    let later = bounds_of(cx, opened.window, "compose-send-later");
+    let split = send.top() >= body.bottom() && (later.left() - send.right()).abs() <= px(1.);
+    type_text(cx, opened.window, "Thanks, this was a good read.");
+    press(cx, opened.window, "ctrl-enter");
+    settle(cx, opened.window);
+    let (open, queued) = cx.update(|cx| {
+        let inbox = opened.inbox.read(cx);
+        let mail = inbox.mail().read(cx);
+        let account = mail.accounts()[0].account.id;
+        let queued = mail.store().drafts_to_send(account).unwrap();
+        (
+            inbox.compose().is_some(),
+            queued
+                .into_iter()
+                .map(|draft| draft.text.trim().to_owned())
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(
+        (split, open, queued),
+        (true, false, vec!["Thanks, this was a good read.".to_owned()])
+    );
+}
+
+#[gpui_kit::test]
+async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mut TestAppContext) {
+    let opened = composing(cx).await;
+    let window = opened.window;
+    let pane = bounds_of(cx, window, "compose");
+    let close = bounds_of(cx, window, "compose-close");
+    let to = bounds_of(cx, window, "compose-to");
+    let body = bounds_of(cx, window, "compose-body");
+    let bar = [
+        "compose-send",
+        "compose-send-later",
+        "compose-attach",
+        "compose-formatting",
+        "compose-encrypt",
+        "compose-sign",
+        "compose-discard",
+    ]
+    .map(|id| bounds_of(cx, window, id));
+    let (send, discard) = (&bar[0], &bar[bar.len() - 1]);
+    let lefts: Vec<_> = bar.iter().map(Bounds::left).collect();
+    let mut ordered = lefts.clone();
+    ordered.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(
+        (
+            close.bottom() <= to.top(),
+            close.right() == discard.right(),
+            close.left() > pane.center().x,
+            bar.iter().all(|button| button.top() >= body.bottom()),
+            send.left() < pane.center().x,
+            bar.iter().all(|button| button.right() <= discard.right()),
+            lefts == ordered,
+        ),
+        (true, true, true, true, true, true, true)
+    );
+}
+
 #[gpui_kit::test]
 async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
     let opened = open_inbox(cx).await;
@@ -1556,190 +1745,5 @@ async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext
     assert_eq!(
         (names(cx, inbox).contains(&"Receipts".to_owned()), shown),
         (false, Some(inbox_id))
-    );
-}
-
-fn find_in(
-    cx: &mut TestAppContext,
-    window: AnyWindowHandle,
-    id: impl Into<ElementId>,
-) -> Option<ElementSnapshot> {
-    let id = id.into();
-    cx.update_window(window, |_, window, _| window.try_find(id))
-        .unwrap()
-}
-
-fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Bounds<gpui_kit::Pixels> {
-    find_in(cx, window, id)
-        .unwrap_or_else(|| panic!("no element {id}"))
-        .bounds()
-}
-
-/// The demo inbox with the compose pane open on a reply to the newest message.
-async fn replying(cx: &mut TestAppContext) -> Opened {
-    let opened = open_inbox(cx).await;
-    press(cx, opened.window, "r");
-    settle(cx, opened.window);
-    opened
-}
-
-/// The demo inbox with the compose pane open on a new message.
-async fn composing(cx: &mut TestAppContext) -> Opened {
-    let opened = open_inbox(cx).await;
-    press(cx, opened.window, "c");
-    settle(cx, opened.window);
-    opened
-}
-
-#[gpui_kit::test]
-async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
-    let opened = replying(cx).await;
-    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
-    let subject = rows(cx, &opened.inbox, inbox_id)[0].subject.clone();
-    let original =
-        find_in(cx, opened.window, ("message-body", NEWEST_NEWSLETTER)).expect("the original is shown");
-    let compose = bounds_of(cx, opened.window, "compose");
-    assert_eq!(
-        (
-            original.visible(),
-            original.label().map(str::to_owned),
-            original.bounds().size.height > px(0.),
-            original.bounds().bottom() <= compose.top()
-        ),
-        (true, subject, true, true)
-    );
-}
-
-#[gpui_kit::test]
-async fn the_compose_headers_sum_up_in_one_line_until_focused(cx: &mut TestAppContext) {
-    let opened = replying(cx).await;
-    let window = opened.window;
-    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
-    let subject = rows(cx, &opened.inbox, inbox_id)[0]
-        .subject
-        .clone()
-        .unwrap_or_default();
-    let shown = |cx: &mut TestAppContext| {
-        ["compose-header", "compose-to", "compose-subject"].map(|id| find_in(cx, window, id).is_some())
-    };
-    let summary = find_in(cx, window, "compose-header")
-        .and_then(|header| header.label().map(str::to_owned))
-        .unwrap_or_default();
-    let collapsed = shown(cx);
-    click(cx, window, "compose-header");
-    let expanded = shown(cx);
-    assert_eq!(
-        (
-            summary.starts_with("To "),
-            summary.ends_with(&subject),
-            summary.contains(" \u{b7} "),
-            collapsed,
-            expanded,
-        ),
-        (true, true, true, [true, false, false], [false, true, true])
-    );
-}
-
-#[gpui_kit::test]
-async fn cc_and_bcc_are_text_toggles_at_the_right_of_to(cx: &mut TestAppContext) {
-    let opened = composing(cx).await;
-    let window = opened.window;
-    let to = bounds_of(cx, window, "compose-to");
-    let cc = bounds_of(cx, window, "compose-show-cc");
-    let bcc = bounds_of(cx, window, "compose-show-bcc");
-    let subject = bounds_of(cx, window, "compose-subject");
-    let rows_before = find_in(cx, window, "compose-cc").is_some();
-    click(cx, window, "compose-show-cc");
-    let cc_row = find_in(cx, window, "compose-cc").map(|row| row.bounds());
-    let subject_after = bounds_of(cx, window, "compose-subject");
-    assert_eq!(
-        (
-            cc.left() >= to.right(),
-            bcc.left() >= cc.right(),
-            cc.bottom() <= subject.top(),
-            rows_before,
-            cc_row.is_some_and(|row| row.top() >= to.bottom() && row.bottom() <= subject_after.top()),
-            find_in(cx, window, "compose-show-cc").is_some(),
-        ),
-        (true, true, true, false, true, false)
-    );
-}
-
-#[gpui_kit::test]
-async fn recipient_suggestions_float_over_the_fields_without_moving_them(cx: &mut TestAppContext) {
-    let opened = composing(cx).await;
-    let window = opened.window;
-    let subject = bounds_of(cx, window, "compose-subject");
-    type_text(cx, window, "ada");
-    settle(cx, window);
-    let suggestions = find_in(cx, window, "compose-to-suggestions").map(|popover| popover.bounds());
-    let to = bounds_of(cx, window, "compose-to");
-    assert_eq!(
-        (
-            suggestions.is_some_and(|popover| popover.top() >= to.bottom()),
-            bounds_of(cx, window, "compose-subject"),
-        ),
-        (true, subject)
-    );
-}
-
-#[gpui_kit::test]
-async fn ctrl_enter_sends_the_draft(cx: &mut TestAppContext) {
-    let opened = replying(cx).await;
-    type_text(cx, opened.window, "Thanks, this was a good read.");
-    press(cx, opened.window, "ctrl-enter");
-    settle(cx, opened.window);
-    let (open, queued) = cx.update(|cx| {
-        let inbox = opened.inbox.read(cx);
-        let mail = inbox.mail().read(cx);
-        let account = mail.accounts()[0].account.id;
-        let queued = mail.store().drafts_to_send(account).unwrap();
-        (
-            inbox.compose().is_some(),
-            queued
-                .into_iter()
-                .map(|draft| draft.text.trim().to_owned())
-                .collect::<Vec<_>>(),
-        )
-    });
-    assert_eq!(
-        (open, queued),
-        (false, vec!["Thanks, this was a good read.".to_owned()])
-    );
-}
-
-#[gpui_kit::test]
-async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mut TestAppContext) {
-    let opened = composing(cx).await;
-    let window = opened.window;
-    let pane = bounds_of(cx, window, "compose");
-    let close = bounds_of(cx, window, "compose-close");
-    let to = bounds_of(cx, window, "compose-to");
-    let body = bounds_of(cx, window, "compose-body");
-    let bar = [
-        "compose-send",
-        "compose-send-later",
-        "compose-attach",
-        "compose-formatting",
-        "compose-encrypt",
-        "compose-sign",
-        "compose-discard",
-    ]
-    .map(|id| bounds_of(cx, window, id));
-    let (send, discard) = (&bar[0], &bar[bar.len() - 1]);
-    let lefts: Vec<_> = bar.iter().map(Bounds::left).collect();
-    let mut ordered = lefts.clone();
-    ordered.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(
-        (
-            close.bottom() <= to.top(),
-            close.right() == discard.right(),
-            close.left() > pane.center().x,
-            bar.iter().all(|button| button.top() >= body.bottom()),
-            send.left() < pane.center().x,
-            bar.iter().all(|button| button.right() <= discard.right()),
-            lefts == ordered,
-        ),
-        (true, true, true, true, true, true, true)
     );
 }
