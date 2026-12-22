@@ -327,7 +327,11 @@ async fn an_attachment_of_an_encrypted_message_is_refused() {
           -----BEGIN PGP MESSAGE-----\r\nhQEMA\r\n-----END PGP MESSAGE-----\r\n--p--\r\n",
     );
     let (refused, why, drafts) = refused(&setup, json!([{"from_message": encrypted.0, "index": 1}])).await;
-    assert_eq!((refused, why.contains("encrypted"), drafts), (true, true, 0), "{why}");
+    assert_eq!(
+        (refused, why.contains("encrypted"), drafts),
+        (true, true, 0),
+        "{why}"
+    );
 }
 
 #[tokio::test]

@@ -98,13 +98,18 @@ impl Store {
         let failed = |error: rusqlite::Error| E::from(error.into());
         let row: Option<i64> = self
             .conn
-            .query_row("SELECT rowid FROM bodies WHERE message_id = ?1", [id.0], |row| row.get(0))
+            .query_row("SELECT rowid FROM bodies WHERE message_id = ?1", [id.0], |row| {
+                row.get(0)
+            })
             .optional()
             .map_err(failed)?;
         let Some(row) = row else {
             return Ok(false);
         };
-        let mut blob = self.conn.blob_open(MAIN_DB, "bodies", "raw", row, true).map_err(failed)?;
+        let mut blob = self
+            .conn
+            .blob_open(MAIN_DB, "bodies", "raw", row, true)
+            .map_err(failed)?;
         let mut state = InflateState::new_boxed(DataFormat::Raw);
         let (mut input, mut output) = (vec![0; CHUNK], vec![0; CHUNK]);
         let (mut start, mut filled, mut at) = (0, 0, 0u64);
@@ -182,7 +187,9 @@ mod tests {
             let v = u32::from_be_bytes([0, b[0], b[1], b[2]]);
             for i in 0..4 {
                 if i <= chunk.len() {
-                    out.push(char::from(ALPHABET[usize::try_from((v >> (18 - 6 * i)) & 63).unwrap()]));
+                    out.push(char::from(
+                        ALPHABET[usize::try_from((v >> (18 - 6 * i)) & 63).unwrap()],
+                    ));
                 } else {
                     out.push('=');
                 }
@@ -255,14 +262,22 @@ mod tests {
         let id = stored(&mut store, &three_files(&pdf, &zip));
         let first = store.attachment_place(id, 0).unwrap().unwrap();
         assert_eq!(
-            (first.name.as_deref(), first.content_type.as_str(), first.size, first.sealed),
+            (
+                first.name.as_deref(),
+                first.content_type.as_str(),
+                first.size,
+                first.sealed
+            ),
             (Some("a.pdf"), "application/pdf", 700_000, false)
         );
         assert_eq!(content(&store, id, &first), pdf);
         let notes = store.attachment_place(id, 1).unwrap().unwrap();
         assert_eq!(content(&store, id, &notes), b"plain notes");
         let last = store.attachment_place(id, 2).unwrap().unwrap();
-        assert_eq!((last.part.as_slice(), last.encoding), (&[4][..], TransferEncoding::Base64));
+        assert_eq!(
+            (last.part.as_slice(), last.encoding),
+            (&[4][..], TransferEncoding::Base64)
+        );
         assert_eq!(content(&store, id, &last), zip);
         assert_eq!(store.attachment_place(id, 3).unwrap(), None);
     }
@@ -275,7 +290,10 @@ mod tests {
         let id = stored(&mut store, &three_files(b"%PDF-1.7", &zip));
         store
             .conn
-            .execute("UPDATE attachments SET section = NULL, encoding = NULL, body_start = NULL, body_end = NULL", [])
+            .execute(
+                "UPDATE attachments SET section = NULL, encoding = NULL, body_start = NULL, body_end = NULL",
+                [],
+            )
             .unwrap();
         let last = store.attachment_place(id, 2).unwrap().unwrap();
         assert_eq!(content(&store, id, &last), zip);

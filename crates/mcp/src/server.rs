@@ -8,9 +8,7 @@ use engine::{
     Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId, MailboxRole,
     MessageId, PartBytes, Query,
 };
-use mail_mime::{
-    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, display_address, parse,
-};
+use mail_mime::{AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, display_address, parse};
 use mail_pgp::{Fingerprint, SecretKeyStore};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -757,22 +755,16 @@ impl<C: Connect> MailServer<C> {
         let mut store = self.store.clone();
         tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(account).await?;
-            engine::fetch_part(
-                &mut session,
-                &mut store,
-                message,
-                &place.part,
-                |chunk, bytes| {
-                    match bytes {
-                        PartBytes::Decoded => data.extend_from_slice(chunk),
-                        PartBytes::Encoded => decoder.decode(chunk, &mut data),
-                    }
-                    if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
-                        return Err(engine::Error::TooLarge);
-                    }
-                    Ok(())
-                },
-            )
+            engine::fetch_part(&mut session, &mut store, message, &place.part, |chunk, bytes| {
+                match bytes {
+                    PartBytes::Decoded => data.extend_from_slice(chunk),
+                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
+                }
+                if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
+                    return Err(engine::Error::TooLarge);
+                }
+                Ok(())
+            })
             .await
         })
         .await
