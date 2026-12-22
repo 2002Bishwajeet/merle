@@ -48,6 +48,7 @@ pub fn failed(result: &CallToolResult) -> bool {
     result.is_error == Some(true)
 }
 
+#[allow(dead_code)] // guard: shared by the test binaries, not all of which read JSON back
 pub fn unfenced(result: &CallToolResult) -> Value {
     let text = text(result);
     let start = text.find('\n').unwrap() + 1;

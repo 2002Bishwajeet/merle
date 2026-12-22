@@ -8,3 +8,5 @@ ts	phase	decision	why	evidence	result
 2026-12-22T17:32:50+01:00	unit	mime files.rs (moved sanitize/is_executable, magic sniffing) and build_message_reading	criterion 2, 3, 5	/tmp/ergane-merle-416-mime.log	200 passed
 2026-12-22T17:32:50+01:00	design	log attachment data as its base64 length and stop cloning the request arguments for the log	a 20 MB send would otherwise hold another 27 MB copy of the base64	crates/mcp/src/server.rs	chosen
 2026-12-22T17:32:50+01:00	design	peak RSS measured by a Linux-only binary test reading VmHWM with a 160 MiB budget	criterion 5 asks the PR to state it; a test keeps it from growing	crates/mcp/tests/binary.rs	chosen
+2026-12-22T18:20:41+01:00	start	pick up after WIP commit 8301948; merged origin/main, renumbered kept_files migration to 0027	main took 0026 for pending_keys	crates/store/src/lib.rs:99	migrations clean; next verify mcp tests and binary RSS test
+2026-12-22T18:58:36+01:00	unit	fixed clippy in mime and mcp tests; all mcp, mime, store tests pass; 20 MB send peak RSS 85 MiB	clippy -D warnings failed on test helpers	/tmp/ergane-merle-416-tests1.log	855 passed; clippy clean

@@ -179,7 +179,7 @@ fn given(filename: &str, content_type: &str, data: &[u8]) -> Value {
     })
 }
 
-fn lunch(attachments: Value) -> Value {
+fn lunch(attachments: &Value) -> Value {
     json!({
         "to": ["bob@example.com"],
         "subject": "Lunch?",
@@ -202,7 +202,7 @@ fn pdf(name: &str) -> (Option<String>, String, Option<Vec<u8>>) {
 }
 
 async fn refused(setup: &Setup, attachments: Value) -> (bool, String, usize) {
-    let result = call(&connect(setup.server()).await, "create_draft", lunch(attachments)).await;
+    let result = call(&connect(setup.server()).await, "create_draft", lunch(&attachments)).await;
     (failed(&result), text(&result).to_owned(), setup.drafts().await.len())
 }
 
@@ -222,7 +222,7 @@ async fn approve(setup: &Setup) -> LocalDraft {
 async fn a_draft_carries_the_attachments_the_agent_supplies() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(json!([given("q1.pdf", "application/pdf", PDF)]))).await;
+    let created = call(&client, "create_draft", lunch(&json!([given("q1.pdf", "application/pdf", PDF)]))).await;
     let drafts = setup.drafts().await;
     assert_eq!(
         (failed(&created), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
@@ -235,7 +235,7 @@ async fn a_draft_forwards_an_attachment_of_a_visible_message() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let attachments = json!([{"from_message": setup.report.0, "index": 0}]);
-    let created = call(&client, "create_draft", lunch(attachments)).await;
+    let created = call(&client, "create_draft", lunch(&attachments)).await;
     let drafts = setup.drafts().await;
     assert_eq!(
         (failed(&created), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
@@ -265,7 +265,7 @@ async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
     drop(store);
     let client = connect(setup.server()).await;
     let attachments = json!([{"from_message": on_server.0, "index": 0}]);
-    let created = call(&client, "create_draft", lunch(attachments)).await;
+    let created = call(&client, "create_draft", lunch(&attachments)).await;
     let drafts = setup.drafts().await;
     assert_eq!(
         (text(&created).contains("\"saved\": true"), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
@@ -277,7 +277,7 @@ async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
 async fn revise_draft_replaces_the_attachments() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(json!([given("old.pdf", "application/pdf", PDF)]))).await;
+    let created = call(&client, "create_draft", lunch(&json!([given("old.pdf", "application/pdf", PDF)]))).await;
     let old = setup.draft(&created).attachments[0].kept.unwrap();
     let draft = reply(&created)["draft"].as_u64().unwrap();
     let revise = json!({"draft": draft, "attachments": [given("new.pdf", "application/pdf", PDF)]});
@@ -297,7 +297,7 @@ async fn revise_draft_replaces_the_attachments() {
 async fn send_email_takes_attachments() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let args = lunch(json!([given("q1.pdf", "application/pdf", PDF)]));
+    let args = lunch(&json!([given("q1.pdf", "application/pdf", PDF)]));
     let (sent, draft) = tokio::join!(call(&client, "send_email", args), approve(&setup));
     let names: Vec<&str> = draft.attachments.iter().map(|file| file.name.as_str()).collect();
     assert_eq!((failed(&sent), names), (false, vec!["q1.pdf"]));
@@ -308,7 +308,7 @@ async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let photo: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..=255).cycle().take(70_000)).collect();
-    let args = lunch(json!([
+    let args = lunch(&json!([
         given("q1.pdf", "application/pdf", PDF),
         given("photo.png", "image/png", &photo),
         {"from_message": setup.report.0, "index": 0},
@@ -331,7 +331,7 @@ async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
 async fn attachments_are_kept_in_the_store() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(json!([given("q1.pdf", "application/pdf", PDF)]))).await;
+    let created = call(&client, "create_draft", lunch(&json!([given("q1.pdf", "application/pdf", PDF)]))).await;
     let file = setup.draft(&created).attachments.remove(0);
     assert_eq!(
         (file.path.as_str(), file.size, setup.store().kept_file(file.kept.unwrap()).unwrap()),
@@ -385,7 +385,7 @@ async fn attachment_names_lose_paths_and_control_characters() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let name = "../../etc/q1\r\n\u{202E}.pdf";
-    let created = call(&client, "create_draft", lunch(json!([given(name, "application/pdf", PDF)]))).await;
+    let created = call(&client, "create_draft", lunch(&json!([given(name, "application/pdf", PDF)]))).await;
     assert_eq!(setup.draft(&created).attachments[0].name, ".._.._etc_q1.pdf");
 }
 

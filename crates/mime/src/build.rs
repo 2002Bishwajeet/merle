@@ -994,8 +994,8 @@ mod tests {
         Err(std::io::ErrorKind::NotFound.into())
     }
 
-    fn kept(id: u64) -> std::io::Result<(String, Vec<u8>)> {
-        Ok(("image/png".into(), format!("png {id}").into_bytes()))
+    fn png(id: u64) -> (String, Vec<u8>) {
+        ("image/png".into(), format!("png {id}").into_bytes())
     }
 
     fn kept_file(id: u64) -> AttachedFile {
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn read_attachments_reads_a_kept_file_with_its_kept_type() {
         assert_eq!(
-            read_attachments(&[kept_file(4)], kept).unwrap(),
+            read_attachments(&[kept_file(4)], |id| Ok(png(id))).unwrap(),
             vec![NewAttachment {
                 name: "4.png".into(),
                 content_type: "image/png".into(),
@@ -1019,8 +1019,15 @@ mod tests {
         );
     }
 
+    /// A message's subject, text, and each attachment's name, type and bytes.
+    type Said = (
+        Option<String>,
+        Option<String>,
+        Vec<(Option<String>, String, Option<Vec<u8>>)>,
+    );
+
     /// What a message says, apart from its boundaries, Message-ID and Date.
-    fn said(raw: &[u8]) -> (Option<String>, Option<String>, Vec<(Option<String>, String, Option<Vec<u8>>)>) {
+    fn said(raw: &[u8]) -> Said {
         let parsed = parse(raw);
         let attachments = parsed
             .attachments
@@ -1035,11 +1042,11 @@ mod tests {
         let draft = draft_with_attachment();
         let files = [kept_file(1), kept_file(2)];
         let mut whole = draft.clone();
-        whole.attachments.extend(read_attachments(&files, kept).unwrap());
+        whole.attachments.extend(read_attachments(&files, |id| Ok(png(id))).unwrap());
         let mut read = Vec::new();
         let built = build_message_reading(&draft, &files, |id| {
             read.push(id);
-            kept(id)
+            Ok(png(id))
         })
         .unwrap();
         assert_eq!((said(&built), read), (said(&build_message(&whole)), vec![1, 2]));
