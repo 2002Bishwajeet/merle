@@ -557,7 +557,7 @@ mod tests {
             Draft {
                 from: draft.from.clone(),
                 to: draft.to.clone(),
-                cc: draft.cc.clone(),
+                cc: draft.cc,
                 subject: "Notes".into(),
                 text: "Body".into(),
                 signature: "Ada, at work".into(),
