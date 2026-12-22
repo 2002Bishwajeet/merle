@@ -215,6 +215,7 @@ fn office_text(
             .map(|(_, c)| *c)
     };
     loop {
+        let inside = within.is_none() || depth > 0;
         let piece = match reader.read_event().map_err(|_| Refusal::Unreadable)? {
             Event::Eof => return Ok(text),
             Event::Start(element) => {
@@ -229,13 +230,13 @@ fn office_text(
                 broken(name.as_ref()).map(String::from)
             }
             Event::Empty(element) => broken(element.name().as_ref()).map(String::from),
-            Event::Text(data) if within.is_none() || depth > 0 => {
+            Event::Text(data) if inside => {
                 Some(data.decode().map_err(|_| Refusal::Unreadable)?.into_owned())
             }
-            Event::CData(data) if within.is_none() || depth > 0 => {
+            Event::CData(data) if inside => {
                 Some(data.decode().map_err(|_| Refusal::Unreadable)?.into_owned())
             }
-            Event::GeneralRef(reference) if within.is_none() || depth > 0 => {
+            Event::GeneralRef(reference) if inside => {
                 let named = reference.decode().map_err(|_| Refusal::Unreadable)?;
                 match reference.resolve_char_ref() {
                     Ok(Some(c)) => Some(c.to_string()),
