@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export CARGO_BUILD_JOBS=2
 
 # The SMTP host, port and security are shown wherever the IMAP server is shown in setup and account Settings, and can be edited.
 cargo nextest run -p app -E 'test(the_server_lookup_fills_the_smtp_fields) | test(the_edit_form_shows_the_saved_smtp_server) | test(the_smtp_fields_go_with_the_account) | test(an_edit_submits_the_smtp_server_in_the_form) | test(an_accounts_servers_read_with_their_security)'
