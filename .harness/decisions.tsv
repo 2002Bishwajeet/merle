@@ -1,4 +1,0 @@
-ts	phase	decision	why	evidence	result
-1797936618	start	continued from wip commit 89ad12f	code and tests already written	crates/store/src/search.rs	store+mcp tests and clippy pass
-1797938272	fix	verify filter excludes perf_ tests	perf tests are CI-only and fail on loaded machine	.harness/verify.sh	n/a
-1797941417	start	resumed after merge of origin/main	work done earlier; rerun gate	git log	pending
