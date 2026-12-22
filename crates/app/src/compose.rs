@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 
 use crate::labels;
-use crate::mail::{self, Mail};
+use crate::mail::Mail;
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};

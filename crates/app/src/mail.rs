@@ -21,7 +21,7 @@ use engine::{
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
-use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
+use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{AgentSend, Key, Store};
@@ -2384,6 +2384,7 @@ async fn fetch_on(
 
 #[cfg(test)]
 mod tests {
+    use mail_mime::NewAttachment;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
