@@ -200,6 +200,16 @@ pub fn setup_form_width() -> Rems {
     rems(28.)
 }
 
+/// The width of the welcome card.
+pub fn welcome_card_width() -> Rems {
+    rems(440. / BASE_FONT_SIZE)
+}
+
+/// The side of the Merle mark on the welcome card, and its corner radius: 15 of the mark's 64.
+pub fn mark_size() -> (Pixels, Pixels) {
+    (px(64.), px(15.))
+}
+
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
     rems(8.)
@@ -255,6 +265,12 @@ pub fn recipient_input_width() -> Rems {
 /// The width of the To, Cc, Bcc and Subject labels in the compose pane.
 pub fn compose_label_width() -> Rems {
     rems(4.)
+}
+
+/// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
+/// forms and Compose in docs/DESIGN.md.
+pub fn compose_row_height() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
 }
 
 /// The tallest the quoted message below a draft's text grows before it scrolls.

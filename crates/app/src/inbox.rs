@@ -30,6 +30,7 @@ use crate::bulk;
 use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::onboarding::{Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -323,6 +324,8 @@ pub struct Inbox {
     search: Entity<InputState>,
     server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
+    /// Shown while the profile has no account and the user hasn't gone on to the setup.
+    welcome: Option<Entity<Welcome>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -380,6 +383,7 @@ impl Inbox {
             search,
             server: None,
             setup: None,
+            welcome: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -393,7 +397,7 @@ impl Inbox {
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
-        if inbox.setup.is_none() {
+        if inbox.setup.is_none() && inbox.welcome.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
@@ -409,6 +413,10 @@ impl Inbox {
 
     pub fn setup(&self) -> Option<&Entity<AccountSetup>> {
         self.setup.as_ref()
+    }
+
+    pub fn welcome(&self) -> Option<&Entity<Welcome>> {
+        self.welcome.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -478,10 +486,13 @@ impl Inbox {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mail.read(cx).accounts().is_empty() {
-            if self.setup.is_none() {
-                self.open_setup(false, window, cx);
+            if self.setup.is_none() && self.welcome.is_none() {
+                self.open_welcome(window, cx);
             }
             return;
+        }
+        if self.welcome.take().is_some() {
+            self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         if self
             .setup
@@ -820,6 +831,20 @@ impl Inbox {
             list.focus(window, cx);
         });
         self.refresh(window, cx);
+    }
+
+    fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let welcome = cx.new(|cx| Welcome::new(window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &welcome,
+            window,
+            |this, _, _: &WelcomeEvent, window, cx| {
+                this.welcome = None;
+                this.open_setup(false, window, cx);
+            },
+        ));
+        self.welcome = Some(welcome);
+        cx.notify();
     }
 
     fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1749,6 +1774,36 @@ impl Inbox {
         cx.notify();
     }
 
+    /// The compose pane over the reader. A reply or forward keeps its original in view above it,
+    /// so the pane leaves out the quote.
+    fn render_compose(&self, compose: &Entity<Compose>, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let original = compose.read(cx).answers();
+        let above =
+            original.is_some() && original == self.reader.read(cx).shown().map(|(_, message)| message);
+        compose.update(cx, |compose, _| compose.show_quote(!above));
+        let border = cx.theme().border;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .when(above, |pane| {
+                pane.child(
+                    div()
+                        .id("compose-original")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.reader.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(above, |pane| pane.border_t_1().border_color(border))
+                    .child(compose.clone()),
+            )
+    }
+
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }
@@ -2548,6 +2603,11 @@ impl Render for Inbox {
                     .as_ref()
                     .map(|settings| settings.clone().into_any_element())
             })
+            .or_else(|| {
+                self.welcome
+                    .as_ref()
+                    .map(|welcome| welcome.clone().into_any_element())
+            })
         {
             return div()
                 .size_full()
@@ -2638,7 +2698,7 @@ impl Render for Inbox {
             .child(self.render_list_column(cx))
             .child(
                 match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
-                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+                    (Some(compose), _) => self.render_compose(compose, cx),
                     (None, Some((send, draft))) => v_flex()
                         .flex_1()
                         .min_w_0()
