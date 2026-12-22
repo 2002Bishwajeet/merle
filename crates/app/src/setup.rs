@@ -553,6 +553,17 @@ impl AccountSetup {
         cx.notify();
     }
 
+    /// Gives up waiting for the browser, which closes the sign-in's port, or goes back.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.signing_in.take().is_some() {
+            self.checking = None;
+            self.error = None;
+            cx.notify();
+        } else {
+            cx.emit(SetupEvent::Cancelled);
+        }
+    }
+
     fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.checking.is_some() {
             return;
@@ -756,12 +767,15 @@ impl AccountSetup {
 }
 
 impl AccountSetup {
-    /// Back and Sign in (or Cancel and Save), under the form or in its dialog's footer.
+    /// Back (Cancel while the browser sign-in waits) and Sign in, or Cancel and Save, under the form
+    /// or in its dialog's footer.
     pub(crate) fn buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let checking = self.checking.is_some();
-        let (commit, back) = match self.editing {
-            Some(_) => ("Save", "Cancel"),
-            None => ("Sign in", "Back"),
+        let waiting_for_browser = self.signing_in.is_some();
+        let (commit, back) = match (self.editing.is_some(), waiting_for_browser) {
+            (true, _) => ("Save", "Cancel"),
+            (false, true) => ("Sign in", "Cancel"),
+            (false, false) => ("Sign in", "Back"),
         };
         let commit: SharedString = match (self.signing_in, self.oauth(cx)) {
             (Some(provider), _) => format!("Waiting for {}…", provider.name()).into(),
@@ -771,15 +785,17 @@ impl AccountSetup {
         h_flex()
             .justify_end()
             .gap(cx.theme().spacing_tokens().sm)
-            .when(self.cancellable, |buttons| {
+            .when(self.cancellable || waiting_for_browser, |buttons| {
                 buttons.child(
-                    Button::new("cancel-setup")
-                        .ghost()
-                        .large()
-                        .h(theme::form_control_height())
-                        .label(back)
-                        .disabled(checking)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Cancelled))),
+                    div().id("setup-cancel").test_support().child(
+                        Button::new("cancel-setup")
+                            .ghost()
+                            .large()
+                            .h(theme::form_control_height())
+                            .label(back)
+                            .disabled(checking && !waiting_for_browser)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    ),
                 )
             })
             .child(
@@ -1200,6 +1216,50 @@ mod tests {
                     "The sign-in with Google stopped: the sign-in was declined in the browser."
                 ))
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn cancelling_the_oauth_wait_on_first_run_frees_the_port(cx: &mut TestAppContext) {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint))).await;
+        enter_address(cx, window, &setup, "ada@gmail.com");
+        wait_for_lookup(cx, &setup);
+        submit(cx, window, &setup);
+        let url = cx.opened_url().unwrap_or_default();
+        let port: u16 = url
+            .split("127.0.0.1%3A")
+            .nth(1)
+            .and_then(|rest| rest.split("%2F").next())
+            .and_then(|port| port.parse().ok())
+            .expect("the redirect names a loopback port");
+        let offered = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("setup-cancel").is_some()
+            })
+            .unwrap();
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+        cx.update(|cx| setup.update(cx, AccountSetup::cancel));
+        let mut freed = false;
+        for _ in 0..500 {
+            cx.run_until_parked();
+            freed = std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
+            if freed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (checking, waiting, error) = cx.update(|cx| {
+            (
+                setup.read(cx).checking(),
+                setup.read(cx).signing_in,
+                setup.read(cx).error.clone(),
+            )
+        });
+        assert_eq!(
+            (offered, held, freed, checking, waiting, error),
+            (true, true, true, false, None, None)
         );
     }
 

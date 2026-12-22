@@ -1621,7 +1621,7 @@ impl Reader {
             MessageRow::new(entry.sender.clone(), entry.subject.clone(), entry.date.clone())
                 .unread(entry.unread)
                 .density(Density::Compact)
-                .list_item(("thread-message", id.0), cx)
+                .list_item(("thread-message", id.0))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::Open(id))))
         });
         Some(

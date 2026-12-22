@@ -676,9 +676,9 @@ pub(crate) fn write_body(
     )?;
     if written > 0 {
         tx.execute(
-            "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL
-             WHERE id = ?1",
-            [id.0],
+            "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL,
+             snippet = ?2 WHERE id = ?1",
+            params![id.0, snippet(text)],
         )?;
         index(tx, id.0, &message.envelope, text)?;
         list_attachments(tx, id, attachments)?;
@@ -889,6 +889,59 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
 }
 
 pub(crate) const SEEN: u8 = 1;
+/// The most characters of a message's text a thread row carries as its snippet: more than one
+/// line of the widest message list shows.
+pub const SNIPPET_CHARS: usize = 140;
+
+/// Fills the snippet of every message whose body was stored before messages had one (#252),
+/// decompressing and parsing one body at a time. A body that does not inflate keeps no snippet.
+pub(crate) fn backfill_snippets(tx: &Transaction) -> Result<()> {
+    let ids: Vec<u64> = tx
+        .prepare("SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.snippet = ''")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut read = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
+    let mut write = tx.prepare("UPDATE messages SET snippet = ?2 WHERE id = ?1")?;
+    for id in ids {
+        let compressed: Vec<u8> = read.query_row([id], |row| row.get(0))?;
+        let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&compressed) else {
+            continue;
+        };
+        write.execute(params![id, snippet(&mail_mime::parse(&raw).agent_text().text)])?;
+    }
+    Ok(())
+}
+
+/// The start of `text` for the message list: its lines other than quoted ones and those that are
+/// only an image's or a link's text in brackets (a newsletter's logo), without the `#` an HTML
+/// heading becomes, on one line with runs of whitespace as one space.
+fn snippet(text: &str) -> String {
+    let words = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('>') && !(line.starts_with('[') && line.ends_with(']')))
+        .map(|line| {
+            let heading = line.trim_start_matches('#');
+            if heading.len() < line.len() && heading.starts_with(' ') {
+                heading
+            } else {
+                line
+            }
+        })
+        .flat_map(str::split_whitespace);
+    let mut snippet = String::new();
+    for word in words {
+        if !snippet.is_empty() {
+            snippet.push(' ');
+        }
+        snippet.push_str(word);
+        if snippet.len() >= SNIPPET_CHARS {
+            break;
+        }
+    }
+    snippet.chars().take(SNIPPET_CHARS).collect()
+}
+
 const ANSWERED: u8 = 2;
 pub(crate) const FLAGGED: u8 = 4;
 const DELETED: u8 = 8;
