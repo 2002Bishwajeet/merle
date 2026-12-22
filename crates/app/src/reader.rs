@@ -2508,21 +2508,6 @@ mod tests {
         }
     }
 
-    /// A message from a sender set to always load remote content, whose body arrives decrypted.
-    fn decrypted_from_always_sender(url: String) -> (OpenMessage, Parsed) {
-        let mut shown = message(1, Body::Preparing);
-        shown.loads_remote_content = true;
-        let arrived = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
-        let parsed = Parsed {
-            trust: Some(Trust {
-                encrypted: true,
-                ..Trust::default()
-            }),
-            ..arrived.body.into()
-        };
-        (shown, parsed)
-    }
-
     #[gpui_kit::test]
     async fn a_decrypted_message_from_an_always_load_sender_opens_with_remote_content_blocked(
         cx: &mut TestAppContext,
@@ -2572,6 +2557,21 @@ mod tests {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    /// A message from a sender set to always load remote content, whose body arrives decrypted.
+    fn decrypted_from_always_sender(url: String) -> (OpenMessage, Parsed) {
+        let mut shown = message(1, Body::Preparing);
+        shown.loads_remote_content = true;
+        let arrived = html(1, r#"<img src="remote:0" width="40" height="40">"#, vec![url]);
+        let parsed = Parsed {
+            trust: Some(Trust {
+                encrypted: true,
+                ..Trust::default()
+            }),
+            ..arrived.body.into()
+        };
+        (shown, parsed)
     }
 
     #[gpui_kit::test]

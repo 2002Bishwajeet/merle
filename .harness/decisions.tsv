@@ -4,3 +4,4 @@ ts	phase	decision	why	evidence	result
 1797944510	verify	gate blocked: verify.sh builds app tests, killed twice by 6G memory cap	throttle refused	/tmp/ergane-merle-400-gate3.log	stopped
 1797962349	fix	init theme in no-network test via themed()	Theme global missing in app context	crates/app/src/reader.rs	tests run on CI
 1797966038	fix	revert ADR-0004 edit	docs/adr is diff-guard protected; conflict named in summary	docs/adr/0004-html-rendering.md	ok
+2026-12-23T01:12:36+05:30	fix	move test helper after the new tests	red-green attributed the helper to the preceding existing test switching_appearance	crates/app/src/reader.rs	pending CI
