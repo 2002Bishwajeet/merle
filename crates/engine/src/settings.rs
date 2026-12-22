@@ -148,6 +148,8 @@ pub struct Agents {
     pub enabled: bool,
     /// Agents may ask to send mail, which the user approves in the app.
     pub send_with_approval: bool,
+    /// Agents may attach programs and scripts.
+    pub executable_attachments: bool,
     pub hidden_accounts: Vec<AccountId>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,

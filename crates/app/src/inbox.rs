@@ -11,6 +11,9 @@ use engine::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::component::attachment::{
+    Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
+};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -19,7 +22,8 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
@@ -2519,9 +2523,11 @@ impl Inbox {
         draft: &LocalDraft,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let files = self.mail.read(cx).pending_agent_files().to_vec();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
+        let background = theme.background;
         v_flex()
             .id("agent-send")
             .flex_1()
@@ -2536,7 +2542,7 @@ impl Inbox {
                     .child(format!("{} asks to send this email", agents::asker(send))),
             )
             .child(div().text_role(TextRole::Chrome).text_color(muted).child(
-                "Via agent. Nothing goes until you approve it: check every recipient and the whole text.",
+                "Via agent. Nothing goes until you approve it: check every recipient, the whole text and every attachment.",
             ))
             .child(
                 v_flex()
@@ -2548,6 +2554,23 @@ impl Inbox {
                             .child(div().text_role(TextRole::Chrome).child(value))
                     })),
             )
+            .when(!files.is_empty(), |card| {
+                let group = AttachmentGroup::new("agent-send-attachments").with_edge_fade(background);
+                card.child(group.children(files.iter().enumerate().map(|(index, file)| {
+                    let media = match &file.preview {
+                        Some(preview) => AttachmentMedia::new().src(preview.clone()),
+                        None => AttachmentMedia::new().child(Icon::new(IconName::File)),
+                    };
+                    Attachment::new()
+                        .id(SharedString::from(format!("agent-send-attachment-{index}")))
+                        .media(media)
+                        .content(
+                            AttachmentContent::new()
+                                .title(AttachmentTitle::new(file.name.clone()))
+                                .description(AttachmentDescription::new(file.description()).tabular_figures()),
+                        )
+                })).flex_wrap())
+            })
             .child(
                 h_flex()
                     .gap(space.sm)
@@ -2557,6 +2580,7 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
+                            .disabled(files.len() < draft.attachments.len())
                             .tooltip_with_action(
                                 "Approve and send",
                                 &ApproveAgentSend,

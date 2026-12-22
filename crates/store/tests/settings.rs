@@ -20,6 +20,7 @@ fn changed() -> Settings {
         agents: Agents {
             enabled: true,
             send_with_approval: true,
+            executable_attachments: true,
             hidden_accounts: vec![AccountId(2)],
             decrypt_accounts: vec![AccountId(1)],
             mailboxes: vec![MailboxAccess {
