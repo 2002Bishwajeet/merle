@@ -38,3 +38,4 @@ CREATE TABLE agent_change_actions (
     message_ids TEXT
 );
 CREATE INDEX agent_change_actions_by_change ON agent_change_actions (change_id);
+CREATE INDEX agent_change_actions_by_account ON agent_change_actions (account_id);
