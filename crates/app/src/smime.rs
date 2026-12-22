@@ -153,6 +153,8 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
     Trust {
         encrypted: opened.encrypted,
         signature,
+        subject_signed: opened.subject_signed,
+        protected_part: opened.message.protected_part,
         ..Trust::default()
     }
 }
@@ -517,6 +519,7 @@ mod tests {
                 encrypt_to: signer.clone(),
                 signer,
             }),
+            subject_signed: false,
             entity: None,
         }
     }
