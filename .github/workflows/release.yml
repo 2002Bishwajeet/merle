@@ -39,8 +39,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     timeout-minutes: 90
-    # Windows doesn't build yet (#271): its archive is left out of the release until it does.
-    continue-on-error: ${{ matrix.os == 'windows-2025' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +55,8 @@ jobs:
       - run: cargo install cargo-packager --locked --version 0.11.8
       - name: Package
         if: runner.os != 'macOS' || env.RELEASE != 'true'
+        # Windows doesn't build yet (#271): its installer is left out until it does, without failing the check.
+        continue-on-error: ${{ runner.os == 'Windows' }}
         shell: bash
         run: scripts/release/package.sh dist
       - name: Package, sign and notarise (macOS)
@@ -115,7 +115,7 @@ jobs:
             dist/merle_*.deb
             dist/Merle_*.dmg
             dist/merle_*-setup.exe
-          if-no-files-found: error
+          if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
     needs: build
