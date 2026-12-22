@@ -812,15 +812,19 @@ mod tests {
     async fn open_setup(
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
-        open_setup_with(cx, None, new_setup).await
+        open_setup_with(cx, None).await
     }
 
-    fn new_setup(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<AccountSetup>) -> AccountSetup {
-        AccountSetup::new(mail, false, window, cx)
+    /// [`open_setup`] in a build whose OAuth client for every provider is `oauth`.
+    async fn open_setup_with(
+        cx: &mut TestAppContext,
+        oauth: Option<Client>,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
+        open_screen(cx, oauth, |mail, window, cx| AccountSetup::new(mail, false, window, cx)).await
     }
 
     /// The `setup` screen in a build whose OAuth client for every provider is `oauth`.
-    async fn open_setup_with(
+    async fn open_screen(
         cx: &mut TestAppContext,
         oauth: Option<Client>,
         setup: impl FnOnce(Entity<Mail>, &mut Window, &mut Context<AccountSetup>) -> AccountSetup + 'static,
@@ -934,7 +938,7 @@ mod tests {
     /// The server the form holds after the lookup for a Gmail address, the provider it signs in
     /// with in the browser, and whether it asks for an app password.
     async fn gmail_form(cx: &mut TestAppContext, oauth: Option<Client>) -> (String, Option<Provider>, bool) {
-        let (_directory, window, setup) = open_setup_with(cx, oauth, new_setup).await;
+        let (_directory, window, setup) = open_setup_with(cx, oauth).await;
         enter_address(cx, window, &setup, "ada@gmail.com");
         wait_for_lookup(cx, &setup);
         type_in(cx, window, &setup, |setup| &setup.password, "");
@@ -967,7 +971,7 @@ mod tests {
     #[gpui_kit::test]
     async fn an_oauth_sign_in_opens_the_system_browser_and_waits_for_it(cx: &mut TestAppContext) {
         let endpoint = TokenEndpoint::start(Vec::new());
-        let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint)), new_setup).await;
+        let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint))).await;
         enter_address(cx, window, &setup, "ada@gmail.com");
         wait_for_lookup(cx, &setup);
         let (checking, _, _) = submit(cx, window, &setup);
@@ -1116,7 +1120,7 @@ mod tests {
             }),
         };
         let saved = account.clone();
-        let (_directory, _window, setup) = open_setup_with(cx, None, move |mail, window, cx| {
+        let (_directory, _window, setup) = open_screen(cx, None, move |mail, window, cx| {
             AccountSetup::edit(mail, &saved, window, cx)
         })
         .await;
