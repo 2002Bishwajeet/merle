@@ -15,3 +15,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T00:51:30+05:30	design	a POP3 account's local Drafts copy is still built whole	save_draft_local parses the whole message to store it; streaming parse is a separate change	crates/store/src/pop3.rs:169	documented in docs/MCP.md
 2026-12-23T00:51:30+05:30	design	forwarded() keeps reading the source message body whole	bounded by the max body setting and read as read_message reads it; the attachments being attached stay one at a time	crates/mcp/src/server.rs	left
 2026-12-23T00:51:30+05:30	unit	MessageReading in mime, Store::queue_draft_written, save_version streams; RSS test for a draft forwarding 19 MB	criterion 5	/tmp/ergane-merle-416-fix2.log	46 passed; draft peak 47 MiB (74 MiB when built whole); send peak 84 MiB
+2026-12-23T01:39:38+05:30	unit	clippy for mime, store, mcp, app after the fixes	Approve's disabled needed the Disableable trait in scope	/tmp/ergane-merle-416-clippy2.log	clean
