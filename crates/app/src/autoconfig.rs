@@ -14,21 +14,16 @@ const MAX_DOCUMENT: u64 = 256 * 1024;
 pub struct HttpNet {
     /// Refuses plain HTTP, redirects included, so an `https` answer can't come from the network.
     secure: ureq::Agent,
+    /// Follows no redirects, so whoever answers in plain can't send the lookup elsewhere.
     plain: ureq::Agent,
 }
 
 impl HttpNet {
     pub fn new() -> Self {
-        let agent = |https_only: bool| {
-            ureq::Agent::config_builder()
-                .https_only(https_only)
-                .timeout_global(Some(TIMEOUT))
-                .build()
-                .new_agent()
-        };
+        let config = || ureq::Agent::config_builder().timeout_global(Some(TIMEOUT));
         Self {
-            secure: agent(true),
-            plain: agent(false),
+            secure: config().https_only(true).build().new_agent(),
+            plain: config().max_redirects(0).build().new_agent(),
         }
     }
 }
@@ -41,6 +36,9 @@ impl Net for HttpNet {
             &self.plain
         };
         let mut response = agent.get(url).call().ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
         response
             .body_mut()
             .with_config()
@@ -90,5 +88,52 @@ impl Net for Offline {
 impl mail_pgp::KeyClient for Offline {
     fn get(&self, _: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// Answers one request on `listener` with `response`.
+    fn answer_once(listener: TcpListener, response: String) {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            request.get_mut().write_all(response.as_bytes()).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_plain_http_agent_follows_no_redirects() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere_url = format!("http://{}/mail/config-v1.1.xml", elsewhere.local_addr().unwrap());
+        let body = "<clientConfig/>";
+        answer_once(
+            elsewhere,
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        let redirecting = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/mail/config-v1.1.xml",
+            redirecting.local_addr().unwrap()
+        );
+        answer_once(
+            redirecting,
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {elsewhere_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(HttpNet::new().get(&url), None);
     }
 }

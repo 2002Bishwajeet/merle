@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings, is_valid_email,
+    Accent, Acceptance, Account, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings,
+    TlsMode, is_valid_email,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -121,6 +122,8 @@ pub struct SettingsScreen {
     /// The address whose key Find key looks up online.
     find: Entity<InputState>,
     finding: Option<Task<()>>,
+    /// The address to add to the agents' recipient allowlist.
+    allow: Entity<InputState>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -136,6 +139,7 @@ impl SettingsScreen {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let mut screen = Self {
             mail,
             focus,
@@ -151,6 +155,7 @@ impl SettingsScreen {
             export: None,
             find,
             finding: None,
+            allow,
         };
         screen.reload_keys(cx);
         screen
@@ -308,6 +313,18 @@ impl SettingsScreen {
         cx.notify();
     }
 
+    /// Adds the address typed in to the agents' recipient allowlist.
+    fn allow_recipient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let email = self.allow.read(cx).value().trim().to_owned();
+        if !is_valid_email(&email) {
+            return;
+        }
+        change(&self.mail, cx, |settings| {
+            settings.agents.allow_recipient(&email, true);
+        });
+        self.allow.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     /// Looks up online the key of the address typed in Find key.
     fn find_key(&mut self, cx: &mut Context<Self>) {
         if self.finding.is_some() {
@@ -341,6 +358,17 @@ impl SettingsScreen {
         if let Err(error) = self
             .mail
             .update(cx, |mail, _| mail.set_acceptance(email, acceptance))
+        {
+            self.keys_note = Some((error.into(), true));
+        }
+        self.reload_keys(cx);
+        cx.notify();
+    }
+
+    fn decide_pending_key(&mut self, email: &str, use_it: bool, cx: &mut Context<Self>) {
+        if let Err(error) = self
+            .mail
+            .update(cx, |mail, _| mail.decide_pending_key(email, use_it))
         {
             self.keys_note = Some((error.into(), true));
         }
@@ -636,11 +664,7 @@ impl SettingsScreen {
                 let label: SharedString = state.label().into();
                 let email: SharedString = state.email().into();
                 let name: SharedString = state.account.name.clone().unwrap_or_default().into();
-                let server: SharedString = format!(
-                    "{}:{} as {}",
-                    state.account.host, state.account.port, state.account.username
-                )
-                .into();
+                let [imap, smtp] = server_lines(&state.account).map(SharedString::from);
                 let status: SharedString = state
                     .status_line()
                     .unwrap_or_else(|| "Up to date.".to_owned())
@@ -667,7 +691,8 @@ impl SettingsScreen {
                             .when(!name.is_empty(), |column| {
                                 column.child(div().text_role(TextRole::Chrome).child(email.clone()))
                             })
-                            .child(div().text_role(TextRole::Chrome).child(server.clone()))
+                            .child(div().text_role(TextRole::Chrome).child(imap.clone()))
+                            .child(div().text_role(TextRole::Chrome).child(smtp.clone()))
                             .child(
                                 div()
                                     .text_role(TextRole::Chrome)
@@ -1011,7 +1036,7 @@ impl SettingsScreen {
             )
     }
 
-    fn agents_page(&self, cx: &App) -> SettingPage {
+    fn agents_page(&self, cx: &Context<Self>) -> SettingPage {
         let mail = self.mail.clone();
         let switch = |id: String,
                       on: fn(&Settings) -> bool,
@@ -1126,6 +1151,7 @@ impl SettingsScreen {
                     .description("Junk and Trash are hidden unless you show them."),
                 )
         });
+        let allowlist = allowlist_group(&self.mail, &self.allow, cx.entity().downgrade());
         let lines = agents::activity(mail_state.store());
         let activity = SettingGroup::new().title("Activity").item(
             SettingItem::new(
@@ -1175,6 +1201,7 @@ impl SettingsScreen {
         );
         SettingPage::new("Agents")
             .group(access)
+            .group(allowlist)
             .groups(accounts)
             .group(activity)
     }
@@ -1315,12 +1342,32 @@ fn contact_list(keys: Rc<[ContactKey]>, loading: bool, this: WeakEntity<Settings
         move |key, cx| {
             let (email, this) = (key.email.clone(), this.clone());
             let (decided, on_decide) = (email.clone(), this.clone());
+            let mut description = format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin));
+            if let Some(pending) = &key.pending {
+                description.push_str(&format!(" · Mail offered a new key: {}", spaced(&pending.0)));
+            }
+            let pending = key.pending.is_some().then(|| {
+                let decide = |use_it: bool, label: &'static str| {
+                    let (email, this) = (email.clone(), this.clone());
+                    let id = if use_it { "use" } else { "dismiss" };
+                    Button::new(SharedString::from(format!("{id}-pending-key-{email}")))
+                        .outline()
+                        .small()
+                        .label(label)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| this.decide_pending_key(&email, use_it, cx))
+                                .ok();
+                        })
+                };
+                [decide(true, "Use new key"), decide(false, "Keep this key")]
+            });
             (
                 key.email.clone(),
-                format!("{} · {}", spaced(&key.fingerprint.0), origin_label(key.origin)),
+                description,
                 h_flex()
                     .flex_none()
                     .gap(cx.theme().spacing_tokens().sm)
+                    .children(pending.into_iter().flatten())
                     .child(
                         RadioGroup::horizontal(SharedString::from(format!("acceptance-{email}")))
                             .children(Acceptance::ALL.iter().map(|acceptance| {
@@ -1414,6 +1461,64 @@ fn acceptance_label(acceptance: Acceptance) -> &'static str {
         Acceptance::Accepted => "Accepted",
         Acceptance::Verified => "Verified",
     }
+}
+
+/// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.
+fn allowlist_group(
+    mail: &Entity<Mail>,
+    allow: &Entity<InputState>,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingGroup {
+    let (mail, allow) = (mail.clone(), allow.clone());
+    SettingGroup::new()
+        .title("Recipient allowlist")
+        .description(
+            "Agents may draft or send only to these addresses. Contacts and known senders are never added for you.",
+        )
+        .item(SettingItem::render(move |_, _, cx| {
+            let this = this.clone();
+            h_flex()
+                .w_full()
+                .gap(cx.theme().spacing_tokens().sm)
+                .child(
+                    div()
+                        .id("agents-recipient-address")
+                        .test_support()
+                        .flex_1()
+                        .child(Input::new(&allow)),
+                )
+                .child(
+                    Button::new("agents-recipient-add")
+                        .outline()
+                        .small()
+                        .label("Add")
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.allow_recipient(window, cx)).ok();
+                        }),
+                )
+        }))
+        .item(SettingItem::render(move |_, _, cx| {
+            let recipients = mail.read(cx).settings().agents.recipients.clone();
+            let theme = cx.theme();
+            let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
+            v_flex()
+                .id("agents-recipients")
+                .w_full()
+                .gap(space.xs)
+                .when(recipients.is_empty(), |list| {
+                    list.child(div().text_color(muted).child("No addresses yet: agents can't write to anyone."))
+                })
+                .children(recipients.into_iter().map(|email| {
+                    let (mail, id) = (mail.clone(), SharedString::from(format!("agents-recipient-{email}")));
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .child(div().min_w_0().truncate().child(email.clone()))
+                        .child(Button::new(id).ghost().small().label("Remove").on_click(move |_, _, cx| {
+                            change(&mail, cx, |settings| settings.agents.allow_recipient(&email, false));
+                        }))
+                }))
+        }))
 }
 
 /// Looks up the key of an address typed in, online.
@@ -1762,9 +1867,72 @@ impl Render for SettingsScreen {
     }
 }
 
+/// The account's incoming and SMTP servers, each with its security and login.
+fn server_lines(account: &Account) -> [String; 2] {
+    let security = |tls: TlsMode| match tls {
+        TlsMode::Implicit => "TLS",
+        TlsMode::StartTls => "STARTTLS",
+        TlsMode::Plain => "unencrypted",
+    };
+    let incoming = match account.protocol {
+        engine::Protocol::Imap => "IMAP",
+        engine::Protocol::Pop3 { .. } => "POP3",
+    };
+    let smtp = &account.smtp;
+    [
+        format!(
+            "{incoming} {}:{}, {}, as {}",
+            account.host,
+            account.port,
+            security(account.tls),
+            account.username
+        ),
+        format!(
+            "SMTP {}:{}, {}, as {}",
+            smtp.host,
+            smtp.port,
+            security(smtp.tls),
+            smtp.username
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accounts_servers_read_with_their_security() {
+        let account = Account {
+            id: AccountId(1),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: engine::SmtpServer {
+                host: "smtp.office365.com".into(),
+                port: 587,
+                tls: TlsMode::StartTls,
+                username: "ada@example.org".into(),
+            },
+            oauth: None,
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+        };
+        assert_eq!(
+            server_lines(&account),
+            [
+                "IMAP imap.example.org:993, TLS, as ada",
+                "SMTP smtp.office365.com:587, STARTTLS, as ada@example.org"
+            ]
+        );
+    }
 
     #[test]
     fn settings_text_names_merle_and_its_mcp_binary() {
