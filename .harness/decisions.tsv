@@ -12,3 +12,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T06:45:46+01:00	fix	flows submit with Enter where Edit fields push Sign in below the fold; trust error no longer reveals fields	ui job: add-account/cancel-setup not visible	CI run 50982568461	done
 2026-12-22T06:51:06+01:00	verify	split the 40 px check into its own test and add it to block 1 of verify.sh	the reveal test fails on CI with a truncated message; a separate test names which part fails; criterion unchanged	crates/app/src/setup.rs	changed
 2026-12-22T06:55:11+01:00	handoff	progress.md written; ci-gate local verify could not get the build lock in time	other lanes held the heavy lock 50+ min building app tests	.harness/progress.md	continue
+2026-12-22T06:59:42+01:00	handoff	stopping before the deadline with one failing test	40 px height assertion fails on CI and the message is cut off	CI run 50985269476	continue

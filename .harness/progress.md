@@ -9,9 +9,9 @@
 
 ## Last CI results (dispatched with `gh workflow run`, since ci-gate's local verify was stuck behind other lanes' app test builds)
 - Run 50983900659: ui job green (screenshots in evidence/257, opened); test job failed only on the 40 px height assertion.
-- Run 50985269476: height now compared against the control token in the window's rem; result not seen yet.
+- Run 50985269476: `the_address_and_app_password_fields_are_40_px` still fails, and it is the only failure among the 351 tests that ran before fail-fast stopped the rest. The gate's log tail cuts off the panic message, so the measured height isn't known. The input is `Input::new(..).large().h(theme::form_control_height())` in `setup.rs` `fn input`, wrapped in the `named` div that the test measures.
 
 ## Next
-- Check run 50985269476. If `the_address_and_app_password_fields_are_40_px` still fails, read the real input height and fix the input sizing.
+- Fix the 40 px test. Run it with its output visible (`cargo nextest run -p app --lib -E 'test(the_address_and_app_password_fields_are_40_px)'` under the throttle with HEAVY_ALLOW_GUI_TESTS, or a CI run) to read the real height. Then fix the sizing, or measure the input frame instead of the `named` wrapper, without weakening the 40 px criterion.
 - Run `ci-gate.sh` so `.harness/gate.json` is written. Its local verify builds the app tests, which takes a long time on this machine.
 - Look at the settings-09/10 and settings-fixture-02 screenshots now that the flows wait 500 ms for the dialog to fade in.
