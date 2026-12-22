@@ -2634,7 +2634,7 @@ impl Inbox {
             .bg(theme.primary)
             .child(
                 svg()
-                    .path(crate::assets::MARK)
+                    .path(crate::assets::MARK_WAVE_PATH)
                     .size(theme::top_bar_mark_size())
                     .text_color(theme.primary_foreground),
             );

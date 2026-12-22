@@ -10,11 +10,6 @@ const INTER: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
-/// The top bar's mark: the envelope-flap stroke of the monogram placeholder (docs/DESIGN.md,
-/// "Shell"), drawn in `cta-ink` over a `cta` square.
-pub const MARK: &str = "brand/mark.svg";
-const MARK_SVG: &[u8] = include_bytes!("../assets/brand/mark.svg");
-
 /// The strokes of the Merle mark (`docs/brand/merle-mark.svg` without its square), drawn in a tint.
 pub const MARK_WAVE_PATH: &str = "merle-wave.svg";
 const MARK_WAVE: &[u8] = include_bytes!("../assets/merle-wave.svg");
@@ -71,9 +66,6 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == MARK {
-            return Ok(Some(Cow::Borrowed(MARK_SVG)));
-        }
         if path == MARK_WAVE_PATH {
             return Ok(Some(Cow::Borrowed(MARK_WAVE)));
         }
@@ -171,12 +163,6 @@ mod tests {
     #[test]
     fn loads_trust_icons() {
         assert!(AppAssets.load("icons/shield-check.svg").unwrap().is_some());
-    }
-
-    #[test]
-    fn loads_the_monogram_mark() {
-        let mark = AppAssets.load(MARK).unwrap().expect("the mark is bundled");
-        assert!(std::str::from_utf8(&mark).unwrap().starts_with("<svg"));
     }
 
     #[test]
