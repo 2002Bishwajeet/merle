@@ -221,6 +221,37 @@ fn body(result: &rmcp::model::CallToolResult) -> String {
     unfenced(result)["body"].as_str().unwrap().to_owned()
 }
 
+fn bob_identity() -> Identity {
+    Identity {
+        name: None,
+        email: "bob@example.com".into(),
+        reply_to: None,
+        signature: String::new(),
+    }
+}
+
+/// Saves ada's secret key in the store, and returns bob's public key, which `bob_keys` signs
+/// with.
+fn with_keys(setup: &Setup) -> (mail_pgp::PublicKey, Keys) {
+    save_keys(setup);
+    let mut bob_keys = Keys::default();
+    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
+    (bob, bob_keys)
+}
+
+fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
+    setup
+        .store()
+        .import_public_key(email, &key.to_bytes().unwrap())
+        .unwrap();
+}
+
+/// A server that lets agents draft and send to bob, with decryption allowed.
+fn encrypting(setup: &Setup) -> MailServer<Fake> {
+    allow_decryption(setup, true);
+    sending(setup)
+}
+
 #[tokio::test]
 async fn offers_only_the_read_and_draft_tools() {
     let setup = setup();
@@ -1918,37 +1949,6 @@ async fn no_tool_reads_or_writes_the_recipient_allowlist() {
     );
 }
 
-fn bob_identity() -> Identity {
-    Identity {
-        name: None,
-        email: "bob@example.com".into(),
-        reply_to: None,
-        signature: String::new(),
-    }
-}
-
-/// Saves ada's secret key in the store, and returns bob's public key, which `bob_keys` signs
-/// with.
-fn with_keys(setup: &Setup) -> (mail_pgp::PublicKey, Keys) {
-    save_keys(setup);
-    let mut bob_keys = Keys::default();
-    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
-    (bob, bob_keys)
-}
-
-fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
-    setup
-        .store()
-        .import_public_key(email, &key.to_bytes().unwrap())
-        .unwrap();
-}
-
-/// A server that lets agents draft and send to bob, with decryption allowed.
-fn encrypting(setup: &Setup) -> MailServer<Fake> {
-    allow_decryption(setup, true);
-    sending(setup)
-}
-
 #[tokio::test]
 async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
     let setup = setup();
@@ -2065,6 +2065,9 @@ async fn a_key_argument_is_refused() {
     let (bob, _) = with_keys(&setup);
     let armored = bob.to_armored().unwrap();
     let client = connect(encrypting(&setup)).await;
+    let mut plain = lunch();
+    plain["sign"] = json!(true);
+    let control = !failed(&call(&client, "create_draft", plain).await);
     let mut refused = Vec::new();
     for tool in ["create_draft", "send_email"] {
         for field in ["public_key", "key", "keys", "fingerprint"] {
@@ -2076,10 +2079,11 @@ async fn a_key_argument_is_refused() {
     }
     assert_eq!(
         (
+            control,
             refused,
             setup.store().public_key("bob@example.com").unwrap().is_none()
         ),
-        (vec![true; 8], true)
+        (true, vec![true; 8], true)
     );
 }
 
