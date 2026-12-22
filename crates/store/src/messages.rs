@@ -4,8 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
     MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
-    SyncState,
-    ThreadId, TlsMode, Uid, UidValidity, WantedBody,
+    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
