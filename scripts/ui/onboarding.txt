@@ -1,6 +1,7 @@
 # The welcome card a new profile opens with, in light and dark (#255; ui-check.sh plays it again
 # at 900x700), then Enter on its focused button: the account setup (#257), empty; with the
-# settings autoconfig found for example.com; with Edit's IMAP and SMTP fields; and connecting.
+# settings autoconfig found for example.com; with Edit's IMAP and SMTP fields; and connecting to a
+# server that never answers.
 # The auth error needs the mail fixture: scripts/ui/fixture/alice.txt takes it.
 appearance light
 screenshot welcome-light.png
@@ -24,8 +25,13 @@ click setup-edit-servers
 screenshot setup-edited-light.png
 appearance dark
 screenshot setup-edited-dark.png
-click setup-password
-key enter
+# A server that never answers (TEST-NET-1) keeps it connecting. Down to the Sign in button below
+# the revealed fields, then its spinner.
+click setup-host
+key ctrl-a
+type 192.0.2.1
+scroll setup-form 600
+click add-account
 screenshot setup-connecting-dark.png
 appearance light
 screenshot setup-connecting-light.png
