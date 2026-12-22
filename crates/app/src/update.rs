@@ -442,7 +442,7 @@ pub(crate) fn about_group(mail: &Entity<Mail>, cx: &App) -> SettingGroup {
                         .checked(mail.read(cx).settings().check_updates)
                         .on_click(move |on, _, cx| {
                             settings::change(&mail, cx, |settings: &mut Settings| {
-                                settings.check_updates = *on
+                                settings.check_updates = *on;
                             });
                         })
                 }),
@@ -862,16 +862,17 @@ mod tests {
         cx.update(|cx| set_state(State::Ready(Box::new(first)), cx));
         cx.run_until_parked();
         let shown = toasts(cx);
-        cx.update_window(window, |_, window, cx| {
-            window.remove_notification::<UpdateToast>(cx)
-        })
-        .unwrap();
+        for wait in [Duration::from_secs(6), Duration::from_secs(1)] {
+            cx.executor().advance_clock(wait);
+            cx.run_until_parked();
+        }
+        let hidden = toasts(cx);
         let again = fetch(&server, &signer).unwrap();
         cx.update(|cx| {
             set_state(State::Checking, cx);
             set_state(State::Ready(Box::new(again)), cx);
         });
         cx.run_until_parked();
-        assert_eq!((shown, toasts(cx)), (1, 0));
+        assert_eq!((shown, hidden, toasts(cx)), (1, 0, 0));
     }
 }

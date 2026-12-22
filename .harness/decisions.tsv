@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T09:34:31+01:00	verify	driver screenshots of About and update-ready	UI change; settings.txt gains update-ready	evidence/273/update-ready-dark.png	read, no clipping
 2026-12-22T09:34:31+01:00	design	public key in packaging/updater.pub, blank until the owner generates the pair	the private half must never be made or seen by an agent; a blank key turns checks off	crates/app/src/update.rs PUBLIC_KEY	chosen
 2026-12-22T09:36:43+01:00	unit	docs/RELEASING.md signing section, scripts/release/manifest.sh, FEATURES entry	criterion 6; the updater needs latest.json from the release	scripts/release/manifest.sh tried on fake packages	ok
+2026-12-22T09:57:01+01:00	fix	the toast test waits out the autohide instead of remove_notification	removed toast stays listed during its exit animation	/tmp/ergane-merle-273-gate1.log	clippy ok
