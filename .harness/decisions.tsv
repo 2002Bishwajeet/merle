@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T23:01:09Z	start	new branch from origin/main	no earlier work	-	ok
+2026-12-22T23:01:09Z	implement	list width stored as px at 14px rem in settings key list_width (no migration; settings is key/value)	engine stays plain; clamp in engine consts and store	crates/store/src/settings.rs	store tests pass
+2026-12-22T23:01:09Z	implement	one pane via Inbox.reading + viewport<1000px; list hidden by not rendering, ListState entity keeps row and scroll	simplest	crates/app/src/inbox.rs	clippy clean; driver screenshots read

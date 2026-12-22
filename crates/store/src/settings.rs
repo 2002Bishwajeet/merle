@@ -1,7 +1,8 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings,
+    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
+    MailboxAccess, Settings,
 };
 use rusqlite::{OptionalExtension as _, params};
 
@@ -18,6 +19,7 @@ const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
+const LIST_WIDTH: &str = "list_width";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 
@@ -113,6 +115,11 @@ impl Store {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            list_width: value(LIST_WIDTH)
+                .and_then(|value| value.parse().ok())
+                .map_or(defaults.list_width, |width: u32| {
+                    width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+                }),
             agents,
         })
     }
@@ -122,6 +129,7 @@ impl Store {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
         let max_body = settings.max_body.to_string();
+        let list_width = settings.list_width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH).to_string();
         let tx = self.write()?;
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),
@@ -132,6 +140,7 @@ impl Store {
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
+            (LIST_WIDTH, list_width.as_str()),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
         ] {

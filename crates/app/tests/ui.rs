@@ -1940,3 +1940,71 @@ async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext
         (false, Some(inbox_id))
     );
 }
+
+fn is_shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+fn resize(cx: &mut TestAppContext, window: AnyWindowHandle, width: f32, height: f32) {
+    cx.simulate_window_resize(window, size(px(width), px(height)));
+    settle(cx, window);
+}
+
+#[gpui_kit::test]
+async fn narrow_window_shows_one_pane_at_a_time(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    let reader_id = ("message-body", NEWEST_NEWSLETTER);
+    assert_eq!(
+        (is_shown(cx, *window, "list-column"), is_shown(cx, *window, reader_id)),
+        (true, false)
+    );
+    for _ in 0..15 {
+        press(cx, *window, "j");
+    }
+    settle(cx, *window);
+    let row = selected_row(cx, inbox);
+    let offset = cx.update(|cx| inbox.read(cx).list_scroll_offset(cx));
+    assert!(row.is_some() && offset < px(0.), "row {row:?}, scrolled {offset:?}");
+    press(cx, *window, "enter");
+    assert!(!is_shown(cx, *window, "list-column"));
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    assert!(is_shown(cx, *window, "list-column"));
+    assert_eq!(selected_row(cx, inbox), row);
+    assert_eq!(cx.update(|cx| inbox.read(cx).list_scroll_offset(cx)), offset);
+    resize(cx, *window, 1280., 800.);
+    assert!(is_shown(cx, *window, "list-column"));
+}
+
+#[gpui_kit::test]
+async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let wide = bounds_of(cx, *window, "sheet").left();
+    resize(cx, *window, 1100., 800.);
+    let rail = bounds_of(cx, *window, "sheet").left();
+    let mark = bounds_of(cx, *window, "mark");
+    let labels = sidebar_labels(cx, *window);
+    assert_eq!((wide, rail), (px(232.), px(56.)));
+    assert!(mark.left() < px(56.) + px(16.) && mark.top() < px(48.), "mark {mark:?}");
+    assert!(!labels.is_empty() && labels.iter().all(|label| !label.is_empty()), "{labels:?}");
+}
+
+#[gpui_kit::test]
+async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let rem = 14.;
+    let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
+    assert_eq!(width(cx), px(28. * rem));
+    for (asked, kept) in [(400, 400), (10, 22 * 14), (5000, 36 * 14)] {
+        cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(asked, cx)));
+        settle(cx, *window);
+        let saved = cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap().list_width);
+        assert_eq!((saved, width(cx)), (kept, px(f32::from(u16::try_from(kept).unwrap()))));
+    }
+}

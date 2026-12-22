@@ -297,7 +297,7 @@ struct Rows(Vec<MessageRow>);
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        v_flex().w(app::theme::message_list_width()).children(
+        v_flex().w(app::theme::message_list_width(engine::DEFAULT_LIST_WIDTH)).children(
             self.0
                 .iter()
                 .enumerate()
