@@ -2576,6 +2576,7 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
+                            .disabled(files.len() < draft.attachments.len())
                             .tooltip_with_action(
                                 "Approve and send",
                                 &ApproveAgentSend,

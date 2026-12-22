@@ -13,8 +13,8 @@ mod unsubscribe;
 
 pub use agent::AgentText;
 pub use build::{
-    AttachmentUnreadable, Draft, NewAttachment, build_body, build_encrypted, build_message,
-    build_message_reading, build_signed, build_smime_enveloped, build_smime_signed, content_type,
+    AttachmentUnreadable, Draft, MessageReading, NewAttachment, build_body, build_encrypted, build_message,
+    build_signed, build_smime_enveloped, build_smime_signed, content_type,
     display_address, new_content_id, prefixed, read_attachments, references, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};

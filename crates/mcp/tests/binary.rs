@@ -7,7 +7,7 @@ use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageSummary,
     TlsMode, Uid,
 };
-use mail_mime::Draft;
+use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
 use mail_store::{KeySource, Store, TestKey};
 use rmcp::ServiceExt;
@@ -273,6 +273,96 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
     assert!(
         sent.unwrap().is_error != Some(true) && peak < TWENTY_MB_SEND_PEAK,
         "peak {} MiB",
+        peak >> 20
+    );
+}
+
+/// The most the server's peak resident memory may reach for a draft forwarding ten attachments
+/// of 1.9 MB, one from each of ten messages: one source message and one attachment at a time.
+/// It peaked at 47 MiB, and at 74 MiB when it built the draft's 26 MB message whole.
+#[cfg(target_os = "linux")]
+const FORWARDING_DRAFT_PEAK: u64 = 60 << 20;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_draft_forwarding_twenty_mb_keeps_the_servers_memory_bounded() {
+    let data_home = TempDir::new().unwrap();
+    store_with_encrypted_message(data_home.path(), false);
+    let database = data_home.path().join("mail.db");
+    let mut store = Store::open(&database, &TestKey.key().unwrap()).unwrap();
+    let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+    let summaries: Vec<MessageSummary> = (2..12)
+        .map(|uid| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                from: vec![ada()],
+                subject: Some(format!("Scan {uid}")),
+                message_id: Some(format!("scan{uid}@example.com")),
+                ..Envelope::default()
+            },
+            modseq: None,
+        })
+        .collect();
+    let scans = store.add_messages(inbox, &summaries).unwrap();
+    let identity = Identity {
+        name: None,
+        email: "ada@example.com".into(),
+        reply_to: None,
+        signature: String::new(),
+    };
+    let scan = build_message(&Draft {
+        to: vec![ada()],
+        subject: "Scan".into(),
+        text: "Attached.".into(),
+        attachments: vec![NewAttachment {
+            name: "scan.pdf".into(),
+            content_type: "application/pdf".into(),
+            data: b"%PDF-1.7\n"
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(b'x', 1_900_000))
+                .collect(),
+        }],
+        ..Draft::new(&identity)
+    });
+    for &id in &scans {
+        store.set_body(id, &scan, "Attached.").unwrap();
+    }
+    drop(scan);
+    let mut settings = store.settings().unwrap();
+    settings.agents.allow_recipient("bob@example.com", true);
+    store.save_settings(&settings).unwrap();
+    let mut child = spawn(data_home.path());
+    let pid = child.id().unwrap();
+    let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let client = ().serve(io).await.unwrap();
+    let attachments: Vec<_> = scans
+        .iter()
+        .map(|id| serde_json::json!({"from_message": id.0, "index": 0}))
+        .collect();
+    let arguments = serde_json::json!({
+        "to": ["bob@example.com"],
+        "subject": "Scans",
+        "body": "All ten.",
+        "attachments": attachments,
+    });
+    let request =
+        CallToolRequestParams::new("create_draft").with_arguments(arguments.as_object().unwrap().clone());
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(120), client.call_tool(request))
+        .await
+        .expect("the draft was saved")
+        .unwrap();
+    let peak = peak_rss(pid);
+    client.cancel().await.unwrap();
+    println!("peak RSS of merle-mcp for a draft forwarding 19 MB: {} MiB", peak >> 20);
+    let queued = match store.next_action(AccountId(1)).unwrap().map(|next| next.action) {
+        Some(engine::Action::AppendDraft { message, .. }) => mail_mime::parse(&message).attachments.len(),
+        _ => 0,
+    };
+    assert!(
+        saved.is_error != Some(true) && queued == 10 && peak < FORWARDING_DRAFT_PEAK,
+        "peak {} MiB, {queued} attachments queued, {saved:?}",
         peak >> 20
     );
 }

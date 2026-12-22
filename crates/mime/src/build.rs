@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
-use mail_builder::MessageBuilder;
+use mail_builder::{IoWriter, MessageBuilder};
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
@@ -87,30 +87,59 @@ fn read_attachment(
     })
 }
 
-/// [`build_message`] of `draft` with `files` attached after its own attachments, each read by
-/// [`read_attachments`] only once the one before is written: one file's bytes at a time.
-pub fn build_message_reading(
-    draft: &Draft,
-    files: &[AttachedFile],
-    mut kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
-) -> Result<Vec<u8>, AttachmentUnreadable> {
-    if files.is_empty() {
-        return Ok(build_message(draft));
+/// [`build_message`] of a draft with `files` attached after its own attachments, written with
+/// each file read by [`read_attachments`] only once the one before is written: one file's bytes
+/// at a time. Its headers and text are built once, so each writing is the same message byte for
+/// byte.
+pub struct MessageReading<'f> {
+    head: Vec<u8>,
+    boundary: String,
+    files: &'f [AttachedFile],
+}
+
+impl<'f> MessageReading<'f> {
+    pub fn new(draft: &Draft, files: &'f [AttachedFile]) -> Self {
+        if files.is_empty() {
+            return Self {
+                head: build_message(draft),
+                boundary: String::new(),
+                files,
+            };
+        }
+        let boundary = make_boundary("_");
+        let mixed = ContentType::new("multipart/mixed").attribute("boundary", boundary.as_str());
+        let mut parts = vec![content(draft)];
+        parts.extend(draft.attachments.iter().map(attachment_part));
+        let mut head = serialize(headers(draft).body(MimePart::new(mixed, parts)));
+        head.truncate(head.len().saturating_sub(format!("\r\n--{boundary}--\r\n").len()));
+        Self { head, boundary, files }
     }
-    let boundary = make_boundary("_");
-    let mixed = ContentType::new("multipart/mixed").attribute("boundary", boundary.as_str());
-    let mut parts = vec![content(draft)];
-    parts.extend(draft.attachments.iter().map(attachment_part));
-    let mut out = serialize(headers(draft).body(MimePart::new(mixed, parts)));
-    let end = format!("\r\n--{boundary}--\r\n");
-    out.truncate(out.len().saturating_sub(end.len()));
-    for file in files {
-        let attachment = read_attachment(file, &mut kept)?;
-        out.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
-        attachment_part(&attachment).write_part(&mut out);
+
+    /// Its headers and text, before the files.
+    pub fn head(&self) -> &[u8] {
+        &self.head
     }
-    out.extend_from_slice(end.as_bytes());
-    Ok(out)
+
+    /// Writes the message to `out`, reading the files `kept` reads as [`read_attachments`] does.
+    /// A file that can't be read is an [`AttachmentUnreadable`] error.
+    pub fn write_to(
+        &self,
+        mut out: impl std::io::Write,
+        mut kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
+    ) -> std::io::Result<()> {
+        out.write_all(&self.head)?;
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        for file in self.files {
+            let attachment = read_attachment(file, &mut kept).map_err(std::io::Error::other)?;
+            out.write_all(format!("\r\n--{}\r\n", self.boundary).as_bytes())?;
+            let mut part = IoWriter::new(&mut out);
+            attachment_part(&attachment).write_part(&mut part);
+            part.into_result()?;
+        }
+        out.write_all(format!("\r\n--{}--\r\n", self.boundary).as_bytes())
+    }
 }
 
 /// The MIME type of a file by its extension.
@@ -1046,6 +1075,12 @@ mod tests {
         (parsed.envelope.subject, parsed.text, attachments)
     }
 
+    fn written(message: &MessageReading<'_>, kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>) -> Vec<u8> {
+        let mut out = Vec::new();
+        message.write_to(&mut out, kept).unwrap();
+        out
+    }
+
     #[test]
     fn a_message_built_reading_one_file_at_a_time_is_the_message_built_whole() {
         let draft = draft_with_attachment();
@@ -1055,11 +1090,10 @@ mod tests {
             .attachments
             .extend(read_attachments(&files, |id| Ok(png(id))).unwrap());
         let mut read = Vec::new();
-        let built = build_message_reading(&draft, &files, |id| {
+        let built = written(&MessageReading::new(&draft, &files), |id| {
             read.push(id);
             Ok(png(id))
-        })
-        .unwrap();
+        });
         assert_eq!((said(&built), read), (said(&build_message(&whole)), vec![1, 2]));
     }
 
@@ -1067,9 +1101,31 @@ mod tests {
     fn a_message_built_reading_no_files_is_the_message_itself() {
         let draft = draft_with_attachment();
         assert_eq!(
-            said(&build_message_reading(&draft, &[], none_kept).unwrap()),
+            said(&written(&MessageReading::new(&draft, &[]), none_kept)),
             said(&build_message(&draft))
         );
+    }
+
+    #[test]
+    fn a_message_built_reading_files_is_written_the_same_each_time() {
+        let draft = draft_with_attachment();
+        let files = [kept_file(1), kept_file(2)];
+        let message = MessageReading::new(&draft, &files);
+        let first = written(&message, |id| Ok(png(id)));
+        assert_eq!(
+            (first.starts_with(message.head()), written(&message, |id| Ok(png(id)))),
+            (true, first)
+        );
+    }
+
+    #[test]
+    fn a_message_whose_file_is_gone_is_not_written() {
+        let draft = draft_with_attachment();
+        let files = [kept_file(1)];
+        let error = MessageReading::new(&draft, &files)
+            .write_to(Vec::new(), none_kept)
+            .unwrap_err();
+        assert!(error.to_string().starts_with("1.png can't be read"));
     }
 
     fn draft_with_attachment() -> Draft {

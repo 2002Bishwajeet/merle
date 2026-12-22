@@ -392,6 +392,7 @@ pub struct Mail {
     pending_send: Option<(AgentSend, LocalDraft)>,
     /// The files the waiting send carries, read off the UI thread.
     pending_files: Vec<ApprovalFile>,
+    loading_files: Option<Task<()>>,
     _watching_agents: Task<()>,
 }
 
@@ -446,6 +447,7 @@ impl Mail {
                 agent_log_end: 0,
                 pending_send: None,
                 pending_files: Vec::new(),
+                loading_files: None,
                 _watching_agents: watching,
             };
             mail.load_accounts();
@@ -1110,7 +1112,7 @@ impl Mail {
         }
         self.agent_log_end = activity.end;
         self.pending_send = activity.pending;
-        self.show_pending_files(activity.files, cx);
+        self.load_pending_files(cx);
         for state in &self.accounts {
             if let Some(worker) = &state.worker {
                 worker.wake.notify_one();
@@ -1128,6 +1130,36 @@ impl Mail {
     /// Every file the waiting send carries.
     pub(crate) fn pending_agent_files(&self) -> &[ApprovalFile] {
         &self.pending_files
+    }
+
+    /// Lists the files of the waiting send once they are read on a store connection of its own,
+    /// off the UI thread.
+    fn load_pending_files(&mut self, cx: &mut Context<Self>) {
+        self.show_pending_files(Vec::new(), cx);
+        self.loading_files = None;
+        let Some((send, draft)) = &self.pending_send else {
+            return;
+        };
+        if draft.attachments.is_empty() {
+            return;
+        }
+        let (send, draft) = (send.id, draft.clone());
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        let reading = cx.background_spawn(async move {
+            Store::open(&database, &key).map(|store| approval_files(&store, &draft))
+        });
+        self.loading_files = Some(cx.spawn(async move |this, cx| {
+            let Ok(files) = reading.await else {
+                return;
+            };
+            this.update(cx, |mail, cx| {
+                if mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send) {
+                    mail.show_pending_files(files, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Shows `files` in place of the files listed before, whose thumbnails it frees.
@@ -1155,6 +1187,11 @@ impl Mail {
             .draft(asked.draft)
             .map_err(|error| error.to_string())?
             .ok_or("the agent's message is gone")?;
+        let listed = self.pending_send.as_ref().is_some_and(|(shown, _)| shown.id == send)
+            && self.pending_files.len() == draft.attachments.len();
+        if !draft.attachments.is_empty() && !listed {
+            return Err("its attachments are still being read".into());
+        }
         if !self
             .store
             .decide_agent_send(send, true)
@@ -1163,7 +1200,7 @@ impl Mail {
             return Err("it was decided already".into());
         }
         self.pending_send = self.store.pending_agent_send().ok().flatten();
-        self.show_pending_files(Vec::new(), cx);
+        self.load_pending_files(cx);
         let id = draft.id;
         let hold = self.send(draft, cx)?;
         cx.emit(MailEvent::Changed);
@@ -1176,7 +1213,7 @@ impl Mail {
             .decide_agent_send(send, false)
             .map_err(|error| error.to_string())?;
         self.pending_send = self.store.pending_agent_send().ok().flatten();
-        self.show_pending_files(Vec::new(), cx);
+        self.load_pending_files(cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
         Ok(())
@@ -2569,7 +2606,6 @@ struct AgentActivity {
     end: u64,
     waiting: Option<u64>,
     pending: Option<(AgentSend, LocalDraft)>,
-    files: Vec<ApprovalFile>,
 }
 
 /// What changed since `seen` (the newest logged call and the send waiting), or `None`. The
@@ -2581,14 +2617,10 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
         return None;
     }
     let pending = waiting.and_then(|_| store.pending_agent_send().ok().flatten());
-    let files = pending
-        .as_ref()
-        .map_or_default(|(_, draft)| approval_files(store, draft));
     Some(AgentActivity {
         end,
         waiting,
         pending,
-        files,
     })
 }
 
@@ -2821,6 +2853,41 @@ mod tests {
                 Duration::from_secs(mail_store::UNDO_SEND_SECONDS.into()),
                 Some("Notes from Tuesday".to_owned())
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_sends_files_are_read_off_the_ui_thread_before_it_can_be_approved(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.attachments = vec![engine::AttachedFile {
+                path: String::new(),
+                name: "notes.pdf".into(),
+                size: 8,
+                kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
+            }];
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        let listed = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let files = mail.read(cx).pending_agent_files();
+                files.iter().map(|file| file.name.clone()).collect::<Vec<_>>()
+            })
+        };
+        let at_once = listed(cx);
+        let approved_early = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)).is_ok();
+        cx.run_until_parked();
+        assert_eq!(
+            (at_once, approved_early, listed(cx)),
+            (Vec::<String>::new(), false, vec!["notes.pdf".to_owned()])
         );
     }
 

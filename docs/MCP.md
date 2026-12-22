@@ -51,7 +51,10 @@ as `read_message` lists them) of a message the agent may read, downloaded from t
 store doesn't hold it, so a PDF is forwarded without the agent holding its bytes. A forward's own
 attachments are not carried over unless listed. `revise_draft` replaces the draft's attachments
 with the ones given; `[]` removes them. Each file is decoded, checked and kept in the encrypted
-store one at a time, and the draft or send refers to it there; a draft's files go with it. The
+store one at a time, and the draft or send refers to it there; a draft's files go with it. A
+draft's message for the Drafts mailbox is written into the outbox reading one file at a time, so
+the server never holds its attachments together (a POP3 account's local Drafts copy is built
+whole, as it is parsed to be stored). The
 call is refused, with nothing saved, past 10 attachments or 20 MB in all, for data that is not
 base64, a content type that is not a plain `type/subtype` or that the file's first bytes
 contradict (a PNG that is a PDF), an attachment index a message lacks, or an encrypted message.

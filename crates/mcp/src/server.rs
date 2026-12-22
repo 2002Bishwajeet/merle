@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Action, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
+    Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
     MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, ParsedMessage, Pgp, TransferDecoder, build_message_reading, display_address, parse,
+    AgentText, Draft, MessageReading, ParsedMessage, Pgp, TransferDecoder, display_address, parse,
     part_content,
 };
 use mail_pgp::{Fingerprint, SecretKeyStore};
@@ -590,21 +590,18 @@ impl<C: Connect> MailServer<C> {
     /// Drafts mailbox, which the app's outbox does once it reaches the server.
     fn save_version(&self, store: &mut Store, account: &Account, draft: &mut LocalDraft) -> Reply {
         let mime = Draft::from_local(draft, &account.identities, Vec::new());
-        let message = build_message_reading(&mime, &draft.attachments, |id| store.read_kept_file(id))
-            .map_err(|error| error.to_string())?;
-        let message_id = engine::message_id(&message).unwrap_or_default();
+        let files = draft.attachments.clone();
+        let message = MessageReading::new(&mime, &files);
+        let message_id = engine::message_id(message.head()).unwrap_or_default();
         if !store
             .put_agent_draft(draft, &client(), &message_id)
             .map_err(store_failed)?
         {
             return Err(NOT_AGENTS_DRAFT.into());
         }
-        let save = Action::AppendDraft {
-            draft: draft.id,
-            message,
-            replaces: Vec::new(),
-        };
-        store.queue(account.id, &save).map_err(store_failed)?;
+        store
+            .queue_draft_written(account.id, draft.id, |out, kept| message.write_to(out, kept))
+            .map_err(store_failed)?;
         touched(Touched {
             account: Some(account.id),
             draft: Some(draft.id),
