@@ -1,0 +1,10 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T16:46:31+01:00	start	pick up after acceptance contract	branch has only verify.sh (96dd5a6) and a main merge; no progress.md	c07b358	starting implementation
+2026-12-22T16:53:22+01:00	design	agent attachments kept as chunked rows in the encrypted store, referenced by AttachedFile.kept	plain files on disk would leave decrypted mail outside SQLCipher; cached_parts already chunks this way	crates/store/src/parts.rs	chosen
+2026-12-22T16:53:22+01:00	design	send_email never builds MIME in MCP; drafts build the Drafts APPEND reading one kept file at a time	the outbox carries AppendDraft whole; streaming that into the outbox is a separate change	crates/mime/src/build.rs	chosen
+2026-12-22T16:53:22+01:00	design	move sanitize_filename_for and is_executable from app into mime	mcp and app both need them; rg found the app copy	crates/app/src/attachments.rs:336	chosen
+2026-12-22T16:53:22+01:00	design	executable opt-in is a settings flag (key-value table), no migration needed	settings rows are name/value	crates/store/src/settings.rs	chosen
+2026-12-22T17:32:50+01:00	unit	store kept files, migration 0026, executables setting flag	criterion 5 and 3 storage	/tmp/ergane-merle-416-store.log	28 passed
+2026-12-22T17:32:50+01:00	unit	mime files.rs (moved sanitize/is_executable, magic sniffing) and build_message_reading	criterion 2, 3, 5	/tmp/ergane-merle-416-mime.log	200 passed
+2026-12-22T17:32:50+01:00	design	log attachment data as its base64 length and stop cloning the request arguments for the log	a 20 MB send would otherwise hold another 27 MB copy of the base64	crates/mcp/src/server.rs	chosen
+2026-12-22T17:32:50+01:00	design	peak RSS measured by a Linux-only binary test reading VmHWM with a 160 MiB budget	criterion 5 asks the PR to state it; a test keeps it from growing	crates/mcp/tests/binary.rs	chosen
