@@ -279,7 +279,8 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
         draft.quoted_html,
         unix_seconds(SystemTime::now()),
     ])?;
-    put_images(tx, draft)
+    put_images(tx, draft)?;
+    crate::files::link_kept_files(tx, draft)
 }
 
 /// Stores the images new to `draft` and forgets those it no longer has; one kept before is
@@ -366,7 +367,10 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
 fn encode_files(files: &[AttachedFile]) -> String {
     let records: Vec<String> = files
         .iter()
-        .map(|file| format!("{}{FIELD}{}{FIELD}{}", file.path, file.name, file.size))
+        .map(|file| match file.kept {
+            Some(kept) => format!("{}{FIELD}{}{FIELD}{}{FIELD}{kept}", file.path, file.name, file.size),
+            None => format!("{}{FIELD}{}{FIELD}{}", file.path, file.name, file.size),
+        })
         .collect();
     records.join(&RECORD.to_string())
 }
@@ -379,20 +383,21 @@ fn decode_files(text: &str) -> Vec<AttachedFile> {
                 path: fields.next()?.to_owned(),
                 name: fields.next()?.to_owned(),
                 size: fields.next()?.parse().ok()?,
+                kept: fields.next().and_then(|kept| kept.parse().ok()),
             })
         })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{Account, Address, Identities, Identity, InlineImage, TlsMode};
     use tempfile::TempDir;
 
     use super::*;
     use crate::{KeySource, TestKey};
 
-    fn store(dir: &TempDir) -> Store {
+    pub(crate) fn store(dir: &TempDir) -> Store {
         let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .save_account(&Account {
@@ -454,11 +459,13 @@ mod tests {
                     path: "/home/ada/notes, final.pdf".into(),
                     name: "notes, final.pdf".into(),
                     size: 2_400_000,
+                    kept: None,
                 },
                 AttachedFile {
                     path: "/tmp/a.png".into(),
                     name: "a.png".into(),
                     size: 7,
+                    kept: Some(3),
                 },
             ],
             sending: false,

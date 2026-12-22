@@ -56,22 +56,58 @@ pub struct AttachmentUnreadable {
     pub source: std::io::Error,
 }
 
-/// The files `files` name, read for sending. Blocks on disk: call it off the UI thread.
-pub fn read_attachments(files: &[AttachedFile]) -> Result<Vec<NewAttachment>, AttachmentUnreadable> {
-    files
-        .iter()
-        .map(|file| {
-            let data = std::fs::read(&file.path).map_err(|source| AttachmentUnreadable {
-                name: file.name.clone(),
-                source,
-            })?;
-            Ok(NewAttachment {
-                content_type: content_type(&file.name).to_owned(),
-                name: file.name.clone(),
-                data,
-            })
-        })
-        .collect()
+/// The files `files` name, read for sending; `kept` reads the type and bytes of one the store
+/// keeps. Blocks on disk: call it off the UI thread.
+pub fn read_attachments(
+    files: &[AttachedFile],
+    mut kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
+) -> Result<Vec<NewAttachment>, AttachmentUnreadable> {
+    files.iter().map(|file| read_attachment(file, &mut kept)).collect()
+}
+
+fn read_attachment(
+    file: &AttachedFile,
+    kept: impl FnOnce(u64) -> std::io::Result<(String, Vec<u8>)>,
+) -> Result<NewAttachment, AttachmentUnreadable> {
+    let read = match file.kept {
+        Some(id) => kept(id),
+        None => std::fs::read(&file.path).map(|data| (content_type(&file.name).to_owned(), data)),
+    };
+    let (content_type, data) = read.map_err(|source| AttachmentUnreadable {
+        name: file.name.clone(),
+        source,
+    })?;
+    Ok(NewAttachment {
+        name: file.name.clone(),
+        content_type,
+        data,
+    })
+}
+
+/// [`build_message`] of `draft` with `files` attached after its own attachments, each read by
+/// [`read_attachments`] only once the one before is written: one file's bytes at a time.
+pub fn build_message_reading(
+    draft: &Draft,
+    files: &[AttachedFile],
+    mut kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
+) -> Result<Vec<u8>, AttachmentUnreadable> {
+    if files.is_empty() {
+        return Ok(build_message(draft));
+    }
+    let boundary = make_boundary("_");
+    let mixed = ContentType::new("multipart/mixed").attribute("boundary", boundary.as_str());
+    let mut parts = vec![content(draft)];
+    parts.extend(draft.attachments.iter().map(attachment_part));
+    let mut out = serialize(headers(draft).body(MimePart::new(mixed, parts)));
+    let end = format!("\r\n--{boundary}--\r\n");
+    out.truncate(out.len().saturating_sub(end.len()));
+    for file in files {
+        let attachment = read_attachment(file, &mut kept)?;
+        out.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+        attachment_part(&attachment).write_part(&mut out);
+    }
+    out.extend_from_slice(end.as_bytes());
+    Ok(out)
 }
 
 /// The MIME type of a file by its extension.
@@ -407,8 +443,19 @@ fn headers(draft: &Draft) -> MessageBuilder<'_> {
 }
 
 fn with_content<'d>(builder: MessageBuilder<'d>, draft: &'d Draft) -> MessageBuilder<'d> {
+    let content = content(draft);
+    if draft.attachments.is_empty() {
+        return builder.body(content);
+    }
+    let mut mixed = vec![content];
+    mixed.extend(draft.attachments.iter().map(attachment_part));
+    builder.body(MimePart::new("multipart/mixed", mixed))
+}
+
+/// The text of `draft`, with its HTML and the images that shows when it is rich.
+fn content(draft: &Draft) -> MimePart<'_> {
     let text = MimePart::new("text/plain", Cow::Owned(draft.body()));
-    let mut content = match draft.html() {
+    match draft.html() {
         None => text,
         Some(html) => {
             let mut related = vec![MimePart::new("text/html", Cow::Owned(html))];
@@ -424,16 +471,12 @@ fn with_content<'d>(builder: MessageBuilder<'d>, draft: &'d Draft) -> MessageBui
             };
             MimePart::new("multipart/alternative", vec![text, html])
         }
-    };
-    if !draft.attachments.is_empty() {
-        let mut mixed = vec![content];
-        mixed.extend(draft.attachments.iter().map(|attachment| {
-            MimePart::new(attachment.content_type.as_str(), attachment.data.as_slice())
-                .attachment(attachment.name.as_str())
-        }));
-        content = MimePart::new("multipart/mixed", mixed);
     }
-    builder.body(content)
+}
+
+fn attachment_part(attachment: &NewAttachment) -> MimePart<'_> {
+    MimePart::new(attachment.content_type.as_str(), attachment.data.as_slice())
+        .attachment(attachment.name.as_str())
 }
 
 fn serialize(builder: MessageBuilder<'_>) -> Vec<u8> {
@@ -598,8 +641,9 @@ mod tests {
             path: path.display().to_string(),
             name: "notes.PDF".into(),
             size: 8,
+            kept: None,
         };
-        let read = read_attachments(&[file]).unwrap();
+        let read = read_attachments(&[file], none_kept).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             read,
@@ -617,8 +661,9 @@ mod tests {
             path: "/nonexistent/rust-mail/slides.odp".into(),
             name: "slides.odp".into(),
             size: 1,
+            kept: None,
         };
-        let error = read_attachments(&[gone]).unwrap_err();
+        let error = read_attachments(&[gone], none_kept).unwrap_err();
         assert!(error.to_string().starts_with("slides.odp can't be read"));
     }
 
@@ -943,6 +988,70 @@ mod tests {
     fn built_message_has_date() {
         let parsed = parse(&build_message(&Draft::forward(&original(), &me_identity())));
         assert!(parsed.envelope.date.is_some());
+    }
+
+    fn none_kept(_: u64) -> std::io::Result<(String, Vec<u8>)> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    fn kept(id: u64) -> std::io::Result<(String, Vec<u8>)> {
+        Ok(("image/png".into(), format!("png {id}").into_bytes()))
+    }
+
+    fn kept_file(id: u64) -> AttachedFile {
+        AttachedFile {
+            path: String::new(),
+            name: format!("{id}.png"),
+            size: 5,
+            kept: Some(id),
+        }
+    }
+
+    #[test]
+    fn read_attachments_reads_a_kept_file_with_its_kept_type() {
+        assert_eq!(
+            read_attachments(&[kept_file(4)], kept).unwrap(),
+            vec![NewAttachment {
+                name: "4.png".into(),
+                content_type: "image/png".into(),
+                data: b"png 4".to_vec(),
+            }]
+        );
+    }
+
+    /// What a message says, apart from its boundaries, Message-ID and Date.
+    fn said(raw: &[u8]) -> (Option<String>, Option<String>, Vec<(Option<String>, String, Option<Vec<u8>>)>) {
+        let parsed = parse(raw);
+        let attachments = parsed
+            .attachments
+            .iter()
+            .map(|a| (a.name.clone(), a.content_type.clone(), crate::part_content(raw, &a.part)))
+            .collect();
+        (parsed.envelope.subject, parsed.text, attachments)
+    }
+
+    #[test]
+    fn a_message_built_reading_one_file_at_a_time_is_the_message_built_whole() {
+        let draft = draft_with_attachment();
+        let files = [kept_file(1), kept_file(2)];
+        let mut whole = draft.clone();
+        whole.attachments.extend(read_attachments(&files, kept).unwrap());
+        let mut read = Vec::new();
+        let built = build_message_reading(&draft, &files, |id| {
+            read.push(id);
+            kept(id)
+        })
+        .unwrap();
+        assert_eq!((said(&built), read), (said(&build_message(&whole)), vec![1, 2]));
+    }
+
+    #[test]
+    fn a_message_built_reading_no_files_is_the_message_itself() {
+        let draft = draft_with_attachment();
+        assert_eq!(
+            said(&build_message_reading(&draft, &[], none_kept).unwrap()),
+            said(&build_message(&draft))
+        );
     }
 
     fn draft_with_attachment() -> Draft {

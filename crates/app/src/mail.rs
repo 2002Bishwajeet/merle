@@ -33,6 +33,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
+use crate::agents::{ApprovalFile, approval_files};
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 use crate::smime;
@@ -389,6 +390,8 @@ pub struct Mail {
     /// The newest agent call seen, and the send an agent asks for that waits for the user.
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
+    /// The files the waiting send carries, read off the UI thread.
+    pending_files: Vec<ApprovalFile>,
     _watching_agents: Task<()>,
 }
 
@@ -442,6 +445,7 @@ impl Mail {
                 waking: None,
                 agent_log_end: 0,
                 pending_send: None,
+                pending_files: Vec::new(),
                 _watching_agents: watching,
             };
             mail.load_accounts();
@@ -922,8 +926,18 @@ impl Mail {
         let Some(account) = self.account(draft.account).cloned() else {
             return;
         };
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let building = cx.background_spawn(async move {
-            let message = outgoing(&account.identities, &draft).map(|built| build_message(&built));
+            let store = draft
+                .attachments
+                .iter()
+                .any(|file| file.kept.is_some())
+                .then(|| Store::open(&database, &key))
+                .transpose();
+            let message = store
+                .map_err(|error| error.to_string())
+                .and_then(|store| outgoing(&account.identities, &draft, store.as_ref()))
+                .map(|built| build_message(&built));
             (draft, message)
         });
         cx.spawn(async move |this, cx| {
@@ -1086,6 +1100,7 @@ impl Mail {
         }
         self.agent_log_end = activity.end;
         self.pending_send = activity.pending;
+        self.show_pending_files(activity.files, cx);
         for state in &self.accounts {
             if let Some(worker) = &state.worker {
                 worker.wake.notify_one();
@@ -1098,6 +1113,19 @@ impl Mail {
     /// The send an agent asks for that waits for the user, with its message.
     pub fn pending_agent_send(&self) -> Option<&(AgentSend, LocalDraft)> {
         self.pending_send.as_ref()
+    }
+
+    /// Every file the waiting send carries.
+    pub(crate) fn pending_agent_files(&self) -> &[ApprovalFile] {
+        &self.pending_files
+    }
+
+    /// Shows `files` in place of the files listed before, whose thumbnails it frees.
+    fn show_pending_files(&mut self, files: Vec<ApprovalFile>, cx: &mut Context<Self>) {
+        let shown = std::mem::replace(&mut self.pending_files, files);
+        for preview in shown.into_iter().filter_map(|file| file.preview) {
+            cx.drop_image(preview, None);
+        }
     }
 
     /// Sends the message of agent send `send`, as the user approved it: handed over as
@@ -1125,6 +1153,7 @@ impl Mail {
             return Err("it was decided already".into());
         }
         self.pending_send = self.store.pending_agent_send().ok().flatten();
+        self.show_pending_files(Vec::new(), cx);
         let id = draft.id;
         let hold = self.send(draft, cx)?;
         cx.emit(MailEvent::Changed);
@@ -1137,6 +1166,7 @@ impl Mail {
             .decide_agent_send(send, false)
             .map_err(|error| error.to_string())?;
         self.pending_send = self.store.pending_agent_send().ok().flatten();
+        self.show_pending_files(Vec::new(), cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
         Ok(())
@@ -2451,7 +2481,7 @@ impl Sender {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let built = outgoing(&submission.account.identities, draft)?;
+        let built = outgoing(&submission.account.identities, draft, Some(&*store))?;
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft
@@ -2529,6 +2559,7 @@ struct AgentActivity {
     end: u64,
     waiting: Option<u64>,
     pending: Option<(AgentSend, LocalDraft)>,
+    files: Vec<ApprovalFile>,
 }
 
 /// What changed since `seen` (the newest logged call and the send waiting), or `None`. The
@@ -2540,10 +2571,14 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
         return None;
     }
     let pending = waiting.and_then(|_| store.pending_agent_send().ok().flatten());
+    let files = pending
+        .as_ref()
+        .map_or_default(|(_, draft)| approval_files(store, draft));
     Some(AgentActivity {
         end,
         waiting,
         pending,
+        files,
     })
 }
 
@@ -2583,9 +2618,14 @@ fn watch_agents(profile: &Profile, cx: &mut Context<Mail>) -> Task<()> {
     })
 }
 
-/// `draft` as the mime crate builds it, from the identity it is sent as, with its files read.
-fn outgoing(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
-    let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+/// `draft` as the mime crate builds it, from the identity it is sent as, with its files read:
+/// those `store` keeps from it, the rest from the disk.
+fn outgoing(identities: &Identities, draft: &LocalDraft, store: Option<&Store>) -> Result<Draft, String> {
+    let kept = |id| match store {
+        Some(store) => store.read_kept_file(id),
+        None => Err(std::io::ErrorKind::NotFound.into()),
+    };
+    let files = mail_mime::read_attachments(&draft.attachments, kept).map_err(|error| error.to_string())?;
     Ok(Draft::from_local(draft, identities, files))
 }
 

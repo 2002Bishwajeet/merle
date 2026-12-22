@@ -20,6 +20,7 @@ const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
+const AGENTS_EXECUTABLES: &str = "agents_executables";
 
 /// A contact's OpenPGP public key as the store keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,7 @@ impl Store {
         let mut agents = Agents {
             enabled: flag(AGENTS, defaults.agents.enabled),
             send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
+            executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
         let mut accounts = self
@@ -131,6 +133,7 @@ impl Store {
             (CHECK_UPDATES, flag(settings.check_updates)),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
+            (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
         ] {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)

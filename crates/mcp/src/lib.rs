@@ -1,6 +1,7 @@
 //! The built-in MCP server (ADR-0006): agents list, search and read mail from the local store and
 //! save drafts, with email content fenced as untrusted and every call logged.
 
+mod attach;
 mod fence;
 mod run;
 mod server;

@@ -1069,6 +1069,18 @@ impl SettingsScreen {
                     ),
                 )
                 .description("You approve each message in Merle before it goes."),
+            )
+            .item(
+                SettingItem::new(
+                    "Agents may attach programs and scripts",
+                    switch(
+                        "agents-executables".into(),
+                        |settings| settings.agents.executable_attachments,
+                        |settings, on| settings.agents.executable_attachments = on,
+                        |settings| settings.agents.enabled,
+                    ),
+                )
+                .description("Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them."),
             );
         let mail_state = self.mail.read(cx);
         let accounts = mail_state.accounts().iter().map(|state| {
