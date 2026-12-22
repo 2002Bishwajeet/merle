@@ -10,8 +10,8 @@ use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
@@ -118,6 +118,8 @@ pub(crate) struct ThreadList {
     zone: TimeZone,
     now: SystemTime,
     cursor: Option<usize>,
+    /// The list's focus, which shows the focus ring on the cursor's row while keys move it.
+    pub(crate) focus: Option<FocusHandle>,
 }
 
 impl ThreadList {
@@ -132,6 +134,7 @@ impl ThreadList {
             zone: TimeZone::system(),
             now: SystemTime::now(),
             cursor: None,
+            focus: None,
         }
     }
 
@@ -300,15 +303,22 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
         count: 1,
         unread: !message.flags.seen,
         flagged: message.flags.flagged,
+        snippet: String::new(),
     }
 }
 
-fn sender(row: &ThreadRow) -> String {
-    let name = labels::sender(row.from.first());
-    match row.count {
-        0 | 1 => name,
-        count => format!("{name} ({count})"),
-    }
+/// The row of a thread or message, dated `date`.
+fn message_row(row: &ThreadRow, date: String) -> MessageRow {
+    MessageRow::new(
+        labels::sender(row.from.first()),
+        labels::subject(row.subject.as_deref()),
+        date,
+    )
+    .address(row.from.first().map_or_default(|from| from.email.clone()))
+    .count(row.count)
+    .snippet(row.snippet.clone())
+    .unread(row.unread)
+    .flagged(row.flagged)
 }
 
 impl ListDelegate for ThreadList {
@@ -321,10 +331,14 @@ impl ListDelegate for ThreadList {
     fn render_item(
         &mut self,
         index: IndexPath,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let (zone, now) = (self.zone.clone(), self.now);
+        let keyboard = window.last_input_was_keyboard()
+            && self.focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let cursor = self.cursor;
+        let focused = |at: usize| keyboard && cursor == Some(at);
         if let Some(hit) = self.server_hit(index.row) {
             let envelope = &hit.summary.envelope;
             let date = envelope
@@ -341,11 +355,13 @@ impl ListDelegate for ThreadList {
                 labels::subject(envelope.subject.as_deref()),
                 date,
             )
+            .address(envelope.from.first().map_or_default(|from| from.email.clone()))
             .unread(!hit.summary.flags.seen)
             .flagged(hit.summary.flags.flagged)
             .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row));
-            return Some(message.list_item(id, cx));
+            .cursor(self.cursor == Some(index.row))
+            .focused(focused(index.row));
+            return Some(message.list_item(id));
         }
         if let Some((draft, at)) = self.scheduled(index.row) {
             let to = labels::recipients(
@@ -358,8 +374,9 @@ impl ListDelegate for ThreadList {
                 dates::when(*at, now, &zone),
             )
             .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row));
-            return Some(message.list_item(("scheduled", draft.id), cx));
+            .cursor(self.cursor == Some(index.row))
+            .focused(focused(index.row));
+            return Some(message.list_item(("scheduled", draft.id)));
         }
         let at = index.row;
         let row = self.row(at, cx)?.clone();
@@ -381,11 +398,10 @@ impl ListDelegate for ThreadList {
             _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
-        let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
-            .unread(row.unread)
-            .flagged(row.flagged)
+        let message = message_row(row, date)
             .density(crate::settings::density(cx))
             .cursor(self.cursor == Some(at))
+            .focused(focused(at))
             .checked(checked);
         let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
             let modifiers = event.modifiers();
@@ -402,7 +418,7 @@ impl ListDelegate for ThreadList {
         });
         Some(
             message
-                .list_item(("message", id), cx)
+                .list_item(("message", id))
                 .on_click(on_click)
                 .on_drag(dragged, move |_, _, _, cx| {
                     cx.new(|_| DragPreview(preview.clone().into()))
@@ -451,6 +467,7 @@ mod tests {
             count,
             unread: false,
             flagged: false,
+            snippet: String::new(),
         }
     }
 
@@ -473,12 +490,25 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_of_several_counts_them() {
-        assert_eq!(sender(&row(3, ada(Some("Ada Lovelace")))), "Ada Lovelace (3)");
+    fn rows_take_the_snippet_from_the_store() {
+        let mut thread = row(3, ada(Some("Ada Lovelace")));
+        thread.snippet = "Noon works.".into();
+        thread.unread = true;
+        assert_eq!(
+            message_row(&thread, "18:00".into()),
+            MessageRow::new("Ada Lovelace", "(no subject)", "18:00")
+                .address("ada@example.org")
+                .count(3)
+                .snippet("Noon works.")
+                .unread(true)
+        );
     }
 
     #[test]
     fn a_sender_with_a_blank_name_is_their_address() {
-        assert_eq!(sender(&row(1, ada(Some("  ")))), "ada@example.org");
+        assert_eq!(
+            message_row(&row(1, ada(Some("  "))), String::new()),
+            MessageRow::new("ada@example.org", "(no subject)", "").address("ada@example.org")
+        );
     }
 }
