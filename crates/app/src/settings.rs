@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::{
-    Accent, Acceptance, Account, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings,
-    TlsMode, is_valid_email,
+    Accent, Acceptance, Account, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density,
+    Settings, TlsMode, is_valid_email,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -1089,7 +1089,8 @@ impl SettingsScreen {
                 .into_iter()
                 .map(|(_, mailbox)| (mailbox.name, mailbox.role))
                 .collect();
-            let (visible, decrypt, folders) = (self.mail.clone(), self.mail.clone(), self.mail.clone());
+            let (visible, decrypt, folders, tools) =
+                (self.mail.clone(), self.mail.clone(), self.mail.clone(), self.mail.clone());
             SettingGroup::new()
                 .title(state.label())
                 .item(
@@ -1149,6 +1150,30 @@ impl SettingsScreen {
                         }),
                     )
                     .description("Junk and Trash are hidden unless you show them."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Changes",
+                        SettingField::render(move |_, _, cx| {
+                            let agents = tools.read(cx).settings().agents.clone();
+                            v_flex()
+                                .items_start()
+                                .gap(cx.theme().spacing_tokens().xs)
+                                .children(AgentTool::ALL.iter().map(|&tool| {
+                                    let mail = tools.clone();
+                                    Checkbox::new(SharedString::from(format!("agents-tool-{}-{}", id.0, tool.key())))
+                                        .label(tool_label(tool))
+                                        .checked(agents.allows_tool(id, tool))
+                                        .disabled(!agents.sees_account(id))
+                                        .on_click(move |on, _, cx| {
+                                            change(&mail, cx, |settings| settings.agents.allow_tool(id, tool, *on));
+                                        })
+                                }))
+                        }),
+                    )
+                    .description(
+                        "What agents may change in this account's mail. Each change is logged and can be undone; agents never delete mail.",
+                    ),
                 )
         });
         let allowlist = allowlist_group(&self.mail, &self.allow, cx.entity().downgrade());
@@ -1452,6 +1477,19 @@ fn contacts_list<T: 'static>(
         .max_h(theme::contact_keys_height())
         .into_any_element()
     })
+}
+
+fn tool_label(tool: AgentTool) -> &'static str {
+    match tool {
+        AgentTool::MarkRead => "Mark as read",
+        AgentTool::MarkUnread => "Mark as unread",
+        AgentTool::Flag => "Flag",
+        AgentTool::Unflag => "Remove flags",
+        AgentTool::Move => "Move and archive",
+        AgentTool::AddKeyword => "Add keywords",
+        AgentTool::RemoveKeyword => "Remove keywords",
+        AgentTool::Trash => "Move to Trash",
+    }
 }
 
 fn acceptance_label(acceptance: Acceptance) -> &'static str {
