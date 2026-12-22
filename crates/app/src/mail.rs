@@ -1105,14 +1105,15 @@ impl Mail {
     /// Takes in what agents did over MCP: a send that waits for the user's approval, and drafts
     /// queued for the server, for the workers to save.
     fn apply_agents(&mut self, activity: AgentActivity, cx: &mut Context<Self>) {
-        let unchanged = activity.end == self.agent_log_end
-            && activity.waiting == self.pending_send.as_ref().map(|(send, _)| send.id);
-        if unchanged {
+        let same_send = activity.waiting == self.pending_send.as_ref().map(|(send, _)| send.id);
+        if same_send && activity.end == self.agent_log_end {
             return;
         }
         self.agent_log_end = activity.end;
-        self.pending_send = activity.pending;
-        self.load_pending_files(cx);
+        if !same_send {
+            self.pending_send = activity.pending;
+            self.load_pending_files(cx);
+        }
         for state in &self.accounts {
             if let Some(worker) = &state.worker {
                 worker.wake.notify_one();
@@ -2619,7 +2620,9 @@ fn agent_activity(store: &Store, seen: (u64, Option<u64>)) -> Option<AgentActivi
     if (end, waiting) == seen {
         return None;
     }
-    let pending = waiting.and_then(|_| store.pending_agent_send().ok().flatten());
+    let pending = waiting
+        .filter(|&send| Some(send) != seen.1)
+        .and_then(|_| store.pending_agent_send().ok().flatten());
     Some(AgentActivity {
         end,
         waiting,
@@ -2899,18 +2902,71 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn another_agent_call_keeps_the_waiting_sends_files_listed(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.attachments = vec![engine::AttachedFile {
+                path: String::new(),
+                name: "notes.pdf".into(),
+                size: 8,
+                kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
+            }];
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+        });
+        cx.run_until_parked();
+        let (listed, reading) = mail.update(cx, |mail, cx| {
+            let end = mail.agent_log_end;
+            mail.store_mut()
+                .log_agent_call(&mail_store::AgentCall {
+                    at: SystemTime::now(),
+                    client: Some("claude-code".into()),
+                    tool: "search".into(),
+                    arguments: r#"{"query":"notes"}"#.into(),
+                    outcome: "ok".into(),
+                    account: None,
+                    draft: None,
+                    message_id: None,
+                    send: None,
+                    uid: None,
+                })
+                .unwrap();
+            mail.check_agents(cx);
+            assert_ne!(mail.agent_log_end, end);
+            let files = mail.pending_agent_files();
+            (
+                files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
+                mail.loading_files.is_some(),
+            )
+        });
+        assert_eq!((listed, reading), (vec!["notes.pdf".to_owned()], false));
+    }
+
+    #[gpui_kit::test]
     async fn the_agent_watch_loads_the_pending_message_only_when_it_changes(cx: &mut TestAppContext) {
         let (_directory, mail, send) = asked(cx);
-        let (unchanged, changed) = cx.update(|cx| {
+        let (unchanged, logged, changed) = cx.update(|cx| {
             let store = mail.read(cx).store();
             let end = store.agent_log_end().unwrap();
             let unchanged = agent_activity(store, (end, Some(send))).is_none();
+            let logged = agent_activity(store, (end - 1, Some(send)))
+                .is_some_and(|activity| activity.pending.is_none());
             let changed = agent_activity(store, (end, None)).and_then(|activity| activity.pending);
-            (unchanged, changed.map(|(asked, draft)| (asked.id, draft.subject)))
+            (
+                unchanged,
+                logged,
+                changed.map(|(asked, draft)| (asked.id, draft.subject)),
+            )
         });
         assert_eq!(
-            (unchanged, changed),
-            (true, Some((send, "Notes from Tuesday".to_owned())))
+            (unchanged, logged, changed),
+            (true, true, Some((send, "Notes from Tuesday".to_owned())))
         );
     }
 
