@@ -1,9 +1,0 @@
-ts	phase	decision	why	evidence	result
-1797935376	start	new branch from origin/main	no remote branch	-	ok
-1797935376	implement	trust line names signer by From address in openpgp and smime	display name is unsigned	crates/app/src/openpgp.rs	clippy clean
-1797935812	start	resume existing branch	prior agent finished impl; rerun gate	git log	ok
-1797937944	blocker	gate verify step builds app crate locally and the memory cap kills it	app is a GUI crate, cannot be built locally	/tmp/ergane-merle-398-gate3.log	stopped
-1797941444	start	resume; reviewed existing fix, no changes needed	diff matches acceptance criteria	git log	ok
-1797941462	blocker	gate refuses verify.sh: stale memory-cap kill count for this lane	/tmp/ergane-merle-398-gate4.log	stopped	
-1797961074	start	resume; fix already on branch, push for CI	gate runs on CI	git log	ok
-2026-12-22T19:07:45Z	fix	move signer-name tests from src to crates/app/tests/trust_line.rs	red-green runs src tests against base's own copy so they pass on base; tests/ files are judged against old code	diff-guard red-green output	clippy app clean
