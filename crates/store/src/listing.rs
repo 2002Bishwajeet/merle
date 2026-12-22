@@ -33,6 +33,8 @@ pub struct ThreadRow {
     pub unread: bool,
     /// Whether any of them is flagged.
     pub flagged: bool,
+    /// The start of the newest message's text, empty until its body is stored.
+    pub snippet: String,
 }
 
 impl Store {
@@ -94,7 +96,7 @@ impl Store {
         // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
-             count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0)
+             count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
              FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
              WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
              GROUP BY m.thread_id"
@@ -119,6 +121,7 @@ impl Store {
                 count: row.get(7)?,
                 unread: row.get::<_, usize>(8)? > 0,
                 flagged: row.get::<_, usize>(9)? > 0,
+                snippet: row.get(10)?,
             })
         })?;
         let mut found: Vec<ThreadRow> = rows.collect::<rusqlite::Result<_>>()?;

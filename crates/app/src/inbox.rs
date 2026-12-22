@@ -372,6 +372,9 @@ impl Inbox {
             inbox.update(cx, |inbox, cx| inbox.clear_search(window, cx)).ok();
         };
         let list = cx.new(|cx| ListState::new(ThreadList::new(mail.clone(), clear_search), window, cx));
+        list.update(cx, |list, cx| {
+            list.delegate_mut().focus = Some(list.focus_handle(cx));
+        });
         let downloads = mail.downgrade();
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
