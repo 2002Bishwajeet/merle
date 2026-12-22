@@ -7,13 +7,14 @@
 
 use engine::{Address, is_valid_email, parse_addresses, split_typed};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Backspace, Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
+    Subscription, TestSupportExt as _, Window, actions, deferred, div, prelude::FluentBuilder as _,
 };
 
 use crate::mail::Mail;
@@ -107,6 +108,10 @@ impl RecipientInput {
     /// The addresses typed in full, as chips: not the one still being typed.
     pub fn finished(&self) -> &[Address] {
         &self.recipients
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,10 +304,10 @@ impl RecipientInput {
         v_flex()
             .p(space.xs)
             .gap(space.xs)
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
+            .popover_style(cx)
+            .occlude()
+            .id(ElementId::Name(format!("{}-suggestions", self.id).into()))
+            .test_support()
             .children(rows)
             .child(
                 div()
@@ -327,12 +332,12 @@ impl Render for RecipientInput {
         let suggestions = (focused && !self.suggestions.is_empty()).then(|| self.render_suggestions(cx));
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        v_flex()
+        div()
             .id(self.id.clone())
             .test_support()
+            .relative()
             .w_full()
             .min_w_0()
-            .gap(space.xs)
             .key_context(KEY_CONTEXT)
             .capture_action(cx.listener(|this, _: &Backspace, window, cx| {
                 this.edit_last_on_empty_backspace(window, cx);
@@ -354,22 +359,24 @@ impl Render for RecipientInput {
             }))
             .capture_action(cx.listener(|this, _: &ForgetSuggestion, _, cx| this.forget_selected(cx)))
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(space.xs)
-                    .px(space.xs)
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(if focused { theme.ring } else { theme.input })
-                    .children(chips)
-                    .child(
-                        Input::new(&self.input)
-                            .appearance(false)
-                            .flex_1()
-                            .min_w(theme::recipient_input_width()),
-                    ),
+                h_flex().w_full().flex_wrap().gap(space.xs).children(chips).child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .flex_1()
+                        .min_w(theme::recipient_input_width()),
+                ),
             )
-            .children(suggestions)
+            .children(suggestions.map(|suggestions| {
+                deferred(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .left_0()
+                        .w_full()
+                        .pt(space.xs)
+                        .child(suggestions),
+                )
+                .with_priority(POPUP_PRIORITY)
+            }))
     }
 }
