@@ -1,36 +1,47 @@
-# Compose (#20) on a demo account, which never syncs: reply to the newest newsletter (headers
-# summed up in one line, the quote below the text), open the headers, take a contact from the
-# suggestions, drop a file in, close with the draft kept and reopen it with r. Then write a new
-# message that mentions an attachment it lacks and has no subject, and see the questions asked
-# before sending. Light and dark at each step.
+# Compose (#20, #262) on a demo account, which never syncs. A new message: the fields open, Cc
+# taken from its text toggle and a contact from the suggestions popover over the fields. Then a
+# reply to the newest newsletter, which stays in view above the draft with the headers summed up
+# in one line: the reply written, a file dropped in, closed with the draft kept and reopened with
+# r. Last a new message that mentions an attachment it lacks and has no subject, and the questions
+# asked before sending. Light and dark at each step, at 1280x800.
 seed 30
 wait-idle
 appearance light
-key r
+key c
 wait-idle
-screenshot compose-01-reply-light.png
+screenshot compose-01-new-light.png
 appearance dark
-screenshot compose-01-reply-dark.png
-type Thanks, this was a good read.
-click compose-header
-click compose-cc
+screenshot compose-01-new-dark.png
+click compose-show-cc
 type ada
 screenshot compose-02-suggestions-dark.png
 appearance light
 screenshot compose-02-suggestions-light.png
 key enter
-drop compose-subject compose-01-reply-light.png
-screenshot compose-03-attached-light.png
-appearance dark
-screenshot compose-03-attached-dark.png
 key escape
 wait-idle
-screenshot compose-04-closed-dark.png
 key r
 wait-idle
-screenshot compose-05-resumed-dark.png
+screenshot compose-03-reply-light.png
+appearance dark
+screenshot compose-03-reply-dark.png
+type Thanks, this was a good read.
+click compose-formatting
+screenshot compose-04-written-dark.png
 appearance light
-screenshot compose-05-resumed-light.png
+screenshot compose-04-written-light.png
+drop compose-header compose-01-new-light.png
+screenshot compose-05-attachments-light.png
+appearance dark
+screenshot compose-05-attachments-dark.png
+key escape
+wait-idle
+screenshot compose-06-closed-dark.png
+key r
+wait-idle
+screenshot compose-07-resumed-dark.png
+appearance light
+screenshot compose-07-resumed-light.png
 key escape
 key c
 wait-idle
@@ -41,16 +52,16 @@ type The notes are attached.
 key ctrl-enter
 # The dialog fades in.
 wait 500
-screenshot compose-06-no-subject-light.png
+screenshot compose-08-no-subject-light.png
 appearance dark
-screenshot compose-06-no-subject-dark.png
+screenshot compose-08-no-subject-dark.png
 key enter
 wait 500
-screenshot compose-07-no-attachment-dark.png
+screenshot compose-09-no-attachment-dark.png
 appearance light
-screenshot compose-07-no-attachment-light.png
+screenshot compose-09-no-attachment-light.png
 key escape
 wait 500
 key escape
 wait-idle
-screenshot compose-08-kept-light.png
+screenshot compose-10-kept-light.png

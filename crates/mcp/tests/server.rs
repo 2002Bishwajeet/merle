@@ -10,10 +10,10 @@ use std::time::Duration;
 use common::{call, connect, connect_as, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft, Mailbox,
-    MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
+    Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
+    Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};
@@ -1396,6 +1396,36 @@ async fn calls_over_the_per_minute_cap_are_refused() {
     );
 }
 
+#[derive(Clone)]
+struct Hangs;
+
+impl Connect for Hangs {
+    type Session = FakeSession;
+
+    async fn connect(&self, _: &Account) -> engine::Result<FakeSession> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_calls_over_the_per_minute_cap_are_refused() {
+    let setup = setup();
+    let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(&setup).await;
+    let client = Arc::new(connect(MailServer::new(setup.store(), Hangs)).await);
+    let calls: Vec<_> = (0..70)
+        .map(|_| {
+            let client = client.clone();
+            tokio::spawn(async move { call(&client, "read_message", json!({"id": id.0})).await })
+        })
+        .collect();
+    let mut refused = 0;
+    for call in calls {
+        refused += usize::from(text(&call.await.unwrap()).contains("60 a minute"));
+    }
+    assert_eq!(refused, 10);
+}
+
 #[tokio::test]
 async fn changes_over_the_per_minute_cap_are_refused() {
     let setup = setup();
@@ -1436,6 +1466,39 @@ async fn revise_draft_replaces_the_agents_draft() {
             drafts[0].contains("Subject: Lunch?")
         ),
         (created["draft"].clone(), 1, true, true)
+    );
+}
+
+#[tokio::test]
+async fn revise_draft_keeps_the_drafts_attachment() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = reply(&call(&client, "create_draft", lunch()).await);
+    setup.drafts().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("menu.pdf");
+    std::fs::write(&path, b"%PDF-1.7").unwrap();
+    let id = created["draft"].as_u64().unwrap();
+    let (owner, mut draft) = setup.store().agent_draft(id).unwrap().unwrap();
+    draft.attachments.push(engine::AttachedFile {
+        path: path.display().to_string(),
+        name: "menu.pdf".into(),
+        size: 8,
+    });
+    let kept = setup
+        .store()
+        .put_agent_draft(&mut draft, &owner.client, &owner.message_id)
+        .unwrap();
+    let revised = call(&client, "revise_draft", json!({"draft": id, "body": "Noon."})).await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (
+            kept,
+            failed(&revised),
+            drafts.len(),
+            drafts.first().is_some_and(|d| d.contains("menu.pdf"))
+        ),
+        (true, false, 1, true)
     );
 }
 

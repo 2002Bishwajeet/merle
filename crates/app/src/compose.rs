@@ -16,7 +16,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -24,13 +24,13 @@ use gpui_kit::component::{
 use gpui_kit::{
     Action, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
+    MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     div, prelude::FluentBuilder as _,
 };
 
 use crate::labels;
-use crate::mail::{self, Mail};
+use crate::mail::Mail;
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
@@ -410,6 +410,13 @@ pub struct Compose {
     body: Entity<TextareaState>,
     /// To, Cc, Bcc and Subject are open for editing rather than summed up in one line.
     expanded: bool,
+    /// Cc and Bcc have their rows, once asked for or holding addresses.
+    cc_shown: bool,
+    bcc_shown: bool,
+    /// The formatting buttons are out over the bottom bar.
+    formatting: bool,
+    /// The quoted message shows under the text: not while the original is in view above the pane.
+    quote_shown: bool,
     /// Changed since it was last kept in the store.
     unkept: bool,
     /// Kept in the store since it was last saved to the server: the autosaves since then.
@@ -523,6 +530,7 @@ impl Compose {
             .into_iter()
             .map(|address| address.email)
             .collect();
+        let (cc_shown, bcc_shown) = (!draft.cc.is_empty(), !draft.bcc.is_empty());
         let mut compose = Self {
             mail,
             draft,
@@ -532,6 +540,10 @@ impl Compose {
             subject,
             body,
             expanded: !answering,
+            cc_shown,
+            bcc_shown,
+            formatting: false,
+            quote_shown: true,
             unkept: false,
             unsaved_on_server: None,
             dragged_in: None,
@@ -670,6 +682,44 @@ impl Compose {
             self.expanded = true;
             cx.notify();
         }
+    }
+
+    /// Opens the fields while one of them has focus and sums them up once the text has it,
+    /// however the focus got there.
+    fn follow_focus(&mut self, window: &Window, cx: &App) {
+        if self.body.focus_handle(cx).is_focused(window) {
+            self.expanded = false;
+        } else if self.subject.focus_handle(cx).is_focused(window)
+            || [&self.to, &self.cc, &self.bcc]
+                .iter()
+                .any(|field| field.read(cx).is_focused(window, cx))
+        {
+            self.expanded = true;
+        }
+    }
+
+    /// The original this draft answers or forwards.
+    pub fn answers(&self) -> Option<MessageId> {
+        self.draft.answers.map(|(message, _)| message)
+    }
+
+    /// Shows the quoted message under the text, or leaves it to the original in view above.
+    pub fn show_quote(&mut self, shown: bool) {
+        self.quote_shown = shown;
+    }
+
+    /// Opens the Cc or Bcc row and puts the caret in it.
+    fn show_copy_row(&mut self, bcc: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let field = if bcc {
+            self.bcc_shown = true;
+            &self.bcc
+        } else {
+            self.cc_shown = true;
+            &self.cc
+        };
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.expanded = true;
+        cx.notify();
     }
 
     fn edit_recipients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -966,7 +1016,7 @@ impl Compose {
     fn drop_into_text(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let (images, mut files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            !self.draft.plain && INLINE_TYPES.contains(&mail::content_type(&name))
+            !self.draft.plain && INLINE_TYPES.contains(&mail_mime::content_type(&name))
         });
         let (images, large): (Vec<PathBuf>, Vec<PathBuf>) = images
             .into_iter()
@@ -998,7 +1048,7 @@ impl Compose {
                         .to_string_lossy()
                         .into_owned();
                     std::fs::read(&path)
-                        .map(|bytes| inline_image(name.clone(), mail::content_type(&name), bytes))
+                        .map(|bytes| inline_image(name.clone(), mail_mime::content_type(&name), bytes))
                         .map_err(|error| format!("{name} can't be added: {error}"))
                 })
                 .collect::<Vec<_>>()
@@ -1043,146 +1093,173 @@ impl Compose {
         }
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The pane's title, and Close alone at its right.
+    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
-        let button = |id: &'static str, icon: IconName, label: &'static str, action: &dyn Action| {
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(Icon::new(icon))
-                .accessibility_label(label)
-                .tooltip_with_action(label, action, Some(KEY_CONTEXT))
-        };
-        let toggle = |id: &'static str,
-                      icon: IconName,
-                      label: &'static str,
-                      on: bool,
-                      offered: bool,
-                      action: &dyn Action| {
-            let tooltip = if offered || on {
-                label
-            } else if self.keys.own {
-                "Every recipient needs a certificate to encrypt"
-            } else {
-                "Generate a key in Settings to encrypt and sign"
-            };
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(Icon::new(icon))
-                .label(label)
-                .selected(on)
-                .toggled(on)
-                .disabled(!offered && !on)
-                .tooltip_with_action(tooltip, action, Some(KEY_CONTEXT))
-        };
         h_flex()
             .px(space.xl)
             .pt(space.md)
             .gap(space.xs)
             .child(div().flex_1().text_role(TextRole::PaneTitle).child(self.title()))
             .child(
-                toggle(
-                    "compose-encrypt",
-                    IconName::Lock,
-                    "Encrypt",
-                    self.draft.encrypt,
-                    encrypt_offered(&self.keys),
-                    &ToggleEncrypt,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
-            )
-            .child(
-                toggle(
-                    "compose-sign",
-                    IconName::ShieldCheck,
-                    "Sign",
-                    self.draft.sign,
-                    self.keys.own,
-                    &ToggleSign,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
-            )
-            .child(
-                button(
-                    "compose-attach",
-                    IconName::Paperclip,
-                    "Attach files",
-                    &AttachFiles,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
-            )
-            .child(
-                button("compose-discard", IconName::Trash, "Discard draft", &Discard)
-                    .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
-            )
-            .child(
-                button(
-                    "compose-close",
-                    IconName::Close,
-                    "Close and keep the draft",
-                    &Close,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
-            .child(
-                button(
-                    "compose-send-later",
-                    IconName::CalendarClock,
-                    "Send later",
-                    &SendLater,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
-            )
-            .child(
-                Button::new("compose-send")
-                    .primary()
+                Button::new("compose-close")
+                    .ghost()
                     .small()
-                    .icon(Icon::new(IconName::Send))
-                    .label("Send")
-                    .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
+                    .icon(Icon::new(IconName::Close))
+                    .accessibility_label("Close and keep the draft")
+                    .tooltip_with_action("Close and keep the draft", &Close, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
 
-    fn render_headers(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let row = |label: &'static str, field: gpui_kit::AnyElement| {
-            h_flex()
-                .gap(space.sm)
-                .items_start()
-                .child(
-                    div()
-                        .w(theme::compose_label_width())
-                        .flex_none()
-                        .pt(space.sm)
-                        .text_role(TextRole::Chrome)
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(div().flex_1().min_w_0().child(field))
+    /// What the Encrypt toggle's tooltip says: its state, or why it can't be turned on.
+    fn encrypt_tooltip(&self) -> &'static str {
+        if self.draft.encrypt {
+            "Encrypted: only the recipients can read it"
+        } else if encrypt_offered(&self.keys) {
+            "Not encrypted"
+        } else if self.keys.own {
+            "Not encrypted: every recipient needs a certificate to encrypt"
+        } else {
+            "Not encrypted: generate a key in Settings to encrypt and sign"
+        }
+    }
+
+    fn sign_tooltip(&self) -> &'static str {
+        match (self.draft.sign, self.keys.own) {
+            (true, _) => "Signed: recipients can tell it's from you",
+            (false, true) => "Not signed",
+            (false, false) => "Not signed: generate a key in Settings to sign",
+        }
+    }
+
+    /// Send with its split arrow for Send later, attach, formatting, Encrypt and Sign, and
+    /// Discard at the far right.
+    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let toggle = |id: &'static str, icon: IconName, label: &'static str, on: bool| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .accessibility_label(label)
+                .selected(on)
+                .toggled(on)
         };
+        h_flex()
+            .id("compose-bar")
+            .test_support()
+            .flex_none()
+            .px(space.xl)
+            .py(space.md)
+            .gap(space.xs)
+            .child(
+                ButtonGroup::new("compose-send-group")
+                    .child(
+                        Button::new("compose-send")
+                            .primary()
+                            .icon(Icon::new(IconName::Send))
+                            .label("Send")
+                            .tooltip_with_action("Send", &Send, Some(KEY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
+                    )
+                    .child(
+                        Button::new("compose-send-later")
+                            .primary()
+                            .icon(Icon::new(IconName::ChevronUp))
+                            .accessibility_label("Send later")
+                            .tooltip_with_action("Send later", &SendLater, Some(KEY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
+                    ),
+            )
+            .child(
+                Button::new("compose-attach")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Paperclip))
+                    .accessibility_label("Attach files")
+                    .tooltip_with_action("Attach files", &AttachFiles, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+            )
+            .child(
+                toggle(
+                    "compose-formatting",
+                    IconName::ALargeSmall,
+                    "Formatting",
+                    self.formatting,
+                )
+                .tooltip("Formatting")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.formatting = !this.formatting;
+                    cx.notify();
+                })),
+            )
+            .child(
+                toggle(
+                    "compose-encrypt",
+                    if self.draft.encrypt {
+                        IconName::Lock
+                    } else {
+                        IconName::LockOpen
+                    },
+                    "Encrypt",
+                    self.draft.encrypt,
+                )
+                .disabled(!encrypt_offered(&self.keys) && !self.draft.encrypt)
+                .tooltip_with_action(self.encrypt_tooltip(), &ToggleEncrypt, Some(KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_encrypt(cx))),
+            )
+            .child(
+                toggle("compose-sign", IconName::ShieldCheck, "Sign", self.draft.sign)
+                    .disabled(!self.keys.own)
+                    .tooltip_with_action(self.sign_tooltip(), &ToggleSign, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("compose-discard")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Trash))
+                    .accessibility_label("Discard draft")
+                    .tooltip_with_action("Discard draft", &Discard, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+            )
+    }
+
+    /// The recipients and the subject, as the collapsed header line shows them.
+    fn summed_up(&self, cx: &App) -> (String, String) {
+        let draft = self.headers(cx);
+        let recipients = labels::recipients(
+            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
+            "No recipients yet",
+        );
+        (recipients, labels::subject(Some(&draft.subject)))
+    }
+
+    fn render_headers(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let from =
             (self.mail.read(cx).accounts().len() > 1).then(|| mail_mime::display_address(&self.draft.from));
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
         if !self.expanded {
-            let draft = self.headers(cx);
-            let recipients = labels::recipients(
-                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-                "No recipients yet",
-            );
-            let subject = labels::subject(Some(&draft.subject));
+            let (recipients, subject) = self.summed_up(cx);
+            let summary = match &from {
+                Some(from) => format!("From {from} · To {recipients} · {subject}"),
+                None => format!("To {recipients} · {subject}"),
+            };
             return h_flex()
                 .id("compose-header")
                 .test_support()
+                .role(Role::Button)
+                .aria_label(summary)
                 .mx(space.xl)
-                .px(space.sm)
-                .py(space.xs)
+                .py(space.sm)
                 .gap(space.sm)
-                .rounded(theme.radius)
+                .border_b_1()
+                .border_color(theme.border)
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.list_hover))
-                .text_role(TextRole::Chrome)
+                .text_role(TextRole::List)
                 .when_some(from, |header, from| {
                     header
                         .child(div().text_color(theme.muted_foreground).child("From"))
@@ -1196,35 +1273,70 @@ impl Compose {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_recipients(window, cx)))
                 .into_any_element();
         }
+        let row = |label: &'static str, focused: bool, field: gpui_kit::AnyElement| {
+            h_flex()
+                .gap(space.sm)
+                .min_h(theme::compose_row_height())
+                .border_b_1()
+                .border_color(if focused { theme.ring } else { theme.border })
+                .child(
+                    div()
+                        .w(theme::compose_label_width())
+                        .flex_none()
+                        .text_role(TextRole::List)
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(field))
+        };
+        let copy_toggle = |id: &'static str, label: &'static str, tooltip: &'static str, shown: bool| {
+            (!shown).then(|| Button::new(id).ghost().small().label(label).tooltip(tooltip))
+        };
+        let focused = |field: &Entity<RecipientInput>| field.read(cx).is_focused(window, cx);
+        let to = row("To", focused(&self.to), self.to.clone().into_any_element())
+            .children(
+                copy_toggle("compose-show-cc", "Cc", "Add Cc recipients", self.cc_shown).map(|cc| {
+                    cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))
+                }),
+            )
+            .children(
+                copy_toggle("compose-show-bcc", "Bcc", "Add Bcc recipients", self.bcc_shown).map(|bcc| {
+                    bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))
+                }),
+            );
         v_flex()
             .px(space.xl)
-            .gap(space.sm)
             .when_some(from, |rows, from| {
+                rows.child(row("From", false, div().child(from).into_any_element()))
+            })
+            .child(to)
+            .when(self.cc_shown, |rows| {
+                rows.child(row("Cc", focused(&self.cc), self.cc.clone().into_any_element()))
+            })
+            .when(self.bcc_shown, |rows| {
                 rows.child(row(
-                    "From",
-                    div()
-                        .pt(space.sm)
-                        .text_role(TextRole::Chrome)
-                        .child(from)
-                        .into_any_element(),
+                    "Bcc",
+                    focused(&self.bcc),
+                    self.bcc.clone().into_any_element(),
                 ))
             })
-            .child(row("To", self.to.clone().into_any_element()))
-            .child(row("Cc", self.cc.clone().into_any_element()))
-            .child(row("Bcc", self.bcc.clone().into_any_element()))
             .child(row(
                 "Subject",
+                self.subject.focus_handle(cx).is_focused(window),
                 div()
                     .id("compose-subject")
                     .test_support()
-                    .child(Input::new(&self.subject))
+                    .child(Input::new(&self.subject).appearance(false))
                     .into_any_element(),
             ))
             .into_any_element()
     }
 
     /// The formatting buttons of a rich draft, and the switch to plain text.
-    fn render_formatting(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_formatting(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.formatting {
+            return None;
+        }
         let space = cx.theme().spacing_tokens();
         let plain = self.draft.plain;
         let formats = FORMATS.map(|(format, _, id, label, icon)| {
@@ -1236,20 +1348,25 @@ impl Compose {
                 .tooltip_with_action(label, &*format_action(format), Some(BODY_CONTEXT))
                 .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
         });
-        h_flex()
-            .gap(space.xs)
-            .when(!plain, |row| row.children(formats))
-            .child(div().flex_1())
-            .child(
-                Button::new("compose-plain")
-                    .ghost()
-                    .small()
-                    .label("Plain text")
-                    .selected(plain)
-                    .toggled(plain)
-                    .tooltip_with_action("Plain text", &TogglePlainText, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
-            )
+        Some(
+            h_flex()
+                .id("compose-format-bar")
+                .test_support()
+                .px(space.xl)
+                .gap(space.xs)
+                .when(!plain, |row| row.children(formats))
+                .child(div().flex_1())
+                .child(
+                    Button::new("compose-plain")
+                        .ghost()
+                        .small()
+                        .label("Plain text")
+                        .selected(plain)
+                        .toggled(plain)
+                        .tooltip_with_action("Plain text", &TogglePlainText, Some(KEY_CONTEXT))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
+                ),
+        )
     }
 
     fn render_key_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -1277,7 +1394,7 @@ impl Compose {
 
     fn render_quote(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let quoted = self.draft.quoted.trim_start();
-        if quoted.is_empty() {
+        if quoted.is_empty() || !self.quote_shown {
             return None;
         }
         let theme = cx.theme();
@@ -1367,7 +1484,8 @@ impl Compose {
 }
 
 impl Render for Compose {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_focus(window, cx);
         let space = cx.theme().spacing_tokens();
         let this = cx.weak_entity();
         v_flex()
@@ -1377,7 +1495,6 @@ impl Render for Compose {
             .track_focus(&self.focus_handle)
             .size_full()
             .gap(space.md)
-            .pb(space.md)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
             .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {
@@ -1427,38 +1544,31 @@ impl Render for Compose {
                     }
                 }),
             )
-            .child(self.render_toolbar(cx))
-            .child(self.render_headers(cx))
+            .child(self.render_title(cx))
+            .child(self.render_headers(window, cx))
             .children(self.render_key_note(cx))
             .child(
-                v_flex()
+                div()
+                    .id("compose-body")
+                    .test_support()
+                    .key_context(BODY_CONTEXT)
                     .flex_1()
                     .min_h_0()
                     .px(space.xl)
-                    .gap(space.md)
-                    .child(self.render_formatting(cx))
-                    .child(
-                        div()
-                            .id("compose-body")
-                            .test_support()
-                            .key_context(BODY_CONTEXT)
-                            .flex_1()
-                            .min_h_0()
-                            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
-                                this.over_text = event.bounds.contains(&event.event.position);
-                            }))
-                            .child(
-                                Textarea::new(&self.body)
-                                    .h_full()
-                                    .on_paste(move |item, window, cx| {
-                                        this.update(cx, |this, cx| this.paste(item, window, cx))
-                                            .unwrap_or(false)
-                                    }),
-                            ),
-                    )
-                    .children(self.render_quote(cx)),
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
+                        this.over_text = event.bounds.contains(&event.event.position);
+                    }))
+                    .child(Textarea::new(&self.body).appearance(false).h_full().on_paste(
+                        move |item, window, cx| {
+                            this.update(cx, |this, cx| this.paste(item, window, cx))
+                                .unwrap_or(false)
+                        },
+                    )),
             )
+            .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
             .children(self.render_attachments(cx))
+            .children(self.render_formatting(cx))
+            .child(self.render_bottom_bar(cx))
     }
 }
 
@@ -2218,6 +2328,30 @@ mod tests {
                 "- **milk**\n[notes](https://example.org)".to_owned()
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_headers_sum_up_once_the_text_has_focus_and_open_again_on_to(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) =
+            opened(cx, |_, account, _| LocalDraft { account, ..draft() }).await;
+        let mut expanded = vec![cx.update(|cx| compose.read(cx).expanded)];
+        for in_text in [true, false] {
+            cx.update_window(window, |_, window, cx| {
+                let compose = compose.read(cx);
+                if in_text {
+                    let body = compose.body.clone();
+                    body.update(cx, |body, cx| body.focus(window, cx));
+                } else {
+                    let to = compose.to.clone();
+                    to.update(cx, |to, cx| to.focus(window, cx));
+                }
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            expanded.push(cx.update(|cx| compose.read(cx).expanded));
+        }
+        assert_eq!(expanded, [true, false, true]);
     }
 
     #[gpui_kit::test]

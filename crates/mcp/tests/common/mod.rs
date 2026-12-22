@@ -1,4 +1,5 @@
-use mail_mcp::{Connect, MailServer};
+use engine::Connect;
+use mail_mcp::MailServer;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{ClientHandler, RoleClient, ServiceExt};

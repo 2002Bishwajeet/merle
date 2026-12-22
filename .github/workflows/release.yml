@@ -1,0 +1,91 @@
+# Beta releases: a `v*` tag builds Merle on Linux, macOS and Windows and publishes the archives as a GitHub
+# pre-release. Installers (AppImage, .deb, .dmg, NSIS) replace the archives with #272; signing with #270 and #273.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: windows-x86_64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    # Windows doesn't build yet (#271): its archive is left out of the release until it does.
+    continue-on-error: ${{ matrix.os == 'windows-2025' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - run: rustup show active-toolchain || rustup toolchain install
+      - if: runner.os == 'Linux'
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
+      - run: cargo build --release --locked -p app -p mail-mcp
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="merle-${TAG}-${{ matrix.name }}"
+          mkdir -p "$dir"
+          cp LICENSE README.md "$dir/"
+          case "$RUNNER_OS" in
+            Linux)
+              cp target/release/merle target/release/merle-mcp "$dir/"
+              cp packaging/linux/merle.desktop docs/brand/icons/merle-256.png "$dir/"
+              tar czf "$dir.tar.gz" "$dir" ;;
+            macOS)
+              cp target/release/merle target/release/merle-mcp "$dir/"
+              ditto -c -k --keepParent "$dir" "$dir.zip" ;;
+            Windows)
+              cp target/release/merle.exe target/release/merle-mcp.exe "$dir/"
+              7z a "$dir.zip" "$dir" >/dev/null ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            merle-*.tar.gz
+            merle-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          files=$(ls merle-*.tar.gz merle-*.zip)
+          sha256sum $files > SHA256SUMS
+          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --generate-notes \
+            --title "Merle ${TAG#v}"

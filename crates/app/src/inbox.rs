@@ -30,6 +30,7 @@ use crate::bulk;
 use crate::components::{EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage};
+use crate::onboarding::{Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -323,6 +324,8 @@ pub struct Inbox {
     search: Entity<InputState>,
     server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
+    /// Shown while the profile has no account and the user hasn't gone on to the setup.
+    welcome: Option<Entity<Welcome>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -380,6 +383,7 @@ impl Inbox {
             search,
             server: None,
             setup: None,
+            welcome: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -393,7 +397,7 @@ impl Inbox {
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
-        if inbox.setup.is_none() {
+        if inbox.setup.is_none() && inbox.welcome.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
@@ -409,6 +413,10 @@ impl Inbox {
 
     pub fn setup(&self) -> Option<&Entity<AccountSetup>> {
         self.setup.as_ref()
+    }
+
+    pub fn welcome(&self) -> Option<&Entity<Welcome>> {
+        self.welcome.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -478,10 +486,13 @@ impl Inbox {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mail.read(cx).accounts().is_empty() {
-            if self.setup.is_none() {
-                self.open_setup(false, window, cx);
+            if self.setup.is_none() && self.welcome.is_none() {
+                self.open_welcome(window, cx);
             }
             return;
+        }
+        if self.welcome.take().is_some() {
+            self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         if self
             .setup
@@ -820,6 +831,20 @@ impl Inbox {
             list.focus(window, cx);
         });
         self.refresh(window, cx);
+    }
+
+    fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let welcome = cx.new(|cx| Welcome::new(window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &welcome,
+            window,
+            |this, _, _: &WelcomeEvent, window, cx| {
+                this.welcome = None;
+                this.open_setup(false, window, cx);
+            },
+        ));
+        self.welcome = Some(welcome);
+        cx.notify();
     }
 
     fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1749,6 +1774,36 @@ impl Inbox {
         cx.notify();
     }
 
+    /// The compose pane over the reader. A reply or forward keeps its original in view above it,
+    /// so the pane leaves out the quote.
+    fn render_compose(&self, compose: &Entity<Compose>, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let original = compose.read(cx).answers();
+        let above =
+            original.is_some() && original == self.reader.read(cx).shown().map(|(_, message)| message);
+        compose.update(cx, |compose, _| compose.show_quote(!above));
+        let border = cx.theme().border;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .when(above, |pane| {
+                pane.child(
+                    div()
+                        .id("compose-original")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.reader.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(above, |pane| pane.border_t_1().border_color(border))
+                    .child(compose.clone()),
+            )
+    }
+
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }
@@ -2441,8 +2496,17 @@ impl Inbox {
             .test_support()
     }
 
+    /// The send whose approval card is on screen: not while a message is being written, which
+    /// takes the card's place.
+    fn shown_agent_send(&self, cx: &App) -> Option<u64> {
+        if self.compose.is_some() {
+            return None;
+        }
+        self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)
+    }
+
     fn approve_agent_send(&mut self, _: &ApproveAgentSend, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+        let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
         match self.mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx)) {
@@ -2461,7 +2525,7 @@ impl Inbox {
     }
 
     fn reject_agent_send(&mut self, _: &RejectAgentSend, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(send) = self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id) else {
+        let Some(send) = self.shown_agent_send(cx) else {
             return;
         };
         let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
@@ -2547,6 +2611,11 @@ impl Render for Inbox {
                 self.settings
                     .as_ref()
                     .map(|settings| settings.clone().into_any_element())
+            })
+            .or_else(|| {
+                self.welcome
+                    .as_ref()
+                    .map(|welcome| welcome.clone().into_any_element())
             })
         {
             return div()
@@ -2638,7 +2707,7 @@ impl Render for Inbox {
             .child(self.render_list_column(cx))
             .child(
                 match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
-                    (Some(compose), _) => div().flex_1().min_w_0().child(compose.clone()),
+                    (Some(compose), _) => self.render_compose(compose, cx),
                     (None, Some((send, draft))) => v_flex()
                         .flex_1()
                         .min_w_0()
@@ -2907,6 +2976,65 @@ mod tests {
             (inbox.setup.is_some(), list.searching(), list.len())
         });
         assert_eq!(shown, (false, false, 0));
+    }
+
+    #[gpui_kit::test]
+    async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let send = crate::agents::ask_for_demo_send(&mut store).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.new_message(&NewMessage, window, cx);
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let hidden = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.close_compose(cx);
+                inbox.approve_agent_send(&ApproveAgentSend, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let shown = cx.update(|cx| {
+            mail.read(cx)
+                .store()
+                .agent_send(send)
+                .unwrap()
+                .map(|send| send.state)
+        });
+        assert_eq!(
+            (hidden, shown),
+            (
+                Some(mail_store::AgentSendState::Pending),
+                Some(mail_store::AgentSendState::Approved)
+            )
+        );
     }
 
     #[gpui_kit::test]

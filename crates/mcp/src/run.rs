@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{Account, AccountId, TlsMode};
+use engine::{Account, AccountId, Connect};
 use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
 use rustls::ClientConfig;
 
-use crate::{Connect, MailServer, serve_stdio};
+use crate::{MailServer, serve_stdio};
 
 /// `merle-mcp`: serves MCP over stdio against the app's store, with its key from the OS
 /// keyring, until stdin closes.
@@ -79,30 +79,23 @@ impl Connect for KeyringConnect {
     type Session = imap::Session;
 
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
-        if account.tls != TlsMode::Implicit {
-            return Err(engine::Error::Network(
-                "only IMAP over TLS (port 993) is supported".into(),
-            ));
-        }
         if self.refused().contains(&account.id) {
             return Err(engine::Error::Auth(
                 "the sign-in was refused earlier; fix the password in the app and restart".into(),
             ));
         }
         let password = (self.password)(account).map_err(|e| engine::Error::Auth(e.to_string()))?;
-        let mut session = imap::Session::connect(&account.host, account.port, self.tls.clone()).await?;
-        let signed_in = engine::ImapSession::login(&mut session, &account.username, &password).await;
+        let signed_in = imap::sign_in(account, &password, self.tls.clone(), imap::CONNECT_TIMEOUT).await;
         if matches!(signed_in, Err(engine::Error::Auth(_))) {
             self.refused().insert(account.id);
         }
-        signed_in?;
-        Ok(session)
+        signed_in
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use engine::{Identities, Identity};
+    use engine::{Identities, Identity, TlsMode};
 
     use super::*;
 
@@ -127,7 +120,7 @@ mod tests {
 
     #[tokio::test]
     async fn keyring_connect_refuses_accounts_without_implicit_tls() {
-        let connect = KeyringConnect::new(imap::web_tls(), mail_store::account_password);
+        let connect = KeyringConnect::new(imap::web_tls(), |_| Ok("secret".into()));
         for tls in [TlsMode::StartTls, TlsMode::Plain] {
             let error = connect.connect(&account(tls)).await.err();
             assert!(

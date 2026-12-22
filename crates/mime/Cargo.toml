@@ -1,6 +1,6 @@
 [package]
 name = "mail-mime"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -15,6 +15,7 @@ mail-builder = { version = "2", default-features = false }
 mail-parser = { version = "1", features = ["full_encoding"] }
 # Rich-text drafts are written as Markdown (#56); already in the tree through GPUI Kit.
 markdown = "1"
+thiserror = "2"
 
 [dev-dependencies]
 insta = { version = "1", features = ["glob"] }

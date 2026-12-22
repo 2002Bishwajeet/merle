@@ -62,6 +62,7 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
+check pinned-actions scripts/harness/pinned-actions.sh
 # Main sync and the diff guard are Ergane's (private, never committed here): CI fetches them into ERGANE_BIN; locally
 # they come from the installed plugin.
 ergane_run=${XDG_DATA_HOME:-$HOME/.local/share}/ergane/bin/ergane-run

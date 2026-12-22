@@ -6,9 +6,9 @@ mod common;
 
 use common::{call, connect, failed, text, unfenced};
 use engine::{
-    Account, AccountId, Identities, Identity, ImapSession, Mailbox, Protocol, TlsMode, Uid, UidRange,
+    Account, AccountId, Connect, Identities, Identity, ImapSession, Mailbox, Protocol, TlsMode, Uid, UidRange,
 };
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_store::{Key, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -22,11 +22,13 @@ impl Connect for Alice {
     type Session = imap::Session;
 
     async fn connect(&self, account: &Account) -> engine::Result<imap::Session> {
-        let mut session = imap::Session::connect(&account.host, account.port, fixture::tls_config()).await?;
-        session
-            .login(fixture::ALICE.email, fixture::ALICE.password)
-            .await?;
-        Ok(session)
+        imap::sign_in(
+            account,
+            fixture::ALICE.password,
+            fixture::tls_config(),
+            imap::CONNECT_TIMEOUT,
+        )
+        .await
     }
 }
 

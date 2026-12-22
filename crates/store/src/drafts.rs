@@ -134,10 +134,14 @@ impl Store {
 
     /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
-        Ok(self.conn.execute(
+        let taken_back = self.conn.execute(
             "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0 WHERE id = ?1 AND sending = 1",
             [draft],
-        )? > 0)
+        )? > 0;
+        if taken_back {
+            crate::agent_log::give_back(&self.conn, draft)?;
+        }
+        Ok(taken_back)
     }
 
     /// The drafts of every account scheduled with [`Store::schedule`] that the sender hasn't

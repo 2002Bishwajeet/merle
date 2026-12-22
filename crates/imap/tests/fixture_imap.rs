@@ -5,8 +5,8 @@ use std::future::pending;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BodyPart, Error, Flags, IdleEvent, ImapSession, MailboxRole, PartBytes, Section, StoreMode, SyncState,
-    Uid, UidRange,
+    AccountId, BodyPart, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole, PartBytes,
+    Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
 use fixture::Account;
 use imap::Session;
@@ -87,6 +87,97 @@ async fn wrong_password_is_an_auth_error() {
     let mut session = connect().await;
     let result = session.login(fixture::ALICE.email, "wrong").await;
     assert!(matches!(result, Err(Error::Auth(_))), "{result:?}");
+}
+
+fn account(tls: TlsMode) -> engine::Account {
+    engine::Account {
+        id: AccountId(1),
+        name: None,
+        protocol: engine::Protocol::Imap,
+        host: fixture::HOST.into(),
+        port: fixture::IMAPS_PORT,
+        tls,
+        username: fixture::ALICE.email.into(),
+        smtp: SmtpServer::named_like(fixture::HOST, fixture::ALICE.email),
+        identities: Identities::new(Identity {
+            name: None,
+            email: fixture::ALICE.email.into(),
+            reply_to: None,
+            signature: String::new(),
+        }),
+    }
+}
+
+const SIGN_IN: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn sign_in_opens_a_session_signed_in_as_the_account() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut session = imap::sign_in(
+        &account(TlsMode::Implicit),
+        fixture::ALICE.password,
+        fixture::tls_config(),
+        SIGN_IN,
+    )
+    .await
+    .unwrap();
+    assert!(!session.list_mailboxes().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn sign_in_with_a_wrong_password_is_an_auth_error() {
+    if !fresh_fixture() {
+        return;
+    }
+    let result = imap::sign_in(
+        &account(TlsMode::Implicit),
+        "wrong",
+        fixture::tls_config(),
+        SIGN_IN,
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Auth(_))), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn sign_in_refuses_a_tls_mode_it_does_not_support() {
+    for tls in [TlsMode::StartTls, TlsMode::Plain] {
+        let result = imap::sign_in(
+            &account(tls),
+            fixture::ALICE.password,
+            fixture::tls_config(),
+            SIGN_IN,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(Error::Network(_))),
+            "{tls:?}: {:?}",
+            result.err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sign_in_to_a_server_that_never_answers_times_out() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = engine::Account {
+        host: "127.0.0.1".into(),
+        port: silent.local_addr().unwrap().port(),
+        ..account(TlsMode::Implicit)
+    };
+    let result = imap::sign_in(
+        &server,
+        fixture::ALICE.password,
+        fixture::tls_config(),
+        Duration::from_millis(100),
+    )
+    .await;
+    assert_eq!(
+        result.err(),
+        Some(Error::Network("no answer within 100ms".into()))
+    );
 }
 
 #[tokio::test]

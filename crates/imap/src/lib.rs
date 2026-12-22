@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use engine::{
-    Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary, ModSeq,
-    PartBytes, Query, Result, Section, StoreMode, SyncState, Uid, UidRange, UidValidity,
+    Account, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MessageStructure, MessageSummary,
+    ModSeq, PartBytes, Query, Result, Section, StoreMode, SyncState, TlsMode, Uid, UidRange, UidValidity,
 };
 use io_imap::client::{ImapClientAsync, ImapClientError};
 use io_imap::codec::fragmentizer::Fragmentizer;
@@ -101,6 +101,34 @@ impl Session {
             .map_err(network)?;
         Self::start(stream).await
     }
+}
+
+/// How long a server gets to accept a connection and a login before [`sign_in`] gives up.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Opens a session to `account`'s server and signs in with `password`, or fails with
+/// [`Error::Network`] once `timeout` has passed without that finishing: a connection cut without
+/// either end noticing stays silent forever. Only implicit TLS is supported; another
+/// [`TlsMode`] is refused before connecting, also as [`Error::Network`].
+pub async fn sign_in(
+    account: &Account,
+    password: &str,
+    tls: Arc<ClientConfig>,
+    timeout: Duration,
+) -> Result<Session> {
+    if account.tls != TlsMode::Implicit {
+        return Err(Error::Network(
+            "only IMAP over TLS (port 993) is supported".into(),
+        ));
+    }
+    let signing_in = async {
+        let mut session = Session::connect(&account.host, account.port, tls).await?;
+        session.login(&account.username, password).await?;
+        Ok(session)
+    };
+    tokio::time::timeout(timeout, signing_in)
+        .await
+        .unwrap_or_else(|_| Err(Error::Network(format!("no answer within {timeout:?}"))))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
