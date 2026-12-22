@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use engine::{AttachedFile, Address, Envelope, Identities, Identity, InlineImage, LocalDraft};
+use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
@@ -104,7 +104,6 @@ pub fn content_type(name: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-
 
 impl Draft {
     /// `draft` as it goes out: from the identity of its address (or the default), with its

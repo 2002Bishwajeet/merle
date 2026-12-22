@@ -1426,7 +1426,12 @@ async fn revise_draft_keeps_the_drafts_attachment() {
     let revised = call(&client, "revise_draft", json!({"draft": id, "body": "Noon."})).await;
     let drafts = setup.drafts().await;
     assert_eq!(
-        (kept, failed(&revised), drafts.len(), drafts.first().is_some_and(|d| d.contains("menu.pdf"))),
+        (
+            kept,
+            failed(&revised),
+            drafts.len(),
+            drafts.first().is_some_and(|d| d.contains("menu.pdf"))
+        ),
         (true, false, 1, true)
     );
 }
