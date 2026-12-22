@@ -927,6 +927,7 @@ impl Render for AccountSetup {
         v_flex()
             .id("account-setup")
             .size_full()
+            .bg(cx.theme().sidebar)
             .items_center()
             .overflow_y_scroll()
             .p(space.xl)
