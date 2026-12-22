@@ -41,16 +41,23 @@ impl LocalStore for Store {
         Ok(Store::set_history_below(self, mailbox, below)?)
     }
 
+    fn full_compare_owed(&self, mailbox: MailboxId) -> engine::Result<bool> {
+        Ok(Store::full_compare_owed(self, mailbox)?)
+    }
+
+    fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> engine::Result<()> {
+        Ok(Store::set_full_compare_owed(self, mailbox, owed)?)
+    }
+
     fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> engine::Result<()> {
         Ok(Store::set_keywords_allowed(self, mailbox, allowed)?)
     }
 
-    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> engine::Result<()> {
-        Store::add_messages(self, mailbox, messages)?;
-        Ok(())
+    fn add_messages(&mut self, mailbox: MailboxId, messages: &[MessageSummary]) -> engine::Result<Vec<Uid>> {
+        Ok(Store::add_copies(self, mailbox, messages)?.1)
     }
 
-    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> engine::Result<()> {
+    fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> engine::Result<Vec<Uid>> {
         Ok(Store::update_flags(self, mailbox, updates)?)
     }
 
