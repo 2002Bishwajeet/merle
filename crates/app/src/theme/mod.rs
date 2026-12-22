@@ -195,6 +195,11 @@ pub fn compact_sidebar_below() -> Rems {
     rems(1120. / BASE_FONT_SIZE)
 }
 
+/// The height of a form or onboarding input (docs/DESIGN.md "Control height").
+pub fn form_control_height() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
 /// How far below the window's top edge the account setup form starts. It is anchored there, not
 /// centred, so lines appearing under its fields never move them.
 pub fn setup_top_margin() -> Rems {

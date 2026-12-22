@@ -598,42 +598,41 @@ impl AccountSetup {
             .child(
                 field()
                     .label(format!("{protocol} server"))
-                    .child(named(host_id, Input::new(host).large().disabled(checking))),
+                    .child(named(host_id, input(host, checking))),
+            )
+            .child(field().label("Port").child(named(port_id, input(port, checking))))
+            .child(
+                field().label("Security").child(
+                    div().id(security_id).test_support().child(
+                        ButtonGroup::new(SharedString::from(format!("{security_id}-group")))
+                            .outline()
+                            .disabled(checking)
+                            .child(
+                                Button::new(SharedString::from(format!("{security_id}-tls")))
+                                    .label("TLS")
+                                    .selected(!starttls),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("{security_id}-starttls")))
+                                    .label("STARTTLS")
+                                    .selected(starttls),
+                            )
+                            .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+                                let starttls = picked.first() == Some(&1);
+                                match smtp {
+                                    true => this.smtp_starttls = starttls,
+                                    false => this.starttls = starttls,
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                ),
             )
             .child(
                 field()
-                    .label("Port")
-                    .child(named(port_id, Input::new(port).large().disabled(checking))),
+                    .label("Username")
+                    .child(named(username_id, input(username, checking))),
             )
-            .child(
-                field().label("Security").child(
-                    ButtonGroup::new(security_id)
-                        .outline()
-                        .disabled(checking)
-                        .child(
-                            Button::new(SharedString::from(format!("{security_id}-tls")))
-                                .label("TLS")
-                                .selected(!starttls),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("{security_id}-starttls")))
-                                .label("STARTTLS")
-                                .selected(starttls),
-                        )
-                        .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
-                            let starttls = picked.first() == Some(&1);
-                            match smtp {
-                                true => this.smtp_starttls = starttls,
-                                false => this.starttls = starttls,
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(field().label("Username").child(named(
-                username_id,
-                Input::new(username).large().disabled(checking),
-            )))
     }
 }
 
@@ -675,7 +674,7 @@ impl Render for AccountSetup {
                     .child(
                         field()
                             .label("Email address")
-                            .child(named("setup-email", Input::new(&self.email).large().disabled(checking)))
+                            .child(named("setup-email", input(&self.email, checking)))
                             .children(self.error_under(AccountField::Email, cx)),
                     )
                     .child(
@@ -683,10 +682,7 @@ impl Render for AccountSetup {
                             .label("App password")
                             .child(named(
                                 "setup-password",
-                                Input::new(&self.password)
-                                    .large()
-                                    .mask_toggle()
-                                    .disabled(checking),
+                                input(&self.password, checking).mask_toggle(),
                             ))
                             .children(self.error_under(AccountField::Password, cx)),
                     ),
@@ -782,6 +778,14 @@ impl Render for AccountSetup {
             .child(form)
             .into_any_element()
     }
+}
+
+/// A 40 px input, disabled while the login is checked.
+fn input(state: &Entity<InputState>, checking: bool) -> Input {
+    Input::new(state)
+        .large()
+        .h(theme::form_control_height())
+        .disabled(checking)
 }
 
 fn named(id: &'static str, input: Input) -> impl IntoElement {
