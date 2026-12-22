@@ -7,9 +7,9 @@
 - `crates/app/src/inbox.rs`: Settings' Add and Edit account open the form in a gpui-kit dialog (`in_dialog`), with its own Save; the driver idle check covers the dialog's form.
 - Driver flows: `scripts/ui/onboarding.txt` (empty, found, edited, connecting; light and dark), `scripts/ui/fixture/alice.txt` (auth error), other flows submit with Enter where Sign in is below the fold, and wait for the dialog's fade.
 
-## Last CI results (dispatched with `gh workflow run`, since ci-gate's local verify was stuck behind other lanes' app test builds)
-- Run 50983900659: ui job green (screenshots in evidence/257, opened); test job failed only on the 40 px height assertion.
-- Run 50985269476: `the_address_and_app_password_fields_are_40_px` still fails, and it is the only failure among the 351 tests that ran before fail-fast stopped the rest. The gate's log tail cuts off the panic message, so the measured height isn't known. The input is `Input::new(..).large().h(theme::form_control_height())` in `setup.rs` `fn input`, wrapped in the `named` div that the test measures.
+## Last CI results
+- Gate at ffaf8d8: pass on CI (test, ui, clippy, platforms, all green).
+- Fix stage: the auth-error shots are named `setup-auth-error-{light,dark}.png` (taken in `scripts/ui/fixture/alice.txt`, which needs the mail fixture).
 
 ## Next
 - Fix the 40 px test. Run it with its output visible (`cargo nextest run -p app --lib -E 'test(the_address_and_app_password_fields_are_40_px)'` under the throttle with HEAVY_ALLOW_GUI_TESTS, or a CI run) to read the real height. Then fix the sizing, or measure the input frame instead of the `named` wrapper, without weakening the 40 px criterion.

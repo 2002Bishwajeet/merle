@@ -2,7 +2,8 @@
 # at 900x700), then Enter on its focused button: the account setup (#257), empty; with the
 # settings autoconfig found for example.com; with Edit's IMAP and SMTP fields; and connecting to a
 # server that never answers.
-# The auth error needs the mail fixture: scripts/ui/fixture/alice.txt takes it.
+# The auth error (setup-auth-error-light.png and -dark.png, 1280x800) needs a server that answers,
+# so scripts/ui/fixture/alice.txt takes it against the mail fixture.
 appearance light
 screenshot welcome-light.png
 appearance dark

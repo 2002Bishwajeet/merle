@@ -26,9 +26,9 @@ type 31993
 key enter
 wait-idle 60000
 appearance light
-screenshot alice-01-auth-error-light.png
+screenshot setup-auth-error-light.png
 appearance dark
-screenshot alice-01-auth-error-dark.png
+screenshot setup-auth-error-dark.png
 click setup-password
 key ctrl-a
 type alice-fixture-pw
