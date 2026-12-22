@@ -3,12 +3,14 @@
 mod agent_log;
 mod contacts;
 mod drafts;
+mod files;
 mod key;
 mod listing;
 mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod places;
 mod pop3;
 mod search;
 mod settings;
@@ -26,6 +28,7 @@ pub use agent_log::{
     AgentSendState, SendRefused,
 };
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
+pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
@@ -36,6 +39,7 @@ pub use listing::ThreadRow;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use places::AttachmentPlace;
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 
@@ -96,6 +100,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_agent_recipients.sql"),
     include_str!("../migrations/0026_pending_keys.sql"),
     include_str!("../migrations/0027_snippets.sql"),
+    include_str!("../migrations/0028_kept_files.sql"),
+    include_str!("../migrations/0029_attachment_places.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -539,6 +545,8 @@ mod tests {
             "draft_images",
             "drafts",
             "forgotten_contacts",
+            "kept_file_chunks",
+            "kept_files",
             "identities",
             "mailbox_messages",
             "mailboxes",

@@ -18,9 +18,12 @@ pub enum Answer {
 /// saved to the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachedFile {
+    /// Empty for a file kept in the store.
     pub path: String,
     pub name: String,
     pub size: u64,
+    /// The file the store keeps in place of one on disk, as an agent attached it.
+    pub kept: Option<u64>,
 }
 
 /// An image pasted or dropped into the text of a rich draft, which refers to it as
@@ -372,11 +375,13 @@ mod tests {
                     path: "/tmp/a".into(),
                     name: "a".into(),
                     size: 3,
+                    kept: None,
                 },
                 AttachedFile {
                     path: "/tmp/b".into(),
                     name: "b".into(),
                     size: 4,
+                    kept: None,
                 },
             ],
             ..LocalDraft::new(1, AccountId(1), address(None, "me@example.org"))
