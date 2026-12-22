@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Merle
+GenericName=Mail
+Comment=Read and send email
+Exec=merle %u
+Icon=merle
+Terminal=false
+Categories=Network;Email;
+MimeType=x-scheme-handler/mailto;
+StartupWMClass=merle

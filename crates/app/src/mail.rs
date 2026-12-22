@@ -21,7 +21,7 @@ use engine::{
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
-use mail_mime::{Attachment, Draft, NewAttachment, TransferDecoder, TransferEncoding, build_message};
+use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
 use mail_store::{AgentSend, Key, Store};
@@ -295,6 +295,8 @@ pub struct NewAccount {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// The SMTP server autoconfig found for the IMAP server, when the form still holds it.
+    pub smtp: Option<SmtpServer>,
 }
 
 pub struct Mail {
@@ -786,7 +788,7 @@ impl Mail {
             return;
         };
         let building = cx.background_spawn(async move {
-            let message = mime_draft(&account.identities, &draft).map(|built| build_message(&built));
+            let message = outgoing(&account.identities, &draft).map(|built| build_message(&built));
             (draft, message)
         });
         cx.spawn(async move |this, cx| {
@@ -1232,7 +1234,7 @@ impl Mail {
             port: new.port,
             tls: TlsMode::Implicit,
             username: new.username.clone(),
-            smtp: SmtpServer::named_like(&new.host, &new.username),
+            smtp: smtp_server(&new, None),
             identities: Identities::new(Identity {
                 name: None,
                 email: new.email.clone(),
@@ -1254,6 +1256,7 @@ impl Mail {
         let Some(previous) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
         };
+        let smtp = smtp_server(&edited, Some(&previous));
         let password = match edited.password.is_empty() {
             true => self.profile.passwords.get(&previous.host, &previous.username),
             false => Ok(Some(edited.password)),
@@ -1276,7 +1279,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
-            smtp: SmtpServer::named_like(&edited.host, &edited.username),
+            smtp,
             host: edited.host,
             port: edited.port,
             tls: TlsMode::Implicit,
@@ -1654,6 +1657,25 @@ fn refusal(action: &Action, error: &Error) -> String {
 
 fn same_login(one: &Account, other: &Account) -> bool {
     one.host.eq_ignore_ascii_case(&other.host) && one.username == other.username
+}
+
+/// Where `new` submits mail: the server autoconfig found, else the one `stored` submits to while
+/// its IMAP server stays, else one named like the IMAP server. A stored server that logged in
+/// as the IMAP login follows it to the new one.
+fn smtp_server(new: &NewAccount, stored: Option<&Account>) -> SmtpServer {
+    if let Some(smtp) = &new.smtp {
+        return smtp.clone();
+    }
+    match stored {
+        Some(stored) if stored.host.eq_ignore_ascii_case(&new.host) => {
+            let mut smtp = stored.smtp.clone();
+            if smtp.username == stored.username {
+                smtp.username.clone_from(&new.username);
+            }
+            smtp
+        }
+        _ => SmtpServer::named_like(&new.host, &new.username),
+    }
 }
 
 /// One worker thread: the UI never waits on it, and mail is I/O bound.
@@ -2238,7 +2260,7 @@ impl Sender {
         if let Some(waiting) = self.waiting.get(&draft.id) {
             return Ok(waiting.message.clone());
         }
-        let built = mime_draft(&submission.account.identities, draft)?;
+        let built = outgoing(&submission.account.identities, draft)?;
         Ok(Outgoing {
             from: built.from.email.clone(),
             recipients: draft
@@ -2307,72 +2329,9 @@ fn failed_all(store: &mut Store, drafts: Vec<LocalDraft>, error: &Error) -> Vec<
 }
 
 /// `draft` as the mime crate builds it, from the identity it is sent as, with its files read.
-fn mime_draft(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
-    let identity = identities
-        .all()
-        .iter()
-        .find(|identity| identity.email.eq_ignore_ascii_case(&draft.from.email))
-        .cloned()
-        .unwrap_or_else(|| identities.default_identity());
-    let attachments = draft
-        .attachments
-        .iter()
-        .map(|file| {
-            let data = std::fs::read(&file.path)
-                .map_err(|error| format!("{} can't be read ({error})", file.name))?;
-            Ok(NewAttachment {
-                content_type: content_type(&file.name).to_owned(),
-                name: file.name.clone(),
-                data,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(Draft {
-        from: draft.from.clone(),
-        to: draft.to.clone(),
-        cc: draft.cc.clone(),
-        subject: draft.subject.clone(),
-        text: draft.text.clone(),
-        quoted: draft.quoted.clone(),
-        in_reply_to: draft.in_reply_to.clone(),
-        references: draft.references.clone(),
-        attachments,
-        rich: !draft.plain,
-        quoted_html: draft.quoted_html.clone(),
-        inline: draft.inline.clone(),
-        ..Draft::new(&identity)
-    })
-}
-
-/// The MIME type of a file by its extension.
-// Adapted from Aviary's `src/ui/attachments.rs` (`inferred_mime`, Apache-2.0), see
-// THIRD_PARTY_NOTICES.md.
-pub(crate) fn content_type(name: &str) -> &'static str {
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("txt" | "md") => "text/plain",
-        Some("csv") => "text/csv",
-        Some("ics") => "text/calendar",
-        Some("eml") => "message/rfc822",
-        Some("zip") => "application/zip",
-        Some("doc") => "application/msword",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("xls") => "application/vnd.ms-excel",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("ppt") => "application/vnd.ms-powerpoint",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("odt") => "application/vnd.oasis.opendocument.text",
-        _ => "application/octet-stream",
-    }
+fn outgoing(identities: &Identities, draft: &LocalDraft) -> Result<Draft, String> {
+    let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
+    Ok(Draft::from_local(draft, identities, files))
 }
 
 /// Where an account stands once `watch_inbox` gave up with `error`.
@@ -3158,16 +3117,6 @@ mod tests {
         drop(server);
     }
 
-    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
-        NewAccount {
-            email: "ada@example.org".into(),
-            password: password.into(),
-            host: account.host.clone(),
-            port: account.port,
-            username: username.into(),
-        }
-    }
-
     /// Edits the [`silent_account`] saved with the password `secret`, with an INBOX and a
     /// delete queued for it, the login checked against a server that takes only `accepts`; what
     /// the edit answered, the keyring's passwords for `ada` and `grace` afterwards, and whether
@@ -3251,6 +3200,120 @@ mod tests {
                 None,
                 true
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_added_account_submits_to_the_smtp_server_autoconfig_found(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, None, |account| NewAccount {
+            smtp: Some(office365()),
+            ..edited(account, "ada", "secret")
+        })
+        .await;
+        assert_eq!(smtp, office365());
+    }
+
+    fn edited(account: &Account, username: &str, password: &str) -> NewAccount {
+        NewAccount {
+            email: "ada@example.org".into(),
+            password: password.into(),
+            host: account.host.clone(),
+            port: account.port,
+            username: username.into(),
+            smtp: None,
+        }
+    }
+
+    fn office365() -> SmtpServer {
+        SmtpServer {
+            host: "smtp.office365.com".into(),
+            port: 587,
+            tls: TlsMode::StartTls,
+            username: "ada".into(),
+        }
+    }
+
+    /// The SMTP server saved for the account `submitted` adds, or edits once the
+    /// [`silent_account`] is saved submitting to `saved`; logins are checked against a server
+    /// that takes only `ada` with `secret`.
+    async fn saved_smtp(
+        cx: &mut TestAppContext,
+        saved: Option<SmtpServer>,
+        submitted: impl FnOnce(&Account) -> NewAccount,
+    ) -> SmtpServer {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let submitting = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+            let new = submitted(&account);
+            match saved {
+                Some(smtp) => {
+                    let account = Account { smtp, ..account };
+                    mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+                    mail.edit_account(account.id, new, cx)
+                }
+                None => mail.add_account(new, cx),
+            }
+        });
+        submitting.await.unwrap();
+        let smtp = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            mail.store.accounts().unwrap()[0].smtp.clone()
+        });
+        drop(server);
+        smtp
+    }
+
+    #[gpui_kit::test]
+    async fn an_edit_on_the_same_imap_server_keeps_its_smtp_server(cx: &mut TestAppContext) {
+        let smtp = saved_smtp(cx, Some(office365()), |account| edited(account, "ada", "secret")).await;
+        assert_eq!(smtp, office365());
+    }
+
+    #[test]
+    fn the_smtp_server_is_guessed_only_without_a_found_or_stored_one() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stored = Account {
+            host: "IMAP.example.org".into(),
+            smtp: office365(),
+            ..silent_account(&server)
+        };
+        let new = |host: &str, username: &str| NewAccount {
+            host: host.into(),
+            ..edited(&stored, username, "")
+        };
+        let found = SmtpServer {
+            host: "out.example.net".into(),
+            ..office365()
+        };
+        let other_login = SmtpServer {
+            username: "grace".into(),
+            ..office365()
+        };
+        let chosen = [
+            smtp_server(
+                &NewAccount {
+                    smtp: Some(found.clone()),
+                    ..new("imap.example.org", "ada")
+                },
+                Some(&stored),
+            ),
+            smtp_server(&new("imap.example.org", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "grace"), Some(&stored)),
+            smtp_server(&new("imap.example.net", "ada"), Some(&stored)),
+            smtp_server(&new("imap.example.org", "ada"), None),
+        ];
+        assert_eq!(
+            chosen,
+            [
+                found,
+                office365(),
+                other_login,
+                SmtpServer::named_like("imap.example.net", "ada"),
+                SmtpServer::named_like("imap.example.org", "ada"),
+            ]
         );
     }
 
@@ -3614,66 +3677,6 @@ mod tests {
             attachments,
             ..LocalDraft::new(41, account, from)
         }
-    }
-
-    #[test]
-    fn a_draft_goes_out_as_the_identity_it_is_from_with_its_files_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let notes = directory.path().join("notes.PDF");
-        std::fs::write(&notes, b"%PDF-1.7").unwrap();
-        let mut identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        identities.add(Identity {
-            name: Some("Ada Lovelace".into()),
-            email: "ada@work.example".into(),
-            reply_to: None,
-            signature: "Ada, at work".into(),
-        });
-        let file = engine::AttachedFile {
-            path: notes.display().to_string(),
-            name: "notes.PDF".into(),
-            size: 8,
-        };
-        let built = mime_draft(
-            &identities,
-            &local_draft(AccountId(1), "ADA@work.example", vec![file]),
-        )
-        .unwrap();
-        assert_eq!(
-            (built.signature.as_str(), &built.attachments[..]),
-            (
-                "Ada, at work",
-                &[NewAttachment {
-                    name: "notes.PDF".into(),
-                    content_type: "application/pdf".into(),
-                    data: b"%PDF-1.7".to_vec(),
-                }][..]
-            )
-        );
-    }
-
-    #[test]
-    fn a_draft_whose_file_is_gone_is_not_built() {
-        let identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        let gone = engine::AttachedFile {
-            path: "/nonexistent/rust-mail/slides.odp".into(),
-            name: "slides.odp".into(),
-            size: 1,
-        };
-        let built = mime_draft(
-            &identities,
-            &local_draft(AccountId(1), "ada@example.org", vec![gone]),
-        );
-        assert!(built.is_err_and(|problem| problem.starts_with("slides.odp can't be read")));
     }
 
     /// Answers each message with the next of its answers, then takes them all, keeping the
