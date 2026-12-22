@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T12:25:15+01:00	start	new branch from origin/main	no remote branch for #399	git ls-remote exit 2	started
+2026-12-22T12:25:15+01:00	plan	migration 0025 adds pending_key and pending_at to public_keys	open PRs 425 and 293 add no migrations	git diff origin/main...branch -- crates/store/migrations empty	no conflict
+2026-12-22T12:25:15+01:00	decide	imported (verified) and accepted found keys also get a pending change	criterion covers every accepted/verified/rejected key; imports are verified	crates/store/tests/settings.rs an_autocrypt_key_never_replaces_an_imported_one	changed two tests to expect pending
+2026-12-22T12:25:15+01:00	decide	dismiss clears pending_key but keeps pending_at; only newer mail raises another	keys are collected on every read, so rereading would bring a dismissed key back	crates/store/src/settings.rs dismiss_pending_key	added test
+2026-12-22T12:25:15+01:00	decide	use_pending_key adopts the pending key as accepted	the user chose it explicitly	crates/store/src/settings.rs use_pending_key	done
+2026-12-22T12:25:15+01:00	unit	store: pending Autocrypt key change	criteria 1 3 4	/tmp log: mail-store settings 33/33 lib 90/90, migrations clean	pass
