@@ -10,8 +10,9 @@
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -107,8 +108,11 @@ impl Provider {
                 scope: self.scope().into(),
                 // A refresh token comes only with offline access, and again on a later sign-in
                 // only when consent is asked for again.
-                extra: &[("access_type", "offline"), ("prompt", "consent")],
-                redirect_host: "127.0.0.1",
+                extra: vec![
+                    ("access_type".into(), "offline".into()),
+                    ("prompt".into(), "consent".into()),
+                ],
+                redirect_host: "127.0.0.1".into(),
             },
             Provider::Microsoft => Client {
                 authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".into(),
@@ -116,9 +120,9 @@ impl Provider {
                 client_id,
                 client_secret,
                 scope: self.scope().into(),
-                extra: &[],
+                extra: Vec::new(),
                 // Microsoft matches `http://localhost` redirects whatever their port.
-                redirect_host: "localhost",
+                redirect_host: "localhost".into(),
             },
         })
     }
@@ -135,9 +139,9 @@ pub struct Client {
     pub client_secret: Option<String>,
     pub scope: String,
     /// More parameters of the authorization request.
-    pub extra: &'static [(&'static str, &'static str)],
+    pub extra: Vec<(String, String)>,
     /// `127.0.0.1` or `localhost`, as the provider's registration names the loopback redirect.
-    pub redirect_host: &'static str,
+    pub redirect_host: String,
 }
 
 impl fmt::Debug for Client {
@@ -155,7 +159,8 @@ impl fmt::Debug for Client {
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
-    pub expires_at: Instant,
+    /// Seconds since the Unix epoch.
+    pub expires_at: u64,
 }
 
 impl fmt::Debug for Tokens {
@@ -196,6 +201,18 @@ pub struct SignIn {
     redirect_uri: String,
     verifier: String,
     listeners: Vec<TcpListener>,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Ends a [`SignIn`]'s wait from another thread: [`SignIn::finish`] then gives up within a
+/// moment, closing the loopback listener.
+#[derive(Clone, Debug)]
+pub struct CancelSignIn(Arc<AtomicBool>);
+
+impl CancelSignIn {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl fmt::Debug for SignIn {
@@ -224,7 +241,13 @@ impl SignIn {
             redirect_uri,
             verifier: pkce.verifier,
             listeners,
+            cancelled: Arc::default(),
         })
+    }
+
+    /// A handle that cancels [`SignIn::finish`].
+    pub fn canceller(&self) -> CancelSignIn {
+        CancelSignIn(self.cancelled.clone())
     }
 
     /// The URL to open in the system browser.
@@ -235,7 +258,7 @@ impl SignIn {
     /// Waits up to `timeout` for the browser's redirect, then trades its code for tokens, which
     /// include a refresh token. Blocks.
     pub fn finish(self, timeout: Duration) -> Result<Tokens> {
-        let code = wait_for_code(&self.listeners, &self.redirect, timeout)?;
+        let code = wait_for_code(&self.listeners, &self.redirect, timeout, &self.cancelled)?;
         drop(self.listeners);
         let mut form = vec![
             ("grant_type", "authorization_code"),
@@ -269,8 +292,13 @@ fn authorization_url(
         ("login_hint", email),
     ];
     let query: Vec<String> = params
-        .iter()
-        .chain(client.extra)
+        .into_iter()
+        .chain(
+            client
+                .extra
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
         .map(|(name, value)| format!("{name}={}", url_encode(value)))
         .collect();
     format!("{}?{}", client.authorize_url, query.join("&"))
@@ -282,15 +310,24 @@ fn authorization_url(
 pub struct Grant {
     client: Client,
     held: Arc<Mutex<Held>>,
-    keep: Option<Keep>,
+    keep: Option<Arc<dyn RefreshKeeper>>,
 }
 
-/// Saves a refresh token the provider rotated.
-type Keep = Arc<dyn Fn(&str) + Send + Sync>;
+/// Saves a refresh token the provider rotated, where the one it replaces was kept.
+pub trait RefreshKeeper: Send + Sync {
+    fn keep(&self, refresh_token: String);
+}
 
 struct Held {
     refresh_token: String,
-    access: Option<(String, Instant)>,
+    /// The access token, and when it expires in seconds since the Unix epoch.
+    access: Option<(String, u64)>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 impl fmt::Debug for Grant {
@@ -313,11 +350,11 @@ impl Grant {
         }
     }
 
-    /// Calls `keep` with every new refresh token the provider issues in a refresh (Microsoft
+    /// Hands `keeper` every new refresh token the provider issues in a refresh (Microsoft
     /// rotates them), to save it where the old one was.
     #[must_use]
-    pub fn keeping(mut self, keep: impl Fn(&str) + Send + Sync + 'static) -> Grant {
-        self.keep = Some(Arc::new(keep));
+    pub fn kept_by(mut self, keeper: Arc<dyn RefreshKeeper>) -> Grant {
+        self.keep = Some(keeper);
         self
     }
 
@@ -327,7 +364,7 @@ impl Grant {
     pub fn access_token(&self) -> Result<String> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((token, expires_at)) = &held.access
-            && Instant::now() + EARLY < *expires_at
+            && unix_now() + EARLY.as_secs() < *expires_at
         {
             return Ok(token.clone());
         }
@@ -340,7 +377,7 @@ impl Grant {
         let tokens = request_tokens(&self.client, &mut form)?;
         if let Some(rotated) = tokens.refresh_token.filter(|new| *new != held.refresh_token) {
             if let Some(keep) = &self.keep {
-                keep(&rotated);
+                keep.keep(rotated.clone());
             }
             held.refresh_token = rotated;
         }
@@ -407,7 +444,7 @@ fn request_tokens<'a>(client: &'a Client, form: &mut Vec<(&'a str, &'a str)>) ->
         .timeout_global(Some(TOKEN_TIMEOUT))
         .build()
         .new_agent();
-    let asked = Instant::now();
+    let asked = unix_now();
     let mut response = agent
         .post(&client.token_url)
         .send_form(form.iter().copied())
@@ -424,7 +461,7 @@ fn request_tokens<'a>(client: &'a Client, form: &mut Vec<(&'a str, &'a str)>) ->
 
 /// The tokens in a token endpoint's answer (RFC 6749 §5.1), or why it refused (§5.2). Only the
 /// error code is kept from a refusal; nothing of a token is ever put in an error.
-fn tokens_from(status: u16, body: &str, asked: Instant) -> Result<Tokens> {
+fn tokens_from(status: u16, body: &str, asked: u64) -> Result<Tokens> {
     let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let text = |name: &str| json.get(name).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
     if status != 200 {
@@ -447,7 +484,7 @@ fn tokens_from(status: u16, body: &str, asked: Instant) -> Result<Tokens> {
     Ok(Tokens {
         access_token,
         refresh_token: text("refresh_token").map(str::to_owned),
-        expires_at: asked + Duration::from_secs(expires_in),
+        expires_at: asked.saturating_add(expires_in),
     })
 }
 
@@ -486,9 +523,17 @@ fn bind(both: bool) -> Result<(Vec<TcpListener>, u16)> {
 
 /// The authorization code of the first request on `listeners` that is exactly `redirect`, once
 /// it has had its answer. Anything else, such as a favicon or a forged request, is answered 400.
-fn wait_for_code(listeners: &[TcpListener], redirect: &Redirect, timeout: Duration) -> Result<String> {
+fn wait_for_code(
+    listeners: &[TcpListener],
+    redirect: &Redirect,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<String> {
     let started = Instant::now();
     while started.elapsed() < timeout {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::Auth("the sign-in was cancelled".into()));
+        }
         let mut idle = true;
         for listener in listeners {
             match listener.accept() {
@@ -503,7 +548,7 @@ fn wait_for_code(listeners: &[TcpListener], redirect: &Redirect, timeout: Durati
             }
         }
         if idle {
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     Err(Error::Network(
@@ -693,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn providers_sign_in_to_their_own_servers_with_their_mail_scopes() {
+    fn providers_sign_in_to_their_own_servers_with_their_mail_scopes_and_redirect_hosts() {
         let found: Vec<Option<Provider>> = [
             "imap.gmail.com",
             "IMAP.googlemail.com.",
@@ -711,7 +756,7 @@ mod tests {
                 Provider::Google.scope(),
                 microsoft.scope.split(' ').collect::<Vec<_>>(),
                 microsoft.authorize_url.as_str(),
-                microsoft.redirect_host,
+                microsoft.redirect_host.as_str(),
                 Provider::from_key(Provider::Microsoft.key()),
             ),
             (
@@ -857,6 +902,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_sign_in_frees_its_port_at_once() {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
+        let (port, _) = redirect_parts(sign_in.url());
+        let cancel = sign_in.canceller();
+        let waiting = std::thread::spawn(move || sign_in.finish(Duration::from_secs(60)));
+        std::thread::sleep(Duration::from_millis(100));
+        let held = TcpListener::bind(("127.0.0.1", port)).is_err();
+        let started = Instant::now();
+        cancel.cancel();
+        let answer = waiting.join().unwrap();
+        let rebound = TcpListener::bind(("127.0.0.1", port)).is_ok();
+        assert!(matches!(answer, Err(Error::Auth(_))), "{answer:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!((held, rebound), (true, true));
+        assert!(endpoint.requests().is_empty());
+    }
+
+    #[test]
+    fn the_expiry_is_a_unix_timestamp() {
+        let before = unix_now();
+        let tokens = tokens_from(200, r#"{"access_token":"a","expires_in":120}"#, before).unwrap();
+        assert_eq!(tokens.expires_at, before + 120);
+        assert!(before > 1_700_000_000);
+    }
+
+    #[test]
     fn a_sign_in_declined_in_the_browser_is_an_auth_error() {
         let endpoint = TokenEndpoint::start(Vec::new());
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
@@ -942,15 +1014,19 @@ mod tests {
     }
 
     #[test]
-    fn a_rotated_refresh_token_is_kept() {
+    fn a_rotated_refresh_token_is_handed_to_its_keeper() {
         let endpoint = TokenEndpoint::start(vec![
             (200, TokenEndpoint::tokens("a1", Some("r2"), 60)),
             (200, TokenEndpoint::tokens("a2", Some("r2"), 60)),
         ]);
         let kept = Arc::new(Mutex::new(Vec::new()));
-        let keeping = kept.clone();
-        let grant = Grant::new(test_client(&endpoint), "r1".into())
-            .keeping(move |token| keeping.lock().unwrap().push(token.to_owned()));
+        struct Keeper(Arc<Mutex<Vec<String>>>);
+        impl RefreshKeeper for Keeper {
+            fn keep(&self, refresh_token: String) {
+                self.0.lock().unwrap().push(refresh_token);
+            }
+        }
+        let grant = Grant::new(test_client(&endpoint), "r1".into()).kept_by(Arc::new(Keeper(kept.clone())));
         let credential = Credential::OAuth(grant.clone());
         grant.access_token().unwrap();
         grant.access_token().unwrap();
@@ -978,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_stay_out_of_debug_output() {
+    fn secrets_stay_out_of_the_debug_output_of_every_oauth_type() {
         let mut client = Provider::Google
             .client_from(Some("id"), Some("client-secret-value"))
             .unwrap();
@@ -987,7 +1063,7 @@ mod tests {
         let tokens = Tokens {
             access_token: "access-secret-value".into(),
             refresh_token: Some("refresh-secret-value".into()),
-            expires_at: Instant::now(),
+            expires_at: 0,
         };
         let shown = format!(
             "{client:?} {grant:?} {tokens:?} {:?} {:?}",

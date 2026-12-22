@@ -1,6 +1,7 @@
 # The inbox over a demo account of 10,000 generated messages under the five corpus newsletters
 # (#13): the shell (#251) at 1280x800 and at 900x700, where the sidebar is an icon rail, in light
-# and dark, then 5,000 rows down (thread 5000 selected).
+# and dark; its comfortable rows, two of them checked with the cursor on the third (#252); then
+# 5,000 rows down (thread 5000 selected), also at 900x700, then those rows compact.
 seed 10000
 wait-idle
 resize 1280x800
@@ -9,13 +10,34 @@ appearance light
 screenshot inbox-1280x800-light.png
 appearance dark
 screenshot inbox-1280x800-dark.png
+key x
+key j
+key x
+key j
+wait-idle
+screenshot inbox-multi-select-dark.png
+appearance light
+screenshot inbox-multi-select-light.png
 key j 5000
 wait-idle
-screenshot inbox-row-5000-dark.png
-appearance light
 screenshot inbox-row-5000-light.png
+appearance dark
+screenshot inbox-row-5000-dark.png
 resize 900x700
 wait-idle
+appearance light
 screenshot inbox-900x700-light.png
 appearance dark
 screenshot inbox-900x700-dark.png
+resize 1280x800
+wait-idle
+key ctrl-,
+click 0-1
+click density-compact
+key escape
+wait-idle
+# Choosing a setting applies the saved theme again, over the driver's appearance.
+appearance dark
+screenshot inbox-compact-dark.png
+appearance light
+screenshot inbox-compact-light.png

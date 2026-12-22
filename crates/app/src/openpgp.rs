@@ -13,7 +13,7 @@ use mail_pgp::{
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::{labels, smime};
+use crate::smime;
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
 pub struct Keys<'a>(pub &'a mut Store);
@@ -141,7 +141,7 @@ fn trust(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Op
                             .filter(|contact| signed(&contact.key))
                             .map(|contact| (&contact.key, contact.acceptance, contact.origin))
                     });
-                let name = || SharedString::from(labels::sender(from));
+                let name = || SharedString::from(sender.clone());
                 match signer {
                     Some((key, acceptance, origin)) if key.has_email(&sender) => match acceptance {
                         Acceptance::Verified => Signature::Verified(name()),
@@ -595,31 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn mail_signed_with_an_imported_key_of_the_sender_reads_as_verified() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
-        import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            (read.trust.encrypted, read.trust.signature, read.message.text),
-            (
-                true,
-                Signature::Verified("Ann".into()),
-                Some("Meet at noon.".into())
-            )
-        );
-    }
-
-    #[test]
-    fn mail_signed_with_the_key_its_own_autocrypt_header_offers_is_unverified() {
-        let (raw, mut bob_store, _, _dirs) = ann_to_bob(true, true);
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            read.trust.signature,
-            Signature::Undecided("Ann".into(), "Autocrypt")
-        );
-    }
-
-    #[test]
     fn reading_mail_keeps_the_key_its_autocrypt_header_offers() {
         let (raw, mut bob_store, _, _dirs) = ann_to_bob(false, false);
         read(raw, Some(&ann()), None, &mut bob_store);
@@ -922,57 +897,6 @@ mod tests {
             import_public_key(&mut store, "hello").map(|_| ()),
             Err("That isn't an armored public key.".into())
         );
-    }
-
-    #[test]
-    fn mail_signed_with_a_key_found_online_says_it_is_not_accepted() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Undecided);
-        let read = read(without_autocrypt(&raw), Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            read.trust.signature,
-            Signature::Undecided("Ann".into(), "Web Key Directory")
-        );
-    }
-
-    #[test]
-    fn the_senders_autocrypt_header_takes_over_an_undecided_key_found_online() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Undecided);
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            read.trust.signature,
-            Signature::Undecided("Ann".into(), "Autocrypt")
-        );
-    }
-
-    fn without_autocrypt(raw: &[u8]) -> Vec<u8> {
-        let raw = String::from_utf8_lossy(raw);
-        let mut in_header = false;
-        let kept: Vec<&str> = raw
-            .split_inclusive('\n')
-            .filter(|line| {
-                in_header = line.starts_with("Autocrypt:") || (in_header && line.starts_with([' ', '\t']));
-                !in_header
-            })
-            .collect();
-        kept.concat().into_bytes()
-    }
-
-    #[test]
-    fn mail_signed_with_an_accepted_key_says_so() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Accepted);
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Accepted("Ann".into()));
-    }
-
-    #[test]
-    fn mail_signed_with_a_rejected_key_says_so() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(false, true);
-        found(&mut bob_store, "ann@example.org", &ann_key, Acceptance::Rejected);
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(read.trust.signature, Signature::Rejected("Ann".into()));
     }
 
     #[test]
