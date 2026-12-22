@@ -9,6 +9,7 @@ mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod pop3;
 mod search;
 mod settings;
 mod snooze;
@@ -90,7 +91,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_smtp_server.sql"),
     include_str!("../migrations/0021_agent_sends.sql"),
     include_str!("../migrations/0022_full_compare_owed.sql"),
-    include_str!("../migrations/0023_oauth.sql"),
+    include_str!("../migrations/0023_pop3.sql"),
+    include_str!("../migrations/0024_oauth.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -500,6 +502,7 @@ mod tests {
             "message_refs",
             "messages",
             "outbox",
+            "pop3_downloads",
             "search",
             "secret_keys",
             "settings",

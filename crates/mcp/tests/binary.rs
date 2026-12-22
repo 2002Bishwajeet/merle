@@ -121,6 +121,7 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
     let account = Account {
         id: AccountId(1),
         name: None,
+        protocol: engine::Protocol::Imap,
         host: "imap.example.com".into(),
         port: 993,
         tls: TlsMode::Implicit,

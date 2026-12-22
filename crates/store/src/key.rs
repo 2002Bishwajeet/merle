@@ -249,6 +249,7 @@ mod tests {
         engine::Account {
             id: engine::AccountId(id),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.com".into(),
             port: 993,
             tls: engine::TlsMode::Implicit,

@@ -117,6 +117,7 @@ mod tests {
         Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.com".into(),
             port: 143,
             tls,

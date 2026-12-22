@@ -93,6 +93,7 @@ fn account(tls: TlsMode) -> engine::Account {
     engine::Account {
         id: AccountId(1),
         name: None,
+        protocol: engine::Protocol::Imap,
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         tls,

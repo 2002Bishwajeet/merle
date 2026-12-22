@@ -89,6 +89,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     store.save_account(&Account {
         id,
         name: None,
+        protocol: engine::Protocol::Imap,
         host: "imap.example.org".into(),
         port: 993,
         tls: TlsMode::Implicit,

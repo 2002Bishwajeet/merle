@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxId, MailboxRole,
-    MessageSummary, Query, TlsMode, Uid,
+    MessageSummary, Protocol, Query, TlsMode, Uid,
 };
 use mail_store::{Key, Order, Store, StoredMessage};
 use tempfile::TempDir;
@@ -24,6 +24,7 @@ pub fn account(id: u64) -> Account {
     Account {
         id: AccountId(id),
         name: None,
+        protocol: Protocol::Imap,
         host: "127.0.0.1".into(),
         port: 3143,
         tls: TlsMode::Plain,

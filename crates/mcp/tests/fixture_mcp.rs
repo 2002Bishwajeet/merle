@@ -6,7 +6,7 @@ mod common;
 
 use common::{call, connect, failed, text, unfenced};
 use engine::{
-    Account, AccountId, Connect, Identities, Identity, ImapSession, Mailbox, TlsMode, Uid, UidRange,
+    Account, AccountId, Connect, Identities, Identity, ImapSession, Mailbox, Protocol, TlsMode, Uid, UidRange,
 };
 use mail_mcp::MailServer;
 use mail_store::{Key, Store};
@@ -36,6 +36,7 @@ fn alice() -> Account {
     Account {
         id: AccountId(1),
         name: None,
+        protocol: Protocol::Imap,
         host: fixture::HOST.into(),
         port: fixture::IMAPS_PORT,
         tls: TlsMode::Implicit,
