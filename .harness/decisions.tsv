@@ -10,3 +10,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T12:07:16+01:00	unit	mcp allowlist checks, app group, fixture test, docs	mail-mcp 108/108; clippy engine store mcp app clean	/tmp logs local only	pass
 2026-12-22T13:10:24+01:00	start	picked up after wip 4d5e0dd	all units logged pass; ci-gate not yet recorded	4d5e0dd	continuing
 2026-12-22T13:17:05+01:00	unit	fix doc comment left on allow_recipient instead of find_key; rerun contract	review of diff	/tmp/ergane-merle-395-verify.log	pass 7 blocks
+2026-12-22T13:44:49+01:00	gate	ci-gate on 354bb3b	all CI checks green	.harness/gate.json	pass
