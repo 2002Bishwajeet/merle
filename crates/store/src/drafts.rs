@@ -368,7 +368,10 @@ fn encode_files(files: &[AttachedFile]) -> String {
     let records: Vec<String> = files
         .iter()
         .map(|file| match file.kept {
-            Some(kept) => format!("{}{FIELD}{}{FIELD}{}{FIELD}{kept}", file.path, file.name, file.size),
+            Some(kept) => format!(
+                "{}{FIELD}{}{FIELD}{}{FIELD}{kept}",
+                file.path, file.name, file.size
+            ),
             None => format!("{}{FIELD}{}{FIELD}{}", file.path, file.name, file.size),
         })
         .collect();

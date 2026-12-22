@@ -231,9 +231,10 @@ fn family(content_type: &str) -> &str {
         "application/x-zip-compressed" | "application/java-archive" | "application/epub+zip" => {
             "application/zip"
         }
-        zipped if zipped.starts_with("application/vnd.openxmlformats-officedocument.")
-            || zipped.starts_with("application/vnd.oasis.opendocument.")
-            || zipped.ends_with("+zip") =>
+        zipped
+            if zipped.starts_with("application/vnd.openxmlformats-officedocument.")
+                || zipped.starts_with("application/vnd.oasis.opendocument.")
+                || zipped.ends_with("+zip") =>
         {
             "application/zip"
         }
@@ -261,9 +262,7 @@ pub fn declared_type_fits(content_type: &str, data: &[u8]) -> bool {
     let declared = family(&declared);
     match sniffed_type(data) {
         Some(sniffed) => declared == "application/octet-stream" || declared == sniffed,
-        None => {
-            declared != "image/webp" && !MAGIC.iter().any(|(_, content_type)| *content_type == declared)
-        }
+        None => declared != "image/webp" && !MAGIC.iter().any(|(_, content_type)| *content_type == declared),
     }
 }
 
@@ -273,10 +272,7 @@ mod tests {
 
     #[test]
     fn sanitizes_path_separators() {
-        assert_eq!(
-            sanitize_filename("../../etc/passwd", false),
-            ".._.._etc_passwd"
-        );
+        assert_eq!(sanitize_filename("../../etc/passwd", false), ".._.._etc_passwd");
         assert_eq!(sanitize_filename("C:\\evil.txt", false), "C__evil.txt");
     }
 
@@ -330,18 +326,37 @@ mod tests {
     #[test]
     fn is_executable_by_the_names_the_issue_lists() {
         let names = ["a.exe", "a.bat", "a.js", "a.scr", "a.app", "a.sh"];
-        assert!(names.iter().all(|name| is_executable(name, "application/octet-stream")));
+        assert!(
+            names
+                .iter()
+                .all(|name| is_executable(name, "application/octet-stream"))
+        );
     }
 
     #[test]
     fn is_executable_by_script_types() {
-        let types = ["application/javascript", "text/javascript", "application/x-sh", "application/x-bat"];
-        assert!(types.iter().all(|content_type| is_executable("noname", content_type)));
+        let types = [
+            "application/javascript",
+            "text/javascript",
+            "application/x-sh",
+            "application/x-bat",
+        ];
+        assert!(
+            types
+                .iter()
+                .all(|content_type| is_executable("noname", content_type))
+        );
     }
 
     #[test]
     fn sniffed_types_of_common_files() {
-        let files: [&[u8]; 5] = [b"%PDF-1.7", b"\x89PNG\r\n\x1a\n....", b"MZ\x90\x00", b"#!/bin/sh", b"RIFF....WEBPVP8 "];
+        let files: [&[u8]; 5] = [
+            b"%PDF-1.7",
+            b"\x89PNG\r\n\x1a\n....",
+            b"MZ\x90\x00",
+            b"#!/bin/sh",
+            b"RIFF....WEBPVP8 ",
+        ];
         assert_eq!(
             files.map(sniffed_type),
             [

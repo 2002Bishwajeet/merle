@@ -86,9 +86,7 @@ impl Total {
     }
 
     pub fn add(&mut self, size: usize) -> Result<(), Refused> {
-        self.0 = self
-            .0
-            .saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
+        self.0 = self.0.saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
         if self.0 > LARGE_ATTACHMENTS {
             return Err(Refused::TooLarge);
         }
@@ -194,6 +192,9 @@ mod tests {
 
     #[test]
     fn refusals_leave_a_clean_name_alone() {
-        assert_eq!(checked("q1/re\u{7}port.pdf", "application/pdf", b"%PDF-1.7", false), Ok("q1_report.pdf".into()));
+        assert_eq!(
+            checked("q1/re\u{7}port.pdf", "application/pdf", b"%PDF-1.7", false),
+            Ok("q1_report.pdf".into())
+        );
     }
 }

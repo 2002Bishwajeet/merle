@@ -97,7 +97,6 @@ impl Store {
     }
 }
 
-
 /// Gives `draft` the kept files it carries and forgets those it carried before and no longer does.
 pub(crate) fn link_kept_files(conn: &Connection, draft: &LocalDraft) -> Result<()> {
     let carried: Vec<u64> = draft.attachments.iter().filter_map(|file| file.kept).collect();
@@ -152,7 +151,9 @@ mod tests {
     #[test]
     fn a_kept_file_reads_back_byte_for_byte_across_chunks() {
         let (_dir, mut store) = store();
-        let data: Vec<u8> = (0..CHUNK * 2 + 7).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        let data: Vec<u8> = (0..CHUNK * 2 + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         let id = store.keep_file("application/pdf", data.as_slice()).unwrap();
         assert_eq!(
             store.kept_file(id).unwrap(),
@@ -186,7 +187,10 @@ mod tests {
         store.put_draft(&draft_carrying(7, &[old])).unwrap();
         store.put_draft(&draft_carrying(7, &[new])).unwrap();
         assert_eq!(
-            (store.kept_file(old).unwrap().is_none(), store.kept_file(new).unwrap().is_some()),
+            (
+                store.kept_file(old).unwrap().is_none(),
+                store.kept_file(new).unwrap().is_some()
+            ),
             (true, true)
         );
     }

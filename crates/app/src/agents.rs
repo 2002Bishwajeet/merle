@@ -70,8 +70,14 @@ pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalF
             let (content_type, size, preview) = match file.kept {
                 Some(id) => match store.kept_file(id).ok().flatten() {
                     Some((content_type, data)) => {
-                        let shown = content_type.starts_with("image/").then(|| preview(Cursor::new(&data)));
-                        (content_type, u64::try_from(data.len()).unwrap_or(u64::MAX), shown.flatten())
+                        let shown = content_type
+                            .starts_with("image/")
+                            .then(|| preview(Cursor::new(&data)));
+                        (
+                            content_type,
+                            u64::try_from(data.len()).unwrap_or(u64::MAX),
+                            shown.flatten(),
+                        )
                     }
                     None => ("missing".to_owned(), 0, None),
                 },
@@ -310,7 +316,12 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("dot.png".into(), "image/png".into(), u64::try_from(png.len()).unwrap(), true),
+                (
+                    "dot.png".into(),
+                    "image/png".into(),
+                    u64::try_from(png.len()).unwrap(),
+                    true
+                ),
                 ("notes.pdf".into(), "application/pdf".into(), 8, false),
             ]
         );

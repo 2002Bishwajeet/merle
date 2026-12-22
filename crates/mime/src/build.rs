@@ -62,7 +62,10 @@ pub fn read_attachments(
     files: &[AttachedFile],
     mut kept: impl FnMut(u64) -> std::io::Result<(String, Vec<u8>)>,
 ) -> Result<Vec<NewAttachment>, AttachmentUnreadable> {
-    files.iter().map(|file| read_attachment(file, &mut kept)).collect()
+    files
+        .iter()
+        .map(|file| read_attachment(file, &mut kept))
+        .collect()
 }
 
 fn read_attachment(
@@ -1032,7 +1035,13 @@ mod tests {
         let attachments = parsed
             .attachments
             .iter()
-            .map(|a| (a.name.clone(), a.content_type.clone(), crate::part_content(raw, &a.part)))
+            .map(|a| {
+                (
+                    a.name.clone(),
+                    a.content_type.clone(),
+                    crate::part_content(raw, &a.part),
+                )
+            })
             .collect();
         (parsed.envelope.subject, parsed.text, attachments)
     }
@@ -1042,7 +1051,9 @@ mod tests {
         let draft = draft_with_attachment();
         let files = [kept_file(1), kept_file(2)];
         let mut whole = draft.clone();
-        whole.attachments.extend(read_attachments(&files, |id| Ok(png(id))).unwrap());
+        whole
+            .attachments
+            .extend(read_attachments(&files, |id| Ok(png(id))).unwrap());
         let mut read = Vec::new();
         let built = build_message_reading(&draft, &files, |id| {
             read.push(id);

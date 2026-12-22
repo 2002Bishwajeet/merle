@@ -235,7 +235,11 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
     let pid = child.id().unwrap();
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = ().serve(io).await.unwrap();
-    let pdf: Vec<u8> = b"%PDF-1.7\n".iter().copied().chain(std::iter::repeat_n(b'x', 19_999_000)).collect();
+    let pdf: Vec<u8> = b"%PDF-1.7\n"
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(b'x', 19_999_000))
+        .collect();
     let arguments = serde_json::json!({
         "to": ["bob@example.com"],
         "subject": "Scans",
@@ -247,7 +251,8 @@ async fn a_twenty_mb_send_keeps_the_servers_memory_bounded() {
         }],
     });
     drop(pdf);
-    let request = CallToolRequestParams::new("send_email").with_arguments(arguments.as_object().unwrap().clone());
+    let request =
+        CallToolRequestParams::new("send_email").with_arguments(arguments.as_object().unwrap().clone());
     drop(arguments);
     let approve = async {
         loop {

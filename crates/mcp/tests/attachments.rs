@@ -202,8 +202,17 @@ fn pdf(name: &str) -> (Option<String>, String, Option<Vec<u8>>) {
 }
 
 async fn refused(setup: &Setup, attachments: Value) -> (bool, String, usize) {
-    let result = call(&connect(setup.server()).await, "create_draft", lunch(&attachments)).await;
-    (failed(&result), text(&result).to_owned(), setup.drafts().await.len())
+    let result = call(
+        &connect(setup.server()).await,
+        "create_draft",
+        lunch(&attachments),
+    )
+    .await;
+    (
+        failed(&result),
+        text(&result).to_owned(),
+        setup.drafts().await.len(),
+    )
 }
 
 /// Waits for a send to ask about, as the app's approval card does, and approves it.
@@ -222,10 +231,18 @@ async fn approve(setup: &Setup) -> LocalDraft {
 async fn a_draft_carries_the_attachments_the_agent_supplies() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(&json!([given("q1.pdf", "application/pdf", PDF)]))).await;
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(&json!([given("q1.pdf", "application/pdf", PDF)])),
+    )
+    .await;
     let drafts = setup.drafts().await;
     assert_eq!(
-        (failed(&created), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
+        (
+            failed(&created),
+            drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
+        ),
         (false, vec![vec![pdf("q1.pdf")]])
     );
 }
@@ -238,7 +255,10 @@ async fn a_draft_forwards_an_attachment_of_a_visible_message() {
     let created = call(&client, "create_draft", lunch(&attachments)).await;
     let drafts = setup.drafts().await;
     assert_eq!(
-        (failed(&created), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
+        (
+            failed(&created),
+            drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
+        ),
         (false, vec![vec![pdf("report.pdf")]])
     );
 }
@@ -261,14 +281,19 @@ async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
         highest_modseq: None,
     });
     store.save_mailbox(AccountId(1), &mailbox).unwrap();
-    let on_server = store.add_messages(inbox, &[summary(uid.get(), "Report")]).unwrap()[0];
+    let on_server = store
+        .add_messages(inbox, &[summary(uid.get(), "Report")])
+        .unwrap()[0];
     drop(store);
     let client = connect(setup.server()).await;
     let attachments = json!([{"from_message": on_server.0, "index": 0}]);
     let created = call(&client, "create_draft", lunch(&attachments)).await;
     let drafts = setup.drafts().await;
     assert_eq!(
-        (text(&created).contains("\"saved\": true"), drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()),
+        (
+            text(&created).contains("\"saved\": true"),
+            drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
+        ),
         (true, vec![vec![pdf("report.pdf")]])
     );
 }
@@ -277,7 +302,12 @@ async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
 async fn revise_draft_replaces_the_attachments() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(&json!([given("old.pdf", "application/pdf", PDF)]))).await;
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(&json!([given("old.pdf", "application/pdf", PDF)])),
+    )
+    .await;
     let old = setup.draft(&created).attachments[0].kept.unwrap();
     let draft = reply(&created)["draft"].as_u64().unwrap();
     let revise = json!({"draft": draft, "attachments": [given("new.pdf", "application/pdf", PDF)]});
@@ -307,7 +337,11 @@ async fn send_email_takes_attachments() {
 async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let photo: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..=255).cycle().take(70_000)).collect();
+    let photo: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+        .iter()
+        .copied()
+        .chain((0..=255).cycle().take(70_000))
+        .collect();
     let args = lunch(&json!([
         given("q1.pdf", "application/pdf", PDF),
         given("photo.png", "image/png", &photo),
@@ -331,10 +365,19 @@ async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
 async fn attachments_are_kept_in_the_store() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let created = call(&client, "create_draft", lunch(&json!([given("q1.pdf", "application/pdf", PDF)]))).await;
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(&json!([given("q1.pdf", "application/pdf", PDF)])),
+    )
+    .await;
     let file = setup.draft(&created).attachments.remove(0);
     assert_eq!(
-        (file.path.as_str(), file.size, setup.store().kept_file(file.kept.unwrap()).unwrap()),
+        (
+            file.path.as_str(),
+            file.size,
+            setup.store().kept_file(file.kept.unwrap()).unwrap()
+        ),
         ("", 26, Some(("application/pdf".to_owned(), PDF.to_vec())))
     );
 }
@@ -363,7 +406,9 @@ async fn an_attachment_index_out_of_range_is_refused() {
 #[tokio::test]
 async fn more_than_ten_attachments_are_refused() {
     let setup = setup();
-    let eleven: Vec<Value> = (0..11).map(|n| given(&format!("{n}.pdf"), "application/pdf", PDF)).collect();
+    let eleven: Vec<Value> = (0..11)
+        .map(|n| given(&format!("{n}.pdf"), "application/pdf", PDF))
+        .collect();
     let (refused, why, drafts) = refused(&setup, json!(eleven)).await;
     assert_eq!((refused, why.contains("at most 10"), drafts), (true, true, 0));
 }
@@ -371,11 +416,23 @@ async fn more_than_ten_attachments_are_refused() {
 #[tokio::test]
 async fn attachments_over_twenty_mb_are_refused() {
     let setup = setup();
-    let half: Vec<u8> = PDF.iter().copied().chain(std::iter::repeat_n(0, 10_000_000)).collect();
-    let files = json!([given("a.pdf", "application/pdf", &half), given("b.pdf", "application/pdf", &half)]);
+    let half: Vec<u8> = PDF
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(0, 10_000_000))
+        .collect();
+    let files = json!([
+        given("a.pdf", "application/pdf", &half),
+        given("b.pdf", "application/pdf", &half)
+    ]);
     let (refused, why, drafts) = refused(&setup, files).await;
     assert_eq!(
-        (refused, why.contains("20 MB"), drafts, setup.store().kept_file(1).unwrap()),
+        (
+            refused,
+            why.contains("20 MB"),
+            drafts,
+            setup.store().kept_file(1).unwrap()
+        ),
         (true, true, 0, None)
     );
 }
@@ -385,7 +442,12 @@ async fn attachment_names_lose_paths_and_control_characters() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let name = "../../etc/q1\r\n\u{202E}.pdf";
-    let created = call(&client, "create_draft", lunch(&json!([given(name, "application/pdf", PDF)]))).await;
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(&json!([given(name, "application/pdf", PDF)])),
+    )
+    .await;
     assert_eq!(setup.draft(&created).attachments[0].name, ".._.._etc_q1.pdf");
 }
 
@@ -393,7 +455,10 @@ async fn attachment_names_lose_paths_and_control_characters() {
 async fn a_content_type_the_bytes_contradict_is_refused() {
     let setup = setup();
     let (refused, why, drafts) = refused(&setup, json!([given("photo.png", "image/png", PDF)])).await;
-    assert_eq!((refused, why.contains("is not image/png"), drafts), (true, true, 0));
+    assert_eq!(
+        (refused, why.contains("is not image/png"), drafts),
+        (true, true, 0)
+    );
 }
 
 #[tokio::test]
@@ -407,7 +472,14 @@ async fn data_that_is_not_base64_is_refused() {
 #[tokio::test]
 async fn executable_attachments_are_refused_unless_the_user_allows_them() {
     let setup = setup();
-    let names = ["setup.exe", "run.bat", "app.js", "screen.scr", "Tool.app", "install.sh"];
+    let names = [
+        "setup.exe",
+        "run.bat",
+        "app.js",
+        "screen.scr",
+        "Tool.app",
+        "install.sh",
+    ];
     let files = |name: &str| json!([given(name, "application/octet-stream", b"payload")]);
     let mut refusals = Vec::new();
     for name in names {
@@ -418,7 +490,9 @@ async fn executable_attachments_are_refused_unless_the_user_allows_them() {
     let allowed = refused(&setup, files("setup.exe")).await;
     assert_eq!(
         (
-            refusals.iter().all(|(refused, why, _)| *refused && why.contains("Settings")),
+            refusals
+                .iter()
+                .all(|(refused, why, _)| *refused && why.contains("Settings")),
             typed.0,
             allowed.0
         ),
@@ -429,6 +503,13 @@ async fn executable_attachments_are_refused_unless_the_user_allows_them() {
 #[tokio::test]
 async fn an_executable_disguised_as_a_pdf_is_refused() {
     let setup = setup();
-    let (refused, why, drafts) = refused(&setup, json!([given("invoice.pdf", "application/pdf", b"MZ\x90\x00")])).await;
-    assert_eq!((refused, why.contains("program or script"), drafts), (true, true, 0));
+    let (refused, why, drafts) = refused(
+        &setup,
+        json!([given("invoice.pdf", "application/pdf", b"MZ\x90\x00")]),
+    )
+    .await;
+    assert_eq!(
+        (refused, why.contains("program or script"), drafts),
+        (true, true, 0)
+    );
 }

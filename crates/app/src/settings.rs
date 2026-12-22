@@ -1091,7 +1091,9 @@ impl SettingsScreen {
                         |settings| settings.agents.enabled,
                     ),
                 )
-                .description("Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them."),
+                .description(
+                    "Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.",
+                ),
             );
         let mail_state = self.mail.read(cx);
         let accounts = mail_state.accounts().iter().map(|state| {

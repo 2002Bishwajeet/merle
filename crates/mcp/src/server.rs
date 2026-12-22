@@ -622,7 +622,9 @@ impl<C: Connect> MailServer<C> {
 
     async fn create(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
-        draft.attachments = self.attach(args.attachments.as_deref().unwrap_or_default()).await?;
+        draft.attachments = self
+            .attach(args.attachments.as_deref().unwrap_or_default())
+            .await?;
         self.save_version(&mut self.store(), &account, &mut draft)
     }
 
@@ -652,7 +654,12 @@ impl<C: Connect> MailServer<C> {
         Ok(kept)
     }
 
-    async fn keep(&self, attachment: &Attachment, executables: bool, total: &mut Total) -> Result<AttachedFile, String> {
+    async fn keep(
+        &self,
+        attachment: &Attachment,
+        executables: bool,
+        total: &mut Total,
+    ) -> Result<AttachedFile, String> {
         let (name, content_type, data) = match attachment {
             Attachment::Given(given) => (
                 given.filename.clone(),
@@ -692,14 +699,15 @@ impl<C: Connect> MailServer<C> {
             if matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
                 return Err(Refused::Encrypted(id).into());
             }
-            let attachment = parsed
-                .attachments
-                .into_iter()
-                .nth(forwarded.index)
-                .ok_or(Refused::NoSuchAttachment {
-                    message: id,
-                    index: forwarded.index,
-                })?;
+            let attachment =
+                parsed
+                    .attachments
+                    .into_iter()
+                    .nth(forwarded.index)
+                    .ok_or(Refused::NoSuchAttachment {
+                        message: id,
+                        index: forwarded.index,
+                    })?;
             if u64::try_from(attachment.size).unwrap_or(u64::MAX) > room {
                 return Err(Refused::TooLarge.into());
             }
@@ -747,16 +755,22 @@ impl<C: Connect> MailServer<C> {
         let mut store = self.store.clone();
         tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(account).await?;
-            engine::fetch_part(&mut session, &mut store, message, &attachment.part, |chunk, bytes| {
-                match bytes {
-                    PartBytes::Decoded => data.extend_from_slice(chunk),
-                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
-                }
-                if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
-                    return Err(engine::Error::TooLarge);
-                }
-                Ok(())
-            })
+            engine::fetch_part(
+                &mut session,
+                &mut store,
+                message,
+                &attachment.part,
+                |chunk, bytes| {
+                    match bytes {
+                        PartBytes::Decoded => data.extend_from_slice(chunk),
+                        PartBytes::Encoded => decoder.decode(chunk, &mut data),
+                    }
+                    if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
+                        return Err(engine::Error::TooLarge);
+                    }
+                    Ok(())
+                },
+            )
             .await
         })
         .await
@@ -859,7 +873,9 @@ impl<C: Connect> MailServer<C> {
     /// Keeps the message for the user to approve in the app and waits for their decision.
     async fn ask_to_send(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
-        draft.attachments = self.attach(args.attachments.as_deref().unwrap_or_default()).await?;
+        draft.attachments = self
+            .attach(args.attachments.as_deref().unwrap_or_default())
+            .await?;
         let asked = self
             .store()
             .ask_to_send(&mut draft, &client(), SystemTime::now())
@@ -1374,7 +1390,10 @@ fn logged_file(file: &Value) -> Value {
     fields
         .iter()
         .map(|(name, value)| match name.as_str() {
-            "data_base64" => ("data_base64_chars".to_owned(), json!(value.as_str().map(str::len))),
+            "data_base64" => (
+                "data_base64_chars".to_owned(),
+                json!(value.as_str().map(str::len)),
+            ),
             _ => (name.clone(), bounded(value)),
         })
         .collect()
