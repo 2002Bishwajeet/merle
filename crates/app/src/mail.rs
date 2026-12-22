@@ -1152,11 +1152,12 @@ impl Mail {
             Store::open(&database, &key).map(|store| approval_files(&store, &draft))
         });
         self.loading_files = Some(cx.spawn(async move |this, cx| {
-            let Ok(files) = reading.await else {
-                return;
-            };
+            let read = reading.await;
             this.update(cx, |mail, cx| {
-                if mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send) {
+                mail.loading_files = None;
+                if let Ok(files) = read
+                    && mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send)
+                {
                     mail.show_pending_files(files, cx);
                     cx.notify();
                 }
