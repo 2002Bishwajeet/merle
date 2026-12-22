@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 1797957709	fix	no code change for ui-check failure	ui-check was killed by the 6G memory cap during cargo build; environment, not code, and ui-check must not run locally	CI ui job covers it	none
 2026-12-22T18:30:00+01:00	start	picked up branch; review findings already fixed in c9d901d; mcp tests pass locally	app tests run on CI only	.harness/decisions.tsv	ci-gate next
 1797962314	fix	clippy semicolon; approve test waits for a frame after close_compose	card needs layout before it counts as seen	run 51125014992	pushed
+2026-12-23T00:45:30+05:30	fix	draw the window before approving in the shortcut test; strip format chars from a reply subject taken from the original	CI showed test failing (card never laid out in test) and unchecked original subject	crates/app/src/inbox.rs, crates/mcp/src/server.rs	clippy clean, mcp subject tests pass

@@ -3326,6 +3326,8 @@ mod tests {
         });
         let (window, view) = opening.await.expect("open the inbox window");
         cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.new_message(&NewMessage, window, cx);
@@ -3341,12 +3343,14 @@ mod tests {
                 .unwrap()
                 .map(|send| send.state)
         });
-        cx.update_window(window, |_, window, cx| {
+        cx.update_window(window, |_, _, cx| {
             view.update(cx, |inbox, cx| {
                 inbox.close_compose(cx);
             });
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {

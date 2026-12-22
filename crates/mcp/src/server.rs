@@ -554,7 +554,7 @@ impl<C: Connect> MailServer<C> {
             None => (Draft::new(&account.identities.default_identity()), None),
         };
         let subject = match (&original, args.subject.as_deref()) {
-            (Some(_), None) => mime.subject.clone(),
+            (Some(_), None) => plain_subject(&mime.subject),
             (Some(_), Some(given)) if forward => mail_mime::prefixed("Fwd", &["fwd", "fw"], Some(given)),
             (Some(_), Some(given)) => mail_mime::prefixed("Re", &["re"], Some(given)),
             (None, given) => given.unwrap_or_default().to_owned(),
@@ -1233,6 +1233,15 @@ fn plain_addresses(emails: &[String]) -> Vec<Address> {
         .collect()
 }
 
+/// A subject taken from an original message: one line, without format characters.
+fn plain_subject(subject: &str) -> String {
+    subject
+        .chars()
+        .filter(|&c| !is_format_char(c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn check_subject(subject: &str) -> Result<(), String> {
     if subject.contains(['\r', '\n'])
         || subject.contains(is_format_char)
@@ -1370,6 +1379,11 @@ mod tests {
     #[test]
     fn plain_email_keeps_international_addresses() {
         assert!(plain_email("jos\u{e9}@b\u{fc}cher.example"));
+    }
+
+    #[test]
+    fn a_subject_taken_from_the_original_loses_format_characters() {
+        assert_eq!(plain_subject("Re: Re\u{202e}port\u{200b}\r\nx"), "Re: Report  x");
     }
 
     #[test]
