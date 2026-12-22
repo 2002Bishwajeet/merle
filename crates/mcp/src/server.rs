@@ -1,12 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Action, Address, Agents, Answer, ImapSession, LocalDraft, MailboxId, MailboxRole,
+    Account, AccountId, Action, Address, Agents, Answer, Connect, LocalDraft, MailboxId, MailboxRole,
     MessageId, Query,
 };
 use mail_mime::{AgentText, Draft, ParsedMessage, Pgp, build_message, display_address, parse};
@@ -107,13 +106,6 @@ fn touched(touched: Touched) {
 fn client() -> String {
     CALL.try_with(|call| call.borrow().client.clone())
         .unwrap_or_default()
-}
-
-/// Opens a logged-in IMAP session for an account, e.g. with its password from the OS keyring.
-pub trait Connect: Clone + Send + Sync + 'static {
-    type Session: ImapSession;
-
-    fn connect(&self, account: &Account) -> impl Future<Output = engine::Result<Self::Session>> + Send;
 }
 
 /// The MCP server (ADR-0006): reads come from the local store, drafts go to the account's

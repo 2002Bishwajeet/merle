@@ -10,10 +10,10 @@ use std::time::Duration;
 use common::{call, connect, connect_as, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft, Mailbox,
-    MailboxRole, MessageId, MessageSummary, TlsMode, Uid,
+    Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
+    Mailbox, MailboxRole, MessageId, MessageSummary, TlsMode, Uid,
 };
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::Profile;
 use app::mail::{Mail, NewAccount};
-use engine::Account;
+use engine::{Account, Connect};
 use gpui_kit::{Entity, TestAppContext};
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_store::Store;
 use rmcp::ServiceExt as _;
 use rmcp::model::CallToolRequestParams;

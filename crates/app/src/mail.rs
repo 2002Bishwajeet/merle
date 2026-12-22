@@ -36,7 +36,6 @@ use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::Profile;
 use crate::smime;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long enough for a 25 MB message at 1 Mbit/s.
 const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 /// Long enough for a 1 MiB chunk of an attachment at 150 kbit/s.
@@ -1305,7 +1304,7 @@ impl Mail {
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
             let keep = move || {
-                passwords.set(&login.host, &login.username, &login.password)?;
+                passwords.set(&login.account.host, &login.account.username, &login.password)?;
                 match previous {
                     Some(previous) if !same_login(&previous, &checked) => {
                         passwords.delete(&previous.host, &previous.username)
@@ -1438,7 +1437,7 @@ impl Mail {
             if let Some(server) = fake {
                 let mut imap = server.session();
                 return imap
-                    .login(&login.username, &login.password)
+                    .login(&login.account.username, &login.password)
                     .await
                     .map_err(|error| explain(&error, &account));
             }
@@ -1700,9 +1699,7 @@ fn explain(error: &Error, account: &Account) -> String {
 
 #[derive(Clone)]
 struct Login {
-    host: String,
-    port: u16,
-    username: String,
+    account: Account,
     password: String,
     tls: Arc<ClientConfig>,
 }
@@ -1710,21 +1707,20 @@ struct Login {
 impl Login {
     fn new(account: &Account, password: String, tls: Arc<ClientConfig>) -> Login {
         Login {
-            host: account.host.clone(),
-            port: account.port,
-            username: account.username.clone(),
+            account: account.clone(),
             password,
             tls,
         }
     }
 
     async fn connect(&self) -> engine::Result<Session> {
-        let connecting = async {
-            let mut session = Session::connect(&self.host, self.port, self.tls.clone()).await?;
-            session.login(&self.username, &self.password).await?;
-            Ok(session)
-        };
-        answer_within(CONNECT_TIMEOUT, connecting).await
+        imap::sign_in(
+            &self.account,
+            &self.password,
+            self.tls.clone(),
+            imap::CONNECT_TIMEOUT,
+        )
+        .await
     }
 }
 
@@ -4029,13 +4025,12 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
-        let login = Login {
+        let unreachable = Account {
             host: "127.0.0.1".into(),
             port,
-            username: "demo1@example.org".into(),
-            password: "secret".into(),
-            tls: profile.tls,
+            ..submission.account.clone()
         };
+        let login = Login::new(&unreachable, "secret".into(), profile.tls);
         let mut sender = Sender::default();
         let outcomes = tokio::runtime::Builder::new_current_thread()
             .enable_all()
