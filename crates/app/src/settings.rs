@@ -122,6 +122,8 @@ pub struct SettingsScreen {
     /// The address whose key Find key looks up online.
     find: Entity<InputState>,
     finding: Option<Task<()>>,
+    /// The address to add to the agents' recipient allowlist.
+    allow: Entity<InputState>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -137,6 +139,7 @@ impl SettingsScreen {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let mut screen = Self {
             mail,
             focus,
@@ -152,6 +155,7 @@ impl SettingsScreen {
             export: None,
             find,
             finding: None,
+            allow,
         };
         screen.reload_keys(cx);
         screen
@@ -307,6 +311,18 @@ impl SettingsScreen {
             Err(error) => (error.into(), true),
         });
         cx.notify();
+    }
+
+    /// Adds the address typed in to the agents' recipient allowlist.
+    fn allow_recipient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let email = self.allow.read(cx).value().trim().to_owned();
+        if !is_valid_email(&email) {
+            return;
+        }
+        change(&self.mail, cx, |settings| {
+            settings.agents.allow_recipient(&email, true);
+        });
+        self.allow.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     /// Looks up online the key of the address typed in Find key.
@@ -1009,7 +1025,7 @@ impl SettingsScreen {
             )
     }
 
-    fn agents_page(&self, cx: &App) -> SettingPage {
+    fn agents_page(&self, cx: &Context<Self>) -> SettingPage {
         let mail = self.mail.clone();
         let switch = |id: String,
                       on: fn(&Settings) -> bool,
@@ -1124,6 +1140,7 @@ impl SettingsScreen {
                     .description("Junk and Trash are hidden unless you show them."),
                 )
         });
+        let allowlist = allowlist_group(&self.mail, &self.allow, cx.entity().downgrade());
         let lines = agents::activity(mail_state.store());
         let activity = SettingGroup::new().title("Activity").item(
             SettingItem::new(
@@ -1173,6 +1190,7 @@ impl SettingsScreen {
         );
         SettingPage::new("Agents")
             .group(access)
+            .group(allowlist)
             .groups(accounts)
             .group(activity)
     }
@@ -1412,6 +1430,64 @@ fn acceptance_label(acceptance: Acceptance) -> &'static str {
         Acceptance::Accepted => "Accepted",
         Acceptance::Verified => "Verified",
     }
+}
+
+/// The addresses agents may draft or send to (ADR-0008), which only the user adds or removes.
+fn allowlist_group(
+    mail: &Entity<Mail>,
+    allow: &Entity<InputState>,
+    this: WeakEntity<SettingsScreen>,
+) -> SettingGroup {
+    let (mail, allow) = (mail.clone(), allow.clone());
+    SettingGroup::new()
+        .title("Recipient allowlist")
+        .description(
+            "Agents may draft or send only to these addresses. Contacts and known senders are never added for you.",
+        )
+        .item(SettingItem::render(move |_, _, cx| {
+            let this = this.clone();
+            h_flex()
+                .w_full()
+                .gap(cx.theme().spacing_tokens().sm)
+                .child(
+                    div()
+                        .id("agents-recipient-address")
+                        .test_support()
+                        .flex_1()
+                        .child(Input::new(&allow)),
+                )
+                .child(
+                    Button::new("agents-recipient-add")
+                        .outline()
+                        .small()
+                        .label("Add")
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.allow_recipient(window, cx)).ok();
+                        }),
+                )
+        }))
+        .item(SettingItem::render(move |_, _, cx| {
+            let recipients = mail.read(cx).settings().agents.recipients.clone();
+            let theme = cx.theme();
+            let (space, muted) = (theme.spacing_tokens(), theme.muted_foreground);
+            v_flex()
+                .id("agents-recipients")
+                .w_full()
+                .gap(space.xs)
+                .when(recipients.is_empty(), |list| {
+                    list.child(div().text_color(muted).child("No addresses yet: agents can't write to anyone."))
+                })
+                .children(recipients.into_iter().map(|email| {
+                    let (mail, id) = (mail.clone(), SharedString::from(format!("agents-recipient-{email}")));
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .child(div().min_w_0().truncate().child(email.clone()))
+                        .child(Button::new(id).ghost().small().label("Remove").on_click(move |_, _, cx| {
+                            change(&mail, cx, |settings| settings.agents.allow_recipient(&email, false));
+                        }))
+                }))
+        }))
 }
 
 /// Looks up the key of an address typed in, online.
