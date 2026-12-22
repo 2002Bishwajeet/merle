@@ -38,6 +38,13 @@ One send waits at a time, and agents may ask for 10 an hour and 50 a day (a reje
 approved one that is undone or not sent, is given back). Agents may make 60 calls a minute, 10 of
 them drafts or sends; calls still running count too.
 
+Drafts and sends go only to addresses on the recipient allowlist (ADR-0008) in Settings,
+Agents. It starts empty, so agents can write to no one until you add an address there. Only
+you edit it, in the app: no tool reads or changes it, and a contact or known sender is never
+added for you. `create_draft`, `revise_draft` and `send_email` refuse a To, Cc or Bcc address
+that is not on it (case is ignored) before anything is saved or queued for the server, and
+the error names the address.
+
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
 

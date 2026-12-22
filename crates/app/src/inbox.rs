@@ -717,6 +717,7 @@ impl Inbox {
                 }
                 BodyState::Fetching => Body::Fetching,
                 BodyState::Offline => Body::Offline,
+                BodyState::TooLarge => Body::TooLarge,
                 BodyState::Failed(error) => Body::Failed(error.into()),
             };
         }
@@ -1011,6 +1012,11 @@ impl Inbox {
         match event {
             &ReaderEvent::Retry { account, message } => {
                 self.mail.update(cx, |mail, _| mail.retry(account, message));
+                self.show_selected(cx);
+            }
+            &ReaderEvent::DownloadAnyway { account, message } => {
+                self.mail
+                    .update(cx, |mail, _| mail.download_anyway(account, message));
                 self.show_selected(cx);
             }
             &ReaderEvent::Open(message) => {
