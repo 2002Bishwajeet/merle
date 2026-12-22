@@ -1230,6 +1230,7 @@ impl Mail {
         let account = Account {
             id: self.next_account_id(),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: new.host.clone(),
             port: new.port,
             tls: TlsMode::Implicit,
@@ -1277,6 +1278,7 @@ impl Mail {
         let account = Account {
             id: account,
             name: None,
+            protocol: engine::Protocol::Imap,
             smtp,
             host: edited.host,
             port: edited.port,
@@ -1530,6 +1532,7 @@ impl Mail {
                             }
                             continue;
                         }
+                        SyncEvent::TooLarge { .. } => continue,
                     };
                     if status == Status::UpToDate {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
@@ -3118,6 +3121,7 @@ mod tests {
         Account {
             id: AccountId(7),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "127.0.0.1".into(),
             port,
             tls: TlsMode::Implicit,
@@ -3682,6 +3686,7 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,
@@ -3705,6 +3710,7 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "imap.example.org".into(),
             port: 993,
             tls: TlsMode::Implicit,

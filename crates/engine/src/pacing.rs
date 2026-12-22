@@ -20,8 +20,6 @@ const LONGEST_NAMED_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// - a refused password: 5 min to 5 h, and [`Pacing::needs_password`] turns on;
 /// - a wait the server names: that wait, plus up to a tenth, but never less than a network
 ///   failure's pause, so a server naming no wait at all is not hammered.
-///
-/// No POP3 client uses it yet (#77).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pacing {
     failures: [u32; 4],

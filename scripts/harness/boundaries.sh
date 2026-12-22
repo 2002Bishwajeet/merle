@@ -11,6 +11,7 @@ ALLOWED = {
     "fixture": set(),
     "mail-mime": {"engine"},
     "imap": {"engine"},
+    "mail-pop3": {"engine"},
     "mail-smtp": {"engine", "mail-mime"},
     "mail-pgp": {"engine", "mail-mime"},
     "mail-smime": {"mail-mime"},
