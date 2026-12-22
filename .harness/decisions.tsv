@@ -17,3 +17,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T17:03:19+01:00	fix	40 px inputs: call Styled::h, not the inherent Input::h	Input::h only sets a multi-line height (gpui-component input.rs:440); CI screenshot measured 38 px	crates/app/src/setup.rs fn input	changed
 2026-12-22T17:58:54+01:00	fix	connecting shot: type a TEST-NET-1 host and scroll to Sign in before submitting	example.com fails DNS fast, so the shot showed the error, and Sign in sat below the fold with Edit's fields open	scripts/ui/onboarding.txt; evidence/257/setup-connecting-*.png opened	done
 2026-12-22T17:58:54+01:00	verify	driver onboarding flow at 1280x800 and 900x700: empty, found, edited, connecting opened; inputs measure 40 px	Styled::h fix confirmed in pixels	evidence/257/	pass
+2026-12-22T18:20:20+01:00	start	picked up at e1890f7 (merged main, clean); last session fixed 40 px and connecting flow but ran no CI	no gate.json, last CI run predates the fix	.harness/progress.md	started
