@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T02:56:13+05:30	start	new branch from origin/main	no remote branch existed	72c3d4f	contract committed
+2026-12-23T02:56:13+05:30	design	read_attachment takes id + list of indexes; per-attachment typed refusals	5 images/200k chars per call only meaningful with several attachments per call	crates/mcp/src/server.rs	chosen
+2026-12-23T02:56:13+05:30	design	extraction in crates/mcp (lopdf, zip, quick-xml, image) not mail-mime	part access (part_content, fetch_part, cached_part) already exists; keeps doc deps out of the mime crate	crates/mime/src/parse.rs:253	chosen
+2026-12-23T02:56:13+05:30	design	encrypted messages reuse the per-account decryption switch	brief: simplest reading; no new key path	crates/mcp/src/server.rs decrypt()	chosen
+2026-12-23T03:30:12+05:30	unit	attachment extraction module with unit tests	pdf/docx/odt/text/images, bombs fail closed	/tmp log unit1	12 unit tests pass
+2026-12-23T03:30:12+05:30	unit	cargo deny licenses ok for lopdf zip quick-xml image	all MIT/Apache/BSD	cargo deny check	ok

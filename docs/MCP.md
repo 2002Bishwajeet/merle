@@ -9,8 +9,9 @@ Agent access is off until you turn it on in the app's Settings. Until then every
 that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
 hidden by default); the server reads them on every call.
 
-Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`, `revise_draft`,
-`discard_draft`, and `send_email` while Settings lets agents ask to send. Everything that
+Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment`,
+`create_draft`, `revise_draft`, `discard_draft`, and `send_email` while Settings lets agents ask
+to send. Everything that
 came from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
 (subjects, names, mailbox and attachment names) come back as one line, without control or
 format characters. A message is shown only when every mailbox it is in is allowed. A message whose body
@@ -21,6 +22,22 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 `body_skipped` reason. So does every message without a body when the download itself fails
 (server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once.
+
+`read_message` lists attachments with an `index`, name, type and size. `read_attachment` takes
+the message `id` and the `attachments` to read, by index, and returns each in the same fence as
+bodies: text files (`text/*`, CSV, calendars), PDF, DOCX and ODT as extracted plain text, and
+PNG, JPEG, GIF and WebP images as MCP image content, decoded, downscaled to at most 1600 px on
+the long side and encoded again (PNG when the image has transparency, else JPEG). SVG is never
+returned, nor is any other type or an encrypted file (`.pgp`, `.gpg`, `.p7m`, S/MIME, a PDF with a
+password): each refused attachment comes back with a typed `refused` reason (`unsupported_type`,
+`encrypted`, `too_large`, `text_limit`, `image_limit`, `unreadable`, `unavailable`,
+`no_such_attachment`) instead. Hard limits: 25 MB per attachment fetched (and per file unpacked
+from a DOCX or ODT, or stream of a PDF), 200 000 characters of text and 5 images per call; an
+attachment over one is refused. An attachment the store holds, in the message or as a copy kept
+when it was last downloaded, is read offline; otherwise only that part is streamed from the server
+and kept. An OpenPGP message's attachments are read only when the account's decryption switch
+below lets agents read its encrypted mail; until then they are refused as `encrypted`. A message
+in a hidden mailbox is not found, as with `read_message`.
 
 `create_draft` keeps the draft in the store and queues it for the account's Drafts mailbox, so
 it works offline; the app's outbox saves it on the server once it is online. It takes

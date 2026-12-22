@@ -239,6 +239,7 @@ async fn offers_only_the_read_and_draft_tools() {
             "create_draft",
             "discard_draft",
             "list_mailboxes",
+            "read_attachment",
             "read_message",
             "read_thread",
             "revise_draft",
