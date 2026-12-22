@@ -7,3 +7,4 @@ ts	phase	decision	why	evidence	result
 2026-12-22T12:25:15+01:00	unit	store: pending Autocrypt key change	criteria 1 3 4	/tmp log: mail-store settings 33/33 lib 90/90, migrations clean	pass
 2026-12-22T12:30:48+01:00	unit	app: KeyStatus.pending warns in compose, ContactKey.pending and Use new key / Keep this key in Settings	criterion 2; recipient_key unchanged so mail still encrypts to the decided key	clippy -p mail-store -p app clean; app tests run on CI only	pass
 2026-12-22T13:12:46+01:00	start	continue existing branch after earlier agent units store+app	branch on origin has contract and both units; merged origin/main	5ab419e	picked up
+2026-12-22T13:33:31+01:00	gate	ci-gate on merged branch	final check before handoff to PR stage	.harness/gate.json sha 53c2ea5	pass
