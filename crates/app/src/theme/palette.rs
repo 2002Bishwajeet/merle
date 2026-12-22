@@ -41,11 +41,12 @@ pub struct Roles {
     pub error: &'static str,
 }
 
-/// The light and dark sets, which swap as one.
+/// The light and dark sets, which swap as one, and Dusk, the alternative dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub light: Roles,
     pub dark: Roles,
+    pub dusk: Roles,
 }
 
 /// Placeholder values until the owner picks warm or graphite monotone (DESIGN.md): the neutral
@@ -84,6 +85,24 @@ pub const PALETTE: Palette = Palette {
         cta: "#2563eb",
         cta_ink: "#ffffff",
         unread_dot: "#2563eb",
+        ok: "#4ade80",
+        labels: ["#1e3a8a", "#14532d", "#7c2d12", "#374151"],
+        error: "#f06a6a",
+    },
+    dusk: Roles {
+        frame: "#0f1318",
+        sheet: "#151a21",
+        field: "#1b2129",
+        line: "#29303a",
+        ink: "#eff2f6",
+        mute: "#a0a8b3",
+        selected: "#1e3350",
+        active: "#1f252e",
+        kbd: "#1b2129",
+        chip: "#252b34",
+        cta: "#8db8e8",
+        cta_ink: "#0e1a2b",
+        unread_dot: "#8db8e8",
         ok: "#4ade80",
         labels: ["#1e3a8a", "#14532d", "#7c2d12", "#374151"],
         error: "#f06a6a",
