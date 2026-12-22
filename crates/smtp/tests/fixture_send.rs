@@ -270,7 +270,8 @@ fn smtp(account: &Account, port: u16) -> Smtp {
         tls: TlsMode::Implicit,
         username: account.email.into(),
     };
-    Smtp::accepting_any_certificate(&server, account.password).expect("smtp client")
+    let password = engine::Credential::Password(account.password.into());
+    Smtp::accepting_any_certificate(&server, &password).expect("smtp client")
 }
 
 fn letter(subject: &str) -> Draft {
