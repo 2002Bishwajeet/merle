@@ -1,10 +1,11 @@
 //! The account setup screen: the address and app password, the IMAP server with its port and
-//! security, and the username. The server is looked up from the address while the user hasn't
-//! typed one (`engine::autoconfig`). The login is checked against the server before the account
-//! is saved, with its password in the keyring (SPEC §3.1). The same form edits an account.
+//! security, the username, and the SMTP server with its own. The servers are looked up from the
+//! address while the user hasn't typed any (`engine::autoconfig`). The login is checked against
+//! the server before the account is saved, with its password in the keyring (SPEC §3.1). The same
+//! form edits an account.
 
 use engine::autoconfig::{Found, Source};
-use engine::{Account, AccountId, SmtpServer};
+use engine::{Account, AccountId, SmtpServer, TlsMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
@@ -21,6 +22,7 @@ use crate::mail::{Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
 const IMAPS_PORT: &str = "993";
+const SMTPS_PORT: &str = "465";
 
 /// What the user typed, before it is checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,8 +36,12 @@ pub struct AccountForm {
     pub username: String,
     /// Editing a saved account, whose saved password an empty one keeps.
     pub editing: bool,
-    /// The SMTP server autoconfig found for the IMAP server in the form.
-    pub smtp: Option<SmtpServer>,
+    /// Empty for one named like the IMAP server.
+    pub smtp_host: String,
+    pub smtp_port: String,
+    pub smtp_starttls: bool,
+    /// Empty for the IMAP username.
+    pub smtp_username: String,
 }
 
 impl AccountForm {
@@ -64,8 +70,33 @@ impl AccountForm {
             host: host.to_owned(),
             port,
             username: self.login().to_owned(),
-            smtp: self.smtp.clone(),
+            smtp: self.smtp()?,
         })
+    }
+
+    fn smtp(&self) -> Result<Option<SmtpServer>, String> {
+        let host = self.smtp_host.trim();
+        if host.is_empty() {
+            return Ok(None);
+        }
+        let port = match self.smtp_port.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => return Err("The SMTP port is a number, usually 465.".into()),
+        };
+        let username = match self.smtp_username.trim() {
+            "" => self.login(),
+            username => username,
+        };
+        Ok(Some(SmtpServer {
+            host: host.to_owned(),
+            port,
+            tls: if self.smtp_starttls {
+                TlsMode::StartTls
+            } else {
+                TlsMode::Implicit
+            },
+            username: username.to_owned(),
+        }))
     }
 
     /// The username, or the email address when it is empty.
@@ -92,6 +123,10 @@ pub struct AccountSetup {
     port: Entity<InputState>,
     username: Entity<InputState>,
     starttls: bool,
+    smtp_host: Entity<InputState>,
+    smtp_port: Entity<InputState>,
+    smtp_username: Entity<InputState>,
+    smtp_starttls: bool,
     cancellable: bool,
     error: Option<SharedString>,
     checking: Option<Task<()>>,
@@ -101,12 +136,38 @@ pub struct AccountSetup {
     /// The server fields as the latest lookup filled them, to tell whether the user changed
     /// them. The next lookup empties them, so they never outlive the answer they came from.
     filled: Option<Servers>,
-    /// The user ticked that they checked servers found over plain HTTP or by DNS.
-    servers_checked: bool,
+    /// The hosts found over plain HTTP or by DNS that the user ticked they checked.
+    checked_hosts: Vec<String>,
     _subscriptions: Vec<Subscription>,
 }
 
-type Servers = (String, String, String, bool);
+/// The server fields, trimmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Servers {
+    host: String,
+    port: String,
+    username: String,
+    starttls: bool,
+    smtp_host: String,
+    smtp_port: String,
+    smtp_username: String,
+    smtp_starttls: bool,
+}
+
+impl Servers {
+    fn empty() -> Self {
+        Self {
+            host: String::new(),
+            port: IMAPS_PORT.to_owned(),
+            username: String::new(),
+            starttls: false,
+            smtp_host: String::new(),
+            smtp_port: SMTPS_PORT.to_owned(),
+            smtp_username: String::new(),
+            smtp_starttls: false,
+        }
+    }
+}
 
 impl EventEmitter<SetupEvent> for AccountSetup {}
 
@@ -127,8 +188,20 @@ impl AccountSetup {
         let host = input("imap.example.org", window, cx);
         let port = cx.new(|cx| InputState::new(window, cx).default_value(IMAPS_PORT));
         let username = input("Same as the email address", window, cx);
-        let mut subscriptions: Vec<Subscription> = [&email, &password, &host, &port, &username]
-            .into_iter()
+        let smtp_host = input("smtp.example.org", window, cx);
+        let smtp_port = cx.new(|cx| InputState::new(window, cx).default_value(SMTPS_PORT));
+        let smtp_username = input("Same as the IMAP username", window, cx);
+        let mut subscriptions: Vec<Subscription> = [
+            &email,
+            &password,
+            &host,
+            &port,
+            &username,
+            &smtp_host,
+            &smtp_port,
+            &smtp_username,
+        ]
+        .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
@@ -154,13 +227,17 @@ impl AccountSetup {
             port,
             username,
             starttls: false,
+            smtp_host,
+            smtp_port,
+            smtp_username,
+            smtp_starttls: false,
             cancellable,
             error: None,
             checking: None,
             looked_up: None,
             looking_up: None,
             filled: None,
-            servers_checked: false,
+            checked_hosts: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -170,19 +247,24 @@ impl AccountSetup {
         let mut setup = Self::new(mail, true, window, cx);
         setup.editing = Some(account.id);
         let email = account.identities.default_identity().email;
-        let username = if account.username == email {
-            String::new()
-        } else {
-            account.username.clone()
-        };
-        for (input, value) in [
-            (&setup.email, email),
-            (&setup.host, account.host.clone()),
-            (&setup.port, account.port.to_string()),
-            (&setup.username, username),
-        ] {
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
+        let username = unless_same(&account.username, &email);
+        setup
+            .email
+            .update(cx, |input, cx| input.set_value(email, window, cx));
+        setup.set_servers(
+            Servers {
+                host: account.host.clone(),
+                port: account.port.to_string(),
+                username,
+                starttls: false,
+                smtp_host: account.smtp.host.clone(),
+                smtp_port: account.smtp.port.to_string(),
+                smtp_username: unless_same(&account.smtp.username, &account.username),
+                smtp_starttls: account.smtp.tls == TlsMode::StartTls,
+            },
+            window,
+            cx,
+        );
         setup.password.update(cx, |password, cx| {
             password.set_placeholder("Leave empty to keep the saved password", window, cx);
         });
@@ -191,7 +273,7 @@ impl AccountSetup {
 
     pub fn form(&self, cx: &App) -> AccountForm {
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        let mut form = AccountForm {
+        AccountForm {
             email: value(&self.email),
             password: value(&self.password),
             host: value(&self.host),
@@ -199,22 +281,11 @@ impl AccountSetup {
             starttls: self.starttls,
             username: value(&self.username),
             editing: self.editing.is_some(),
-            smtp: None,
-        };
-        form.smtp = self.found_smtp(&form, cx);
-        form
-    }
-
-    /// The SMTP server the lookup found, while the form holds the IMAP server it came with. One
-    /// that logs in as the IMAP login follows the username the form holds.
-    fn found_smtp(&self, form: &AccountForm, cx: &App) -> Option<SmtpServer> {
-        let (_, found) = self.looked_up.as_ref()?;
-        let found = found.as_ref().filter(|_| self.guessed_host_in_form(cx))?;
-        let mut smtp = found.smtp.clone();
-        if smtp.username == found.username {
-            form.login().clone_into(&mut smtp.username);
+            smtp_host: value(&self.smtp_host),
+            smtp_port: value(&self.smtp_port),
+            smtp_starttls: self.smtp_starttls,
+            smtp_username: value(&self.smtp_username),
         }
-        Some(smtp)
     }
 
     /// Whether the address's server is being looked up.
@@ -224,33 +295,59 @@ impl AccountSetup {
 
     fn servers(&self, cx: &App) -> Servers {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        (
-            value(&self.host),
-            value(&self.port),
-            value(&self.username),
-            self.starttls,
-        )
+        Servers {
+            host: value(&self.host),
+            port: value(&self.port),
+            username: value(&self.username),
+            starttls: self.starttls,
+            smtp_host: value(&self.smtp_host),
+            smtp_port: value(&self.smtp_port),
+            smtp_username: value(&self.smtp_username),
+            smtp_starttls: self.smtp_starttls,
+        }
     }
 
     /// Whether the server fields hold nothing the user typed: empty, or as the lookup filled them.
     fn untouched(&self, cx: &App) -> bool {
         let servers = self.servers(cx);
-        servers == (String::new(), IMAPS_PORT.to_owned(), String::new(), false)
-            || self.filled.as_ref() == Some(&servers)
+        servers == Servers::empty() || self.filled.as_ref() == Some(&servers)
     }
 
-    /// Whether the form still holds the host the lookup filled, whatever else was edited.
-    fn guessed_host_in_form(&self, cx: &App) -> bool {
-        self.filled
+    /// The IMAP and SMTP hosts the lookup filled that the form still holds, whatever else was
+    /// edited.
+    fn found_hosts_in_form(&self, cx: &App) -> Vec<String> {
+        let Some(filled) = &self.filled else {
+            return Vec::new();
+        };
+        let servers = self.servers(cx);
+        [(&filled.host, servers.host), (&filled.smtp_host, servers.smtp_host)]
+            .into_iter()
+            .filter(|(found, in_form)| *found == in_form)
+            .map(|(found, _)| found.clone())
+            .collect()
+    }
+
+    /// The hosts found over plain HTTP or by DNS that the form still holds, which the user must
+    /// check before connecting.
+    fn untrusted_hosts(&self, cx: &App) -> Vec<String> {
+        let untrusted = self
+            .looked_up
             .as_ref()
-            .is_some_and(|(host, ..)| *host == self.servers(cx).0)
+            .and_then(|(_, found)| found.as_ref())
+            .is_some_and(|found| !found.trusted());
+        if untrusted {
+            self.found_hosts_in_form(cx)
+        } else {
+            Vec::new()
+        }
     }
 
-    /// A server found over plain HTTP or by DNS, still in the form and not yet checked.
-    fn unchecked_servers(&self, cx: &App) -> Option<&Found> {
-        let (_, found) = self.looked_up.as_ref()?;
-        let found = found.as_ref().filter(|found| !found.trusted())?;
-        (self.guessed_host_in_form(cx) && !self.servers_checked).then_some(found)
+    /// Whether the form holds a host found over plain HTTP or by DNS that the user hasn't ticked
+    /// they checked.
+    fn unchecked_servers(&self, cx: &App) -> bool {
+        self.untrusted_hosts(cx)
+            .iter()
+            .any(|host| !self.checked_hosts.contains(host))
     }
 
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -260,11 +357,7 @@ impl AccountSetup {
             return;
         }
         if self.filled.take().is_some() {
-            self.set_servers(
-                (String::new(), IMAPS_PORT.to_owned(), String::new(), false),
-                window,
-                cx,
-            );
+            self.set_servers(Servers::empty(), window, cx);
         }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
@@ -292,22 +385,40 @@ impl AccountSetup {
         } else {
             found.username.clone()
         };
-        let servers = (found.host, found.port.to_string(), username, found.starttls);
+        let servers = Servers {
+            smtp_username: unless_same(&found.smtp.username, &found.username),
+            smtp_host: found.smtp.host,
+            smtp_port: found.smtp.port.to_string(),
+            smtp_starttls: found.smtp.tls == TlsMode::StartTls,
+            host: found.host,
+            port: found.port.to_string(),
+            username,
+            starttls: found.starttls,
+        };
         self.set_servers(servers, window, cx);
-        self.servers_checked = false;
+        self.checked_hosts.clear();
         self.filled = Some(self.servers(cx));
     }
 
-    fn set_servers(
-        &mut self,
-        (host, port, username, starttls): Servers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        for (input, value) in [(&self.host, host), (&self.port, port), (&self.username, username)] {
+    fn set_servers(&mut self, servers: Servers, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, value) in [
+            (&self.host, servers.host),
+            (&self.port, servers.port),
+            (&self.username, servers.username),
+            (&self.smtp_host, servers.smtp_host),
+            (&self.smtp_port, servers.smtp_port),
+            (&self.smtp_username, servers.smtp_username),
+        ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
-        self.starttls = starttls;
+        self.starttls = servers.starttls;
+        self.smtp_starttls = servers.smtp_starttls;
+    }
+
+    /// The checkbox confirming the untrusted hosts in the form, naming each of them.
+    fn confirmation(&self, cx: &App) -> Option<SharedString> {
+        let hosts = self.untrusted_hosts(cx);
+        (!hosts.is_empty()).then(|| format!("I checked {}", hosts.join(" and ")).into())
     }
 
     /// The line under the address about its lookup, and whether it asks the user to check.
@@ -323,7 +434,7 @@ impl AccountSetup {
                 false,
             ));
         };
-        if !self.guessed_host_in_form(cx) {
+        if self.found_hosts_in_form(cx).is_empty() {
             return None;
         }
         let line = match &found.source {
@@ -337,11 +448,11 @@ impl AccountSetup {
             ),
             Source::DomainOverHttp => format!(
                 "Found in {domain}'s settings over an unencrypted connection, which someone on \
-                 the network could have changed. Check the server before connecting."
+                 the network could have changed. Check the servers before connecting."
             ),
             Source::Mx(exchanger) => format!(
                 "Guessed from {domain}'s mail server, {exchanger}, which someone on the network \
-                 could have changed. Check the server before connecting."
+                 could have changed. Check the servers before connecting."
             ),
         };
         Some((line.into(), !found.trusted()))
@@ -365,8 +476,8 @@ impl AccountSetup {
         if self.checking.is_some() {
             return;
         }
-        if self.unchecked_servers(cx).is_some() {
-            self.error = Some("Check the server, then tick \u{201c}I checked this server\u{201d}.".into());
+        if let Some(confirmation) = self.confirmation(cx).filter(|_| self.unchecked_servers(cx)) {
+            self.error = Some(format!("Check the servers, then tick \u{201c}{confirmation}\u{201d}.").into());
             cx.notify();
             return;
         }
@@ -406,7 +517,8 @@ impl Render for AccountSetup {
         let space = theme.spacing_tokens();
         let checking = self.checking.is_some();
         let lookup_line = self.lookup_line(cx);
-        let confirm = lookup_line.as_ref().is_some_and(|(_, warning)| *warning);
+        let confirmation = self.confirmation(cx);
+        let confirmed = !self.unchecked_servers(cx);
         let (title, commit) = match self.editing {
             Some(_) => ("Edit account", "Save"),
             None => ("Add a mail account", "Add account"),
@@ -475,14 +587,45 @@ impl Render for AccountSetup {
                                 ),
                             )
                             .child(field().label("Username").child(named("setup-username", Input::new(&self.username))))
-                            .when(confirm, |form| {
+                            .child(
+                                field()
+                                    .label("SMTP server")
+                                    .child(named("setup-smtp-host", Input::new(&self.smtp_host))),
+                            )
+                            .child(
+                                field()
+                                    .label("SMTP port")
+                                    .child(named("setup-smtp-port", Input::new(&self.smtp_port))),
+                            )
+                            .child(
+                                field().label("SMTP security").child(
+                                    RadioGroup::horizontal("smtp-security")
+                                        .child(Radio::new("smtp-tls").label("TLS"))
+                                        .child(Radio::new("smtp-starttls").label("STARTTLS"))
+                                        .selected_index(Some(usize::from(self.smtp_starttls)))
+                                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                            this.smtp_starttls = *index == 1;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                            .child(
+                                field()
+                                    .label("SMTP username")
+                                    .child(named("setup-smtp-username", Input::new(&self.smtp_username))),
+                            )
+                            .when_some(confirmation, |form, confirmation| {
                                 form.child(
                                     field().child(
                                         Checkbox::new("setup-servers-checked")
-                                            .label("I checked this server")
-                                            .checked(self.servers_checked)
+                                            .label(confirmation)
+                                            .checked(confirmed)
                                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                                this.servers_checked = *checked;
+                                                this.checked_hosts = if *checked {
+                                                    this.untrusted_hosts(cx)
+                                                } else {
+                                                    Vec::new()
+                                                };
                                                 this.error = None;
                                                 cx.notify();
                                             })),
@@ -529,6 +672,15 @@ fn named(id: &'static str, input: Input) -> impl IntoElement {
     div().id(id).test_support().child(input)
 }
 
+/// `username`, or empty when it is `default`, which an empty field stands for.
+fn unless_same(username: &str, default: &str) -> String {
+    if username == default {
+        String::new()
+    } else {
+        username.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -564,6 +716,13 @@ mod tests {
     async fn open_setup(
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
+        open_setup_with(cx, |mail, window, cx| AccountSetup::new(mail, false, window, cx)).await
+    }
+
+    async fn open_setup_with(
+        cx: &mut TestAppContext,
+        setup: impl FnOnce(Entity<Mail>, &mut Window, &mut Context<AccountSetup>) -> AccountSetup + 'static,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -575,7 +734,7 @@ mod tests {
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| AccountSetup::new(mail, false, window, cx))
+                cx.new(|cx| setup(mail, window, cx))
             })
         });
         let (window, setup) = opening.await.expect("open the setup window");
@@ -650,7 +809,7 @@ mod tests {
         let guessed_again = submit(cx, window, &setup);
         cx.update_window(window, |_, window, cx| window.click("setup-servers-checked", cx))
             .unwrap();
-        let ticked = cx.update(|cx| setup.read(cx).unchecked_servers(cx).is_none());
+        let ticked = cx.update(|cx| !setup.read(cx).unchecked_servers(cx));
         assert_eq!(
             (
                 guessed_unchecked,
@@ -690,7 +849,107 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn the_smtp_server_found_goes_with_the_account(cx: &mut TestAppContext) {
+    async fn an_untrusted_smtp_server_on_another_domain_is_never_saved_unconfirmed(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        let confirmation = |cx: &mut TestAppContext| {
+            cx.update(|cx| setup.read(cx).confirmation(cx).map(String::from))
+        };
+        let refused = |cx: &mut TestAppContext| {
+            let (connected, ..) = submit(cx, window, &setup);
+            let error = cx.update(|cx| setup.read(cx).error().map(ToString::to_string));
+            (connected, error)
+        };
+        let tick = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("setup-servers-checked", cx);
+            })
+            .unwrap();
+        };
+        enter_address(cx, window, &setup, "grace@example.net");
+        wait_for_lookup(cx, &setup);
+        let shown = confirmation(cx);
+        let unticked = refused(cx);
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.example.net");
+        let imap_only = confirmation(cx);
+        tick(cx);
+        let imap_ticked = cx.update(|cx| setup.read(cx).unchecked_servers(cx));
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.office365.com");
+        let smtp_back = refused(cx);
+        tick(cx);
+        let both_ticked = cx.update(|cx| setup.read(cx).unchecked_servers(cx));
+        let both = "I checked imap.example.com and smtp.office365.com";
+        let refusal = format!("Check the servers, then tick \u{201c}{both}\u{201d}.");
+        assert_eq!(
+            (shown, unticked, imap_only, imap_ticked, smtp_back, both_ticked),
+            (
+                Some(both.to_owned()),
+                (false, Some(refusal.clone())),
+                Some("I checked imap.example.com".to_owned()),
+                false,
+                (false, Some(refusal)),
+                false
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_server_lookup_fills_the_smtp_fields(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.com");
+        wait_for_lookup(cx, &setup);
+        let shown = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                ["setup-smtp-host", "setup-smtp-port", "setup-smtp-username"]
+                    .map(|id| window.try_find(id).is_some())
+            })
+            .unwrap();
+        let form = cx.update(|cx| setup.read(cx).form(cx));
+        assert_eq!(
+            (
+                shown,
+                form.smtp_host.as_str(),
+                form.smtp_port.as_str(),
+                form.smtp_starttls,
+                form.smtp_username.as_str()
+            ),
+            ([true; 3], "smtp.office365.com", "587", true, "")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_edit_form_shows_the_saved_smtp_server(cx: &mut TestAppContext) {
+        let account = Account {
+            id: AccountId(3),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: SmtpServer {
+                host: "out.example.net".into(),
+                port: 587,
+                tls: TlsMode::StartTls,
+                username: "ada@example.org".into(),
+            },
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+        };
+        let saved = account.clone();
+        let (_directory, _window, setup) =
+            open_setup_with(cx, move |mail, window, cx| AccountSetup::edit(mail, &saved, window, cx)).await;
+        let smtp = cx.update(|cx| setup.read(cx).form(cx).validate().unwrap().smtp);
+        assert_eq!(smtp, Some(account.smtp));
+    }
+
+    #[gpui_kit::test]
+    async fn the_smtp_fields_go_with_the_account(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
         let smtp = |cx: &mut TestAppContext| {
             cx.update(|cx| setup.read(cx).form(cx).validate().unwrap().smtp)
@@ -701,19 +960,33 @@ mod tests {
         let found = smtp(cx);
         type_in(cx, window, &setup, |setup| &setup.username, "grace.h");
         let other_login = smtp(cx);
-        type_in(cx, window, &setup, |setup| &setup.host, "imap.example.org");
-        let other_server = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.example.org");
+        type_in(cx, window, &setup, |setup| &setup.smtp_port, "465");
+        type_in(cx, window, &setup, |setup| &setup.smtp_username, "grace.smtp");
+        let typed = smtp(cx);
+        type_in(cx, window, &setup, |setup| &setup.smtp_host, "");
+        let emptied = smtp(cx);
         let office365 = |username: &str| {
             Some((
                 "smtp.office365.com".to_owned(),
                 587,
-                engine::TlsMode::StartTls,
+                TlsMode::StartTls,
                 username.to_owned(),
             ))
         };
         assert_eq!(
-            (found, other_login, other_server),
-            (office365("grace@example.com"), office365("grace.h"), None)
+            (found, other_login, typed, emptied),
+            (
+                office365("grace@example.com"),
+                office365("grace.h"),
+                Some((
+                    "smtp.example.org".to_owned(),
+                    465,
+                    TlsMode::StartTls,
+                    "grace.smtp".to_owned()
+                )),
+                None
+            )
         );
     }
 
@@ -741,7 +1014,10 @@ mod tests {
             starttls: false,
             username: String::new(),
             editing: false,
-            smtp: None,
+            smtp_host: String::new(),
+            smtp_port: SMTPS_PORT.into(),
+            smtp_starttls: false,
+            smtp_username: String::new(),
         }
     }
 
@@ -756,12 +1032,12 @@ mod tests {
     }
 
     #[test]
-    fn the_username_defaults_to_the_email_address_and_the_smtp_server_found_is_kept() {
-        let smtp = SmtpServer::named_like("imap.example.net", "alice");
+    fn the_username_defaults_to_the_email_address_and_the_smtp_server_is_kept() {
         let form = AccountForm {
-            smtp: Some(smtp.clone()),
+            smtp_host: " smtp.example.net ".into(),
             ..alice()
         };
+        let smtp = SmtpServer::named_like("imap.example.net", "alice@example.org");
         assert_eq!(
             form.validate(),
             Ok(NewAccount {
@@ -773,6 +1049,16 @@ mod tests {
                 smtp: Some(smtp),
             })
         );
+    }
+
+    #[test]
+    fn an_smtp_port_must_be_a_number() {
+        let form = AccountForm {
+            smtp_host: "smtp.example.org".into(),
+            smtp_port: "smtps".into(),
+            ..alice()
+        };
+        assert_eq!(form.validate(), Err("The SMTP port is a number, usually 465.".into()));
     }
 
     #[test]
