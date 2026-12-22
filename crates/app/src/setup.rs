@@ -202,14 +202,14 @@ impl AccountSetup {
             &smtp_username,
         ]
         .into_iter()
-            .map(|input| {
-                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit(window, cx);
-                    }
-                })
+        .map(|input| {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit(window, cx);
+                }
             })
-            .collect();
+        })
+        .collect();
         subscriptions.push(
             cx.subscribe_in(&email, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Blur = event {
@@ -320,11 +320,14 @@ impl AccountSetup {
             return Vec::new();
         };
         let servers = self.servers(cx);
-        [(&filled.host, servers.host), (&filled.smtp_host, servers.smtp_host)]
-            .into_iter()
-            .filter(|(found, in_form)| *found == in_form)
-            .map(|(found, _)| found.clone())
-            .collect()
+        [
+            (&filled.host, servers.host),
+            (&filled.smtp_host, servers.smtp_host),
+        ]
+        .into_iter()
+        .filter(|(found, in_form)| *found == in_form)
+        .map(|(found, _)| found.clone())
+        .collect()
     }
 
     /// The hosts found over plain HTTP or by DNS that the form still holds, which the user must
@@ -851,9 +854,8 @@ mod tests {
     #[gpui_kit::test]
     async fn an_untrusted_smtp_server_on_another_domain_is_never_saved_unconfirmed(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
-        let confirmation = |cx: &mut TestAppContext| {
-            cx.update(|cx| setup.read(cx).confirmation(cx).map(String::from))
-        };
+        let confirmation =
+            |cx: &mut TestAppContext| cx.update(|cx| setup.read(cx).confirmation(cx).map(String::from));
         let refused = |cx: &mut TestAppContext| {
             let (connected, ..) = submit(cx, window, &setup);
             let error = cx.update(|cx| setup.read(cx).error().map(ToString::to_string));
@@ -942,8 +944,10 @@ mod tests {
             }),
         };
         let saved = account.clone();
-        let (_directory, _window, setup) =
-            open_setup_with(cx, move |mail, window, cx| AccountSetup::edit(mail, &saved, window, cx)).await;
+        let (_directory, _window, setup) = open_setup_with(cx, move |mail, window, cx| {
+            AccountSetup::edit(mail, &saved, window, cx)
+        })
+        .await;
         let smtp = cx.update(|cx| setup.read(cx).form(cx).validate().unwrap().smtp);
         assert_eq!(smtp, Some(account.smtp));
     }
@@ -1058,7 +1062,10 @@ mod tests {
             smtp_port: "smtps".into(),
             ..alice()
         };
-        assert_eq!(form.validate(), Err("The SMTP port is a number, usually 465.".into()));
+        assert_eq!(
+            form.validate(),
+            Err("The SMTP port is a number, usually 465.".into())
+        );
     }
 
     #[test]

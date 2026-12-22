@@ -118,13 +118,21 @@ mod tests {
         let body = "<clientConfig/>";
         answer_once(
             elsewhere,
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
         );
         let redirecting = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/mail/config-v1.1.xml", redirecting.local_addr().unwrap());
+        let url = format!(
+            "http://{}/mail/config-v1.1.xml",
+            redirecting.local_addr().unwrap()
+        );
         answer_once(
             redirecting,
-            format!("HTTP/1.1 302 Found\r\nLocation: {elsewhere_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {elsewhere_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
         );
         assert_eq!(HttpNet::new().get(&url), None);
     }
