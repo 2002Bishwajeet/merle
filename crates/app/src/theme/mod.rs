@@ -194,7 +194,8 @@ pub fn message_list_width(width: u32) -> Rems {
 /// `Settings::list_width` keeps, held between 22 and 36 rem.
 pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
     let base = f32::from(from_edge) / f32::from(rem_size) * BASE_FONT_SIZE;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[rustfmt::skip]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: held at 0 or more, and a pixel width is far below u32::MAX
     let width = base.round().max(0.) as u32;
     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
 }
