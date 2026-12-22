@@ -1461,6 +1461,7 @@ async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut 
 
 #[gpui_kit::test]
 async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
