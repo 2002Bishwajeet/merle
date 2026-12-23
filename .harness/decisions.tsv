@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T07:24:11+05:30	design	demo agent send now Markdown so ui-check agents screenshots show the HTML preview	CI ui job is the only place the card is seen	crates/app/src/agents.rs DEMO_NOTES	planned
 2026-12-23T07:26:19+05:30	unit	approval card HTML preview + plain-text tab, docs/MCP.md, tool descriptions	criteria 4 and docs scope	crates/app/src/inbox.rs	clippy -p app -p mail-mcp clean; app tests run on CI only
 2026-12-23T07:28:13+05:30	fix	drop the main-reader assertion from the inbox preview test	demo seed opens a message in the main reader; the card hides it, it is not empty	/tmp log ci-gate verify	re-run gate
+2026-12-23T19:08:10+05:30	start	picked up at 67c5104 (wip + untrack commits); merged origin/main twice	branch existed on origin; untrack commit had dropped the contract and log, restored from 16d14fd	crates/store/migrations/0032_written_html.sql	non-GUI clippy clean after merge
