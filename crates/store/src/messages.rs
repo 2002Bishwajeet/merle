@@ -513,11 +513,8 @@ impl Store {
     #[cfg(any(test, feature = "testing"))]
     pub fn forget_snippets(&mut self) -> Result<()> {
         self.conn.execute("UPDATE messages SET snippet = ''", [])?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
-            [SNIPPETS_OWED],
-        )?;
-        Ok(())
+        mark_snippets_owed(&self.conn)
+
     }
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
@@ -960,6 +957,14 @@ pub const SNIPPET_CHARS: usize = 140;
 /// (#252) may still lack one. Opening a store from before then adds it; filling the last of them
 /// removes it.
 pub(crate) const SNIPPETS_OWED: &str = "snippets_owed";
+
+pub(crate) fn mark_snippets_owed(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
+        [SNIPPETS_OWED],
+    )?;
+    Ok(())
+}
 
 /// Fills the snippets of up to `limit` messages whose bodies were stored before messages had one,
 /// decompressing and parsing one body at a time, and answers how many it went through. A body

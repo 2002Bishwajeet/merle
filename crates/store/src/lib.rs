@@ -172,10 +172,7 @@ impl Store {
             contacts::backfill(&tx)?;
         }
         if applied < SNIPPETS_BACKFILLED {
-            tx.execute(
-                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
-                [messages::SNIPPETS_OWED],
-            )?;
+            messages::mark_snippets_owed(&tx)?;
         }
         tx.commit()?;
         Ok(())
