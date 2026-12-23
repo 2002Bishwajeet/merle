@@ -11,14 +11,14 @@ use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
-use crate::components::{EmptyState, MessageRow};
+use crate::components::{EmptyState, LoadingRows, MessageRow};
 use crate::mail::Mail;
 use crate::{dates, labels, theme};
 
@@ -102,6 +102,17 @@ pub(crate) enum Rows {
     Scheduled(Vec<(LocalDraft, SystemTime)>),
 }
 
+/// What a mailbox listed with no rows shows (docs/DESIGN.md, "States").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Empty {
+    /// Its rows are still to come: an account listed is syncing.
+    Loading,
+    /// Inbox zero.
+    Zero,
+    /// Any other mailbox, in one sentence.
+    Folder(SharedString),
+}
+
 /// What a mark is kept under: the thread in a mailbox, whose newest message changes as mail
 /// arrives, or the message among search results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,6 +160,8 @@ pub(crate) struct ThreadList {
     clear_search: ClearSearch,
     row_menu: RowMenu,
     rows: Rows,
+    /// What the mailbox listed shows while it has no rows.
+    pub(crate) empty: Empty,
     pages: Vec<(usize, Vec<Option<ThreadRow>>)>,
     /// Rows marked for an action on several at once.
     checked: HashSet<Mark>,
@@ -173,6 +186,7 @@ impl ThreadList {
             clear_search: Rc::new(clear_search),
             row_menu: Rc::new(row_menu),
             rows: Rows::Nothing,
+            empty: Empty::Loading,
             pages: Vec::new(),
             checked: HashSet::new(),
             anchor: None,
@@ -563,17 +577,25 @@ impl ListDelegate for ThreadList {
         Some(item.child(ghost))
     }
 
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) -> impl IntoElement {
-        match self.rows {
-            Rows::Snoozed(_) => return EmptyState::new("Nothing is snoozed. Press B to snooze a thread."),
-            Rows::Scheduled(_) => return EmptyState::new("Nothing is scheduled."),
-            _ if !self.searching() => return EmptyState::new("No messages here."),
-            _ => {}
-        }
-        let clear_search = self.clear_search.clone();
-        EmptyState::new("No messages match.").action("clear-search", "Clear search", move |_, window, cx| {
-            clear_search(window, cx);
-        })
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
+        let empty: AnyElement = match (&self.rows, &self.empty) {
+            (Rows::Snoozed(_), _) => {
+                EmptyState::empty("Nothing is snoozed. Press B to snooze a thread.").into_any_element()
+            }
+            (Rows::Scheduled(_), _) => EmptyState::empty("Nothing is scheduled.").into_any_element(),
+            (Rows::Found(..), _) => {
+                let clear_search = self.clear_search.clone();
+                EmptyState::empty("No messages match.")
+                    .action("clear-search", "Clear search", move |_, window, cx| {
+                        clear_search(window, cx);
+                    })
+                    .into_any_element()
+            }
+            (_, Empty::Loading) => LoadingRows::new(crate::settings::density(cx)).into_any_element(),
+            (_, Empty::Zero) => EmptyState::zero("Archived mail is in Archive").into_any_element(),
+            (_, Empty::Folder(sentence)) => EmptyState::empty(sentence.clone()).into_any_element(),
+        };
+        empty
     }
 
     fn set_selected_index(

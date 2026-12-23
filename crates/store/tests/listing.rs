@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, mailbox, median, message, open};
+use common::{Fixture, mailbox, median_under, message, open};
 use engine::{AccountId, Flags, MessageId, MessageSummary, ThreadId, Uid};
 use mail_store::ThreadRow;
 
@@ -263,13 +263,13 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
         ),
         (10_000, 64)
     );
-    let listed = median(|| fixture.store.threads(fixture.inbox).unwrap());
-    let paged = median(|| fixture.store.thread_rows(fixture.inbox, page).unwrap());
+    let listed = median_under("listing", Duration::from_millis(50), || {
+        fixture.store.threads(fixture.inbox).unwrap()
+    });
+    let paged = median_under("page", Duration::from_millis(25), || {
+        fixture.store.thread_rows(fixture.inbox, page).unwrap()
+    });
     eprintln!("median listing {listed:?}, page {paged:?}");
-    assert!(
-        listed < Duration::from_millis(50) && paged < Duration::from_millis(25),
-        "median listing {listed:?}, page {paged:?}"
-    );
 }
 
 /// `listing_reads_only_the_thread_tables_index` in `src/listing.rs` pins the query plan behind this
@@ -293,9 +293,10 @@ fn perf_lists_a_60000_message_inbox_quickly() {
     }
     let threads = fixture.store.threads_in(&[fixture.inbox]).unwrap();
     assert_eq!(threads.len(), 40_000);
-    let listed = median(|| fixture.store.threads_in(&[fixture.inbox]).unwrap());
+    let listed = median_under("listing", Duration::from_millis(25), || {
+        fixture.store.threads_in(&[fixture.inbox]).unwrap()
+    });
     eprintln!("median listing {listed:?}");
-    assert!(listed < Duration::from_millis(25), "median listing {listed:?}");
 }
 
 #[test]

@@ -218,6 +218,20 @@ fn enable_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// The `detail` column of SQLite's plan for `sql`.
+#[cfg(test)]
+pub(crate) fn query_plan(
+    store: &Store,
+    sql: &str,
+    params: impl IntoIterator<Item: rusqlite::ToSql>,
+) -> Vec<String> {
+    let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    stmt.query_map(rusqlite::params_from_iter(params), |row| row.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
