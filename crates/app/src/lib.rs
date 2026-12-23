@@ -15,10 +15,12 @@ pub mod driver;
 #[cfg(any(debug_assertions, feature = "driver"))]
 pub mod gallery;
 mod inbox;
+mod keys;
 mod labels;
 mod later;
 pub mod mail;
 mod markup;
+mod menu;
 mod onboarding;
 pub mod openpgp;
 mod palette;
@@ -53,8 +55,8 @@ pub use reader::{
     RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
 
-/// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
-/// `gpui_kit::init`.
+/// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
+/// bar. Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     if let Err(error) = assets::load_fonts(cx) {
         log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
@@ -64,6 +66,7 @@ pub fn init(cx: &mut App) {
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
+    menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
 }
@@ -126,13 +129,15 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
         None => None,
     };
     if let Some((window, inbox)) = open {
-        let _ = window.update(cx, |_, window, cx| {
+        let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
             if let Some(key) = message {
                 inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
             }
         });
-        return;
+        if shown.is_ok() {
+            return;
+        }
     }
     let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) else {
         return;
@@ -176,6 +181,31 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
+
+    #[gpui_kit::test]
+    async fn reopening_brings_up_the_one_inbox_window(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            keep_mail(mail, cx);
+            open_inbox(None, cx);
+        });
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        let mut counts = vec![cx.windows().len()];
+        for _ in 0..2 {
+            cx.update(|cx| open_inbox(None, cx));
+            cx.run_until_parked();
+            counts.push(cx.windows().len());
+        }
+        assert_eq!(counts, [0, 1, 1]);
+    }
 
     #[gpui_kit::test]
     fn window_title_is_merle(cx: &mut TestAppContext) {

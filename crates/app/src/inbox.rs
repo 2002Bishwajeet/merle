@@ -44,7 +44,7 @@ use crate::bulk;
 use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::onboarding::{Welcome, WelcomeEvent};
+use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -56,7 +56,10 @@ use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Empty, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{dates, labels};
+use crate::{dates, keys, labels};
+
+#[cfg(test)]
+pub(crate) use crate::keys::COPY as COPY_KEY;
 
 actions!(
     inbox,
@@ -111,47 +114,6 @@ pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
 const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
-const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-k"
-} else {
-    "ctrl-k"
-};
-/// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
-const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-enter"
-} else {
-    "ctrl-enter"
-};
-pub(crate) const COPY_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-c"
-} else {
-    "ctrl-c"
-};
-const FIND_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-f"
-} else {
-    "ctrl-f"
-};
-const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-,"
-} else {
-    "ctrl-,"
-};
-const APPROVE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-enter"
-} else {
-    "ctrl-shift-enter"
-};
-const REJECT_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-backspace"
-} else {
-    "ctrl-shift-backspace"
-};
-const UNDO_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-z"
-} else {
-    "ctrl-z"
-};
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
@@ -182,14 +144,14 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SERVER_SEARCH, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("down", LineDown, Some(reader::KEY_CONTEXT)),
@@ -359,6 +321,8 @@ pub struct Inbox {
     setup_dialog: WeakEntity<AccountSetup>,
     /// Shown while the profile has no account and the user hasn't gone on to the setup.
     welcome: Option<Entity<Welcome>>,
+    /// Shown after the welcome's account is added, until Continue.
+    first_sync: Option<Entity<FirstSync>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -438,6 +402,7 @@ impl Inbox {
             setup: None,
             setup_dialog: WeakEntity::new_invalid(),
             welcome: None,
+            first_sync: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -474,6 +439,10 @@ impl Inbox {
 
     pub fn welcome(&self) -> Option<&Entity<Welcome>> {
         self.welcome.as_ref()
+    }
+
+    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
+        self.first_sync.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -563,7 +532,7 @@ impl Inbox {
             .is_some_and(|setup| !setup.read(cx).cancellable())
         {
             self.setup = None;
-            self.list.update(cx, |list, cx| list.focus(window, cx));
+            self.open_first_sync(window, cx);
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
         let several = self.mail.read(cx).accounts().len() > 1;
@@ -1018,6 +987,26 @@ impl Inbox {
         cx.notify();
     }
 
+    /// Follows the sync of the account just added, the newest.
+    fn open_first_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.mail.read(cx).accounts().last().map(|state| state.account.id) else {
+            return;
+        };
+        let mail = self.mail.clone();
+        let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &first_sync,
+            window,
+            |this, _, _: &FirstSyncEvent, window, cx| {
+                this.first_sync = None;
+                this.focus_main(window, cx);
+                cx.notify();
+            },
+        ));
+        self.first_sync = Some(first_sync);
+        cx.notify();
+    }
+
     fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
         let setup = cx.new(|cx| AccountSetup::new(mail, cancellable, window, cx));
@@ -1084,7 +1073,12 @@ impl Inbox {
         self._subscriptions.push(cx.subscribe_in(
             &setup,
             window,
-            |this, _, event: &SetupEvent, window, cx| {
+            |this, setup, event: &SetupEvent, window, cx| {
+                // The welcome's setup is closed by `reload` once its account is in, with the
+                // first sync step focused.
+                if this.setup.as_ref() != Some(setup) {
+                    return;
+                }
                 this.setup = None;
                 if *event == SetupEvent::Added {
                     this.reload(window, cx);
@@ -3189,6 +3183,11 @@ impl Render for Inbox {
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
             .or_else(|| {
+                self.first_sync
+                    .as_ref()
+                    .map(|first_sync| first_sync.clone().into_any_element())
+            })
+            .or_else(|| {
                 self.welcome
                     .as_ref()
                     .filter(|_| self.settings.is_none())
@@ -3569,6 +3568,7 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
@@ -4061,6 +4061,86 @@ mod tests {
         assert_eq!(
             (before, first_page, listed(cx)),
             ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+        });
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let inbox = view.read(cx);
+                (
+                    inbox.welcome.is_some(),
+                    inbox.setup.is_some(),
+                    inbox.first_sync.is_some(),
+                )
+            })
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "enter");
+        let setup = shown(cx);
+        // The sync connects to a server that never answers, so it stays at its start.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let adding = mail.update(cx, |mail, cx| {
+            mail.add_account(
+                crate::mail::NewAccount {
+                    email: "ada@example.org".into(),
+                    password: "secret".into(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    username: "ada".into(),
+                    smtp: None,
+                    oauth: None,
+                },
+                cx,
+            )
+        });
+        let added = adding.await.map_err(|error| error.message);
+        cx.run_until_parked();
+        let syncing = shown(cx);
+        press(cx, "enter");
+        let continued = shown(cx);
+        let list_focused = cx
+            .update_window(window, |_, window, cx| {
+                view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        drop(server);
+        assert_eq!(
+            (setup, added, syncing, continued, list_focused),
+            (
+                (false, true, false),
+                Ok(()),
+                (false, false, true),
+                (false, false, false),
+                true
+            )
         );
     }
 
