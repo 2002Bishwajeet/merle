@@ -176,6 +176,7 @@ mod tests {
 
     use super::*;
     use crate::messages::move_copies;
+    use crate::query_plan;
     use crate::{KeySource, MIGRATIONS, TestKey};
 
     const MAILBOXES: [MailboxId; 3] = [MailboxId(1), MailboxId(2), MailboxId(3)];
@@ -453,17 +454,8 @@ mod tests {
     #[test]
     fn listing_reads_only_the_thread_tables_index() {
         let (_dir, store) = store();
-        let mut stmt = store
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {NEWEST_THREADS}"))
-            .unwrap();
-        let plan: Vec<String> = stmt
-            .query_map([1], |row| row.get(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
         assert_eq!(
-            plan,
+            query_plan(&store, NEWEST_THREADS, [1]),
             ["SEARCH mailbox_threads USING COVERING INDEX mailbox_threads_newest (mailbox_id=?)"]
         );
     }
@@ -471,18 +463,9 @@ mod tests {
     #[test]
     fn paging_rows_reads_the_mailbox_index_without_scanning_messages() {
         let (_dir, store) = store();
-        let mut stmt = store
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", rows_sql(64)))
-            .unwrap();
-        let plan: Vec<String> = stmt
-            .query_map(params_from_iter(vec![1u64; 66]), |row| row.get(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
         // The temp B-tree groups the mailbox's copies by thread: no index is in that order.
         assert_eq!(
-            plan,
+            query_plan(&store, &rows_sql(64), [1u64; 66]),
             [
                 "SEARCH c USING INDEX sqlite_autoindex_mailbox_messages_1 (mailbox_id=?)",
                 "CORRELATED SCALAR SUBQUERY 1",

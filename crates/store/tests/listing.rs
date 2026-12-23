@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, mailbox, median, median_under, message, open};
+use common::{Fixture, mailbox, median_under, message, open};
 use engine::{AccountId, Flags, MessageId, MessageSummary, ThreadId, Uid};
 use mail_store::ThreadRow;
 
@@ -293,9 +293,10 @@ fn perf_lists_a_60000_message_inbox_quickly() {
     }
     let threads = fixture.store.threads_in(&[fixture.inbox]).unwrap();
     assert_eq!(threads.len(), 40_000);
-    let listed = median(|| fixture.store.threads_in(&[fixture.inbox]).unwrap());
+    let listed = median_under("listing", Duration::from_millis(25), || {
+        fixture.store.threads_in(&[fixture.inbox]).unwrap()
+    });
     eprintln!("median listing {listed:?}");
-    assert!(listed < Duration::from_millis(25), "median listing {listed:?}");
 }
 
 #[test]

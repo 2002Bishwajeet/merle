@@ -271,21 +271,17 @@ fn term_condition(term: &Term, params: &mut Vec<Value>) -> String {
 #[cfg(test)]
 mod tests {
     use engine::Query;
-    use rusqlite::params_from_iter;
     use tempfile::TempDir;
 
     use super::*;
     use crate::key::{KeySource, TestKey};
+    use crate::query_plan;
 
     fn plan(query: &str, order: Order) -> Vec<String> {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
-        let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        stmt.query_map(params_from_iter(params), |row| row.get(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
+        query_plan(&store, &sql, params)
     }
 
     /// What follows the driving table: each hit's message and its first copy, by key.
@@ -319,7 +315,6 @@ mod tests {
         }
     }
 
-    /// Without a word that must match there is nothing to look up: these walk every message.
     #[test]
     fn a_search_of_filters_alone_walks_messages_once() {
         for (query, negated) in [
