@@ -211,20 +211,13 @@ impl Gallery {
     }
 
     fn body_notices(&self, cx: &App) -> impl IntoElement {
-        let bodies = [
-            Body::Fetching,
-            Body::Offline,
-            Body::TooLarge,
-            Body::Failed("network error: connection reset".into()),
-            Body::Preparing,
-        ];
+        let bodies = [Body::Offline, Body::TooLarge];
         v_flex()
             .gap(cx.theme().spacing_tokens().md)
             .children(bodies.into_iter().enumerate().map(|(index, body)| {
                 let notice =
                     BodyNotice::new(("gallery-body-notice", index), body.notice().unwrap_or_default());
                 match body {
-                    Body::Failed(_) => notice.on_retry(|_, _, _| {}),
                     Body::TooLarge => notice.on_download(|_, _, _| {}),
                     _ => notice,
                 }
@@ -255,12 +248,14 @@ impl Gallery {
         let frame = || div().border_1().border_color(theme.border).rounded(theme.radius);
         v_flex()
             .gap(space.sm)
-            .child(frame().child(EmptyState::new("No messages in Inbox.").action(
-                "check-mail",
-                "Check for mail",
+            .child(frame().child(EmptyState::quiet(crate::reader::KEY_HINT)))
+            .child(frame().child(EmptyState::empty("No drafts")))
+            .child(frame().child(EmptyState::zero("Archived mail is in Archive")))
+            .child(frame().child(EmptyState::error(
+                "Inbox didn't sync. Last synced at 09:41.",
+                "gallery-retry",
                 |_, _, _| {},
             )))
-            .child(frame().child(EmptyState::new("No message selected.")))
     }
 }
 

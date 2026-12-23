@@ -148,9 +148,22 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     Ok(id)
 }
 
+/// A message for [`announce`]: its header only, as sync lists one before downloading its body.
+pub const UNDOWNLOADED: &[u8] =
+    b"From: Grace Hopper <grace@example.org>\r\nTo: demo@example.org\r\nSubject: Minutes from Thursday\r\n\r\n";
+
 /// Puts the raw message `raw` in the Inbox of the last demo account, stored whole, as its newest
 /// message. `None` when there is no demo account.
 pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
+    let Some(id) = announce(store, raw)? else {
+        return Ok(None);
+    };
+    store.save_body(id, raw)?;
+    Ok(Some(id))
+}
+
+/// As [`deliver`], with only the envelope stored: a message whose body isn't downloaded yet.
+pub fn announce(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
     let Some(account) = store.accounts()?.into_iter().map(|account| account.id).max() else {
         return Ok(None);
     };
@@ -171,9 +184,7 @@ pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<Messa
         },
         modseq: None,
     };
-    let id = store.add_messages(inbox, &[message])?[0];
-    store.save_body(id, raw)?;
-    Ok(Some(id))
+    Ok(Some(store.add_messages(inbox, &[message])?[0]))
 }
 
 fn mailbox(name: &str, role: Option<MailboxRole>, messages: usize) -> Mailbox {

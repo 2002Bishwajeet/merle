@@ -1318,7 +1318,11 @@ impl SettingsScreen {
                             .child(div().text_color(cx.theme().foreground).child(database))
                             .child("Encrypted with SQLCipher. Its key is in the system keyring."),
                     ),
-                ),
+                )
+                .child(Field::new("Artwork").description(
+                    "Etchings by Charles Meryon (1850–54): The Met, Rijksmuseum, Art Institute of Chicago, \
+                     public domain.",
+                )),
             update::about_section(cx),
         ]
     }
@@ -1558,7 +1562,7 @@ fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// A fingerprint in monospace, grouped in fours, five groups to a line as OpenPGP tools show one.
-fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
     let spaced = spaced(fingerprint);
     let groups: Vec<&str> = spaced.split(' ').collect();
     v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))
