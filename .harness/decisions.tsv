@@ -2,3 +2,6 @@ ts	phase	decision	why	evidence	result
 2026-12-23T06:31:39+05:30	start	new branch from origin/main	no remote branch for #253	git ls-remote exit 2	started
 2026-12-23T06:31:39+05:30	plan	drop Flag, Reply/Reply all/Forward, New message and Commands from the reader toolbar	DESIGN.md Reader lists only Archive Delete | Snooze Move | Label Mark unread; reply buttons move under the body; Compose is in the sidebar; keys and Ctrl-K keep every action	docs/DESIGN.md:81	chosen
 2026-12-23T06:31:39+05:30	plan	remove the blocked-content bar from ReaderHeader	the real bar is drawn by reader.rs in the body column; the component copy was only used by gallery and the bench	crates/app/src/components/reader_header.rs	chosen
+2026-12-23T06:52:51+05:30	verify	run the driver-flow parse test with --features driver	the driver module only compiles with that feature, so the block matched no test	.harness/verify.sh	fixed
+2026-12-23T07:06:38+05:30	verify	driver flow reader.txt and gallery screenshots opened and checked	light and dark at 1280x800 and 900x700; fixed truncated sender name and 10.5 px xsmall button labels	evidence/253 (local, not committed)	pass
+2026-12-23T07:06:38+05:30	verify	fixture flows not run locally	they need the shared podman fixture and the alice and openpgp flows first; the CI ui job plays them	scripts/ui/fixture/reader.txt	deferred to CI

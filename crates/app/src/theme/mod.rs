@@ -345,6 +345,12 @@ pub fn reader_column_width() -> Rems {
     rems((660. + 2. * 40.) / BASE_FONT_SIZE)
 }
 
+/// The most of the reader header's sender line the name takes, so the address beside it is
+/// what shortens first.
+pub fn reader_sender_max_width() -> DefiniteLength {
+    relative(0.6)
+}
+
 /// The diameter of the sender's avatar in the reader header.
 pub fn reader_avatar_size() -> Rems {
     rems(40. / BASE_FONT_SIZE)

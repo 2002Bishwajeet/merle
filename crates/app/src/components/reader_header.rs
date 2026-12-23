@@ -295,7 +295,8 @@ impl RenderOnce for ReaderHeader {
                 div()
                     .id("reader-sender")
                     .test_support()
-                    .min_w_0()
+                    .flex_shrink_0()
+                    .max_w(theme::reader_sender_max_width())
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.sender.clone()),
@@ -344,7 +345,7 @@ impl RenderOnce for ReaderHeader {
                         line.child(
                             Button::new("review-key")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label("Review key")
                                 .on_click(move |event, window, cx| handler(event, window, cx)),
                         )

@@ -1778,7 +1778,9 @@ impl Reader {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let dot = || div().flex_shrink_0().child("·");
-        let button = |id: &'static str, label: &'static str| Button::new(id).ghost().xsmall().label(label);
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id).ghost().small().label(label)
+        };
         Some(
             column().pb(space.md).child(
                 h_flex()
