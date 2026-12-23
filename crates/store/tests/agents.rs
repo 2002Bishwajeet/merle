@@ -1,11 +1,12 @@
 mod common;
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{address, open};
 use engine::{AccountId, Action, LocalDraft, SavedDraft, Uid, UidValidity};
 use mail_store::{
-    AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentSendState, SendRefused, Store,
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR,
+    AgentCall, AgentChange, AgentSendState, ChangeRefused, SendRefused, Store,
 };
 
 const ADA: AccountId = AccountId(1);
@@ -324,5 +325,57 @@ fn only_a_send_waiting_for_the_user_has_a_pending_id() {
     assert_eq!(
         (waiting, fixture.store.pending_agent_send_id().unwrap()),
         (Some(id), None)
+    );
+}
+
+fn change(store: &mut Store, client: &str, at: SystemTime) -> Result<u64, ChangeRefused> {
+    let change = AgentChange {
+        client: client.into(),
+        tool: "mark_read".into(),
+        actions: Vec::new(),
+        before: "[]".into(),
+        after: "[]".into(),
+    };
+    match store.queue_agent_change(&change, at) {
+        Ok(queued) => queued,
+        Err(error) => panic!("the store failed: {error}"),
+    }
+}
+
+#[test]
+fn agent_changes_over_the_daily_limit_are_refused_with_when_to_retry() {
+    let mut fixture = open();
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let first = now - Duration::from_secs(23 * 60 * 60);
+    for n in 0..AGENT_CHANGES_PER_DAY {
+        let at = first + Duration::from_secs(120) * u32::try_from(n).unwrap();
+        change(&mut fixture.store, "claude-code", at).unwrap();
+    }
+    assert_eq!(
+        change(&mut fixture.store, "claude-code", now),
+        Err(ChangeRefused::DayLimit {
+            retry_at: first + Duration::from_secs(24 * 60 * 60)
+        })
+    );
+}
+
+#[test]
+fn agent_change_limits_count_each_agent_apart() {
+    let mut fixture = open();
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for _ in 0..AGENT_CHANGES_PER_MINUTE {
+        change(&mut fixture.store, "claude-code", now).unwrap();
+    }
+    assert_eq!(
+        (
+            change(&mut fixture.store, "claude-code", now),
+            change(&mut fixture.store, "codex", now).is_ok()
+        ),
+        (
+            Err(ChangeRefused::MinuteLimit {
+                retry_at: now + Duration::from_secs(60)
+            }),
+            true
+        )
     );
 }

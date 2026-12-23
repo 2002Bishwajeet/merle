@@ -15,8 +15,9 @@ use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settin
 use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Rems,
-    Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, px, relative, rems, size,
+    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Point,
+    Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px, relative,
+    rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -86,6 +87,7 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
         dark
     };
     theme.list.active_highlight = false;
+    theme.notification.width = toast_width();
 }
 
 /// The opaque fill of the selected row (the cursor): the `selected` role.
@@ -243,6 +245,17 @@ pub fn header_height() -> Rems {
     rems(48. / REM_SIZE)
 }
 
+/// Where macOS draws the traffic lights over the transparent title bar: 16 px in, and centred in
+/// the 48 px top bar, as AppKit's buttons are 16 px tall.
+pub fn traffic_lights() -> Point<Pixels> {
+    point(px(16.), px(16.))
+}
+
+/// The room the top bar leaves on its left for the macOS traffic lights.
+pub fn traffic_lights_inset() -> Rems {
+    rems(80. / REM_SIZE)
+}
+
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
@@ -261,6 +274,19 @@ pub fn search_width() -> Rems {
 /// The side of the top bar's mark.
 pub fn top_bar_mark_size() -> Rems {
     rems(24. / REM_SIZE)
+}
+
+/// The width of a toast: room for a verb, a subject, Undo and its key on one line.
+pub fn toast_width() -> Pixels {
+    px(480.)
+}
+
+/// How far right of the window's centre the middle of the content area is: half the sidebar, or
+/// half the icon rail below `compact_sidebar_below`.
+pub fn content_centre_shift(window: &gpui_kit::Window) -> Pixels {
+    let rail = px(48.);
+    let compact = window.viewport_size().width < compact_sidebar_below().to_pixels(window.rem_size());
+    (if compact { rail } else { sidebar_width() }) / 2.
 }
 
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.

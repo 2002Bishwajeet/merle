@@ -9,7 +9,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, Appearance, DEFAULT_MAX_BODY, Density, Settings, is_valid_email,
+    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, Settings,
+    is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -1143,6 +1144,20 @@ impl SettingsScreen {
                         .into_any_element()
                 })
                 .collect();
+            let tools: Vec<AnyElement> = AgentTool::ALL
+                .iter()
+                .map(|&tool| {
+                    Checkbox::new(SharedString::from(format!("agents-tool-{}-{}", id.0, tool.key())))
+                        .label(tool_label(tool))
+                        .checked(agents.allows_tool(id, tool))
+                        .disabled(!agents.sees_account(id))
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            let on = *on;
+                            this.save(|settings| settings.agents.allow_tool(id, tool, on), cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
             Section::new(state.label())
                 .description("What agents see of this account.")
                 .child(
@@ -1169,6 +1184,13 @@ impl SettingsScreen {
                     Field::new("Folders")
                         .description("Junk and Trash are hidden unless you show them.")
                         .control(v_flex().items_start().gap(cx.theme().spacing_tokens().xs).children(folders)),
+                )
+                .child(
+                    Field::new("Changes")
+                        .description(
+                            "What agents may change in this account's mail. Each change is logged and can be undone; agents never delete mail.",
+                        )
+                        .control(v_flex().items_start().gap(cx.theme().spacing_tokens().xs).children(tools)),
                 )
         });
         let mut sections = vec![access, self.allowlist(cx)];
@@ -1741,6 +1763,19 @@ fn contacts_list<T: 'static>(
     .w_full()
     .max_h(theme::contact_keys_height())
     .into_any_element()
+}
+
+fn tool_label(tool: AgentTool) -> &'static str {
+    match tool {
+        AgentTool::MarkRead => "Mark as read",
+        AgentTool::MarkUnread => "Mark as unread",
+        AgentTool::Flag => "Flag",
+        AgentTool::Unflag => "Remove flags",
+        AgentTool::Move => "Move and archive",
+        AgentTool::AddKeyword => "Add keywords",
+        AgentTool::RemoveKeyword => "Remove keywords",
+        AgentTool::Trash => "Move to Trash",
+    }
 }
 
 fn acceptance_label(acceptance: Acceptance) -> &'static str {
