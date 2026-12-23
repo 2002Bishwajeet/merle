@@ -1602,7 +1602,14 @@ impl Inbox {
             "Snooze",
             move |until, window, cx| {
                 this.update(cx, |this, cx| {
-                    this.snooze_until(targets.clone(), subject.as_deref(), until, snoozed_again, window, cx);
+                    this.snooze_until(
+                        targets.clone(),
+                        subject.as_deref(),
+                        until,
+                        snoozed_again,
+                        window,
+                        cx,
+                    );
                 })
                 .ok();
             },
@@ -1625,7 +1632,10 @@ impl Inbox {
                 .update(cx, |mail, cx| mail.snooze(account, mailbox, thread, until, cx))
         });
         let done = toast_text(
-            &format!("Snoozed until {}", dates::when(until, SystemTime::now(), &self.zone)),
+            &format!(
+                "Snoozed until {}",
+                dates::when(until, SystemTime::now(), &self.zone)
+            ),
             subject,
         );
         match snoozed {
@@ -1737,13 +1747,7 @@ impl Inbox {
     fn toggle_read(&mut self, _: &ToggleRead, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
         let mode = |targets: &[Target]| bulk::read_mode(targets.iter().map(|(row, ..)| row.unread));
-        self.set_flag(
-            &seen(),
-            mode,
-            ["Marked as read", "Marked as unread"],
-            window,
-            cx,
-        );
+        self.set_flag(&seen(), mode, ["Marked as read", "Marked as unread"], window, cx);
     }
 
     fn mark_shown_read_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {

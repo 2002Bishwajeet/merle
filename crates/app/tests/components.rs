@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::components::{
-    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, status_toast, undo_toast,
+    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, status_toast,
+    undo_toast,
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;

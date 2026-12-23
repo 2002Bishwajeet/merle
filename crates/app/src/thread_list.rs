@@ -49,7 +49,11 @@ pub(crate) fn removed_index(old: &[(MailboxId, ThreadId)], new: &[(MailboxId, Th
     if old.len() != new.len() + 1 {
         return None;
     }
-    let at = old.iter().zip(new).position(|(was, now)| was != now).unwrap_or(new.len());
+    let at = old
+        .iter()
+        .zip(new)
+        .position(|(was, now)| was != now)
+        .unwrap_or(new.len());
     old[at + 1..].iter().eq(&new[at..]).then_some(at)
 }
 
@@ -485,7 +489,10 @@ impl ListDelegate for ThreadList {
         if at != leaving.at || left <= px(0.) {
             return Some(item);
         }
-        let date = leaving.row.date.map_or_default(|date| dates::short(date, now, &zone));
+        let date = leaving
+            .row
+            .date
+            .map_or_default(|date| dates::short(date, now, &zone));
         let ghost = div()
             .absolute()
             .bottom(relative(1.))
