@@ -1540,8 +1540,6 @@ mod tests {
         );
     }
 
-    /// The server the form holds after the lookup for a Gmail address, the provider it signs in
-    /// with in the browser, and whether it asks for an app password.
     /// The first launch's form on its sign-in step for `email`, having typed it on the address step.
     fn go_to_sign_in(
         cx: &mut TestAppContext,
@@ -1630,6 +1628,8 @@ mod tests {
         assert_eq!((unticked, ticked), (false, true));
     }
 
+    /// The server the form holds after the lookup for a Gmail address, the provider it signs in
+    /// with in the browser, and whether it asks for an app password.
     async fn gmail_form(cx: &mut TestAppContext, oauth: Option<Client>) -> (String, Option<Provider>, bool) {
         let (_directory, window, setup) = open_setup_with(cx, oauth).await;
         enter_address(cx, window, &setup, "ada@gmail.com");

@@ -2964,13 +2964,12 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
-    /// takes the card's place, nor behind the setup, first sync, settings or welcome screen.
+    /// takes the card's place, nor behind the setup, settings or onboarding screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
         let covered = self.compose.is_some()
             || self.setup.is_some()
-            || self.first_sync.is_some()
             || self.settings.is_some()
-            || self.welcome.is_some();
+            || self.onboarding.is_some();
         if covered {
             return None;
         }
@@ -3666,7 +3665,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_agents_send_waits_behind_the_first_sync(cx: &mut TestAppContext) {
+    async fn an_agents_send_waits_behind_the_onboarding(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -3698,9 +3697,9 @@ mod tests {
             .update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
                     let before = inbox.shown_agent_send(cx);
-                    inbox.open_first_sync(window, cx);
+                    inbox.open_onboarding(window, cx);
                     let behind = inbox.shown_agent_send(cx);
-                    inbox.first_sync = None;
+                    inbox.onboarding = None;
                     [before, behind, inbox.shown_agent_send(cx)]
                 })
             })
