@@ -168,6 +168,10 @@ pub trait LocalStore {
 
     /// Forgets the versions of `draft`, once they are deleted from the server.
     fn forget_draft(&mut self, account: AccountId, draft: u64) -> Result<()>;
+
+    /// The cancelled drafts of `account` whose versions are still recorded, as their delete from
+    /// the server failed or was cut short, ascending.
+    fn cancelled_drafts(&self, account: AccountId) -> Result<Vec<u64>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,7 +401,20 @@ async fn update(
 
     let mut done = 0;
     for range in new {
-        let mut batch = summaries(imap, range, local.last().copied()).await?;
+        let fetched = summaries(imap, range, || Ok(local.last().copied())).await;
+        let mut batch = match fetched {
+            Err(Error::Deferred(refusal)) => {
+                if let Some(cached) = cached {
+                    mailbox.sync = Some(SyncState {
+                        uid_next: cached.uid_next,
+                        ..state
+                    });
+                    store.save_mailbox(account, &mailbox)?;
+                }
+                return Err(Error::Deferred(refusal));
+            }
+            fetched => fetched?,
+        };
         batch.retain(|summary| local.binary_search(&summary.uid).is_err());
         store.add_messages(id, &batch)?;
         done += batch.len();
@@ -448,7 +465,7 @@ impl History {
             self.newest_first.clear();
             return Ok(());
         }
-        let batch = summaries(imap, range, Some(below)).await?;
+        let batch = summaries(imap, range, || Ok(store.known_uids(self.id)?.last().copied())).await?;
         store.add_messages(self.id, &batch)?;
         let below = match store.history_below(self.id)? {
             Some(below) if !self.newest_first.is_empty() => Some(below.min(range.first())),
@@ -467,13 +484,14 @@ impl History {
 
 /// The summaries of the messages in `range`. When the answer can't be read, those of the UIDs the
 /// server lists in `range` are fetched through [`Isolating`], which leaves out each message whose
-/// own answer can't be read. When none of those fetches is answered and neither is one of
-/// `known`, a message stored before, the server is refusing them all for now: an
-/// [`Error::Deferred`], so that the caller keeps its cursors and fetches the batch again later.
+/// own answer can't be read. When none of those fetches is answered and no summary comes back
+/// for the UID `known` gives, a message stored before, the server is refusing them all for now:
+/// an [`Error::Deferred`], so that the caller keeps its cursors and fetches the batch again
+/// later. `known` is only asked for then.
 async fn summaries(
     imap: &mut impl ImapSession,
     range: UidRange,
-    known: Option<Uid>,
+    known: impl FnOnce() -> Result<Option<Uid>>,
 ) -> Result<Vec<MessageSummary>> {
     let refusal = match imap.fetch_summaries(range).await {
         Err(Error::Protocol(error)) => error,
@@ -492,13 +510,13 @@ async fn summaries(
     if answered {
         return Ok(summaries);
     }
-    match known {
-        Some(uid) => match imap.fetch_summaries_of(&[uid]).await {
-            Ok(_) => Ok(summaries),
-            Err(Error::Protocol(_)) => Err(Error::Deferred(refusal)),
-            Err(error) => Err(error),
-        },
-        None => Err(Error::Deferred(refusal)),
+    let Some(uid) = known()? else {
+        return Err(Error::Deferred(refusal));
+    };
+    match imap.fetch_summaries_of(&[uid]).await {
+        Ok(probed) if probed.iter().any(|s| s.uid == uid) => Ok(summaries),
+        Ok(_) | Err(Error::Protocol(_)) => Err(Error::Deferred(refusal)),
+        Err(error) => Err(error),
     }
 }
 
@@ -602,7 +620,8 @@ fn new_uid_batches(from: Uid, until: Uid) -> Vec<UidRange> {
 /// or for 5 min on a server without IDLE, until it changes or the future from `wake` completes
 /// with what it asks for. Queue an action, then wake the watcher with [`Wake::Replay`], e.g. from
 /// a channel. An action the server turned away for now cuts the wait short, so that it is tried
-/// again when due.
+/// again when due. Each replay also deletes again the cancelled drafts still left in Drafts
+/// ([`LocalStore::cancelled_drafts`]), reporting each failure.
 ///
 /// After each (re)connect it syncs every mailbox as [`sync_account`] does. It lists and opens
 /// every mailbox again on every 5th pass after that, 15 minutes after it last did at the latest,
@@ -861,7 +880,7 @@ async fn replay_reporting(
     if let Some(error) = replayed.stopped {
         return Err(error);
     }
-    for draft in replayed.undeleted {
+    for draft in store.cancelled_drafts(account)? {
         let retried = cancel_draft(imap, store, account, draft).await;
         report_failure(retried, "Drafts".to_owned(), on_event)?;
     }

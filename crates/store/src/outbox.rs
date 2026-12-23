@@ -151,6 +151,18 @@ impl Store {
         Ok(())
     }
 
+    /// The cancelled drafts of `account` whose versions are still recorded: deleting them from
+    /// Drafts failed or was cut short. Ascending.
+    pub fn cancelled_drafts(&self, account: AccountId) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT v.draft FROM draft_versions v
+             JOIN draft_cancelled c ON c.account_id = v.account_id AND c.draft = v.draft
+             WHERE v.account_id = ?1 ORDER BY v.draft",
+        )?;
+        let drafts = stmt.query_map([account.0], |row| row.get(0))?;
+        Ok(drafts.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A draft id above every one this store still tracks, never handed out before by this
     /// handle. Use it for [`Action::AppendDraft`] ids instead of numbering from 1 on each run, so
     /// a draft never takes over the saves or Drafts copies an earlier run left. Only the app's

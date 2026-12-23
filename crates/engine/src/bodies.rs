@@ -337,8 +337,10 @@ pub async fn fetch_source(
 /// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
 /// at most 1 MiB, as for saving an attachment the store doesn't hold: decoded by the server when
 /// it can, or else in its transfer encoding, as each chunk says. It stops at the size the
-/// part's BODYSTRUCTURE gives, or the whole message's when that gives none; a server that sends
-/// more is an [`Error::Protocol`], and the bytes past it are not written. A server that won't
+/// part's BODYSTRUCTURE gives, or the whole message's when that gives none, unless the server
+/// sends on, as that size may count line ends other than the bytes sent do. A server that sends
+/// over twice that size, or a chunk longer than asked, is an [`Error::Protocol`], and the bytes
+/// past it are not written. A server that won't
 /// decode the part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no
 /// longer has go as in [`fetch_body`], as long as nothing was written yet; an error from `write`
 /// stops the download.
@@ -365,9 +367,9 @@ pub async fn fetch_part(
                     .await?;
                 check_chunk(&chunk, copy.1)?;
                 let end = offset + chunk.len() as u64;
-                if end > size {
+                if end > size.saturating_mul(2) {
                     return Err(Error::Protocol(format!(
-                        "UID {} part {part:?} goes past its {size} bytes",
+                        "UID {} part {part:?} goes far past its {size} bytes",
                         copy.1.get()
                     )));
                 }
@@ -984,6 +986,9 @@ mod tests {
             Err(Error::NotFound("unused".into()))
         }
         fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn cancelled_drafts(&self, _: AccountId) -> Result<Vec<u64>> {
             Err(Error::NotFound("unused".into()))
         }
     }
