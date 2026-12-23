@@ -2600,8 +2600,15 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
         bounds_of(cx, *window, "sheet"),
         bounds_of(cx, *window, "list-column"),
     );
-    let edge = point(list.right() - px(2.), list.center().y);
-    let at = |from_sheet: f32| point(sheet.left() + px(from_sheet), list.center().y);
+    // On the handle beside the list's header, clear of the list's scrollbar.
+    let handle = |cx: &mut TestAppContext| {
+        point(
+            bounds_of(cx, *window, "list-edge").center().x,
+            list.top() + px(16.),
+        )
+    };
+    let edge = handle(cx);
+    let at = |from_sheet: f32| point(sheet.left() + px(from_sheet), edge.y);
     let default = width(cx);
     button(cx, *window, edge, true, 1);
     moved(cx, *window, point(edge.x + px(10.), edge.y));
@@ -2615,7 +2622,7 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
     moved(cx, *window, outside);
     button(cx, *window, outside, false, 1);
     let dropped = (width(cx), saved_list_width(cx, inbox));
-    let edge = point(bounds_of(cx, *window, "list-column").right() - px(2.), edge.y);
+    let edge = handle(cx);
     for count in [1, 2] {
         button(cx, *window, edge, true, count);
         button(cx, *window, edge, false, count);

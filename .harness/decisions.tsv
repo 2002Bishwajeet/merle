@@ -6,3 +6,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T18:09:12+05:30	decision	show_local closes Settings; palette Go entries and notification clicks navigate out of Settings	all navigation routes through show_local (root cause)	crates/app/src/inbox.rs show_local	done
 2026-12-23T18:09:12+05:30	decision	list drag dropped outside the sheet saves via on_mouse_up_out on the sheet	on_drop only fires over the sheet; drag moves fire anywhere	crates/app/src/inbox.rs sheet	done
 2026-12-23T18:09:12+05:30	unit	store: owed snippets + search snippet tests	local nextest	/tmp log store1	3 passed
+2026-12-23T18:31:49+05:30	unit	clippy store and app (-j 2, lib+tests) clean; narrow driver flow clicks Back, screenshots read	store clippy at full jobs hit the memory cap, reran smaller	/tmp logs clippy-store2 clippy-app2 driver; evidence/496	pass

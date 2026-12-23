@@ -2089,10 +2089,10 @@ mod tests {
             screen.set_acceptance("bob@example.org", Acceptance::Accepted, cx);
         });
         let used = saved_after(cx, &|screen, cx| {
-            screen.decide_pending_key("bob@example.org", true, cx)
+            screen.decide_pending_key("bob@example.org", true, cx);
         });
         let kept = saved_after(cx, &|screen, cx| {
-            screen.decide_pending_key("bob@example.org", false, cx)
+            screen.decide_pending_key("bob@example.org", false, cx);
         });
         assert_eq!(
             (accepted, used, kept),

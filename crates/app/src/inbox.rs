@@ -3225,11 +3225,9 @@ impl Render for Inbox {
                     .on_action(
                         cx.listener(|this, _: &Reply, window, cx| this.answer(Answer::Reply, window, cx)),
                     )
-                    .on_action(
-                        cx.listener(|this, _: &ReplyAll, window, cx| {
-                            this.answer(Answer::ReplyAll, window, cx)
-                        }),
-                    )
+                    .on_action(cx.listener(|this, _: &ReplyAll, window, cx| {
+                        this.answer(Answer::ReplyAll, window, cx);
+                    }))
                     .on_action(
                         cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)),
                     )
