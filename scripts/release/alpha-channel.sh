@@ -6,7 +6,7 @@
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:-2002Bishwajeet/merle}
 tags=$(gh api "repos/$repo/releases" --paginate --jq '.[] | select(.draft | not) | select(.tag_name | test("^v.*-"))
-  | select([.assets[].name] | contains(["latest-alpha.json", "latest-alpha.json.sig"])) | .tag_name')
+  | select((["latest-alpha.json", "latest-alpha.json.sig"] - [.assets[].name]) == []) | .tag_name')
 newest=$(sort -V <<<"$tags" | tail -n 1)
 [ -n "$newest" ] || { echo "::warning::no alpha has a signed manifest: alpha builds find no updates"; exit 0; }
 dir=$(mktemp -d)

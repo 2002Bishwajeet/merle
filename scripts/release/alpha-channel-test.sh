@@ -47,7 +47,7 @@ alpha v0.3.0-alpha.4; expect v0.3.0-alpha.4
 alpha v0.3.0-alpha.3; expect v0.3.0-alpha.4
 
 start "stable releases and alphas without a signed manifest are left out"
-alpha v0.3.0-alpha.1; release v0.3.0-alpha.2 latest-alpha.json; release v0.2.0-alpha.2 latest.json latest.json.sig; release v0.3.0 latest.json
+alpha v0.3.0-alpha.1; release v0.3.0-alpha.2 latest-alpha.json; release v0.3.0-alpha.3 latest-alpha.json.sig; release v0.2.0-alpha.2 latest.json latest.json.sig; release v0.3.0 latest.json
 expect v0.3.0-alpha.1
 
 start "running again repairs an upload that broke"
