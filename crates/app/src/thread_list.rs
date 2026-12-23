@@ -11,7 +11,7 @@ use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
@@ -491,7 +491,7 @@ impl ListDelegate for ThreadList {
         let height = theme::message_row_height(density).to_pixels(window.rem_size());
         let left = height * collapse_left(elapsed, cx.reduce_motion());
         let item = item.relative().top(left);
-        if at != leaving.at || left <= px(0.) {
+        if at != leaving.at || f32::from(left) <= 0. {
             return Some(item);
         }
         let date = leaving

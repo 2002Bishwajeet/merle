@@ -1599,6 +1599,7 @@ impl Inbox {
         let Listing::Place(place) = self.listing else {
             return;
         };
+        let mut read = Vec::new();
         for mailbox in self.listed_mailboxes(place) {
             let uids = self
                 .mail
@@ -1607,6 +1608,13 @@ impl Inbox {
                 .unread_uids(mailbox)
                 .unwrap_or_default();
             if let Some((account, messages)) = self.messages(mailbox, uids) {
+                read.extend(marked_read(
+                    account,
+                    mailbox,
+                    &messages.uids,
+                    StoreMode::Add,
+                    &seen(),
+                ));
                 let action = MailAction::Flag {
                     messages,
                     mode: StoreMode::Add,
@@ -1615,6 +1623,7 @@ impl Inbox {
                 self.queue(account, &action, window, cx);
             }
         }
+        crate::desktop::read(&read, cx);
     }
 
     /// Adds or removes `flags` on the marked threads, or the selected one, as `mode` says, and
@@ -1630,6 +1639,12 @@ impl Inbox {
         let targets = self.targets(cx);
         let mode = mode(&targets);
         let subject = subject_of(&targets);
+        let read: Vec<MailKey> = targets
+            .iter()
+            .flat_map(|(row, account, messages)| {
+                marked_read(*account, row.mailbox, &messages.uids, mode, flags)
+            })
+            .collect();
         let batches = bulk::grouped(
             targets
                 .into_iter()
@@ -1649,6 +1664,7 @@ impl Inbox {
             _ => done[1],
         };
         self.queue_all(actions, &toast_text(done, subject.as_deref()), window, cx);
+        crate::desktop::read(&read, cx);
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
@@ -1854,7 +1870,7 @@ impl Inbox {
         let Some(key) = self.reader.read(cx).key() else {
             return;
         };
-        crate::desktop::read(key, cx);
+        crate::desktop::read(&[key], cx);
         let store = self.mail.read(cx).store();
         let shown = store.message_at(key.mailbox, key.uid).ok().flatten();
         let unread = shown.is_some_and(|message| !message.flags.seen);
@@ -3218,6 +3234,26 @@ fn sending_in(seconds: u64) -> String {
     format!("Sending in {seconds} s")
 }
 
+/// The mail in `mailbox` that setting `flags` on `uids` as `mode` says marks read.
+fn marked_read(
+    account: AccountId,
+    mailbox: MailboxId,
+    uids: &[Uid],
+    mode: StoreMode,
+    flags: &Flags,
+) -> Vec<MailKey> {
+    if mode == StoreMode::Remove || !flags.seen {
+        return Vec::new();
+    }
+    uids.iter()
+        .map(|&uid| MailKey {
+            account,
+            mailbox,
+            uid,
+        })
+        .collect()
+}
+
 fn undo_send_label(seconds: u32) -> String {
     format!("Undo send: {seconds} seconds")
 }
@@ -3386,6 +3422,32 @@ mod tests {
         );
         assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
         assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
+
+    #[test]
+    fn only_marking_read_names_mail_whose_notifications_go() {
+        let (account, mailbox, uid) = (AccountId(1), MailboxId(2), Uid::new(3).unwrap());
+        let flagged = Flags {
+            flagged: true,
+            ..Flags::default()
+        };
+        let marked = |mode, flags: &Flags| marked_read(account, mailbox, &[uid], mode, flags);
+        assert_eq!(
+            [
+                marked(StoreMode::Add, &seen()),
+                marked(StoreMode::Remove, &seen()),
+                marked(StoreMode::Add, &flagged),
+            ],
+            [
+                vec![MailKey {
+                    account,
+                    mailbox,
+                    uid
+                }],
+                Vec::new(),
+                Vec::new()
+            ]
+        );
     }
 
     struct Probe {
