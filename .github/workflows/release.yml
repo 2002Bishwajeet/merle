@@ -173,10 +173,22 @@ jobs:
           } > notes.md
           gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
             --notes-file notes.md --title "Merle ${TAG#v}"
-          # GitHub's "latest" skips pre-releases, so alpha builds read the newest alpha's manifest from one fixed release.
-          if [ "$latest" = latest-alpha.json ] && [ ${#manifest[@]} -gt 0 ]; then
-            gh release view alpha -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-              gh release create alpha -R "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Alpha channel" \
-                --notes "Merle's alpha builds look here for updates. To install Merle, pick a numbered release."
-            gh release upload alpha "${manifest[@]}" -R "$GITHUB_REPOSITORY" --clobber
-          fi
+
+  # Points alpha builds at the newest alpha. It does so whatever tag it runs for, so it can be re-run by itself, or after
+  # a publish that failed because the release exists.
+  alpha-channel:
+    needs: publish
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: alpha-channel
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - run: scripts/release/alpha-channel.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

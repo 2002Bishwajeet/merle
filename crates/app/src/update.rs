@@ -157,8 +157,9 @@ pub unsafe fn set_certificate_paths() {
 
 /// The newest release above `current` that any of `config`'s manifests offers. Only the first
 /// one, the channel's own, has to answer: Alpha also reads the stable manifest, which isn't there
-/// before the first stable release. Blocks.
-fn find_newest(current: &Version, config: &Config) -> Result<Option<Update>, Error> {
+/// before the first stable release. Stable refuses a pre-release: the signature says who made a
+/// manifest, not which channel it is for. Blocks.
+fn find_newest(current: &Version, channel: UpdateChannel, config: &Config) -> Result<Option<Update>, Error> {
     let version = |update: &Update| Version::parse(&update.version).ok();
     let mut newest: Option<Update> = None;
     let mut failed = None;
@@ -168,6 +169,15 @@ fn find_newest(current: &Version, config: &Config) -> Result<Option<Update>, Err
             ..config.clone()
         };
         match find(current, one) {
+            Ok(Some(update))
+                if channel == UpdateChannel::Stable
+                    && version(&update).is_none_or(|version| !version.pre.is_empty()) =>
+            {
+                failed = Some(Error::Network(format!(
+                    "the stable manifest offers the pre-release {}",
+                    update.version
+                )));
+            }
             Ok(found) => newest = newest.into_iter().chain(found).max_by_key(version),
             Err(error) if index == 0 => failed = Some(error),
             Err(error) => log::info!("no other release to offer: {error}"),
@@ -451,18 +461,24 @@ async fn run(config: Config, downloads: PathBuf, install: Install, cx: &mut Asyn
         set_state(State::Checking, cx);
         channel(cx)
     });
-    let state = check(config, downloads, install, cx).await;
+    let state = check(config, followed, downloads, install, cx).await;
     cx.update(|cx| {
         let switched = channel(cx) != followed;
         set_state(if switched { State::Idle } else { state }, cx);
     });
 }
 
-async fn check(config: Config, downloads: PathBuf, install: Install, cx: &mut AsyncApp) -> State {
+async fn check(
+    config: Config,
+    channel: UpdateChannel,
+    downloads: PathBuf,
+    install: Install,
+    cx: &mut AsyncApp,
+) -> State {
     let current = current_version();
     let found = cx
         .background_executor()
-        .spawn(async move { find_newest(&current, &config) })
+        .spawn(async move { find_newest(&current, channel, &config) })
         .await;
     let update = match found {
         Ok(Some(update)) => update,
@@ -889,7 +905,7 @@ mod tests {
                 .collect(),
             ..server.config(&Signer::new().public_key())
         };
-        find_newest(&version(current), &config).map(|update| update.map(|update| update.version))
+        find_newest(&version(current), channel, &config).map(|update| update.map(|update| update.version))
     }
 
     #[test]
@@ -942,6 +958,13 @@ mod tests {
             let asked = server.paths();
             assert!(!asked.iter().any(|path| path.contains("alpha")), "{asked:?}");
         }
+    }
+
+    #[test]
+    fn stable_refuses_a_signed_alpha_in_place_of_the_stable_manifest() {
+        let server = channels(None, Some("0.3.0-alpha.1"));
+        let offered = offered("0.2.0", UpdateChannel::Stable, &server);
+        assert!(matches!(offered, Err(Error::Network(_))), "{offered:?}");
     }
 
     #[test]

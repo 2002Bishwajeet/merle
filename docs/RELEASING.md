@@ -181,9 +181,9 @@ The app reads the manifest of its channel, and the `.sig` beside it. A build wit
 | Stable | `releases/latest/download/latest.json`. GitHub's `latest` is the newest release that isn't a pre-release. |
 | Alpha | `releases/download/alpha/latest-alpha.json`, and the stable manifest too. It offers the newer of the two. |
 
-GitHub has no such link to the newest pre-release, so the workflow keeps one: after publishing an alpha it copies the alpha's manifest to a pre-release tagged `alpha`, which it makes the first time. Don't delete that release or turn on immutable releases for the repository, or alpha builds stop finding updates. If the copy failed, do it by hand with the two files from the alpha: `gh release upload alpha latest-alpha.json latest-alpha.json.sig --clobber`.
+GitHub has no such link to the newest pre-release, so the workflow keeps one: its `alpha-channel` job copies the newest alpha's manifest to a pre-release tagged `alpha`, which it creates when missing. Keep immutable releases off for the repository, as these files are replaced. If alpha builds say "Couldn't check for updates", re-run that job, or run `scripts/release/alpha-channel.sh` with `gh` signed in. Both work whether or not the `alpha` release exists.
 
-Neither channel offers a version older than the running one, so an alpha switched to Stable waits for a newer stable release. `0.2.0-alpha.2` and earlier know nothing of channels: 0.2.0-alpha.2 reads only the stable manifest, and the earlier builds never check.
+Stable also refuses a pre-release version, even one signed by the key. Neither channel offers a version older than the running one, so an alpha switched to Stable waits for a newer stable release. `0.2.0-alpha.2` and earlier know nothing of channels: 0.2.0-alpha.2 reads only the stable manifest, and the earlier builds never check.
 
 ### What updates itself
 
