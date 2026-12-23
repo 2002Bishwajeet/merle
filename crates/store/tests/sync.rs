@@ -274,6 +274,18 @@ async fn first_sync_stores_the_newest_messages_first() {
 }
 
 #[tokio::test]
+async fn sync_of_a_store_not_shared_between_threads_runs_on_a_spawned_task() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let store = open().store;
+    let synced = tokio::spawn(async move {
+        let mut inbox = InboxChanges::new(store, drop);
+        sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop).await
+    });
+    assert_eq!(synced.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
 async fn interrupted_first_sync_resumes_without_duplicates() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
@@ -1723,11 +1735,22 @@ fn progress(mailbox: &str, done: usize, total: usize) -> SyncEvent {
     }
 }
 
-async fn watch_until_idle(server: &FakeServer, store: &mut Store, mut on_event: impl FnMut(SyncEvent)) {
+async fn watch_until_idle(server: &FakeServer, store: &mut Store, on_event: impl FnMut(SyncEvent)) {
+    watch_sessions(server, store, 1, on_event).await;
+}
+
+/// Runs the watcher over `sessions` connections, each ended once it waits for news; returns
+/// the error it stopped with.
+async fn watch_sessions(
+    server: &FakeServer,
+    store: &mut Store,
+    sessions: usize,
+    mut on_event: impl FnMut(SyncEvent),
+) -> Error {
     let mut attempts = 0;
     let connect = || {
         attempts += 1;
-        connection(server.clone(), attempts, 1)
+        connection(server.clone(), attempts, sessions)
     };
     let on_event = |event: SyncEvent| {
         if event == SyncEvent::Watching {
@@ -1744,7 +1767,7 @@ async fn watch_until_idle(server: &FakeServer, store: &mut Store, mut on_event: 
         ACCOUNT,
         on_event,
     )
-    .await;
+    .await
 }
 
 #[tokio::test]
@@ -1872,6 +1895,134 @@ async fn new_mail_without_qresync_skips_a_message_whose_summary_cannot_be_read()
     server.break_summary("INBOX", uid(5));
     sync(&server, &mut store).await;
     assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 6]);
+}
+
+#[tokio::test]
+async fn new_mail_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    let refused = sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    let failed = refused.iter().any(|e| {
+        matches!(
+            e,
+            SyncEvent::Failed {
+                error: Error::Deferred(_),
+                ..
+            }
+        )
+    });
+    assert!(failed, "{refused:?}");
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn new_mail_without_qresync_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    server.without_qresync();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn history_refused_once_is_fetched_on_the_next_pass() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 450) {
+            server.refuse_summaries(true);
+        }
+    })
+    .await;
+    let after_refusal = uids(&store, "INBOX").len();
+    server.refuse_summaries(false);
+    watch_until_idle(&server, &mut store, drop).await;
+    assert_eq!(after_refusal, 200);
+    assert_eq!(uids(&store, "INBOX"), (1..=450).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn first_history_batch_refused_is_fetched_once_the_server_answers() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    server.refuse_summaries(true);
+    sync(&server, &mut store).await;
+    let after_refusal = uids(&store, "INBOX").len();
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!(after_refusal, 0);
+    assert_eq!(uids(&store, "INBOX"), (1..=450).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn history_probe_of_a_message_gone_from_the_server_keeps_the_batch() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    let refuse = |event: SyncEvent| {
+        if event == progress("INBOX", 200, 450) {
+            server.refuse_summaries(true);
+            server.expunge("INBOX", uid(450)).unwrap();
+        }
+    };
+    sync_account(&mut session(&server).await, &mut store, ACCOUNT, refuse)
+        .await
+        .unwrap();
+    let after_refusal = uids(&store, "INBOX").len();
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!(after_refusal, 200);
+    assert_eq!(uids(&store, "INBOX"), (1..=449).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn empty_mailbox_with_new_mail_refused_saves_its_state_and_fetches_it_later() {
+    let server = server();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 1..=3);
+    server.refuse_summaries(true);
+    sync(&server, &mut store).await;
+    let saved = store
+        .mailboxes(ACCOUNT)
+        .unwrap()
+        .into_iter()
+        .find_map(|(_, m)| m.sync.filter(|_| m.name == "INBOX"))
+        .unwrap();
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!((saved.message_count, saved.uid_next), (3, uid(1)));
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn new_mail_moves_past_a_batch_whose_every_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=5);
+    server.break_summary("INBOX", uid(4));
+    server.break_summary("INBOX", uid(5));
+    sync(&server, &mut store).await;
+    server.take_fetched();
+    sync(&server, &mut store).await;
+    assert_eq!(server.take_fetched(), []);
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
 }
 
 #[tokio::test]
@@ -3126,6 +3277,161 @@ async fn replay_reports_the_cancelled_draft_whose_copy_it_could_not_delete() {
     cancel_draft(&mut session(&server).await, &mut store, ACCOUNT, 1)
         .await
         .unwrap();
+    assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
+}
+
+#[tokio::test]
+async fn the_watcher_retries_deleting_the_cancelled_draft_replay_could_not_delete() {
+    let server = server();
+    let fixture = open();
+    let path = fixture.path.clone();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.after_next("append", move || {
+        let mut app = Store::open(&path, &key()).unwrap();
+        app.cancel_draft(ACCOUNT, 1).unwrap();
+    });
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            server.fail_next("idle", Error::Network("connection reset".into()));
+        }
+    };
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        pending,
+        &mut Pacing::default(),
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    assert_eq!(
+        (
+            drafts_on_server(&server).await,
+            store.cancel_draft(ACCOUNT, 1).unwrap()
+        ),
+        (Vec::<Vec<u8>>::new(), Vec::new())
+    );
+}
+
+/// A store whose draft 1 was cancelled while its save was being appended, so the replay that
+/// appends it has a copy in Drafts to delete.
+fn draft_cancelled_during_its_save(server: &FakeServer, path: std::path::PathBuf, store: &mut Store) {
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.after_next("append", move || {
+        let mut app = Store::open(&path, &key()).unwrap();
+        app.cancel_draft(ACCOUNT, 1).unwrap();
+    });
+}
+
+fn drafts_failures(events: &[SyncEvent]) -> usize {
+    let failed = |e: &&SyncEvent| matches!(e, SyncEvent::Failed { mailbox, .. } if mailbox == "Drafts");
+    events.iter().filter(failed).count()
+}
+
+#[tokio::test]
+async fn cancelled_draft_left_by_a_lost_connection_is_deleted_by_the_next_session() {
+    let server = server();
+    let fixture = open();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
+    server.fail_next("expunge", Error::Network("connection reset".into()));
+    watch_sessions(&server, &mut store, 2, drop).await;
+    let mut reopened = Store::open(&fixture.path, &key()).unwrap();
+    assert_eq!(
+        (
+            drafts_on_server(&server).await,
+            reopened.cancelled_drafts(ACCOUNT).unwrap()
+        ),
+        (Vec::<Vec<u8>>::new(), Vec::new())
+    );
+    assert_eq!(reopened.cancel_draft(ACCOUNT, 1).unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn cancelled_draft_left_by_a_refused_login_is_deleted_by_a_later_replay() {
+    let server = server();
+    let fixture = open();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
+    server.fail_next("expunge", Error::Auth("session expired".into()));
+    let stopped = watch_sessions(&server, &mut store, 2, drop).await;
+    let left = (
+        drafts_on_server(&server).await.len(),
+        store.cancelled_drafts(ACCOUNT).unwrap(),
+    );
+    let mut reopened = Store::open(&fixture.path, &key()).unwrap();
+    watch_until_idle(&server, &mut reopened, drop).await;
+    assert_eq!(stopped, Error::Auth("session expired".into()));
+    assert_eq!(left, (1, vec![1]));
+    assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
+    assert_eq!(reopened.cancelled_drafts(ACCOUNT).unwrap(), Vec::<u64>::new());
+}
+
+#[tokio::test]
+async fn refused_drafts_expunge_keeps_the_draft_queued_and_reports_each_replay() {
+    let server = server();
+    let fixture = open();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
+    for _ in 0..3 {
+        server.fail_next(
+            "expunge",
+            Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+        );
+    }
+    let mut events = Vec::new();
+    watch_sessions(&server, &mut store, 2, |event| events.push(event)).await;
+    assert_eq!(drafts_failures(&events), 2, "{events:?}");
+    assert_eq!(
+        (
+            drafts_on_server(&server).await.len(),
+            store.cancelled_drafts(ACCOUNT).unwrap()
+        ),
+        (1, vec![1])
+    );
+}
+
+#[tokio::test]
+async fn session_ending_during_the_drafts_retry_leaves_the_draft_for_the_next_session() {
+    let server = server();
+    let fixture = open();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
+    server.fail_next("expunge", Error::Network("connection reset".into()));
+    let done = replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    drop(store);
+    let mut reopened = Store::open(&fixture.path, &key()).unwrap();
+    let queued = reopened.cancelled_drafts(ACCOUNT).unwrap();
+    watch_until_idle(&server, &mut reopened, drop).await;
+    assert_eq!(
+        (done.stopped, done.undeleted),
+        (Some(Error::Network("connection reset".into())), vec![1])
+    );
+    assert_eq!(queued, [1]);
     assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
 }
 

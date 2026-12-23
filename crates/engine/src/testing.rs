@@ -57,7 +57,11 @@ struct State {
     broken: Vec<(String, Error)>,
     unreadable: Vec<(String, Uid)>,
     unreadable_summaries: Vec<(String, Uid)>,
+    summaries_refused: bool,
     cut: Vec<(String, Uid, usize)>,
+    whole_chunks: bool,
+    padded_parts: bool,
+    bare_line_ends: bool,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -104,7 +108,11 @@ impl FakeServer {
                 broken: Vec::new(),
                 unreadable: Vec::new(),
                 unreadable_summaries: Vec::new(),
+                summaries_refused: false,
                 cut: Vec::new(),
+                whole_chunks: false,
+                padded_parts: false,
+                bare_line_ends: false,
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -192,10 +200,35 @@ impl FakeServer {
         self.lock().unreadable_summaries.push((mailbox.to_owned(), uid));
     }
 
-    /// Makes `fetch_sections` answer only the first `keep` bytes of the whole of `uid` of
-    /// `mailbox`, while `fetch_structures` still reports the size of all of it.
+    /// While `refused`, makes every `fetch_summaries` and `fetch_summaries_of` that names a
+    /// message of the selected mailbox fail as a tagged NO without a response code does. One that
+    /// names none is answered OK with no data, as RFC 9051 has a server answer UIDs it lacks.
+    pub fn refuse_summaries(&self, refused: bool) {
+        self.lock().summaries_refused = refused;
+    }
+
+    /// Makes `fetch_sections` and `fetch_body_chunk` answer only the first `keep` bytes of the
+    /// whole of `uid` of `mailbox`, while `fetch_structures` still reports the size of all of it.
     pub fn cut_body(&self, mailbox: &str, uid: Uid, keep: usize) {
         self.lock().cut.push((mailbox.to_owned(), uid, keep));
+    }
+
+    /// Makes `fetch_body_chunk` and `fetch_part_chunk` answer the whole message or part whatever
+    /// offset and length they are asked for, as a server that ignores `<offset.len>` does.
+    pub fn ignore_ranges(&self) {
+        self.lock().whole_chunks = true;
+    }
+
+    /// Makes `fetch_structures` report sizes that count each CRLF as one byte, as a server that
+    /// stores mail with bare LF line ends and sends it with CRLF does.
+    pub fn count_bare_line_ends(&self) {
+        self.lock().bare_line_ends = true;
+    }
+
+    /// Makes `fetch_part_chunk` answer as many bytes as it is asked for at any offset, filling
+    /// in past the end of the part, as a server that keeps sending does.
+    pub fn keep_sending_parts(&self) {
+        self.lock().padded_parts = true;
     }
 
     /// The UIDs of each `fetch_sections` since the last call.
@@ -439,9 +472,19 @@ impl FakeSession {
     /// broke in the selected mailbox is `included`.
     fn summaries_readable(&self, included: impl Fn(Uid) -> bool) -> Result<()> {
         let selected = self.selected.clone().unwrap_or_default();
-        let unreadable = self
-            .server
-            .lock()
+        let state = self.server.lock();
+        let names_a_message = || {
+            state
+                .mailboxes
+                .iter()
+                .filter(|m| m.name == selected)
+                .flat_map(|m| &m.messages)
+                .any(|m| included(uid_of(m.uid)))
+        };
+        if state.summaries_refused && names_a_message() {
+            return Err(Error::Protocol("IMAP FETCH failed: NO try again later".into()));
+        }
+        let unreadable = state
             .unreadable_summaries
             .iter()
             .any(|(mailbox, uid)| *mailbox == selected && included(*uid));
@@ -642,10 +685,20 @@ impl ImapSession for FakeSession {
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
         self.server.injected_failure("fetch_body_chunk")?;
+        let selected = self.selected.clone().unwrap_or_default();
+        let (whole, kept) = {
+            let state = self.server.lock();
+            let kept = state.cut.iter().find(|(m, u, _)| *m == selected && *u == uid);
+            (state.whole_chunks, kept.map(|&(_, _, keep)| keep))
+        };
         self.with_selected(|mailbox| {
             mailbox.messages.iter().find(|m| m.uid == uid.get()).map(|m| {
-                let start = usize::try_from(offset).map_or(m.raw.len(), |o| o.min(m.raw.len()));
-                let end = start.saturating_add(max_len as usize).min(m.raw.len());
+                if whole {
+                    return m.raw.clone();
+                }
+                let len = kept.map_or(m.raw.len(), |keep| keep.min(m.raw.len()));
+                let start = usize::try_from(offset).map_or(len, |o| o.min(len));
+                let end = start.saturating_add(max_len as usize).min(len);
                 m.raw[start..end].to_vec()
             })
         })?
@@ -680,15 +733,30 @@ impl ImapSession for FakeSession {
         .unwrap_or_default();
         let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
         let end = start.saturating_add(max_len as usize).min(body.len());
+        let mut chunk = body[start..end].to_vec();
+        if self.server.lock().whole_chunks {
+            chunk = body;
+        }
+        if self.server.lock().padded_parts {
+            chunk.resize(max_len as usize, b'A');
+        }
         self.server.run_hook("fetch_part_chunk");
-        Ok(body[start..end].to_vec())
+        Ok(chunk)
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.server.injected_failure("fetch_structures")?;
+        let bare = self.server.lock().bare_line_ends;
         let fetched = self.raw_messages(uids).map(|messages| {
             messages
                 .into_iter()
+                .map(|(uid, raw)| match bare {
+                    true => (
+                        uid,
+                        String::from_utf8_lossy(&raw).replace("\r\n", "\n").into_bytes(),
+                    ),
+                    false => (uid, raw),
+                })
                 .map(|(uid, raw)| MessageStructure {
                     uid,
                     size: raw.len() as u64,
@@ -987,6 +1055,140 @@ fn parse_addresses(value: Option<String>) -> Vec<Address> {
             },
         })
         .collect()
+}
+
+/// A local OAuth token endpoint (RFC 6749 §3.2) on a free port of 127.0.0.1: it answers each
+/// POST with the next scripted status and JSON body, and keeps the forms it was sent. No real
+/// provider is ever asked.
+pub struct TokenEndpoint {
+    pub url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl TokenEndpoint {
+    pub fn start(replies: Vec<(u16, String)>) -> TokenEndpoint {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free local port");
+        let url = format!(
+            "http://{}/token",
+            listener.local_addr().expect("a bound listener has an address")
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(&stream);
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                log.lock()
+                    .expect("no test panics while holding it")
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                let (status, body) = replies.next().unwrap_or((500, String::new()));
+                let head = format!(
+                    "HTTP/1.1 {status} Token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                drop(stream.write_all(format!("{head}{body}").as_bytes()));
+            }
+        });
+        TokenEndpoint { url, requests }
+    }
+
+    /// A successful token response.
+    pub fn tokens(access: &str, refresh: Option<&str>, expires_in: u64) -> String {
+        let refresh = refresh.map_or_else(String::new, |token| format!(r#","refresh_token":"{token}""#));
+        format!(r#"{{"access_token":"{access}","token_type":"Bearer","expires_in":{expires_in}{refresh}}}"#)
+    }
+
+    /// The forms posted so far, in order, as sent.
+    pub fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("no test panics while holding it")
+            .clone()
+    }
+
+    /// The decoded value of `name` in the posted `form`.
+    pub fn field(form: &str, name: &str) -> Option<String> {
+        form.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then(|| {
+                let value = value.replace('+', " ");
+                let mut out = Vec::new();
+                let mut bytes = value.bytes();
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'%' => {
+                            let hex: String = bytes.by_ref().take(2).map(char::from).collect();
+                            out.push(u8::from_str_radix(&hex, 16).expect("a percent escape"));
+                        }
+                        other => out.push(other),
+                    }
+                }
+                String::from_utf8(out).expect("UTF-8 form values")
+            })
+        })
+    }
+}
+
+/// An OAuth client of `endpoint`, for tests: it never reaches a real provider.
+pub fn test_client(endpoint: &TokenEndpoint) -> crate::oauth::Client {
+    crate::oauth::Client {
+        authorize_url: "https://login.invalid/authorize".into(),
+        token_url: endpoint.url.clone(),
+        client_id: "test-client".into(),
+        client_secret: None,
+        scope: "mail".into(),
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
+/// Comes back from the browser to the sign-in that opened `url`, as the provider's redirect
+/// with `answer` (such as `code=c0de`) and the sign-in's state; the page shown.
+pub fn redirect_back(url: &str, answer: &str) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            .map(crate::oauth::url_decode)
+            .expect("the sign-in URL carries it")
+    };
+    let redirect = param("redirect_uri");
+    let port: u16 = redirect
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.trim_end_matches('/').parse().ok())
+        .expect("a loopback redirect names its port");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the sign-in is listening");
+    let request = format!(
+        "GET /?state={}&{answer} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+        param("state")
+    );
+    stream
+        .write_all(request.as_bytes())
+        .expect("the sign-in takes the redirect");
+    let mut page = String::new();
+    drop(stream.read_to_string(&mut page));
+    page
 }
 
 #[cfg(test)]

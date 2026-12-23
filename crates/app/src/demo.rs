@@ -89,6 +89,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     store.save_account(&Account {
         id,
         name: None,
+        protocol: engine::Protocol::Imap,
         host: "imap.example.org".into(),
         port: 993,
         tls: TlsMode::Implicit,
@@ -100,6 +101,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     })?;
     let total = count + NEWSLETTERS.len();
     let mut inbox = None;

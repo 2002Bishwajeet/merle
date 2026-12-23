@@ -1,14 +1,18 @@
 //! The local mail database: SQLCipher-encrypted SQLite with an FTS5 search index (ADR-0003).
 
+mod agent_changes;
 mod agent_log;
 mod contacts;
 mod drafts;
+mod files;
 mod key;
 mod listing;
 mod local;
 mod messages;
 mod outbox;
 mod parts;
+mod places;
+mod pop3;
 mod search;
 mod settings;
 mod snooze;
@@ -20,21 +24,26 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
+pub use agent_changes::{
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Undone,
+};
 pub use agent_log::{
     AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
     AgentSendState, SendRefused,
 };
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
+pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
-    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_password,
+    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, PROFILE, account_credential,
     password_login, profile_directory,
 };
 pub use listing::ThreadRow;
-pub use messages::StoredMessage;
+pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
+pub use places::AttachmentPlace;
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 
@@ -90,11 +99,23 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_smtp_server.sql"),
     include_str!("../migrations/0021_agent_sends.sql"),
     include_str!("../migrations/0022_full_compare_owed.sql"),
+    include_str!("../migrations/0023_pop3.sql"),
+    include_str!("../migrations/0024_oauth.sql"),
+    include_str!("../migrations/0025_agent_recipients.sql"),
+    include_str!("../migrations/0026_pending_keys.sql"),
+    include_str!("../migrations/0027_snippets.sql"),
+    include_str!("../migrations/0028_kept_files.sql"),
+    include_str!("../migrations/0029_attachment_places.sql"),
+    include_str!("../migrations/0030_mailbox_threads.sql"),
+    include_str!("../migrations/0031_drafts_owed.sql"),
+    include_str!("../migrations/0032_agent_changes.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
 /// counted as contacts.
 const CONTACTS_BACKFILLED: usize = 9;
+/// Stores older than this schema version hold bodies stored before messages had a snippet.
+const SNIPPETS_BACKFILLED: usize = 27;
 
 /// One profile's database. Not `Sync`: give each thread its own `Store`.
 pub struct Store {
@@ -154,6 +175,9 @@ impl Store {
         }
         if applied < CONTACTS_BACKFILLED {
             contacts::backfill(&tx)?;
+        }
+        if applied < SNIPPETS_BACKFILLED {
+            messages::backfill_snippets(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -308,6 +332,41 @@ mod tests {
             let uids = store.uids(MailboxId(1)).unwrap();
             assert_eq!(uids, [Uid::new(7).unwrap()], "from version {applied}");
         }
+    }
+
+    #[test]
+    fn a_body_stored_before_snippets_gets_one_on_upgrade() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN snippet"))
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');",
+        )
+        .unwrap();
+        let raw = b"Subject: Invoice\r\nContent-Type: text/plain\r\n\r\nYour invoice is ready.\r\n";
+        conn.execute(
+            "INSERT INTO bodies (message_id, raw, complete) VALUES (1, ?1, 1)",
+            [miniz_oxide::deflate::compress_to_vec(raw, 6)],
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &test_key()).unwrap();
+        let snippet: String = store
+            .conn
+            .query_row("SELECT snippet FROM messages WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snippet, "Your invoice is ready.");
     }
 
     #[test]
@@ -493,12 +552,15 @@ mod tests {
             "draft_images",
             "drafts",
             "forgotten_contacts",
+            "kept_file_chunks",
+            "kept_files",
             "identities",
             "mailbox_messages",
             "mailboxes",
             "message_refs",
             "messages",
             "outbox",
+            "pop3_downloads",
             "search",
             "secret_keys",
             "settings",

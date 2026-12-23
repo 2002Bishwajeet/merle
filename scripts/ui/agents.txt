@@ -27,7 +27,7 @@ screenshot agents-03-approved-dark.png
 # The undo toast covers the sidebar's Settings button, so open Settings from the keyboard.
 key ctrl-,
 wait-idle
-click 0-5
+click settings/Agents
 scroll agents-enabled 3000
 wait 400
 screenshot agents-04-activity-dark.png

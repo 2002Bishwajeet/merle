@@ -1,16 +1,17 @@
 //! Finding an address's IMAP and SMTP servers (docs/prior-art/flectar.md §2.10): the domain's own
-//! configuration over HTTPS, then over plain HTTP, then Thunderbird's provider database (ISPDB),
-//! then the ISPDB entry of the provider that receives the domain's mail (its MX). The lookups
-//! run at once, and a lower-ranked answer is used only once every higher-ranked one has failed.
-//! Only the domain is sent, never the address. Answers over plain HTTP or chosen by DNS can be
-//! forged on the network, so the user confirms them before connecting.
+//! configuration over HTTPS, then Thunderbird's provider database (ISPDB), then the domain's own
+//! configuration over plain HTTP, then the ISPDB entry of the provider that receives the domain's
+//! mail (its MX). The lookups run at once, and a lower-ranked answer is used only once every
+//! higher-ranked one has failed. Only the domain is sent, never the address. Answers over plain
+//! HTTP or chosen by DNS can be forged on the network, so the user confirms them before
+//! connecting.
 //!
 //! The ISPDB parser is ported from Overlook (MIT), `overlook-provider/src/autoconfig.rs`.
 
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use crate::{SmtpServer, TlsMode};
+use crate::{Provider, SmtpServer, TlsMode};
 
 pub const ISPDB: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
@@ -37,6 +38,9 @@ pub struct Found {
     pub smtp: SmtpServer,
     pub provider: Option<String>,
     pub source: Source,
+    /// The provider whose IMAP server this is, when it signs in with OAuth 2.0 (Gmail, Microsoft
+    /// 365): it is offered instead of a password where the build has the provider's client.
+    pub oauth: Option<Provider>,
 }
 
 impl Found {
@@ -73,11 +77,11 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
             format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
             Source::Domain,
         ),
+        Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
         Candidate::Get(
             format!("http://autoconfig.{domain}/mail/config-v1.1.xml"),
             Source::DomainOverHttp,
         ),
-        Candidate::Get(format!("{ISPDB}{domain}"), Source::Ispdb),
         Candidate::Mx(domain),
     ];
     let count = candidates.len();
@@ -165,13 +169,14 @@ pub fn parse(xml: &str, email: &str, source: Source) -> Option<Found> {
     let username = username(text_in(server, "username").as_deref(), email);
     let smtp = smtp_server(xml, email).unwrap_or_else(|| SmtpServer::named_like(&host, &username));
     Some(Found {
-        host,
         port: port(server, if starttls { 143 } else { 993 }),
         starttls,
         username,
         smtp,
         provider: text_in(xml, "displayName").filter(|name| !name.is_empty()),
         source,
+        oauth: Provider::for_host(&host),
+        host,
     })
 }
 
@@ -353,7 +358,28 @@ mod tests {
                 },
                 provider: Some("Example & Co".into()),
                 source: Source::Ispdb,
+                oauth: None,
             }
+        );
+    }
+
+    #[test]
+    fn gmail_and_office365_servers_sign_in_with_oauth() {
+        let found = |imap: &str, smtp: &str| {
+            let xml = config(imap).replace("smtp.example.org", smtp);
+            parse(&xml, "ada@example.org", Source::Ispdb).map(|found| (found.oauth, found.smtp.host))
+        };
+        assert_eq!(
+            [
+                found("imap.gmail.com", "smtp.gmail.com"),
+                found("outlook.office365.com", "smtp.office365.com"),
+                found("imap.example.org", "smtp.example.org"),
+            ],
+            [
+                Some((Some(Provider::Google), "smtp.gmail.com".into())),
+                Some((Some(Provider::Microsoft), "smtp.office365.com".into())),
+                Some((None, "smtp.example.org".into())),
+            ]
         );
     }
 
@@ -511,6 +537,17 @@ mod tests {
         assert_eq!(
             (found.host.as_str(), found.trusted()),
             ("listed.example.org", true)
+        );
+    }
+
+    #[test]
+    fn the_database_outranks_the_domains_configuration_over_plain_http() {
+        let net = FakeNet::default()
+            .page(OVER_HTTP, config("plain.example.org"), Duration::ZERO)
+            .page(LISTED, config("listed.example.org"), Duration::from_millis(200));
+        assert_eq!(
+            host_and_source(found(net)),
+            Some(("listed.example.org".into(), Source::Ispdb))
         );
     }
 

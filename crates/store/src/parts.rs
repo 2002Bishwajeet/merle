@@ -105,7 +105,7 @@ impl Store {
     }
 }
 
-fn section(part: &[u32]) -> String {
+pub(crate) fn section(part: &[u32]) -> String {
     part.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
@@ -148,12 +148,14 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: engine::Protocol::Imap,
             host: "localhost".into(),
             port: 993,
             tls: TlsMode::Implicit,
             username: "a".into(),
             smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
+            oauth: None,
         };
         store.save_account(&account).unwrap();
         let inbox = Mailbox {

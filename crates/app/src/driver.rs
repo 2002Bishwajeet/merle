@@ -7,9 +7,12 @@
 //!
 //! ```text
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
+//! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
+//! update-ready 0.4.0  show that version as downloaded and ready to install on restart
+//! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
@@ -36,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::autoconfig::{self, Net};
-use engine::{MailKey, MailboxRole, Uid};
+use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
@@ -88,16 +91,35 @@ enum View {
 #[derive(Debug, PartialEq)]
 enum Command {
     Open(View),
+    Resize(Size<Pixels>),
     Seed(usize),
     Deliver(&'static [u8]),
     AgentSend,
-    Key { key: String, count: usize },
+    UpdateReady(String),
+    Progress {
+        mailbox: String,
+        done: usize,
+        total: usize,
+    },
+    Key {
+        key: String,
+        count: usize,
+    },
     Type(String),
     Click(String),
-    Drag { from: String, to: String },
+    Drag {
+        from: String,
+        to: String,
+    },
     Hover(String),
-    Scroll { target: String, pixels: f32 },
-    Drop { target: String, path: PathBuf },
+    Scroll {
+        target: String,
+        pixels: f32,
+    },
+    Drop {
+        target: String,
+        path: PathBuf,
+    },
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(ThemeMode),
@@ -140,6 +162,19 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
         "agent-send" => Command::AgentSend,
+        "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
+        "update-ready" => return Err("update-ready: missing version".into()),
+        "progress" => match argument.split_whitespace().collect::<Vec<_>>()[..] {
+            [mailbox, done, total] => match (done.parse(), total.parse()) {
+                (Ok(done), Ok(total)) => Command::Progress {
+                    mailbox: mailbox.into(),
+                    done,
+                    total,
+                },
+                _ => return Err(format!("progress: bad counts in {argument:?}")),
+            },
+            _ => return Err("progress: expected a mailbox, the messages stored and their total".into()),
+        },
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
             _ => return Err(format!("deliver: expected photos, got {argument:?}")),
@@ -178,6 +213,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "inbox" => Command::Open(View::Inbox),
             "gallery" => Command::Open(View::Gallery),
             _ => return Err(format!("open: expected inbox or gallery, got {argument:?}")),
+        },
+        "resize" => match parse_size(argument) {
+            Some((width, height)) => Command::Resize(size(px(width), px(height))),
+            None => return Err(format!("resize: expected WIDTHxHEIGHT, got {argument:?}")),
         },
         "wait" => Command::Wait(milliseconds("wait")?),
         "wait-idle" if argument.is_empty() => Command::WaitIdle(IDLE_TIMEOUT),
@@ -390,6 +429,15 @@ impl Driver {
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, view, self.size)?;
                 Ok(format!(",\"view\":\"{view:?}\""))
             }
+            Command::Resize(size) => {
+                self.size = size;
+                (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                Ok(format!(
+                    ",\"size\":\"{}x{}\"",
+                    f32::from(size.width),
+                    f32::from(size.height)
+                ))
+            }
             Command::Seed(count) => {
                 let started = Instant::now();
                 let mail = self.mail.clone();
@@ -431,6 +479,29 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"send\":{send}"))
+            }
+            Command::UpdateReady(version) => {
+                self.cx
+                    .update(|cx| crate::update::pretend_ready(&version, cx))
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::Progress { mailbox, done, total } => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail
+                            .accounts()
+                            .last()
+                            .map(|state| state.account.id)
+                            .ok_or("progress: there is no account")?;
+                        mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {
@@ -649,10 +720,35 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_flows_parse() {
+        let flows = [
+            include_str!("../../../scripts/ui/reader.txt"),
+            include_str!("../../../scripts/ui/fixture/reader.txt"),
+        ];
+        for line in flows.iter().flat_map(|flow| flow.lines()) {
+            assert!(parse(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
     fn deliver_names_a_built_in_message() {
         assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
         assert!(parse("deliver").is_err());
         assert!(parse("deliver mail.eml").is_err());
+    }
+
+    #[test]
+    fn resize_takes_a_width_and_a_height() {
+        assert_eq!(
+            [parse("resize 900x700"), parse("resize 900")],
+            [
+                Ok(Some(Command::Resize(size(
+                    Pixels::from(900.),
+                    Pixels::from(700.)
+                )))),
+                Err("resize: expected WIDTHxHEIGHT, got \"900\"".into()),
+            ]
+        );
     }
 
     #[test]
@@ -724,6 +820,20 @@ mod tests {
         );
         assert!(parse("scroll all/Inbox").is_err());
         assert!(parse("scroll all/Inbox far").is_err());
+    }
+
+    #[test]
+    fn progress_takes_a_mailbox_and_counts() {
+        assert_eq!(
+            parse("progress INBOX 3120 5040"),
+            Ok(Some(Command::Progress {
+                mailbox: "INBOX".into(),
+                done: 3120,
+                total: 5040
+            }))
+        );
+        assert!(parse("progress INBOX 3120").is_err());
+        assert!(parse("progress INBOX many 5040").is_err());
     }
 
     #[test]

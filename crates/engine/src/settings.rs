@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, MailboxRole};
+use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -13,10 +13,10 @@ pub enum Appearance {
     Dusk,
 }
 
-/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
+/// How much of each message the list shows (docs/DESIGN.md, "List row").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Density {
-    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
+    /// Two lines beside the avatar, about 84 px: sender and time, then subject and a muted snippet.
     #[default]
     Comfortable,
     /// One line, about 36 px.
@@ -56,6 +56,32 @@ keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
+keyed!(AgentTool {
+    MarkRead => "mark_read",
+    MarkUnread => "mark_unread",
+    Flag => "flag",
+    Unflag => "unflag",
+    Move => "move",
+    AddKeyword => "add_keyword",
+    RemoveKeyword => "remove_keyword",
+    Trash => "trash",
+});
+
+/// A tool through which agents change mail, each off until the user switches it on for an
+/// account. Its key is the MCP tool's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTool {
+    MarkRead,
+    MarkUnread,
+    Flag,
+    Unflag,
+    /// Moves to another mailbox agents see, or to the Archive mailbox; never into Junk or Trash.
+    Move,
+    AddKeyword,
+    RemoveKeyword,
+    /// Moves to the account's Trash mailbox, never deleting.
+    Trash,
+}
 
 /// What the user decided about a contact's OpenPGP key, as Thunderbird asks it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -68,6 +94,19 @@ pub enum Acceptance {
     Accepted,
     /// Used, and the user compared its fingerprint with its owner, or imported it.
     Verified,
+}
+
+impl Acceptance {
+    /// Whether mail is encrypted to a key of `origin` the user decided this about: not when
+    /// they rejected it, nor when it was found online and they haven't accepted it yet. A key
+    /// mail offered in its Autocrypt header is used until the user rejects it.
+    pub fn encrypts(self, origin: KeyOrigin) -> bool {
+        match self {
+            Acceptance::Rejected => false,
+            Acceptance::Undecided => !matches!(origin, KeyOrigin::Wkd | KeyOrigin::Keyserver),
+            Acceptance::Accepted | Acceptance::Verified => true,
+        }
+    }
 }
 
 /// Where a contact's OpenPGP key came from.
@@ -93,8 +132,22 @@ pub struct Settings {
     pub find_keys: bool,
     /// New messages are written in plain text, without formatting.
     pub compose_plain: bool,
+    /// The reader downloads a message up to this many bytes; a larger one waits until asked for.
+    pub max_body: u64,
+    /// Check for a new release once a day, and download it to install on restart.
+    pub check_updates: bool,
+    /// The message list column's width, in pixels at the base font size (14 px to the rem).
+    /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
+    pub list_width: u32,
     pub agents: Agents,
 }
+
+/// The narrowest the message list column goes: 22 rem.
+pub const MIN_LIST_WIDTH: u32 = 22 * 14;
+/// The width of the message list column until the user drags it: 28 rem.
+pub const DEFAULT_LIST_WIDTH: u32 = 28 * 14;
+/// The widest the message list column goes: 36 rem.
+pub const MAX_LIST_WIDTH: u32 = 36 * 14;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -105,6 +158,9 @@ impl Default for Settings {
             auto_encrypt: true,
             find_keys: true,
             compose_plain: false,
+            max_body: DEFAULT_MAX_BODY,
+            check_updates: true,
+            list_width: DEFAULT_LIST_WIDTH,
             agents: Agents::default(),
         }
     }
@@ -116,11 +172,25 @@ pub struct Agents {
     pub enabled: bool,
     /// Agents may ask to send mail, which the user approves in the app.
     pub send_with_approval: bool,
+    /// Agents may attach programs and scripts.
+    pub executable_attachments: bool,
     pub hidden_accounts: Vec<AccountId>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,
     /// Mailboxes shown or hidden against their default.
     pub mailboxes: Vec<MailboxAccess>,
+    /// The recipient allowlist (ADR-0008): the only addresses agents may draft or send to,
+    /// lowercased. Empty, they may write to no one. Only the user adds to it, in the app.
+    pub recipients: Vec<String>,
+    /// The tools agents may change mail with, per account.
+    pub tools: Vec<ToolAccess>,
+}
+
+/// A tool agents may use on an account's mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolAccess {
+    pub account: AccountId,
+    pub tool: AgentTool,
 }
 
 /// A mailbox agents see, or don't, whatever its role would have them do.
@@ -172,11 +242,37 @@ impl Agents {
         });
     }
 
+    pub fn allows_recipient(&self, email: &str) -> bool {
+        let email = email.trim().to_lowercase();
+        self.recipients.contains(&email)
+    }
+
+    pub fn allow_recipient(&mut self, email: &str, allowed: bool) {
+        let email = email.trim().to_lowercase();
+        self.recipients.retain(|kept| *kept != email);
+        if allowed {
+            self.recipients.push(email);
+        }
+    }
+
+    pub fn allows_tool(&self, account: AccountId, tool: AgentTool) -> bool {
+        self.sees_account(account) && self.tools.contains(&ToolAccess { account, tool })
+    }
+
+    pub fn allow_tool(&mut self, account: AccountId, tool: AgentTool, allowed: bool) {
+        let access = ToolAccess { account, tool };
+        self.tools.retain(|&kept| kept != access);
+        if allowed {
+            self.tools.push(access);
+        }
+    }
+
     /// Drops what was set for `account`, as when it is removed.
     pub fn forget(&mut self, account: AccountId) {
         self.hidden_accounts.retain(|&hidden| hidden != account);
         self.decrypt_accounts.retain(|&allowed| allowed != account);
         self.mailboxes.retain(|access| access.account != account);
+        self.tools.retain(|access| access.account != account);
     }
 }
 
@@ -269,8 +365,64 @@ mod tests {
         agents.show_account(ADA, false);
         agents.allow_decryption(ADA, true);
         agents.show_mailbox(ADA, "Spam", true);
+        agents.allow_tool(ADA, AgentTool::Trash, true);
         agents.forget(ADA);
         assert_eq!(agents, enabled());
+    }
+
+    #[test]
+    fn the_recipient_allowlist_is_empty_by_default() {
+        assert!(!enabled().allows_recipient("bob@example.com"));
+    }
+
+    #[test]
+    fn the_recipient_allowlist_ignores_case() {
+        let mut agents = enabled();
+        agents.allow_recipient(" Bob@Example.com ", true);
+        assert_eq!(
+            (
+                agents.allows_recipient("bob@example.COM"),
+                agents.allows_recipient("eve@example.com"),
+                agents.recipients.clone()
+            ),
+            (true, false, vec!["bob@example.com".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_recipient_allowlist_keeps_an_address_once_and_drops_it() {
+        let mut agents = enabled();
+        agents.allow_recipient("bob@example.com", true);
+        agents.allow_recipient("BOB@example.com", true);
+        let kept = agents.recipients.len();
+        agents.allow_recipient("Bob@example.com", false);
+        assert_eq!((kept, agents.allows_recipient("bob@example.com")), (1, false));
+    }
+
+    #[test]
+    fn agent_tools_are_off_until_switched_on_per_account() {
+        let mut agents = enabled();
+        let off = AgentTool::ALL.iter().any(|&tool| agents.allows_tool(ADA, tool));
+        agents.allow_tool(ADA, AgentTool::MarkRead, true);
+        agents.allow_tool(ADA, AgentTool::MarkRead, true);
+        assert_eq!(
+            (
+                off,
+                agents.allows_tool(ADA, AgentTool::MarkRead),
+                agents.allows_tool(ADA, AgentTool::Trash),
+                agents.allows_tool(AccountId(2), AgentTool::MarkRead),
+                agents.tools.len()
+            ),
+            (false, true, false, false, 1)
+        );
+    }
+
+    #[test]
+    fn a_hidden_account_allows_no_tool() {
+        let mut agents = enabled();
+        agents.allow_tool(ADA, AgentTool::Flag, true);
+        agents.show_account(ADA, false);
+        assert!(!agents.allows_tool(ADA, AgentTool::Flag));
     }
 
     #[test]
@@ -290,6 +442,9 @@ mod tests {
                 && Accent::ALL
                     .iter()
                     .all(|&value| Accent::from_key(value.key()) == Some(value))
+                && AgentTool::ALL
+                    .iter()
+                    .all(|&value| AgentTool::from_key(value.key()) == Some(value))
         );
     }
 }

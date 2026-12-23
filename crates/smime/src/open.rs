@@ -38,6 +38,9 @@ pub struct Opened {
     pub encrypted: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
+    /// The signature covers the Subject shown: the signed content carries protected headers
+    /// (RFC 9788) whose Subject is the message's.
+    pub subject_signed: bool,
     /// The entity `message` was read from: the decrypted one, or the signed one. The part
     /// numbers of its attachments count within it. `None` when `message` is the raw message.
     pub entity: Option<Vec<u8>>,
@@ -80,22 +83,22 @@ const BROKEN: SignatureCheck = SignatureCheck {
 /// neither encrypted nor signed. The errors are all about encrypted data it can't open.
 pub fn open(raw: &[u8], identities: &[Identity], roots: &[Certificate], now: SystemTime) -> Result<Opened> {
     let outer = parse(raw);
-    let Some(payload) = smime_payload(raw) else {
+    let opened = match smime_payload(raw) {
+        Some(payload) => open_payload(payload, identities, roots, now, true)?,
+        None => None,
+    };
+    let Some(mut opened) = opened else {
         return Ok(Opened {
             message: outer,
             encrypted: false,
             signature: None,
+            subject_signed: false,
             entity: None,
         });
     };
-    let Some(mut opened) = open_payload(payload, identities, roots, now, true)? else {
-        return Ok(Opened {
-            message: outer,
-            encrypted: false,
-            signature: None,
-            entity: None,
-        });
-    };
+    opened.subject_signed = opened.signature.is_some()
+        && opened.message.protected_headers
+        && opened.message.envelope.subject == outer.envelope.subject;
     opened.message.envelope = outer.envelope;
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
@@ -154,6 +157,7 @@ fn open_payload(
         message: parse(&entity),
         encrypted: false,
         signature: Some(check),
+        subject_signed: false,
         entity: Some(entity),
     }))
 }
@@ -174,6 +178,7 @@ fn open_enveloped(
             message: parse(&entity),
             encrypted: false,
             signature: matches!(shown_as_it_is, Some(Err(_))).then_some(BROKEN),
+            subject_signed: false,
             entity: Some(entity),
         },
     };

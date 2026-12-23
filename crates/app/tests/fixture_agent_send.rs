@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::Profile;
 use app::mail::{Mail, NewAccount};
-use engine::Account;
+use engine::{Account, Connect};
 use gpui_kit::{Entity, TestAppContext};
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_store::Store;
 use rmcp::ServiceExt as _;
 use rmcp::model::CallToolRequestParams;
@@ -36,6 +36,7 @@ fn alice() -> NewAccount {
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
         smtp: None,
+        oauth: None,
     }
 }
 
@@ -126,6 +127,7 @@ async fn fixture_an_agent_send_approved_in_the_app_reaches_the_fixture(cx: &mut 
             |settings| {
                 settings.agents.enabled = true;
                 settings.agents.send_with_approval = true;
+                settings.agents.allow_recipient(fixture::BOB.email, true);
             },
             cx,
         )

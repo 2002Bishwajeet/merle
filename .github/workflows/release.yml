@@ -1,15 +1,21 @@
-# Beta releases: a `v*` tag builds Merle on Linux, macOS and Windows and publishes the archives as a GitHub
-# pre-release. Installers (AppImage, .deb, .dmg, NSIS) replace the archives with #272; signing with #270 and #273.
+# Beta releases: a `v*` tag builds the installers on Linux (AppImage, .deb), macOS (.dmg, signed with the Developer
+# ID certificate, notarised and stapled) and Windows (NSIS) with scripts/release/package.sh, and publishes them as a
+# GitHub pre-release whose notes are docs/releases/<tag>.md followed by the merged PRs. The tag must match the
+# workspace version. Signing secrets live in the `release` environment, which only `v*` tags can use: re-run a
+# release with `gh workflow run release.yml --ref <tag>`. docs/RELEASING.md has the steps.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to build and publish
-        required: true
+  # A PR that changes packaging builds the installers unsigned, so a release never meets a broken workflow first.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release/**
+      - packaging/**
+      - crates/app/Cargo.toml
 
 permissions:
   contents: read
@@ -17,7 +23,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   build:
@@ -30,60 +37,139 @@ jobs:
           - { name: macos-arm64, os: macos-15 }
           - { name: windows-x86_64, os: windows-2025 }
     runs-on: ${{ matrix.os }}
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     timeout-minutes: 90
-    # Windows doesn't build yet (#271): its archive is left out of the release until it does.
-    continue-on-error: ${{ matrix.os == 'windows-2025' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.RELEASE == 'true' && env.TAG || '' }}
       - run: rustup show active-toolchain || rustup toolchain install
       - if: runner.os == 'Linux'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - run: cargo build --release --locked -p app -p mail-mcp
-      - name: Package
+      - name: Check the tag matches the workspace version
+        if: env.RELEASE == 'true'
         shell: bash
         run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          test "v$version" = "$TAG" || { echo "tag $TAG does not match workspace version $version" >&2; exit 1; }
+      - run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Package
+        if: runner.os != 'macOS' || env.RELEASE != 'true'
+        # Windows doesn't build yet (#271): its installer is left out until it does, without failing the check.
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: scripts/release/package.sh dist
+      - name: Package, sign and notarise (macOS)
+        if: runner.os == 'macOS' && env.RELEASE == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: |
           set -euo pipefail
-          dir="merle-${TAG}-${{ matrix.name }}"
-          mkdir -p "$dir"
-          cp LICENSE README.md "$dir/"
-          case "$RUNNER_OS" in
-            Linux)
-              cp target/release/merle target/release/merle-mcp "$dir/"
-              cp packaging/linux/merle.desktop docs/brand/icons/merle-256.png "$dir/"
-              tar czf "$dir.tar.gz" "$dir" ;;
-            macOS)
-              cp target/release/merle target/release/merle-mcp "$dir/"
-              ditto -c -k --keepParent "$dir" "$dir.zip" ;;
-            Windows)
-              cp target/release/merle.exe target/release/merle-mcp.exe "$dir/"
-              7z a "$dir.zip" "$dir" >/dev/null ;;
-          esac
-      - uses: actions/upload-artifact@v7
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kp=$(openssl rand -hex 24)
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          curl -fsSL -o "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/g2.cer" -k "$kc" >/dev/null
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$kc" | awk -v t="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($0, t) {print $2; exit}')
+          test -n "$identity"
+
+          export APPLE_SIGNING_IDENTITY="$identity"
+          export APPLE_API_KEY="$APPLE_API_KEY_ID" APPLE_API_ISSUER="$APPLE_API_ISSUER_ID"
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$APPLE_API_KEY_PATH"
+          scripts/release/package.sh dist
+
+          dmg=$(ls dist/Merle_*.dmg)
+          codesign --verify --deep --strict dist/Merle.app
+          codesign --verify --strict "$dmg"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" --wait --output-format json > "$RUNNER_TEMP/notary.json"
+          status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$RUNNER_TEMP/notary.json")
+          echo "notarisation: $status"
+          test "$status" = Accepted
+          xcrun stapler staple "$dmg"
+          spctl --assess --type open --context context:primary-signature -v "$dmg"
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          security list-keychains -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/cert.p12"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
-          path: merle-*.*
-          if-no-files-found: error
+          path: |
+            dist/merle_*.AppImage
+            dist/merle_*.deb
+            dist/Merle_*.dmg
+            dist/*-setup.exe
+            dist/Merle.app.tar.gz
+            dist/*.sig
+          # Windows doesn't build yet (#271): a missing setup only warns until it does.
+          if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
-      - name: Publish the pre-release
+      - run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # Without the update-signing secret the installers still publish, with no manifest for the updater to read.
+          manifest=()
+          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            src/scripts/release/manifest.sh dist "$TAG"
+            manifest=(latest.json latest.json.sig)
+          else echo "::warning::no update-signing key: publishing $TAG without latest.json"; fi
           cd dist
-          ls merle-* >/dev/null
-          sha256sum merle-* > SHA256SUMS
-          gh release create "$TAG" merle-* SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --generate-notes \
-            --title "Merle ${TAG#v}"
+          shopt -s nullglob
+          files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
+          [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
+          sha256sum "${files[@]}" > SHA256SUMS
+          # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
+          prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
+          {
+            cat "../src/docs/releases/$TAG.md"
+            echo
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
+          } > notes.md
+          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
+          # and becomes the latest release.
+          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
+          else kind=(--latest); title="Merle ${TAG#v}"; fi
+          gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+            --notes-file notes.md --title "$title"

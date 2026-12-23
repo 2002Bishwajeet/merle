@@ -1,6 +1,6 @@
 [package]
 name = "mail-mcp"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -14,25 +14,33 @@ name = "merle-mcp"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 engine = { path = "../engine" }
 getrandom = "0.4"
+# Attachments for agents (#415): pure-Rust, permissive decoders only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
+lopdf = { version = "0.48", default-features = false }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-store = { path = "../store" }
+quick-xml = "0.41"
 rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 unicode-normalization = "0.1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+flate2 = "1"
 mail-mcp = { path = ".", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }
 rmcp = { version = "3.13", default-features = false, features = ["client", "server", "macros", "transport-io"] }

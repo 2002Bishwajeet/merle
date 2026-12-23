@@ -51,7 +51,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **List column.**
   - A 48 px header holds the title (16/600) with its count in `mute` after an en space, and the list actions on the right.
   - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
-  - Width: preferred 28 rem, min 22 rem, max 36 rem, resizable and persisted.
+  - Width: preferred 392 px, min 308 px, max 504 px (a rem is 16 px), resizable and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
 - **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the sheet; Enter or a click pushes the reader over it, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
 
@@ -61,7 +61,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 |---|---|---|
 | Height | ~84 px, 12 px padding | 36 px |
 | Leading lane | 32 px avatar (initial on its tint) | 8 px unread dot lane |
-| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 12 rem) · subject — snippet · time |
+| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 168 px) · subject — snippet · time |
 
 - **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
 - **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the avatar lane's corner (comfortable) or in the dot lane (compact).
@@ -183,7 +183,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Control height | 32 (toolbar, top bar, chrome), 40 (forms, onboarding, Compose) |
 | Header height | 48 for the top bar and every pane header, so titles share a baseline |
 | Rows | list ~84 comfortable (two lines, 12 px padding) / 36 compact; sidebar 36 |
-| Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
+| Widths | sidebar 232 (rail 56); list 392 (308–504); reader body ~660; settings panel ~640 |
 
 **Where tokens live in code.**
 - Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.

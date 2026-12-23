@@ -132,12 +132,6 @@ fn find_in(
         .unwrap()
 }
 
-fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Bounds<gpui_kit::Pixels> {
-    find_in(cx, window, id)
-        .unwrap_or_else(|| panic!("no element {id}"))
-        .bounds()
-}
-
 /// The demo inbox with the compose pane open on a reply to the newest message.
 async fn replying(cx: &mut TestAppContext) -> Opened {
     let opened = open_inbox(cx).await;
@@ -315,6 +309,17 @@ async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mu
 async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
     let opened = open_inbox(cx).await;
     assert_eq!(selected_row(cx, &opened.inbox), Some(0));
+}
+
+#[gpui_kit::test]
+async fn archiving_collapses_the_row_unless_motion_is_reduced(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "e");
+    assert!(cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    press(cx, *window, "e");
+    assert!(!cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
 }
 
 #[gpui_kit::test]
@@ -598,6 +603,148 @@ async fn the_sidebar_lists_each_accounts_mailboxes_under_its_address_with_their_
             sidebar_entry("demo2@example.org", "Inbox, 5 unread", false),
         ]
     );
+}
+
+fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Bounds<gpui_kit::Pixels> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_top_bar_holds_the_mark_the_centred_search_and_the_account_button(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let [bar, mark, search, account] =
+        ["top-bar", "mark", "search", "account"].map(|id| bounds_of(cx, *window, id));
+    let width = app::theme::window_size().width;
+    assert_eq!(
+        (bar.origin.y, bar.size.height, mark.size, search.size),
+        (px(0.), px(48.), size(px(24.), px(24.)), size(px(560.), px(32.)))
+    );
+    assert!(
+        mark.right() < search.left() && search.right() < account.left() && account.right() <= width,
+        "mark {mark:?}, search {search:?}, account {account:?}"
+    );
+    assert!(
+        (search.center().x - width / 2.).abs() < px(1.),
+        "the search is centred: {search:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_slash_focuses_the_search_in_the_top_bar(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "dentist");
+    let found = row_count(cx, inbox);
+    let (search, bar) = (
+        bounds_of(cx, *window, "search"),
+        bounds_of(cx, *window, "top-bar"),
+    );
+    assert_eq!(found, 1);
+    assert!(
+        search.bottom() <= bar.bottom(),
+        "search {search:?}, top bar {bar:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_sheet_butts_against_the_sidebar_and_top_bar_inset_from_the_window_edge(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let sheet = bounds_of(cx, *window, "sheet");
+    let window_size = app::theme::window_size();
+    assert_eq!(
+        (sheet.left(), sheet.top(), sheet.right(), sheet.bottom()),
+        (
+            px(232.),
+            px(48.),
+            window_size.width - px(8.),
+            window_size.height - px(8.)
+        )
+    );
+}
+
+/// The sidebar's rows top to bottom, by the name read aloud for each.
+fn sidebar_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all("sidebar-item")
+            .into_iter()
+            .map(|item| item.label().unwrap_or_default().to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_in_order(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let labels = sidebar_labels(cx, *window);
+    assert_eq!(
+        labels,
+        [
+            "Inbox, 12 unread",
+            "Snoozed",
+            "Sent",
+            "Drafts",
+            "Archive",
+            "Junk",
+            "Trash",
+            "demo1@example.org",
+            "Scheduled",
+            "Settings",
+        ]
+    );
+    let compose = bounds_of(cx, *window, "sidebar-compose");
+    let (first, new_folder) = cx
+        .update_window(*window, |_, window, _| {
+            (
+                window.find_all("sidebar-item")[0].bounds(),
+                window.try_find("new-folder/demo1@example.org").is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!((compose.size.height, new_folder), (px(40.), true));
+    assert!(
+        compose.bottom() <= first.top(),
+        "Compose {compose:?} above {first:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn sidebar_rows_are_36_px(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let heights: Vec<_> = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all("sidebar-item")
+                .into_iter()
+                .map(|item| item.bounds().size.height)
+                .collect()
+        })
+        .unwrap();
+    assert!(
+        !heights.is_empty() && heights.iter().all(|height| *height == px(36.)),
+        "{heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn pressing_c_and_clicking_compose_open_a_new_message(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let composing = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).compose().is_some());
+    press(cx, *window, "c");
+    let pressed = composing(cx);
+    press(cx, *window, "escape");
+    let closed = composing(cx);
+    click(cx, *window, "sidebar-compose");
+    assert_eq!((pressed, closed, composing(cx)), (true, false, true));
 }
 
 /// Clicks `account`'s `mailbox` in the sidebar; the mailbox listed then, its number of threads, and
@@ -1290,16 +1437,107 @@ async fn enter_on_the_welcome_opens_the_account_setup(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_add_account_skips_the_welcome(cx: &mut TestAppContext) {
+async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "settings-add-account");
+    let (welcome, screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (
+            inbox.welcome().is_some(),
+            inbox.setup().is_some(),
+            inbox.settings().is_some(),
+        )
+    });
+    let (dialog, form, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("setup-form").is_some(),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "cancel-setup");
+    let closed = cx
+        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
     assert_eq!(
-        cx.update(|cx| {
-            let inbox = inbox.read(cx);
-            (inbox.welcome().is_some(), inbox.setup().is_some())
-        }),
-        (false, true)
+        (welcome, screen, settings, dialog, form, save, closed),
+        (false, false, true, true, true, Some("Sign in".to_owned()), false)
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        let id = app::demo::seed(store, GENERATED).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = port;
+        store.save_account(&account).unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    let id = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].account.id);
+    for item in ["account-menu", "edit-account"] {
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::Name(format!("{item}-{}", id.0).into()), cx);
+        })
+        .unwrap();
+        settle(cx, *window);
+    }
+    let (screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (inbox.setup().is_some(), inbox.settings().is_some())
+    });
+    let (dialog, closable, imap, smtp, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.try_find("setup-host").is_some(),
+                window.try_find("setup-smtp-host").is_some(),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "setup-password");
+    type_text(cx, *window, "app-password");
+    click(cx, *window, "add-account");
+    press(cx, *window, "escape");
+    let (open_while_saving, closable_while_saving, saving) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.find("add-account").disabled(),
+            )
+        })
+        .unwrap();
+    drop(silent);
+    assert_eq!(
+        (screen, settings, dialog, closable, imap, smtp, save),
+        (false, true, true, true, true, true, Some("Save".to_owned()))
+    );
+    assert_eq!(
+        (open_while_saving, closable_while_saving, saving),
+        (true, false, Some(true)),
+        "a dialog closed mid-check would drop it between keeping the password and saving"
     );
 }
 
@@ -1503,7 +1741,7 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
 async fn compact_rows_chosen_in_settings_apply_at_once_and_are_kept_in_the_store(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-1");
+    click_area(cx, *window, "Appearance");
     click(cx, *window, "density-compact");
     press(cx, *window, "escape");
     let (shown, kept, open) = cx.update(|cx| {
@@ -1528,7 +1766,7 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let height = cx
         .update_window(*window, |_, window, _| {
             window
@@ -1554,7 +1792,7 @@ async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut 
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     cx.update_window(*window, |_, window, cx| {
         window.render_frame(cx);
@@ -1588,7 +1826,7 @@ async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
     })
     .await;
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "0-4");
+    click_area(cx, *window, "Encryption");
     let remove = ElementId::Name(format!("remove-certificate-{fingerprint}").into());
     let height = cx
         .update_window(*window, |_, window, _| {
@@ -1598,6 +1836,177 @@ async fn settings_lists_a_contacts_certificate(cx: &mut TestAppContext) {
     assert!(
         height.is_some_and(|height| height > px(0.)),
         "no visible certificate row: {height:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_open_in_the_sheet_with_the_areas_in_the_sidebar(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    settle(cx, *window);
+    let areas = sidebar_labels(cx, *window);
+    let shell = ["top-bar", "sheet"].map(|id| find_in(cx, *window, id).is_some());
+    let sheet = bounds_of(cx, *window, "sheet");
+    click_area(cx, *window, "Encryption");
+    let title = find_in(cx, *window, "settings-title").expect("the view has a title");
+    let titled = (
+        title.label().map(str::to_owned),
+        title.bounds().size.height,
+        sheet.contains(&title.bounds().origin),
+    );
+    press(cx, *window, "escape");
+    let open = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!(
+        (areas, shell, titled, open),
+        (
+            app::settings::Area::ALL
+                .map(|area| area.label().to_owned())
+                .to_vec(),
+            [true, true],
+            (Some("Encryption".to_owned()), px(32.), true),
+            false
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Notifications");
+    let label = bounds_of(cx, *window, "label/Desktop");
+    let panel = bounds_of(cx, *window, "panel/Desktop");
+    let switch = bounds_of(cx, *window, "notify-new-mail");
+    click_area(cx, *window, "Appearance");
+    let (light, dark) = (
+        bounds_of(cx, *window, "appearance-light"),
+        bounds_of(cx, *window, "appearance-dark"),
+    );
+    let role = find_in(cx, *window, "appearance-dark").and_then(|choice| choice.role());
+    assert_eq!(
+        (
+            (label.size.width, label.right() < panel.left()),
+            panel.size.width,
+            (switch.size.width, switch.size.height),
+            (panel.right() - switch.right(), switch.left() > panel.left()),
+            ((dark.left() - light.right()).abs() <= px(1.), role),
+        ),
+        (
+            (px(320.), true),
+            px(640.),
+            (px(28.), px(16.)),
+            (px(16.), true),
+            (true, Some(Role::Button)),
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_setting_saves_itself_and_shows_saved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Appearance");
+    let before = find_in(cx, *window, "settings-saved").is_some();
+    click(cx, *window, "density-compact");
+    let stamp = find_in(cx, *window, "settings-saved").and_then(|stamp| stamp.label().map(str::to_owned));
+    let kept = cx.update(|cx| inbox.read(cx).mail().read(cx).store().settings().unwrap().density);
+    assert_eq!(
+        (before, stamp, kept),
+        (false, Some("Saved".to_owned()), Density::Compact)
+    );
+}
+
+/// The labels of the open menu's items, in order.
+fn menu_items(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Clicks Settings' `area` in the sidebar.
+fn click_area(cx: &mut TestAppContext, window: AnyWindowHandle, area: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let (row, _) = sidebar_item(window, "settings", area);
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+/// The open dialog's name, and its confirming button's label.
+fn dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Option<String>, Option<String>) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let title = window
+            .find_all_by_role(Role::AlertDialog)
+            .first()
+            .and_then(|dialog| dialog.label().map(str::to_owned));
+        let ok = window.try_find("ok").and_then(|ok| ok.label().map(str::to_owned));
+        (title, ok)
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click(cx, *window, "account-menu-1");
+    click(cx, *window, "rename-account-1");
+    let asked = dialog(cx, *window);
+    type_in_focus(cx, *window, "Work");
+    click(cx, *window, "ok");
+    let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx, *window);
+    press(cx, *window, "escape");
+    let open = cx.update(|cx| inbox.read(cx).settings().is_some());
+    assert_eq!(
+        (asked, label, open),
+        (
+            (Some("Rename account".to_owned()), Some("Save".to_owned())),
+            "Work".to_owned(),
+            false
+        ),
+        "Esc after the dialog closes returns to the mail"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    let row = find_in(cx, *window, "account-1").is_some();
+    click(cx, *window, "account-menu-1");
+    let items = menu_items(cx, *window);
+    click(cx, *window, "remove-account-1");
+    let asked = dialog(cx, *window);
+    let kept = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts().len());
+    assert_eq!(
+        (row, items, asked, kept),
+        (
+            true,
+            [
+                "Test connection",
+                "Edit servers\u{2026}",
+                "Rename\u{2026}",
+                "Remove account\u{2026}"
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            (
+                Some("Remove \u{201c}demo1@example.org\u{201d}?".to_owned()),
+                Some("Remove".to_owned())
+            ),
+            1
+        )
     );
 }
 
@@ -1803,4 +2212,282 @@ async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext
         (names(cx, inbox).contains(&"Receipts".to_owned()), shown),
         (false, Some(inbox_id))
     );
+}
+
+/// The reader toolbar's buttons, left to right.
+const TOOLBAR: [&str; 5] = ["archive", "delete", "snooze", "move", "read"];
+
+fn toolbar_buttons(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<ElementSnapshot> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        TOOLBAR.map(|id| window.find(id)).to_vec()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let buttons = toolbar_buttons(cx, *window);
+    let toolbar = bounds_of(cx, *window, "reader-toolbar");
+    let header = bounds_of(cx, *window, "reader-header");
+    let tooltips: Vec<_> = buttons
+        .iter()
+        .map(|button| button.description().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        tooltips[..4],
+        ["Archive", "Delete", "Snooze", "Move"].map(|label| Some(label.to_owned()))
+    );
+    assert!(
+        tooltips[4]
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Mark ")),
+        "{:?}",
+        tooltips[4]
+    );
+    let bounds: Vec<_> = buttons.iter().map(ElementSnapshot::bounds).collect();
+    assert!(
+        bounds
+            .iter()
+            .all(|button| button.size.height == px(32.) && button.size.width > px(32.)),
+        "labelled 32 px buttons: {bounds:?}"
+    );
+    let gap = |left: usize| bounds[left + 1].left() - bounds[left].right();
+    assert!(
+        gap(1) > gap(0) && gap(3) > gap(2) && gap(1) == gap(3),
+        "a rule splits Archive Delete | Snooze Move | Mark unread: {bounds:?}"
+    );
+    assert_eq!(toolbar.size.height, px(48.));
+    assert!(
+        toolbar.bottom() <= header.top(),
+        "toolbar {toolbar:?} over header {header:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn below_1200_px_the_reader_toolbar_collapses_to_icons_with_their_tooltips(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    cx.simulate_window_resize(*window, size(px(1100.), px(800.)));
+    settle(cx, *window);
+    let buttons = toolbar_buttons(cx, *window);
+    let sizes: Vec<_> = buttons.iter().map(|button| button.bounds().size).collect();
+    assert!(
+        sizes.iter().all(|button| *button == size(px(32.), px(32.))),
+        "icons alone: {sizes:?}"
+    );
+    assert_eq!(
+        (buttons[0].label(), buttons[0].description()),
+        (Some("Archive"), Some("Archive"))
+    );
+}
+
+#[gpui_kit::test]
+async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let [header, subject, chip, avatar, sender, address, recipients, date] = [
+        "reader-header",
+        "reader-subject",
+        "folder-chip",
+        "reader-avatar",
+        "reader-sender",
+        "reader-address",
+        "reader-recipients",
+        "reader-date",
+    ]
+    .map(|id| bounds_of(cx, *window, id));
+    let trust_line = find_in(cx, *window, "trust-line");
+    assert!(
+        subject.size.height >= px(28.) && f32::from(subject.size.height) % 28. == 0.,
+        "the subject is set in 28 px lines: {subject:?}"
+    );
+    assert!(
+        chip.left() >= subject.left() && chip.top() >= subject.top() && chip.bottom() <= avatar.top(),
+        "the folder chip follows the subject: {chip:?} after {subject:?}"
+    );
+    assert_eq!(avatar.size, size(px(40.), px(40.)));
+    assert!(
+        avatar.top() >= subject.bottom()
+            && avatar.right() < sender.left()
+            && sender.right() <= address.left()
+            && recipients.top() >= sender.bottom()
+            && recipients.left() == sender.left(),
+        "avatar {avatar:?}, sender {sender:?}, address {address:?}, recipients {recipients:?}"
+    );
+    assert!(
+        date.left() > address.right() && header.right() - date.right() <= px(40.),
+        "the date is right-aligned: {date:?} in {header:?}"
+    );
+    assert!(trust_line.is_none(), "plain mail has no trust line");
+}
+
+#[gpui_kit::test]
+async fn original_and_simplified_is_a_segmented_control(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let reader = reader(cx, inbox);
+    let selected = |cx: &mut TestAppContext| {
+        ["show-original", "show-simplified"]
+            .map(|id| find_in(cx, *window, id).and_then(|button| button.checked()))
+    };
+    let original = selected(cx);
+    click(cx, *window, "show-simplified");
+    let simplified = (selected(cx), cx.update(|cx| reader.read(cx).view()));
+    click(cx, *window, "show-original");
+    let back = cx.update(|cx| reader.read(cx).view());
+    assert_eq!(original[0], Some(true));
+    assert_ne!(original[1], Some(true));
+    assert_eq!(simplified.0[1], Some(true));
+    assert_eq!((simplified.1, back), (BodyView::Simplified, BodyView::Original));
+}
+
+#[gpui_kit::test]
+async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    cx.simulate_window_resize(*window, size(px(1800.), px(900.)));
+    settle(cx, *window);
+    let (pane, content) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.find(("message-body", NEWEST_NEWSLETTER)).bounds(),
+                window.find(("message-content", NEWEST_NEWSLETTER)).bounds(),
+            )
+        })
+        .unwrap();
+    let [reply, reply_all, forward] = ["reply", "reply-all", "forward"].map(|id| bounds_of(cx, *window, id));
+    assert_eq!(content.size.width.round(), px(660.));
+    assert!(
+        (content.center().x - pane.center().x).abs() < px(1.) && content.left() - pane.left() >= px(36.),
+        "centred: {content:?} in {pane:?}"
+    );
+    assert!(
+        reply.top() >= pane.bottom()
+            && (reply.left() - content.left()).abs() < px(1.)
+            && reply.right() < reply_all.left()
+            && reply_all.right() < forward.left(),
+        "reply {reply:?}, reply all {reply_all:?}, forward {forward:?} under {pane:?}"
+    );
+    click(cx, *window, "reply");
+    assert!(find_in(cx, *window, "compose").is_some(), "Reply opens a reply");
+}
+
+#[gpui_kit::test]
+async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let [bar, load, always] = [
+        "remote-bar",
+        "toggle-remote-content",
+        "always-load-remote-content",
+    ]
+    .map(|id| bounds_of(cx, *window, id));
+    let content = cx
+        .update_window(*window, |_, window, _| {
+            window.find(("message-content", NEWEST_NEWSLETTER)).bounds()
+        })
+        .unwrap();
+    assert_eq!(bar.size.height, px(28.));
+    assert!(
+        (bar.left() - content.left()).abs() < px(1.) && (bar.right() - content.right()).abs() < px(1.),
+        "aligned to the body column: {bar:?}, {content:?}"
+    );
+    assert!(
+        load.right() < always.left()
+            && always.right() <= bar.right()
+            && (always.center().y - bar.center().y).abs() < px(1.),
+        "one line: load {load:?}, always {always:?} in {bar:?}"
+    );
+}
+
+fn is_shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+fn resize(cx: &mut TestAppContext, window: AnyWindowHandle, width: f32, height: f32) {
+    cx.simulate_window_resize(window, size(px(width), px(height)));
+    settle(cx, window);
+}
+
+#[gpui_kit::test]
+async fn narrow_window_shows_one_pane_at_a_time(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    let reader_id = ("message-body", NEWEST_NEWSLETTER);
+    assert_eq!(
+        (
+            is_shown(cx, *window, "list-column"),
+            is_shown(cx, *window, reader_id)
+        ),
+        (true, false)
+    );
+    for _ in 0..15 {
+        press(cx, *window, "j");
+    }
+    settle(cx, *window);
+    let row = selected_row(cx, inbox);
+    let offset = cx.update(|cx| inbox.read(cx).list_scroll_offset(cx));
+    assert!(
+        row.is_some() && offset < px(0.),
+        "row {row:?}, scrolled {offset:?}"
+    );
+    press(cx, *window, "enter");
+    assert!(!is_shown(cx, *window, "list-column"));
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    assert!(is_shown(cx, *window, "list-column"));
+    assert_eq!(selected_row(cx, inbox), row);
+    assert_eq!(cx.update(|cx| inbox.read(cx).list_scroll_offset(cx)), offset);
+    resize(cx, *window, 1280., 800.);
+    assert!(is_shown(cx, *window, "list-column"));
+}
+
+#[gpui_kit::test]
+async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let wide = bounds_of(cx, *window, "sheet").left();
+    resize(cx, *window, 1100., 800.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    let rail = bounds_of(cx, *window, "sheet").left();
+    let mark = bounds_of(cx, *window, "mark");
+    let labels = sidebar_labels(cx, *window);
+    assert_eq!((wide, rail), (px(232.), px(56.)));
+    assert!(
+        mark.left() < px(56.) + px(16.) && mark.top() < px(48.),
+        "mark {mark:?}"
+    );
+    assert!(
+        !labels.is_empty() && labels.iter().all(|label| !label.is_empty()),
+        "{labels:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let rem = 14.;
+    let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
+    assert_eq!(width(cx), px(28. * rem));
+    for (asked, kept) in [(400, 400), (10, 22 * 14), (5000, 36 * 14)] {
+        cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(asked, cx)));
+        settle(cx, *window);
+        let saved = cx.update(|cx| {
+            inbox
+                .read(cx)
+                .mail()
+                .read(cx)
+                .store()
+                .settings()
+                .unwrap()
+                .list_width
+        });
+        assert_eq!(
+            (saved, width(cx)),
+            (kept, px(f32::from(u16::try_from(kept).unwrap())))
+        );
+    }
 }

@@ -291,6 +291,89 @@ async fn part_of_a_message_the_server_lost_is_gone() {
     assert_eq!(result, Err(Error::Gone));
 }
 
+/// A short text and an attachment of `len` bytes.
+fn attached_of(len: usize) -> Vec<u8> {
+    format!(
+        "From: Bob <bob@example.org>\r\nTo: ada@example.org\r\nSubject: Data\r\n\
+         Message-ID: <data@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nThe data.\r\n\
+         --b\r\nContent-Type: application/octet-stream; name=\"data.bin\"\r\n\
+         Content-Disposition: attachment; filename=\"data.bin\"\r\n\r\n{}\r\n--b--\r\n",
+        "a".repeat(len)
+    )
+    .into_bytes()
+}
+
+/// The bytes `fetch_part` writes of `part` of `message`, and what it returns.
+async fn written(
+    server: &FakeServer,
+    store: &mut Store,
+    message: MessageId,
+    part: &[u32],
+) -> (Vec<u8>, engine::Result<()>) {
+    let mut out = Vec::new();
+    let result = fetch_part(&mut session(server).await, store, message, part, |chunk, _| {
+        out.extend_from_slice(chunk);
+        Ok(())
+    })
+    .await;
+    (out, result)
+}
+
+#[tokio::test]
+async fn part_fetch_stops_at_the_part_size() {
+    let chunk = 1024 * 1024;
+    let (server, mut store) = synced(&[attached_of(chunk)]).await;
+    let mut probe = session(&server).await;
+    probe.select("INBOX").await.unwrap();
+    let structure = probe.fetch_structures(&[uid(1)]).await.unwrap().pop().unwrap();
+    assert_eq!(structure.body.parts[1].size, chunk as u64);
+    server.keep_sending_parts();
+    let message = id(&store, 1);
+    let (out, result) = written(&server, &mut store, message, &[2]).await;
+    assert_eq!((out, result), ("a".repeat(chunk).into_bytes(), Ok(())));
+}
+
+#[tokio::test]
+async fn part_fetch_from_a_server_that_keeps_sending_is_a_protocol_error() {
+    let (server, mut store) = synced(&[attached_of(100)]).await;
+    server.keep_sending_parts();
+    let message = id(&store, 1);
+    let (out, result) = written(&server, &mut store, message, &[2]).await;
+    assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+    assert!(out.len() <= 100, "{}", out.len());
+}
+
+#[tokio::test]
+async fn part_fetch_accepts_a_part_longer_than_its_size_by_its_line_ends() {
+    let lines = "A line of the notes.\r\n".repeat(100);
+    let raw = format!(
+        "From: Bob <bob@example.org>\r\nTo: ada@example.org\r\nSubject: Notes\r\n\
+         Message-ID: <notes@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nThe notes.\r\n\
+         --b\r\nContent-Type: text/plain; name=\"notes.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"notes.txt\"\r\n\r\n{lines}\r\n--b--\r\n"
+    );
+    let (server, mut store) = synced(&[raw.into_bytes()]).await;
+    server.count_bare_line_ends();
+    let message = id(&store, 1);
+    let (out, result) = written(&server, &mut store, message, &[2]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8(out).unwrap(), lines);
+}
+
+#[tokio::test]
+async fn part_fetch_from_a_server_that_sends_more_than_asked_is_a_protocol_error() {
+    let (server, mut store) = synced(&[attached_of(2 * 1024 * 1024)]).await;
+    server.ignore_ranges();
+    let message = id(&store, 1);
+    let (out, result) = written(&server, &mut store, message, &[2]).await;
+    assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+    assert_eq!(out.len(), 0);
+}
+
 /// Over 2 MiB: HTML showing a logo it carries, and a 3 MiB PDF.
 fn newsletter(n: u32) -> Vec<u8> {
     format!(

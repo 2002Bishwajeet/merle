@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::components::{
-    EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
+    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, status_toast,
+    undo_toast,
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
@@ -11,8 +12,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScaledPixels,
-    TestAppContext, Window, WindowBounds, WindowOptions, actions,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels,
+    SharedString, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions, actions,
 };
 
 actions!(bench, [Archive, Delete, Unbound]);
@@ -24,7 +25,7 @@ struct Counts {
     archived: Rc<Cell<usize>>,
     deleted: Rc<Cell<usize>>,
     checked: Rc<Cell<usize>>,
-    loaded: Rc<Cell<usize>>,
+    unsubscribed: Rc<Cell<usize>>,
 }
 
 struct Bench {
@@ -35,7 +36,7 @@ struct Bench {
 impl Render for Bench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (archived, deleted) = (self.counts.archived.clone(), self.counts.deleted.clone());
-        let (checked, loaded) = (self.counts.checked.clone(), self.counts.loaded.clone());
+        let (checked, unsubscribed) = (self.counts.checked.clone(), self.counts.unsubscribed.clone());
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -56,15 +57,14 @@ impl Render for Bench {
                 KEY_CONTEXT,
             ))
             .child(
-                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT).disabled(true),
+                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT)
+                    .disabled_because(Some("Select a message first")),
             )
             .child(
                 ReaderHeader::new("Report", "Alice", "18:00")
-                    .trust(Trust {
-                        remote_content_blocked: true,
-                        ..Trust::default()
-                    })
-                    .on_load_remote_content(move |_, _, _| loaded.set(loaded.get() + 1)),
+                    .address("alice@example.org")
+                    .trust(Trust::default())
+                    .on_unsubscribe(move |_, _, _| unsubscribed.set(unsubscribed.get() + 1)),
             )
             .child(EmptyState::new("No messages in Inbox.").action(
                 "check-mail",
@@ -186,10 +186,46 @@ async fn the_empty_state_runs_its_action(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_blocked_content_bar_loads_remote_content(cx: &mut TestAppContext) {
+async fn unsubscribe_is_a_text_button_beside_the_sender(cx: &mut TestAppContext) {
     let (window, counts) = open_bench(cx).await;
-    click(cx, window, "load-remote-content");
-    assert_eq!(counts.loaded.get(), 1);
+    let [sender, address, unsubscribe] = cx
+        .update_window(window, |_, window, _| {
+            ["reader-sender", "reader-address", "unsubscribe"].map(|id| window.find(id).bounds())
+        })
+        .unwrap();
+    click(cx, window, "unsubscribe");
+    assert!(
+        sender.right() <= address.left()
+            && address.right() <= unsubscribe.left()
+            && (unsubscribe.center().y - sender.center().y).abs() < gpui_kit::px(2.),
+        "sender {sender:?}, address {address:?}, unsubscribe {unsubscribe:?}"
+    );
+    assert_eq!(counts.unsubscribed.get(), 1);
+}
+
+#[gpui_kit::test]
+async fn plain_mail_draws_no_trust_line(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let found = cx
+        .update_window(window, |_, window, _| window.try_find("trust-line").is_some())
+        .unwrap();
+    assert!(!found);
+}
+
+#[gpui_kit::test]
+async fn a_disabled_toolbar_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let (enabled, disabled) = cx
+        .update_window(window, |_, window, _| {
+            let description = |id| window.find(id).description().map(str::to_owned);
+            (description("archive"), description("delete"))
+        })
+        .unwrap();
+    assert_eq!(
+        (enabled.as_deref(), disabled.as_deref()),
+        (Some("Archive"), Some("Delete · Select a message first"))
+    );
+    tooltip_width(cx, window, "delete");
 }
 
 #[gpui_kit::test]
@@ -198,7 +234,7 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
     let undone = Rc::new(Cell::new(0));
     let on_undo = undone.clone();
     cx.update_window(window, |_, window, cx| {
-        let toast = undo_toast("Message archived.", move |window, cx| {
+        let toast = undo_toast(window, "Message archived.", move |window, cx| {
             on_undo.set(on_undo.get() + 1);
             dismiss_undo_toast(window, cx);
         });
@@ -218,7 +254,8 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
 async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Message archived.", |_, _| {}), cx);
+        let toast = undo_toast(window, "Message archived.", |_, _| {});
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -228,6 +265,68 @@ async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1500));
     cx.run_until_parked();
     assert_eq!(notification_count(cx, window), 0);
+}
+
+#[gpui_kit::test]
+async fn a_new_undo_toast_replaces_the_old_one(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = undo_toast(window, "Moved to Trash", |_, _| {});
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notification_count(cx, window), 1);
+}
+
+#[gpui_kit::test]
+async fn the_undo_toast_sits_at_the_bottom_of_the_content_area_not_over_the_sidebar(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    render(cx, window);
+    let (button, viewport) = cx
+        .update_window(window, |_, window, _| {
+            (window.find("undo").bounds(), window.viewport_size())
+        })
+        .unwrap();
+    assert!(
+        button.origin.x >= app::theme::sidebar_width(),
+        "clear of the sidebar: {button:?}"
+    );
+    assert!(
+        button.bottom() > viewport.height * 0.75,
+        "near the bottom: {button:?}"
+    );
+    assert!(
+        button.origin.x < viewport.width * 0.75,
+        "not at the right: {button:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_status_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Sending in 1 s", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = status_toast(window, "Sent");
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(cx, window);
+    let undo_left = cx
+        .update_window(window, |_, window, _| window.try_find("undo").is_some())
+        .unwrap();
+    assert_eq!((notification_count(cx, window), undo_left), (1, false));
 }
 
 async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
@@ -290,4 +389,202 @@ async fn a_toolbar_tooltip_shows_the_key_bound_in_its_context(cx: &mut TestAppCo
         bound > unbound,
         "a tooltip with a key ({bound:?}) is wider than one without ({unbound:?})"
     );
+}
+
+/// Message rows listed one under another as wide as the message list, the first `row-0`.
+struct Rows(Vec<MessageRow>);
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(app::theme::message_list_width(engine::DEFAULT_LIST_WIDTH))
+            .children(
+                self.0
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| row.clone().list_item(SharedString::from(format!("row-{index}")))),
+            )
+    }
+}
+
+async fn open_rows(cx: &mut TestAppContext, rows: Vec<MessageRow>) -> AnyWindowHandle {
+    init(cx);
+    let opening = cx.update(|cx| gpui_kit::open_window(options(), cx, move |_, cx| cx.new(|_| Rows(rows))));
+    let (window, _) = opening.await.expect("open the rows window");
+    render(cx, window);
+    window
+}
+
+/// Where the element `id` of the row at `index` is drawn.
+fn bounds_in_row(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    index: usize,
+    id: &'static str,
+) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| {
+        let row = SharedString::from(format!("row-{index}"));
+        window.within(row).find(id).bounds()
+    })
+    .unwrap()
+}
+
+fn row_bounds(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| {
+        window.find(SharedString::from(format!("row-{index}"))).bounds()
+    })
+    .unwrap()
+}
+
+fn row(density: Density) -> MessageRow {
+    MessageRow::new("Ada Lovelace", "Invoice 7", "18:00")
+        .address("ada@example.org")
+        .snippet("Your invoice is ready")
+        .density(density)
+}
+
+#[gpui_kit::test]
+async fn rows_are_as_tall_as_their_density(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable), row(Density::Compact)]).await;
+    let heights = [0, 1].map(|index| f32::from(row_bounds(cx, window, index).size.height).round());
+    assert_eq!(heights, [84., 36.]);
+}
+
+#[gpui_kit::test]
+async fn rows_keep_12_px_padding_inside_their_edges(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable), row(Density::Compact)]).await;
+    for index in [0, 1] {
+        let row = row_bounds(cx, window, index);
+        let time = bounds_in_row(cx, window, index, "message-time");
+        assert_eq!(f32::from(row.right() - time.right()).round(), 12., "row {index}");
+    }
+    let row = row_bounds(cx, window, 0);
+    let text = bounds_in_row(cx, window, 0, "message-text");
+    assert_eq!(
+        f32::from(text.origin.x - row.origin.x).round(),
+        12. + 32. + 12.,
+        "padding, avatar and gap"
+    );
+}
+
+#[gpui_kit::test]
+async fn checked_rows_keep_the_text_where_it_was(cx: &mut TestAppContext) {
+    let densities = [Density::Comfortable, Density::Compact];
+    let rows = densities
+        .into_iter()
+        .flat_map(|density| {
+            [
+                row(density),
+                row(density).checked(true),
+                row(density).unread(true).checked(true),
+                row(density).cursor(true).focused(true),
+            ]
+        })
+        .collect();
+    let window = open_rows(cx, rows).await;
+    for (at, density) in densities.into_iter().enumerate() {
+        let first = at * 4;
+        let unchecked = bounds_in_row(cx, window, first, "message-text").origin.x;
+        for index in first + 1..first + 4 {
+            let x = bounds_in_row(cx, window, index, "message-text").origin.x;
+            assert_eq!(x, unchecked, "{density:?} row {index}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn the_flag_never_moves_the_time(cx: &mut TestAppContext) {
+    let densities = [Density::Comfortable, Density::Compact];
+    let rows = densities
+        .into_iter()
+        .flat_map(|density| [row(density), row(density).flagged(true), row(density).count(12)])
+        .collect();
+    let window = open_rows(cx, rows).await;
+    let slot = |cx: &mut TestAppContext, index| {
+        let time = bounds_in_row(cx, window, index, "message-time");
+        (time.origin.x, time.size.width)
+    };
+    for (at, density) in densities.into_iter().enumerate() {
+        let first = at * 3;
+        let plain = slot(cx, first);
+        for index in first + 1..first + 3 {
+            assert_eq!(slot(cx, index), plain, "{density:?} row {index}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_label_chip_sits_at_the_end_of_the_second_line(cx: &mut TestAppContext) {
+    let window = open_rows(cx, vec![row(Density::Comfortable).label("Work")]).await;
+    let chip = bounds_in_row(cx, window, 0, "label-chip");
+    let time = bounds_in_row(cx, window, 0, "message-time");
+    assert_eq!(f32::from(chip.size.height).round(), 20.);
+    assert!(chip.top() >= time.bottom(), "{chip:?} under {time:?}");
+    assert_eq!(chip.right(), time.right());
+}
+
+#[gpui_kit::test]
+async fn the_gallery_shows_every_row_state(cx: &mut TestAppContext) {
+    let window = open_gallery(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        for density in ["comfortable", "compact"] {
+            for index in 0..5 {
+                let id = SharedString::from(format!("{density}-row-{index}"));
+                assert!(window.try_find(id.clone()).is_some(), "{id}");
+            }
+        }
+        let theme = cx.theme();
+        let quads = window.painted_quads();
+        let filled = |colour| {
+            quads
+                .iter()
+                .filter(|quad| quad.background == Background::from(colour))
+                .count()
+        };
+        assert!(
+            filled(app::theme::selected_fill(theme)) >= 2,
+            "the cursor in each density"
+        );
+        assert!(filled(theme.list_hover) >= 2, "a checked row in each density");
+        assert!(
+            filled(theme.chart_1) + filled(theme.chart_2) + filled(theme.chart_3) + filled(theme.chart_4)
+                >= 4,
+            "avatars"
+        );
+        // GPUI paints a plain border as its quad filled with the border colour and masked to each
+        // edge in turn, so a ring shows as a bordered quad or as long thin masks in `ring`.
+        let ringed = quads
+            .iter()
+            .filter(|quad| {
+                let bordered = quad.border_color == theme.ring && quad.border_widths.left.as_f32() > 0.;
+                let edge = quad.content_mask.bounds.size;
+                let strip = quad.background == Background::from(theme.ring)
+                    && edge.width.as_f32() > edge.height.as_f32() * 20.;
+                bordered || strip
+            })
+            .count();
+        assert!(ringed >= 2, "keyboard focus in each density");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_long_subject_leaves_room_in_the_list(cx: &mut TestAppContext) {
+    let long = |density| {
+        MessageRow::new(
+            "Margaret Hamilton",
+            "Notes from the planning call about the next release (9998)",
+            "18:00",
+        )
+        .address("margaret@example.org")
+        .snippet("Thanks, the second option reads better to me.")
+        .density(density)
+    };
+    let window = open_rows(cx, vec![long(Density::Comfortable), long(Density::Compact)]).await;
+    let subject = bounds_in_row(cx, window, 0, "message-subject");
+    let snippet = bounds_in_row(cx, window, 0, "message-snippet");
+    assert!(snippet.top() < subject.bottom(), "{snippet:?} beside {subject:?}");
+    assert!(f32::from(snippet.size.width) >= 56., "{snippet:?}");
+    let subject = bounds_in_row(cx, window, 1, "message-subject");
+    assert!(f32::from(subject.size.width) >= 56., "compact {subject:?}");
 }

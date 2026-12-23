@@ -1,25 +1,25 @@
 //! What agents do over MCP, as the app shows it (ADR-0006, SPEC §3.7): the approval card of a
 //! send an agent asked for, and the activity log with each call's draft or send.
 
+use std::io::{BufReader, Cursor};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use engine::{Address, LocalDraft};
+use engine::{Address, LocalDraft, is_format_char};
+use gpui_kit::RenderImage;
 use mail_mime::display_address;
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
+
+use crate::attachments::preview;
+use crate::compose::format_size;
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
 
 /// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too.
-pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
-    let list = |addresses: &[Address]| {
-        addresses
-            .iter()
-            .map(display_address)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut fields = vec![("From", display_address(&draft.from)), ("To", list(&draft.to))];
+pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+    let list = |addresses: &[Address]| addresses.iter().map(shown_address).collect::<Vec<_>>().join(", ");
+    let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
     if !draft.cc.is_empty() {
         fields.push(("Cc", list(&draft.cc)));
     }
@@ -30,17 +30,136 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
     fields
 }
 
+/// An address as the card shows it: a domain that is not plain ASCII appears as punycode and
+/// apart from the local part (`jose @ xn--bcher-kva.example`), so a look-alike of a colleague's
+/// domain cannot pass for it.
+pub(crate) fn shown_address(address: &Address) -> String {
+    let Some((local, domain)) = address.email.rsplit_once('@') else {
+        return display_address(address);
+    };
+    if domain.is_ascii() {
+        return display_address(address);
+    }
+    let ascii = punycode_domain(domain);
+    let email = format!("{local} @ {ascii}");
+    match &address.name {
+        Some(name) => format!("{name} <{email}>"),
+        None => email,
+    }
+}
+
+/// The exact domain, label by label, with no UTS46 mapping: a non-ASCII label becomes `xn--` and
+/// its punycode, or its `\u{..}` escapes when it can't be encoded, so a character the mapping
+/// would fold away (a fullwidth letter) stays visible.
+fn punycode_domain(domain: &str) -> String {
+    domain
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                label.to_owned()
+            } else {
+                idna::punycode::encode_str(label)
+                    .map_or_else(|| label.escape_unicode().to_string(), |p| format!("xn--{p}"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// The whole text that would go: the agent's words, and the quote or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft) -> String {
     format!("{}{}", draft.text, draft.quoted)
 }
 
-/// Who asks, for the card's title.
-pub(crate) fn asker(send: &AgentSend) -> String {
-    match send.client.trim() {
-        "" => "An agent".to_owned(),
-        client => client.to_owned(),
+/// A file the message an agent asks to send carries, as the approval card lists it.
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovalFile {
+    pub name: String,
+    pub content_type: String,
+    /// The bytes that would go, read from where they are kept.
+    pub size: u64,
+    /// A thumbnail of an image.
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+impl ApprovalFile {
+    /// Its type and size, e.g. "image/png · 2 KB".
+    pub fn description(&self) -> String {
+        format!("{} \u{b7} {}", self.content_type, format_size(self.size))
     }
+}
+
+/// Every file `draft` carries, read one at a time from the store or the disk, with a thumbnail
+/// of each image; a file that can't be read is listed as missing. Reads and decodes: call it off
+/// the UI thread.
+pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
+    draft
+        .attachments
+        .iter()
+        .map(|file| {
+            let (content_type, size, preview) = match file.kept {
+                Some(id) => match store.kept_file(id).ok().flatten() {
+                    Some((content_type, data)) => {
+                        let shown = content_type
+                            .starts_with("image/")
+                            .then(|| preview(Cursor::new(&data)));
+                        (
+                            content_type,
+                            u64::try_from(data.len()).unwrap_or(u64::MAX),
+                            shown.flatten(),
+                        )
+                    }
+                    None => ("missing".to_owned(), 0, None),
+                },
+                None => {
+                    let content_type = mail_mime::content_type(&file.name).to_owned();
+                    let shown = content_type.starts_with("image/").then(|| {
+                        std::fs::File::open(&file.path)
+                            .ok()
+                            .and_then(|opened| preview(BufReader::new(opened)))
+                    });
+                    let size = std::fs::metadata(&file.path).map_or(0, |metadata| metadata.len());
+                    (content_type, size, shown.flatten())
+                }
+            };
+            ApprovalFile {
+                name: file.name.clone(),
+                content_type,
+                size,
+                preview,
+            }
+        })
+        .collect()
+}
+
+/// Who asks, for the card's title: the name the agent gave itself, without format characters.
+pub fn asker(send: &AgentSend) -> String {
+    let client: String = send
+        .client
+        .trim()
+        .chars()
+        .filter(|&c| !is_format_char(c))
+        .collect();
+    if client.is_empty() {
+        "An agent".to_owned()
+    } else {
+        client
+    }
+}
+
+/// Under the card's title: the name above is the agent's own word, and how much text follows.
+pub fn approval_note(body: &str) -> String {
+    format!(
+        "Via agent. The name above is what the agent reported about itself, not verified. \
+         Nothing goes until you approve it: check every recipient, every attachment and all {} \
+         characters of the text.",
+        body.chars().count()
+    )
+}
+
+/// Whether a card scrolled to `offset` (zero or negative) of `max` has shown its last line.
+pub fn seen_whole_body(offset: f32, max: f32) -> bool {
+    max <= 0.0 || -offset >= max - 1.0
 }
 
 /// One line of the activity view.
@@ -89,6 +208,7 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
         return Some(match state {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
+            Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
             Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
         });
     }
@@ -196,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mapped_away_character_in_the_domain_stays_visible() {
+        let shown = shown_address(&address("bob@\u{ff45}xample.com"));
+        assert!(
+            shown.starts_with("bob @ xn--") && shown.ends_with(".com"),
+            "{shown}"
+        );
+        assert_ne!(shown, "bob @ example.com");
+        assert_eq!(
+            shown_address(&address("jose@b\u{fc}cher.example")),
+            "jose @ xn--bcher-kva.example"
+        );
+    }
+
+    #[test]
     fn the_approval_card_shows_the_whole_message() {
         let draft = LocalDraft {
             to: vec![address("grace@example.org")],
@@ -218,6 +352,44 @@ mod tests {
                 ],
                 "Here they are.\n\nGrace wrote:\n> Notes?".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_lists_every_attachment() {
+        use base64::Engine as _;
+        let (_directory, mut store, account) = store();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let kept = |store: &mut Store, name: &str, content_type: &str, data: &[u8]| engine::AttachedFile {
+            path: String::new(),
+            name: name.into(),
+            size: 1,
+            kept: Some(store.keep_file(content_type, data).unwrap()),
+        };
+        let draft = LocalDraft {
+            attachments: vec![
+                kept(&mut store, "dot.png", "image/png", &png),
+                kept(&mut store, "notes.pdf", "application/pdf", b"%PDF-1.7"),
+            ],
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
+            .into_iter()
+            .map(|file| (file.name, file.content_type, file.size, file.preview.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "dot.png".into(),
+                    "image/png".into(),
+                    u64::try_from(png.len()).unwrap(),
+                    true
+                ),
+                ("notes.pdf".into(), "application/pdf".into(), 8, false),
+            ]
         );
     }
 

@@ -1,6 +1,6 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
-mod agents;
+pub mod agents;
 mod assets;
 mod attachments;
 mod autoconfig;
@@ -15,34 +15,38 @@ pub mod driver;
 #[cfg(any(debug_assertions, feature = "driver"))]
 pub mod gallery;
 mod inbox;
+mod keys;
 mod labels;
 mod later;
 pub mod mail;
 mod markup;
+mod menu;
 mod onboarding;
-mod openpgp;
+pub mod openpgp;
 mod palette;
 pub mod profile;
 mod reader;
 mod recipients;
 pub mod settings;
 pub mod setup;
-mod smime;
+pub mod smime;
 pub mod theme;
 mod thread_list;
 mod thumbnail;
 mod unsubscribe;
+pub mod update;
 
 use engine::MailKey;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
 };
+use settings::Area;
 
 pub use assets::AppAssets;
 pub use inbox::{
-    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
-    ToggleRead,
+    AddAccount, ApproveAgentSend, Archive, Delete, DeleteFolder, FocusSearch, Inbox, NewMessage, OpenPalette,
+    OpenSettings, ToggleFlag, ToggleRead,
 };
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
@@ -52,8 +56,8 @@ pub use reader::{
     ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
 
-/// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
-/// `gpui_kit::init`.
+/// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
+/// bar. Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     if let Err(error) = assets::load_fonts(cx) {
         log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
@@ -63,12 +67,15 @@ pub fn init(cx: &mut App) {
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
+    menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
 }
 
-/// The main window's size, centred, and title.
+/// The main window's size, centred, and title. On macOS the title bar is transparent, the
+/// traffic lights sit in the top bar, and the top bar moves the window.
 pub fn window_options(cx: &App) -> WindowOptions {
+    let macos = cfg!(target_os = "macos");
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -77,8 +84,10 @@ pub fn window_options(cx: &App) -> WindowOptions {
         ))),
         titlebar: Some(TitlebarOptions {
             title: Some("Merle".into()),
-            ..Default::default()
+            appears_transparent: macos,
+            traffic_light_position: macos.then(theme::traffic_lights),
         }),
+        app_owns_titlebar_drag: macos,
         ..Default::default()
     }
 }
@@ -94,15 +103,31 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
     cx.subscribe(&mail, |mail, event: &MailEvent, cx| match event {
         MailEvent::Changed => desktop::set_unread(mail.read(cx).inbox_unread(), cx),
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
-        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent => {}
+        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));
 }
 
+/// What the Inbox window shows once it is up.
+#[derive(Clone, Copy)]
+enum Show {
+    Message(MailKey),
+    Settings(Area),
+}
+
+impl Show {
+    fn apply(self, inbox: &Entity<Inbox>, window: &mut gpui_kit::Window, cx: &mut App) {
+        inbox.update(cx, |inbox, cx| match self {
+            Self::Message(key) => inbox.open_message(key, window, cx),
+            Self::Settings(area) => inbox.show_settings_at(area, window, cx),
+        });
+    }
+}
+
 enum MainWindow {
-    /// The window is on its way; it shows this message once it is there.
-    Opening(Option<MailKey>),
+    /// The window is on its way; it shows this once it is there.
+    Opening(Option<Show>),
     Open {
         window: AnyWindowHandle,
         inbox: WeakEntity<Inbox>,
@@ -114,10 +139,19 @@ impl Global for MainWindow {}
 /// Brings the Inbox window to the front, opening it if it is closed, and shows `message` there.
 /// Shows nothing before [`keep_mail`].
 pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
+    bring_up(message.map(Show::Message), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with Settings open at `area`.
+pub(crate) fn open_settings(area: Area, cx: &mut App) {
+    bring_up(Some(Show::Settings(area)), cx);
+}
+
+fn bring_up(show: Option<Show>, cx: &mut App) {
     let open = match cx.try_global::<MainWindow>() {
         Some(MainWindow::Opening(_)) => {
-            if message.is_some() {
-                cx.set_global(MainWindow::Opening(message));
+            if show.is_some() {
+                cx.set_global(MainWindow::Opening(show));
             }
             return;
         }
@@ -125,18 +159,20 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
         None => None,
     };
     if let Some((window, inbox)) = open {
-        let _ = window.update(cx, |_, window, cx| {
+        let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
-            if let Some(key) = message {
-                inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
+            if let Some(show) = show {
+                show.apply(&inbox, window, cx);
             }
         });
-        return;
+        if shown.is_ok() {
+            return;
+        }
     }
     let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) else {
         return;
     };
-    cx.set_global(MainWindow::Opening(message));
+    cx.set_global(MainWindow::Opening(show));
     let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
         theme::show_appearance(settings::appearance(cx), Some(window), cx);
         cx.new(|cx| Inbox::new(mail, window, cx))
@@ -144,8 +180,8 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
-            let message = match cx.try_global::<MainWindow>() {
-                Some(MainWindow::Opening(message)) => *message,
+            let show = match cx.try_global::<MainWindow>() {
+                Some(MainWindow::Opening(show)) => *show,
                 _ => None,
             };
             let (window, inbox) = match opened {
@@ -159,10 +195,8 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
                 window,
                 inbox: inbox.downgrade(),
             });
-            match message {
-                Some(key) => window.update(cx, |_, window, cx| {
-                    inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx));
-                }),
+            match show {
+                Some(show) => window.update(cx, |_, window, cx| show.apply(&inbox, window, cx)),
                 None => Ok(()),
             }
         })
@@ -177,9 +211,49 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
+    async fn reopening_brings_up_the_one_inbox_window(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            keep_mail(mail, cx);
+            open_inbox(None, cx);
+        });
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        let mut counts = vec![cx.windows().len()];
+        for _ in 0..2 {
+            cx.update(|cx| open_inbox(None, cx));
+            cx.run_until_parked();
+            counts.push(cx.windows().len());
+        }
+        assert_eq!(counts, [0, 1, 1]);
+    }
+
+    #[gpui_kit::test]
     fn window_title_is_merle(cx: &mut TestAppContext) {
         let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
         assert_eq!(title.as_deref(), Some("Merle"));
+    }
+
+    #[gpui_kit::test]
+    fn the_title_bar_is_transparent_and_app_dragged_on_macos_only(cx: &mut TestAppContext) {
+        let options = cx.update(|cx| window_options(cx));
+        let titlebar = options.titlebar.unwrap();
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(
+            (
+                titlebar.appears_transparent,
+                titlebar.traffic_light_position.is_some(),
+                options.app_owns_titlebar_drag
+            ),
+            (macos, macos, macos)
+        );
     }
 
     #[gpui_kit::test]

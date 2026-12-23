@@ -1,6 +1,9 @@
-use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use engine::oauth::{Client, Grant, RefreshKeeper};
+use engine::{Credential, Provider};
 
 use crate::{Error, Result};
 
@@ -15,17 +18,18 @@ pub const DATABASE: &str = "mail.db";
 pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 
 /// The directory the user's profile lives in: `$RUST_MAIL_HOME`, else `rust-mail` in the
-/// platform's data directory (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
-/// `$XDG_DATA_HOME` or `~/.local/share` elsewhere).
+/// platform's data directory.
 pub fn profile_directory() -> Option<PathBuf> {
-    profile_directory_in(std::env::var_os(HOME_VARIABLE), dirs::data_dir())
+    match std::env::var_os(HOME_VARIABLE) {
+        Some(directory) => Some(PathBuf::from(directory)),
+        None => default_profile_directory(),
+    }
 }
 
-fn profile_directory_in(home: Option<OsString>, data: Option<PathBuf>) -> Option<PathBuf> {
-    match home {
-        Some(directory) => Some(PathBuf::from(directory)),
-        None => data.map(|data| data.join("rust-mail")),
-    }
+/// `rust-mail` in `~/Library/Application Support` on macOS, in `%APPDATA%` on Windows, in
+/// `$XDG_DATA_HOME` (by default `~/.local/share`) on Linux.
+fn default_profile_directory() -> Option<PathBuf> {
+    dirs::data_dir().map(|data| data.join("rust-mail"))
 }
 
 /// The name of an account's password in the keyring: its login. Every profile shares the OS
@@ -87,11 +91,38 @@ impl KeySource for KeyringKey {
     }
 }
 
-/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
-pub fn account_password(account: &engine::Account) -> Result<String> {
+/// How `account` signs in, from the secret the app saved in the OS keyring at sign-in: its
+/// password, or the refresh token of its OAuth grant, with this build's client.
+pub fn account_credential(account: &engine::Account) -> Result<Credential> {
     let login = password_login(&account.host, &account.username);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &login).map_err(keyring_error)?;
-    password_in(&entry, account.id)
+    credential_in(entry, account, account.oauth.and_then(Provider::client))
+}
+
+/// A refresh token the provider rotates replaces the one in `entry`.
+fn credential_in(
+    entry: keyring::Entry,
+    account: &engine::Account,
+    client: Option<Client>,
+) -> Result<Credential> {
+    let secret = password_in(&entry, account.id)?;
+    let Some(provider) = account.oauth else {
+        return Ok(Credential::Password(secret));
+    };
+    let client =
+        client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
+    Ok(Credential::OAuth(
+        Grant::new(client, secret).kept_by(Arc::new(KeyringKeeper(entry))),
+    ))
+}
+
+struct KeyringKeeper(keyring::Entry);
+
+impl RefreshKeeper for KeyringKeeper {
+    fn keep(&self, refresh_token: String) {
+        // ponytail: a failed save keeps the old token, which the provider still takes for a while.
+        drop(self.0.set_password(&refresh_token));
+    }
 }
 
 fn password_in(entry: &keyring::Entry, account: engine::AccountId) -> Result<String> {
@@ -138,9 +169,54 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_profile_directory_on_windows_is_in_appdata() {
+        let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        assert_eq!(default_profile_directory(), Some(appdata.join("rust-mail")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_keyring_on_windows_is_credential_manager() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(
+            store.vendor().contains("Windows Credential Manager"),
+            "{}",
+            store.vendor()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_default_profile_directory_on_macos_is_in_application_support() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(
+            default_profile_directory(),
+            Some(home.join("Library/Application Support/rust-mail"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_default_profile_directory_on_linux_is_in_the_xdg_data_directory() {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| std::env::home_dir().unwrap().join(".local/share"));
+        assert_eq!(default_profile_directory(), Some(data.join("rust-mail")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keyring_on_macos_is_the_keychain() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(store.vendor().starts_with("macOS Keychain"), "{}", store.vendor());
+    }
 
     #[test]
     fn stored_names_are_unchanged() {
@@ -148,40 +224,6 @@ mod tests {
         if std::env::var_os(HOME_VARIABLE).is_none() {
             assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
         }
-    }
-
-    #[test]
-    fn the_profile_lives_in_rust_mail_in_the_data_directory_unless_overridden() {
-        let data = PathBuf::from("data");
-        let overridden = profile_directory_in(Some("elsewhere".into()), Some(data.clone()));
-        assert_eq!(overridden, Some(PathBuf::from("elsewhere")));
-        assert_eq!(
-            profile_directory_in(None, Some(data)),
-            Some(PathBuf::from("data/rust-mail"))
-        );
-        assert_eq!(profile_directory_in(None, None), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_profile_lives_in_rust_mail_in_appdata_on_windows() {
-        let appdata = PathBuf::from(std::env::var_os("APPDATA").expect("Windows sets APPDATA"));
-        assert_eq!(
-            profile_directory_in(None, dirs::data_dir()),
-            Some(appdata.join("rust-mail"))
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_keyring_is_windows_credential_manager() {
-        assert!(keyring::Entry::store_status().is_ok());
-        let store = keyring_core::get_default_store().expect("keyring sets the default store");
-        assert!(
-            store.vendor().contains("Windows Credential Manager"),
-            "{}",
-            store.vendor()
-        );
     }
 
     fn mock_entry() -> keyring::Entry {
@@ -219,6 +261,67 @@ mod tests {
         let entry = mock_entry();
         entry.set_password("hunter2").unwrap();
         assert_eq!(password_in(&entry, engine::AccountId(1)).unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn an_oauth_account_signs_in_with_its_refresh_token_and_keeps_a_rotated_one() {
+        let endpoint = engine::testing::TokenEndpoint::start(vec![(
+            200,
+            engine::testing::TokenEndpoint::tokens("access", Some("rotated"), 3600),
+        )]);
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let entry = || keyring::Entry {
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "ada@imap.example.com")
+                .unwrap(),
+        };
+        let (saved, entry) = (entry(), entry());
+        saved.set_password("first").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Google);
+        let Credential::OAuth(grant) =
+            credential_in(entry, &account, Some(engine::testing::test_client(&endpoint))).unwrap()
+        else {
+            panic!("an OAuth account signs in with a grant");
+        };
+        let access = grant.access_token().unwrap();
+        let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
+        assert_eq!(
+            (
+                access.as_str(),
+                sent.as_deref(),
+                saved.get_password().unwrap().as_str()
+            ),
+            ("access", Some("first"), "rotated")
+        );
+    }
+
+    #[test]
+    fn an_oauth_account_in_a_build_without_its_client_cannot_sign_in() {
+        let entry = mock_entry();
+        entry.set_password("refresh").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Microsoft);
+        assert!(matches!(credential_in(entry, &account, None), Err(Error::Key(_))));
+    }
+
+    fn account(id: u64) -> engine::Account {
+        engine::Account {
+            id: engine::AccountId(id),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.com".into(),
+            port: 993,
+            tls: engine::TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.com".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+            oauth: None,
+        }
     }
 
     #[test]
