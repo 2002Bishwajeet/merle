@@ -1885,7 +1885,15 @@ async fn new_mail_refused_once_arrives_on_the_next_sync() {
     let refused = sync(&server, &mut store).await;
     server.refuse_summaries(false);
     sync(&server, &mut store).await;
-    let failed = refused.iter().any(|e| matches!(e, SyncEvent::Failed { error: Error::Deferred(_), .. }));
+    let failed = refused.iter().any(|e| {
+        matches!(
+            e,
+            SyncEvent::Failed {
+                error: Error::Deferred(_),
+                ..
+            }
+        )
+    });
     assert!(failed, "{refused:?}");
     assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
 }

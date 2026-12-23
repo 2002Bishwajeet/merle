@@ -1503,7 +1503,9 @@ mod tests {
             uid,
             saved: None,
         };
-        let err = fetch_body(&mut session, &mut store, MessageId(1)).await.unwrap_err();
+        let err = fetch_body(&mut session, &mut store, MessageId(1))
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::Protocol(_)), "{err:?}");
         assert_eq!(store.saved, None);
     }
