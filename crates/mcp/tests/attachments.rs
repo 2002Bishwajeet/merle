@@ -250,8 +250,7 @@ impl Setup {
     /// `notes.csv` left on the server.
     async fn on_server(&self) -> MessageId {
         let (whole, readable) = notes_left_out();
-        // The stored report is uid 1; the server's copy of this one is uid 2.
-        self.imap.deliver("INBOX", &whole).unwrap();
+        let _taken_by_the_stored_report = self.imap.deliver("INBOX", &whole).unwrap();
         let uid = self.imap.deliver("INBOX", &whole).unwrap();
         let mut session = self.imap.session();
         session.login("ada", "secret").await.unwrap();

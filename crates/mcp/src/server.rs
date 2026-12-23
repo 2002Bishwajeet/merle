@@ -693,22 +693,22 @@ impl<C: Connect> MailServer<C> {
             }
             let account = account_of(&message, &places);
             let listed = store.attachment_places(message.id).map_err(store_failed)?;
-            if listed.iter().any(|place| place.sealed) {
+            let (attachments, source) = if listed.iter().any(|place| place.sealed) {
                 let raw = store
                     .body(message.id)
                     .map_err(store_failed)?
                     .ok_or_else(|| NOT_DOWNLOADED.to_owned())?;
                 match self.decrypt(&store, account, &raw, &message.envelope)? {
                     Ok(opened) => (
-                        message.id,
                         opened.message.attachments.iter().map(place_of).collect(),
                         Source::Opened(opened.entity.unwrap_or(raw)),
                     ),
-                    Err(_) => (message.id, listed, Source::Sealed),
+                    Err(_) => (listed, Source::Sealed),
                 }
             } else {
-                (message.id, listed, Source::Stored(account))
-            }
+                (listed, Source::Stored(account))
+            };
+            (message.id, attachments, source)
         };
         let (mut chars, mut images) = (0, Vec::new());
         let mut listed = Vec::new();
