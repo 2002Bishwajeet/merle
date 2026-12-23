@@ -60,8 +60,10 @@ wait 5500
 screenshot states-inbox-zero-light.png
 appearance dark
 screenshot states-inbox-zero-dark.png
+# The gallery opens in light, so its appearance is set after it opens.
 open gallery
 wait 1000
+appearance dark
 screenshot states-gallery-dark.png
 appearance light
 screenshot states-gallery-light.png

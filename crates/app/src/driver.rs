@@ -963,6 +963,31 @@ mod tests {
     }
 
     #[test]
+    fn the_states_flow_sets_each_shots_appearance_after_the_last_open() {
+        let mut mode = None;
+        let mut mismatched = Vec::new();
+        for line in include_str!("../../../scripts/ui/states.txt").lines() {
+            match parse(line) {
+                Ok(Some(Command::Open(_))) => mode = None,
+                Ok(Some(Command::Appearance(set))) => mode = Some(set),
+                Ok(Some(Command::Screenshot(path))) => {
+                    let name = path.display().to_string();
+                    let expected = if name.ends_with("-dark.png") {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    };
+                    if mode != Some(expected) {
+                        mismatched.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(mismatched, Vec::<String>::new());
+    }
+
+    #[test]
     fn unknown_commands_are_errors() {
         assert!(parse("drag label:Save").is_err());
     }
