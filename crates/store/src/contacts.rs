@@ -342,7 +342,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{KeySource, TestKey};
+    use crate::{KeySource, TestKey, query_plan};
 
     fn store(dir: &TempDir) -> Store {
         Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap()
@@ -869,16 +869,10 @@ mod tests {
     fn suggesting_reads_the_rank_index_in_order() {
         let dir = TempDir::new().unwrap();
         let store = store(&dir);
-        let mut stmt = store
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {SUGGEST}"))
-            .unwrap();
-        let plan: Vec<String> = stmt
-            .query_map(params!["x*", 8], |row| row.get(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(plan, ["SCAN contacts USING COVERING INDEX contacts_rank"]);
+        assert_eq!(
+            query_plan(&store, SUGGEST, params!["x*", 8]),
+            ["SCAN contacts USING COVERING INDEX contacts_rank"]
+        );
     }
 
     /// The median of nine timed runs of `f`, after one run to warm the page cache.
