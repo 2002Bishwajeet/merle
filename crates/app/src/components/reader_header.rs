@@ -133,7 +133,11 @@ impl Trust {
         match &self.signature {
             _ if self.undecryptable.is_some() => Tone::Failed,
             Signature::Bad | Signature::Rejected(_) => Tone::Failed,
-            Signature::Verified(_) if self.protected_part.is_none() => Tone::Ok,
+            Signature::Verified(_)
+                if self.protected_part.is_none() && !self.unprotected_attachments && self.subject_signed =>
+            {
+                Tone::Ok
+            }
             _ => Tone::Unchecked,
         }
     }
@@ -571,6 +575,24 @@ mod tests {
             ..Trust::default()
         };
         assert_eq!(trust.summary(), "Signed by Alice · Attachments not protected");
+    }
+
+    #[test]
+    fn a_verified_signature_with_unprotected_attachments_gets_no_ok_seal() {
+        let trust = Trust {
+            unprotected_attachments: true,
+            ..trust(false, Signature::Verified("Alice".into()))
+        };
+        assert_eq!(line(&trust).tone, Tone::Unchecked);
+    }
+
+    #[test]
+    fn a_verified_signature_that_leaves_the_subject_unsigned_gets_no_ok_seal() {
+        let trust = Trust {
+            subject_signed: false,
+            ..trust(false, Signature::Verified("Alice".into()))
+        };
+        assert_eq!(line(&trust).tone, Tone::Unchecked);
     }
 
     #[test]
