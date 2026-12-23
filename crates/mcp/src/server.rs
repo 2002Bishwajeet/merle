@@ -683,26 +683,29 @@ impl<C: Connect> MailServer<C> {
         let (_, places) = self.readable(id).await?;
         let skipped = self.fetch_missing(&[id]).await?;
         let (message, attachments, source) = {
-            let store = self.store();
+            let mut store = self.store();
             let message = stored(&store, id)?;
-            let raw = store
-                .body(message.id)
-                .map_err(store_failed)?
-                .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
-            let parsed = parse(&raw);
+            if !message.body_fetched {
+                return Err(skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()));
+            }
             let account = account_of(&message, &places);
-            let (attachments, source) = if parsed.is_encrypted() {
+            let listed = store.attachment_places(message.id).map_err(store_failed)?;
+            if listed.iter().any(|place| place.sealed) {
+                let raw = store
+                    .body(message.id)
+                    .map_err(store_failed)?
+                    .ok_or_else(|| NOT_DOWNLOADED.to_owned())?;
                 match self.decrypt(&store, account, &raw, &message.envelope)? {
                     Ok(opened) => (
-                        opened.message.attachments,
+                        message.id,
+                        opened.message.attachments.iter().map(place_of).collect(),
                         Source::Opened(opened.entity.unwrap_or(raw)),
                     ),
-                    Err(_) => (parsed.attachments, Source::Sealed),
+                    Err(_) => (message.id, listed, Source::Sealed),
                 }
             } else {
-                (parsed.attachments, Source::Stored(account))
-            };
-            (message.id, attachments, source)
+                (message.id, listed, Source::Stored(account))
+            }
         };
         let (mut chars, mut images) = (0, Vec::new());
         let mut listed = Vec::new();
@@ -773,7 +776,7 @@ impl<C: Connect> MailServer<C> {
     async fn attachment_content(
         &self,
         message: MessageId,
-        attachment: &mail_mime::Attachment,
+        attachment: &AttachmentPlace,
         source: &Source,
         chars_left: usize,
         images: usize,
@@ -786,22 +789,21 @@ impl<C: Connect> MailServer<C> {
             _ if chars_left == 0 => return Err((Refusal::TextLimit, None)),
             _ => {}
         }
-        if attachment.size > FETCH_MAX {
+        let room = u64::try_from(FETCH_MAX).unwrap_or(u64::MAX);
+        if attachment.size > room {
             return Err((Refusal::TooLarge, None));
         }
         let bytes = match source {
             Source::Opened(entity) => {
                 mail_mime::part_content(entity, &attachment.part).ok_or((Refusal::Unreadable, None))?
             }
-            Source::Stored(account) => {
-                let room = u64::try_from(FETCH_MAX).unwrap_or(u64::MAX);
-                self.part_bytes(message, *account, &place_of(attachment), room)
-                    .await
-                    .map_err(|unfetched| match unfetched {
-                        Unfetched::TooLarge => (Refusal::TooLarge, None),
-                        Unfetched::Unavailable(why) => (Refusal::Unavailable, Some(why)),
-                    })?
-            }
+            Source::Stored(account) => self
+                .part_bytes(message, *account, attachment, room)
+                .await
+                .map_err(|unfetched| match unfetched {
+                    Unfetched::TooLarge => (Refusal::TooLarge, None),
+                    Unfetched::Unavailable(why) => (Refusal::Unavailable, Some(why)),
+                })?,
             Source::Sealed => return Err((Refusal::Encrypted, None)),
         };
         let charset = attachment.charset.clone();
@@ -1683,7 +1685,7 @@ fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<
 /// An attachment `index` refused for `refusal`, with `why` in place of its usual reason.
 fn refused(
     index: usize,
-    attachment: Option<&mail_mime::Attachment>,
+    attachment: Option<&AttachmentPlace>,
     refusal: Refusal,
     why: Option<String>,
 ) -> Value {
@@ -1742,19 +1744,17 @@ impl From<engine::Error> for Unfetched {
     }
 }
 
-/// Where `attachment`, of a message parsed from its stored body, sits in that body.
+/// `attachment` of a decrypted message, whose part is read out of that message.
 fn place_of(attachment: &mail_mime::Attachment) -> AttachmentPlace {
-    let at = |offset: usize| u64::try_from(offset).unwrap_or(u64::MAX);
     AttachmentPlace {
         name: attachment.name.clone(),
         content_type: attachment.content_type.clone(),
-        size: at(attachment.size),
+        size: u64::try_from(attachment.size).unwrap_or(u64::MAX),
         part: attachment.part.clone(),
         encoding: attachment.encoding,
+        charset: attachment.charset.clone(),
         sealed: false,
-        body: attachment
-            .stored
-            .then(|| at(attachment.body.start)..at(attachment.body.end)),
+        body: None,
     }
 }
 

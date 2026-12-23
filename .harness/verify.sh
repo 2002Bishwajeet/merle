@@ -11,7 +11,7 @@ cargo nextest run -p app --lib -E 'test(a_download_is_finished_without_waiting_f
 
 # "The lock test fails with an assertion within a bounded time when the body store lock is held
 # (test)"
-cargo nextest run -p app --lib -E 'test(a_kept_attachment_is_written_without_holding_the_body_store)'
+cargo nextest run -p app --lib -E 'test(a_kept_attachment_is_written_within_a_bounded_wait_while_the_body_store_is_held)'
 
 # "A refused or failed ask_to_send or save_version removes the files it kept before returning; no
 # attachment chunks remain in the store (test)"
@@ -19,7 +19,7 @@ cargo nextest run -p mail-mcp --test attachments -E 'test(a_refused_send_forgets
 
 # "MCP attachment reads (read and forward) use one cache-or-fetch-and-decode function, and a
 # stored attachment is streamed by byte range, never by loading the whole raw message (test)"
-cargo nextest run -p mail-mcp --test attachments -E 'test(a_stored_attachment_is_read_and_forwarded_as_the_same_bytes) | test(a_part_fetched_to_forward_is_kept_for_the_next_read) | test(an_attachment_left_on_the_server_is_fetched_for_the_draft)'
+cargo nextest run -p mail-mcp --test attachments -E 'test(a_stored_attachment_is_read_and_forwarded_as_the_same_bytes) | test(a_part_fetched_to_forward_is_kept_and_read_offline)'
 
 # "A test sends a draft with an agent-kept attachment through the app's outgoing path and checks
 # the attachment bytes in the sent message (test)"

@@ -3017,6 +3017,124 @@ pub(crate) mod tests {
         }
     }
 
+    /// `inner`, read only once `open` lets it or 30 s have gone by: it holds up what keeps it.
+    struct Gated<R> {
+        open: Option<std::sync::mpsc::Receiver<()>>,
+        inner: R,
+    }
+
+    impl<R: std::io::Read> std::io::Read for Gated<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(open) = self.open.take() {
+                let _ = open.recv_timeout(Duration::from_secs(30));
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    /// Answers each message with the next of its answers, then takes them all, keeping the
+    /// messages it was given.
+    #[derive(Default)]
+    struct FakeSmtp {
+        answers: VecDeque<engine::Result<()>>,
+        given: Vec<Vec<u8>>,
+    }
+
+    impl Transport for FakeSmtp {
+        async fn send(
+            &mut self,
+            message: &engine::Outgoing,
+            point_of_no_return: &mut (dyn FnMut() + Send),
+        ) -> engine::Result<()> {
+            self.given.push(message.message.clone());
+            let answer = self.answers.pop_front().unwrap_or(Ok(()));
+            if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
+                point_of_no_return();
+            }
+            answer
+        }
+    }
+
+    /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
+    /// server, the store afterwards, and the Message-IDs the server was given.
+    fn delivered(answers: Vec<engine::Result<()>>) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
+        let (directory, _profile, store, submission) = handed_over();
+        let (directory, store, outcomes, given) = delivered_by(directory, store, &submission, answers);
+        let ids = given
+            .iter()
+            .map(|message| engine::message_id(message).unwrap_or_default())
+            .collect();
+        (directory, store, outcomes, ids)
+    }
+
+    /// [`delivered`], submitting as `submission` says, with the messages the server was given.
+    fn delivered_by(
+        directory: tempfile::TempDir,
+        mut store: Store,
+        submission: &Submission,
+        answers: Vec<engine::Result<()>>,
+    ) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<Vec<u8>>) {
+        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Sent", Some(MailboxRole::Sent));
+        let rounds = answers.len();
+        let mut smtp = FakeSmtp {
+            answers: answers.into(),
+            ..FakeSmtp::default()
+        };
+        let mut sender = Sender::default();
+        let outcomes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut imap = server.session();
+                imap.login("demo1@example.org", "secret").await.unwrap();
+                let mut outcomes = Vec::new();
+                for _ in 0..rounds {
+                    let drafts = store.drafts_to_send(submission.account.id).unwrap();
+                    let round = sender
+                        .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
+                        .await;
+                    outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
+                }
+                outcomes
+            });
+        (directory, store, outcomes, smtp.given)
+    }
+
+    #[test]
+    fn an_agent_kept_attachment_is_sent_byte_for_byte() {
+        let (directory, _profile, mut store, submission) = handed_over();
+        let data: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..=255).cycle().take(3 << 20))
+            .collect();
+        let mut draft = store.draft(41).unwrap().unwrap();
+        draft.attachments = vec![engine::AttachedFile {
+            path: String::new(),
+            name: "q1.pdf".into(),
+            size: data.len() as u64,
+            kept: Some(store.keep_file("application/pdf", data.as_slice()).unwrap()),
+        }];
+        store.put_draft(&draft).unwrap();
+        let (_directory, _store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+        let sent = mail_mime::parse(&given[0]);
+        let files: Vec<_> = sent
+            .attachments
+            .iter()
+            .map(|file| {
+                (
+                    file.name.clone(),
+                    mail_mime::part_content(&given[0], &file.part) == Some(data.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (outcomes, files),
+            (vec![Sending::Sent], vec![(Some("q1.pdf".to_owned()), true)])
+        );
+    }
+
     #[test]
     fn sync_progress_reads_with_grouped_counts() {
         let progress = |mailbox: &str, done, total| {
@@ -3373,7 +3491,9 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_kept_attachment_is_written_without_holding_the_body_store(cx: &mut TestAppContext) {
+    async fn a_kept_attachment_is_written_within_a_bounded_wait_while_the_body_store_is_held(
+        cx: &mut TestAppContext,
+    ) {
         let (directory, mail) = open(cx);
         let to = directory.path().join("agenda.csv");
         let kept = &b"time,topic\n"[..];
@@ -3529,21 +3649,6 @@ pub(crate) mod tests {
         assert_eq!(download.transfer.written(), expected.len() as u64);
         assert!(write_kept(&mut store, &again).unwrap());
         assert!(std::fs::read(&again.to).unwrap() == expected);
-    }
-
-    /// `inner`, read only once `open` lets it or 30 s have gone by: it holds up what keeps it.
-    struct Gated<R> {
-        open: Option<std::sync::mpsc::Receiver<()>>,
-        inner: R,
-    }
-
-    impl<R: std::io::Read> std::io::Read for Gated<R> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if let Some(open) = self.open.take() {
-                let _ = open.recv_timeout(Duration::from_secs(30));
-            }
-            self.inner.read(buf)
-        }
     }
 
     #[test]
@@ -4755,29 +4860,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Answers each message with the next of its answers, then takes them all, keeping the
-    /// messages it was given.
-    #[derive(Default)]
-    struct FakeSmtp {
-        answers: VecDeque<engine::Result<()>>,
-        given: Vec<Vec<u8>>,
-    }
-
-    impl Transport for FakeSmtp {
-        async fn send(
-            &mut self,
-            message: &engine::Outgoing,
-            point_of_no_return: &mut (dyn FnMut() + Send),
-        ) -> engine::Result<()> {
-            self.given.push(message.message.clone());
-            let answer = self.answers.pop_front().unwrap_or(Ok(()));
-            if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
-                point_of_no_return();
-            }
-            answer
-        }
-    }
-
     fn person(email: &str) -> Address {
         Address {
             name: None,
@@ -4811,47 +4893,6 @@ pub(crate) mod tests {
         (directory, profile, store, submission)
     }
 
-    /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
-    /// server, the store afterwards, and the Message-IDs the server was given.
-    fn delivered(answers: Vec<engine::Result<()>>) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<Vec<u8>>) {
-        let (directory, _profile, store, submission) = handed_over();
-        delivered_by(directory, store, &submission, answers)
-    }
-
-    /// [`delivered`], submitting as `submission` says.
-    fn delivered_by(
-        directory: tempfile::TempDir,
-        mut store: Store,
-        submission: &Submission,
-        answers: Vec<engine::Result<()>>,
-    ) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<Vec<u8>>) {
-        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
-        server.add_mailbox("Sent", Some(MailboxRole::Sent));
-        let rounds = answers.len();
-        let mut smtp = FakeSmtp {
-            answers: answers.into(),
-            ..FakeSmtp::default()
-        };
-        let mut sender = Sender::default();
-        let outcomes = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let mut imap = server.session();
-                imap.login("demo1@example.org", "secret").await.unwrap();
-                let mut outcomes = Vec::new();
-                for _ in 0..rounds {
-                    let drafts = store.drafts_to_send(submission.account.id).unwrap();
-                    let round = sender
-                        .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
-                        .await;
-                    outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
-                }
-                outcomes
-            });
-        (directory, store, outcomes, smtp.given)
-    }
-
     /// Whether the draft is still in the store and handed over, and who is suggested.
     fn afterwards(store: &Store) -> (Option<bool>, Vec<String>) {
         let draft = store.draft(41).unwrap().map(|draft| draft.sending);
@@ -4872,40 +4913,6 @@ pub(crate) mod tests {
                 vec![Sending::Sent],
                 (None, vec!["tess@example.net".into(), "bea@example.net".into()])
             )
-        );
-    }
-
-    #[test]
-    fn an_agent_kept_attachment_is_sent_byte_for_byte() {
-        let (directory, _profile, mut store, submission) = handed_over();
-        let data: Vec<u8> = b"%PDF-1.7\n"
-            .iter()
-            .copied()
-            .chain((0..=255).cycle().take(3 << 20))
-            .collect();
-        let mut draft = store.draft(41).unwrap().unwrap();
-        draft.attachments = vec![engine::AttachedFile {
-            path: String::new(),
-            name: "q1.pdf".into(),
-            size: data.len() as u64,
-            kept: Some(store.keep_file("application/pdf", data.as_slice()).unwrap()),
-        }];
-        store.put_draft(&draft).unwrap();
-        let (_directory, _store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
-        let sent = mail_mime::parse(&given[0]);
-        let files: Vec<_> = sent
-            .attachments
-            .iter()
-            .map(|file| {
-                (
-                    file.name.clone(),
-                    mail_mime::part_content(&given[0], &file.part) == Some(data.clone()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            (outcomes, files),
-            (vec![Sending::Sent], vec![(Some("q1.pdf".to_owned()), true)])
         );
     }
 
@@ -5049,8 +5056,7 @@ pub(crate) mod tests {
     fn mail_sent_after_waiting_goes_out_as_the_message_whose_recipients_were_counted() {
         let deferred = Err(Error::Deferred("451 try again later".into()));
         let (_directory, mut store, outcomes, given) = delivered(vec![deferred, Ok(())]);
-        let message_id = engine::message_id(&given[1]).unwrap();
-        let counted_again = store.record_sent(&message_id, &[person("late@example.net")], SystemTime::now());
+        let counted_again = store.record_sent(&given[1], &[person("late@example.net")], SystemTime::now());
         assert_eq!(
             (
                 outcomes,
