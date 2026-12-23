@@ -50,6 +50,9 @@ use crate::thread_list::{self, Dragged, Rows, ThreadList};
 use crate::unsubscribe;
 use crate::{dates, keys, labels};
 
+#[cfg(test)]
+pub(crate) use crate::keys::COPY as COPY_KEY;
+
 actions!(
     inbox,
     [
@@ -3021,6 +3024,7 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
 
     #[test]
     fn undo_send_choices_stay_within_the_store_window_and_never_off() {
@@ -3349,9 +3353,9 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let before = listed(cx);
-        press(cx, keys::SERVER_SEARCH);
+        press(cx, SERVER_SEARCH_KEY);
         let first_page = listed(cx);
-        press(cx, keys::SERVER_SEARCH);
+        press(cx, SERVER_SEARCH_KEY);
         let zebra = Some("Zebra crossing".to_owned());
         assert_eq!(
             (before, first_page, listed(cx)),
@@ -3406,7 +3410,7 @@ mod tests {
             })
             .unwrap()
         };
-        press(cx, keys::SERVER_SEARCH);
+        press(cx, SERVER_SEARCH_KEY);
         let status = cx.update(|cx| view.read(cx).server_search_status());
         assert_eq!((status.is_some(), reader_focused(cx)), (true, false));
     }

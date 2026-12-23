@@ -171,14 +171,6 @@ impl KeySource for TestKey {
 mod tests {
     use super::*;
 
-    #[test]
-    fn stored_names_are_unchanged() {
-        assert_eq!(KEYRING_SERVICE, "rust-mail");
-        if std::env::var_os(HOME_VARIABLE).is_none() {
-            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
-        }
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn the_default_profile_directory_on_macos_is_in_application_support() {
@@ -205,6 +197,14 @@ mod tests {
         assert!(keyring::Entry::store_status().is_ok());
         let store = keyring_core::get_default_store().unwrap();
         assert!(store.vendor().starts_with("macOS Keychain"), "{}", store.vendor());
+    }
+
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
     }
 
     fn mock_entry() -> keyring::Entry {

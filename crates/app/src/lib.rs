@@ -183,30 +183,6 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn window_title_is_merle(cx: &mut TestAppContext) {
-        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
-        assert_eq!(title.as_deref(), Some("Merle"));
-    }
-
-    #[gpui_kit::test]
-    async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = Profile::scratch(directory.path());
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            init(cx);
-            let mail = Mail::open(profile, cx).unwrap();
-            keep_mail(mail, cx);
-            open_inbox(None, cx);
-            open_inbox(None, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|cx| open_inbox(None, cx));
-        cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 1);
-    }
-
-    #[gpui_kit::test]
     async fn reopening_brings_up_the_one_inbox_window(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
@@ -229,5 +205,29 @@ mod tests {
             counts.push(cx.windows().len());
         }
         assert_eq!(counts, [0, 1, 1]);
+    }
+
+    #[gpui_kit::test]
+    fn window_title_is_merle(cx: &mut TestAppContext) {
+        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
+        assert_eq!(title.as_deref(), Some("Merle"));
+    }
+
+    #[gpui_kit::test]
+    async fn two_opens_before_the_window_is_up_open_one_window(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let mail = Mail::open(profile, cx).unwrap();
+            keep_mail(mail, cx);
+            open_inbox(None, cx);
+            open_inbox(None, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| open_inbox(None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
     }
 }

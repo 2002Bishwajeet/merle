@@ -1534,6 +1534,9 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::keys::PLAIN_TEXT as PLAIN_TEXT_KEY;
+
+    const SELECT_ALL: &str = crate::keys::command!("a");
 
     fn draft() -> LocalDraft {
         let ada = Address {
@@ -2262,8 +2265,6 @@ mod tests {
         opened
     }
 
-    const SELECT_ALL: &str = crate::keys::command!("a");
-
     fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
             for key in keys {
@@ -2329,7 +2330,7 @@ mod tests {
     #[gpui_kit::test]
     async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
-        press(window, &[keys::PLAIN_TEXT], cx);
+        press(window, &[PLAIN_TEXT_KEY], cx);
         let draft = cx.update(|cx| compose.read(cx).draft(cx));
         assert_eq!((draft.text.as_str(), draft.plain), ("Hi Ada", true));
     }

@@ -3847,7 +3847,7 @@ mod tests {
 
     fn copy(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
-        cx.update_window(window, |_, window, cx| window.press(crate::keys::COPY, cx))
+        cx.update_window(window, |_, window, cx| window.press(crate::inbox::COPY_KEY, cx))
             .unwrap();
         cx.run_until_parked();
         cx.update(|cx| cx.read_from_clipboard())
