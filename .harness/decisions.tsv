@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T07:19:05Z	start	new branch from origin/main	no remote branch for #258	git ls-remote exit 2	started
+2026-12-23T07:19:05Z	plan	open the step from Inbox::reload where the onboarding (non-cancellable) setup closes	mail.add_account emits Changed before SetupEvent::Added, and reload drops the onboarding setup then	crates/app/src/inbox.rs:556	chosen
+2026-12-23T07:19:05Z	plan	screenshots from a fresh-profile fixture flow (scripts/ui/fixture/first-launch/) plus a driver progress command	the shared fixture profile already holds the demo account, so its flows never show onboarding; alice syncs too fast to catch mid-sync	scripts/ui-check.sh:56	chosen
+2026-12-23T07:42:18Z	implement	FirstSync view in onboarding.rs, opened from Inbox::reload; driver progress command; theme swatches	issue goal	d24b593	clippy -p app --all-targets --features driver clean (app tests run on CI only)
+2026-12-23T07:42:18Z	implement	no Saved stamp and no four-dot progress line on this step	the step spec says applied live; step 2 has no dots either, so the dot line belongs to the flow work (#248)	docs/DESIGN.md:114	skipped
