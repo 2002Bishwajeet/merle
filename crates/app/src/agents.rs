@@ -40,12 +40,30 @@ fn shown_address(address: &Address) -> String {
     if domain.is_ascii() {
         return display_address(address);
     }
-    let ascii = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.escape_unicode().to_string());
+    let ascii = punycode_domain(domain);
     let email = format!("{local} @ {ascii}");
     match &address.name {
         Some(name) => format!("{name} <{email}>"),
         None => email,
     }
+}
+
+/// The exact domain, label by label, with no UTS46 mapping: a non-ASCII label becomes `xn--` and
+/// its punycode, or its `\u{..}` escapes when it can't be encoded, so a character the mapping
+/// would fold away (a fullwidth letter) stays visible.
+fn punycode_domain(domain: &str) -> String {
+    domain
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                label.to_owned()
+            } else {
+                idna::punycode::encode_str(label)
+                    .map_or_else(|| label.escape_unicode().to_string(), |p| format!("xn--{p}"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// The whole text that would go: the agent's words, and the quote or forward below them.
@@ -295,6 +313,20 @@ mod tests {
             name: None,
             email: email.into(),
         }
+    }
+
+    #[test]
+    fn a_mapped_away_character_in_the_domain_stays_visible() {
+        let shown = shown_address(&address("bob@\u{ff45}xample.com"));
+        assert!(
+            shown.starts_with("bob @ xn--") && shown.ends_with(".com"),
+            "{shown}"
+        );
+        assert_ne!(shown, "bob @ example.com");
+        assert_eq!(
+            shown_address(&address("jose@b\u{fc}cher.example")),
+            "jose @ xn--bcher-kva.example"
+        );
     }
 
     #[test]
