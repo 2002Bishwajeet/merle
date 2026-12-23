@@ -7,14 +7,14 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
-    Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId, MailboxRole,
-    MessageId, PartBytes, Query,
+    Acceptance, Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
+    MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, TransferEncoding, display_address,
+    AgentText, Draft, MessageReading, TransferDecoder, TransferEncoding, display_address,
     parse,
 };
-use mail_pgp::{Fingerprint, SecretKeyStore};
+use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -168,24 +168,152 @@ impl Drop for Reservation {
     }
 }
 
-/// The secret keys read from the store; reading them is all the server does.
-struct StoredKeys(Vec<Vec<u8>>);
+/// What a message's OpenPGP protection came to, in words from a fixed set (ADR-0008).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Encryption {
+    #[default]
+    None,
+    Decrypted,
+    NotDecrypted,
+}
 
-impl SecretKeyStore for StoredKeys {
-    fn save_secret_key(&mut self, _: &Fingerprint, _: Vec<u8>) -> mail_pgp::Result<()> {
-        Err(mail_pgp::Error::Store("the MCP server cannot save keys".into()))
+impl Encryption {
+    fn name(self) -> &'static str {
+        match self {
+            Encryption::None => "none",
+            Encryption::Decrypted => "decrypted",
+            Encryption::NotDecrypted => "not_decrypted",
+        }
     }
+}
 
-    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
-        Ok(self.0.clone())
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Signature {
+    #[default]
+    None,
+    Verified,
+    UnknownKey,
+    Bad,
+    /// Signed, but inside a message that was not decrypted.
+    Unchecked,
+}
+
+impl Signature {
+    fn name(self) -> &'static str {
+        match self {
+            Signature::None => "none",
+            Signature::Verified => "verified",
+            Signature::UnknownKey => "unknown_key",
+            Signature::Bad => "bad",
+            Signature::Unchecked => "unchecked",
+        }
+    }
+}
+
+impl From<SignatureStatus> for Signature {
+    fn from(status: SignatureStatus) -> Self {
+        match status {
+            SignatureStatus::Valid => Signature::Verified,
+            SignatureStatus::Invalid => Signature::Bad,
+            SignatureStatus::UnknownKey => Signature::UnknownKey,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ProtectionState {
+    encryption: Encryption,
+    signature: Signature,
+}
+
+/// The public keys that verify a signature on mail from `envelope`'s sender: the user's own and
+/// the sender's, when the user accepted it.
+fn verification_keys(
+    store: &Store,
+    keys: &ReadOnlyKeys,
+    envelope: &engine::Envelope,
+) -> Result<Vec<PublicKey>, String> {
+    let mut keyring = mail_pgp::public_keys(keys).map_err(|error| error.to_string())?;
+    let kept = envelope
+        .from
+        .first()
+        .map(|from| store.public_key(&from.email))
+        .transpose()
+        .map_err(store_failed)?
+        .flatten()
+        .filter(|kept| matches!(kept.acceptance, Acceptance::Accepted | Acceptance::Verified));
+    keyring.extend(kept.and_then(|kept| PublicKey::from_bytes(&kept.key).ok()));
+    Ok(keyring)
+}
+
+/// How a message that is signed and not encrypted verifies.
+fn signature_of(store: &Store, raw: &[u8], envelope: &engine::Envelope) -> Result<Signature, String> {
+    let keys = ReadOnlyKeys(Vec::new());
+    let own = ReadOnlyKeys(store.secret_keys().map_err(store_failed)?);
+    let keyring = verification_keys(store, &own, envelope)?;
+    Ok(match mail_pgp::open(raw, &keyring, &keys) {
+        Ok(opened) => opened
+            .signature
+            .map_or(Signature::None, |check| check.status.into()),
+        Err(_) => Signature::Bad,
+    })
+}
+
+/// Refuses a draft that asks to be signed or encrypted when the user's keys can't do it, saying
+/// which recipients have no key. The agent supplies no key: only the ones the user kept count.
+fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
+    if !draft.sign && !draft.encrypt {
+        return Ok(());
+    }
+    let own = mail_pgp::public_keys(&ReadOnlyKeys(store.secret_keys().map_err(store_failed)?))
+        .map_err(|error| error.to_string())?;
+    let sender = own.iter().find(|key| key.has_email(&draft.from.email));
+    let Some(sender) = sender else {
+        return Err(format!(
+            "The user has no OpenPGP key for {}, so this email can't be signed or encrypted.",
+            draft.from.email
+        ));
+    };
+    if !draft.encrypt {
+        return Ok(());
+    }
+    if !draft.bcc.is_empty() {
+        return Err(
+            "An encrypted email can't have Bcc recipients: they could not read it. Leave \
+            Bcc out, or do not encrypt."
+                .into(),
+        );
+    }
+    let mut lacking: Vec<&str> = Vec::new();
+    if !sender.can_encrypt() {
+        lacking.push(&draft.from.email);
+    }
+    for address in draft.to.iter().chain(&draft.cc) {
+        let email = address.email.as_str();
+        let known = own.iter().any(|key| key.has_email(email) && key.can_encrypt())
+            || store
+                .public_key(email)
+                .map_err(store_failed)?
+                .is_some_and(|kept| {
+                    kept.acceptance.encrypts(kept.origin)
+                        && PublicKey::from_bytes(&kept.key).is_ok_and(|key| key.can_encrypt())
+                });
+        if !known && !lacking.iter().any(|seen| seen.eq_ignore_ascii_case(email)) {
+            lacking.push(email);
+        }
+    }
+    if lacking.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "No OpenPGP key to encrypt to for: {}. Agents can't import keys: ask the user to add \
+            them in the app, or send without encrypt.",
+            lacking.join(", ")
+        ))
     }
 }
 
 type Reply = Result<String, String>;
-
-/// A decrypted message and the entity its attachments' parts count within, when that is not the
-/// raw message.
-type Decrypted = (ParsedMessage, Option<Vec<u8>>);
 
 /// Why a message's body was not downloaded, by message id.
 type Skipped = HashMap<u64, String>;
@@ -262,6 +390,12 @@ struct DraftArgs {
     /// data_base64} or {from_message, index}, an attachment of a message you may read as
     /// read_message lists it, from 0. Programs and scripts only when the user allows them.
     attachments: Option<Vec<Attachment>>,
+    /// Sign it with OpenPGP, with the user's key for the account's address. Refused when they
+    /// have none.
+    sign: Option<bool>,
+    /// Encrypt it with OpenPGP to every To and Cc recipient, whose keys the user already has.
+    /// Refused, naming them, when one has none; not with Bcc.
+    encrypt: Option<bool>,
 }
 
 /// One of your drafts, by the draft or message_id create_draft or revise_draft returned.
@@ -291,6 +425,10 @@ struct ReviseArgs {
     /// The files in place of the draft's attachments, as create_draft takes them; [] removes
     /// them all.
     attachments: Option<Vec<Attachment>>,
+    /// Sign it with OpenPGP, or no longer.
+    sign: Option<bool>,
+    /// Encrypt it with OpenPGP to every To and Cc recipient, or no longer.
+    encrypt: Option<bool>,
 }
 
 impl<C: Connect> MailServer<C> {
@@ -442,20 +580,38 @@ impl<C: Connect> MailServer<C> {
         let has_body = raw.is_some();
         let parsed = raw.as_deref().map_or_default(parse);
         let encrypted = parsed.is_encrypted();
+        let mut state = ProtectionState::default();
         let (parsed, body) = match raw {
             None => (parsed, None),
-            Some(raw) if encrypted => match self.decrypt(store, account_of(message, places), &raw)? {
-                Ok((opened, _)) => {
-                    let body = opened.agent_text();
-                    (opened, Some(body))
+            Some(raw) if encrypted => {
+                match self.decrypt(store, account_of(message, places), &raw, envelope)? {
+                    Ok(opened) => {
+                        let body = opened.message.agent_text();
+                        state = ProtectionState {
+                            encryption: Encryption::Decrypted,
+                            signature: opened
+                                .signature
+                                .map_or(Signature::None, |check| check.status.into()),
+                        };
+                        (opened.message, Some(body))
+                    }
+                    Err(placeholder) => (parsed, Some(notice(placeholder))),
                 }
-                Err(placeholder) => (parsed, Some(notice(placeholder))),
-            },
-            Some(_) => {
+            }
+            Some(raw) => {
+                if parsed.pgp.is_some() {
+                    state.signature = signature_of(store, &raw, envelope)?;
+                }
                 let body = parsed.agent_text();
                 (parsed, Some(body))
             }
         };
+        if encrypted && state.encryption == Encryption::None {
+            state = ProtectionState {
+                encryption: Encryption::NotDecrypted,
+                signature: Signature::Unchecked,
+            };
+        }
         let body = body.unwrap_or_default();
         let (text, truncated) = cut(body.text, max_chars);
         Ok(json!({
@@ -473,6 +629,8 @@ impl<C: Connect> MailServer<C> {
             "subject": envelope.subject.as_deref().map(one_line),
             "unread": !message.flags.seen,
             "encrypted": encrypted,
+            "encryption": state.encryption.name(),
+            "signature": state.signature.name(),
             "body_downloaded": message.body_fetched,
             "body_skipped": skipped.filter(|_| !has_body),
             "body": text,
@@ -496,17 +654,17 @@ impl<C: Connect> MailServer<C> {
         store: &Store,
         account: Option<AccountId>,
         raw: &[u8],
-    ) -> Result<Result<Decrypted, &'static str>, String> {
+        envelope: &engine::Envelope,
+    ) -> Result<Result<Opened, &'static str>, String> {
         let Some(account) = account else {
             return Ok(Err(ENCRYPTED_PLACEHOLDER));
         };
         if !self.access(store)?.is_some_and(|agents| agents.decrypts(account)) {
             return Ok(Err(ENCRYPTED_PLACEHOLDER));
         }
-        let keys = StoredKeys(store.secret_keys().map_err(store_failed)?);
-        Ok(mail_pgp::open(raw, &[], &keys)
-            .map(|opened| (opened.message, opened.entity))
-            .map_err(|_| UNDECRYPTABLE))
+        let keys = ReadOnlyKeys(store.secret_keys().map_err(store_failed)?);
+        let keyring = verification_keys(store, &keys, envelope)?;
+        Ok(mail_pgp::open(raw, &keyring, &keys).map_err(|_| UNDECRYPTABLE))
     }
 
     /// The `attachments` of message `id` read for an agent, each by its index in read_message:
@@ -536,8 +694,8 @@ impl<C: Connect> MailServer<C> {
                 .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
             let parsed = parse(&raw);
             let (attachments, source) = if parsed.is_encrypted() {
-                match self.decrypt(&store, account_of(&message, &places), &raw)? {
-                    Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
+                match self.decrypt(&store, account_of(&message, &places), &raw, &message.envelope)? {
+                    Ok(opened) => (opened.message.attachments, Some(opened.entity.unwrap_or(raw))),
                     Err(_) => (parsed.attachments, None),
                 }
             } else {
@@ -807,8 +965,11 @@ impl<C: Connect> MailServer<C> {
             quoted: mime.quoted,
             in_reply_to: mime.in_reply_to.as_deref().map(bare),
             references: mime.references.iter().map(|id| bare(id)).collect(),
+            sign: args.sign.unwrap_or_default(),
+            encrypt: args.encrypt.unwrap_or_default(),
             ..LocalDraft::new(0, account.id, mime.from)
         };
+        check_protection(&store, &draft)?;
         Ok((account, draft))
     }
 
@@ -1061,6 +1222,13 @@ impl<C: Connect> MailServer<C> {
             }
             let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
             self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
+            if let Some(sign) = args.sign {
+                draft.sign = sign;
+            }
+            if let Some(encrypt) = args.encrypt {
+                draft.encrypt = encrypt;
+            }
+            check_protection(&store, &draft)?;
             (account, draft)
         };
         if let Some(given) = &args.attachments {
@@ -1271,7 +1439,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. Returns the draft and its message_id, for revise_draft and discard_draft.",
+        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. sign and encrypt ask for OpenPGP with the user's own keys, which you never see: encrypt is refused, naming them, when a To or Cc recipient has no key the user kept, and with Bcc. Returns the draft and its message_id, for revise_draft and discard_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1310,7 +1478,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Asks the user to send a plain-text email, with attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. Send only what the user asked for in their own message; when unsure, use create_draft.",
+        description = "Asks the user to send a plain-text email, with attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. sign and encrypt ask for OpenPGP as in create_draft. Send only what the user asked for in their own message; when unsure, use create_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

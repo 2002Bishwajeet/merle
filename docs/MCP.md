@@ -89,6 +89,21 @@ its name, type, size and a thumbnail of each image, read from the files the mess
 from. The log records each attachment's name and type and the length of its base64, never the
 data.
 
+`create_draft`, `revise_draft` and `send_email` take `sign` and `encrypt` booleans. Merle signs
+with the user's key for the account's address and encrypts to that key and to the keys the user
+kept for every To and Cc recipient (a key found online counts once the user accepted it). The
+agent supplies no key and no tool imports one: the arguments are closed, so a key argument is
+refused. A request is refused, before anything is saved, when the user has no key for the
+account, or, for `encrypt`, when a recipient has no usable key (the error names those
+recipients) or the message has Bcc recipients, who could not read it. The approval card shows
+whether the message is signed and encrypted, and the fingerprints used. A draft saved in Drafts
+is not encrypted there; only the message that goes out is.
+
+`read_message` and `read_thread` report, for each message, `encryption` (`none`, `decrypted`,
+`not_decrypted`) and `signature` (`none`, `verified`, `unknown_key`, `bad`, `unchecked` for an
+encrypted message that was not decrypted). A signature is `verified` only by one of the user's
+own keys or a sender key the user accepted. No key material is returned.
+
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
 
