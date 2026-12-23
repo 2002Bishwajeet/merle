@@ -21,7 +21,7 @@ mod later;
 pub mod mail;
 mod markup;
 mod menu;
-mod onboarding;
+pub mod onboarding;
 pub mod openpgp;
 mod palette;
 pub mod profile;

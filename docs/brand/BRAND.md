@@ -92,3 +92,17 @@ These rules apply to the UI. For the full method, see the `charles-design-princi
 ## Banner and link preview
 
 The tagline is **Open code. Sealed letters. Agents by invitation.** The banner and link preview set it over Charles Meryon's etching *Le Pont-au-Change, Paris* (1854; The Metropolitan Museum of Art, CC0, https://www.metmuseum.org/art/collection/search/371937), printed in Aegean ink on light grounds. The dark banner renders the same etching as a night scene: deep blue sky and river, with warm lights only in real windows and lamps of the print and their reflections. The warm amber exists in that image alone and is never a UI colour.
+
+## Onboarding prints
+
+The first launch shows five etchings by Charles Meryon, one per step, each prepared as a night print (for Dark and Dusk) and an Aegean-ink print (for Light), like the banner. They ship as JPEGs in `crates/app/assets/onboarding/`. All are in the public domain.
+
+| Step | Print | Source |
+|---|---|---|
+| Welcome | *Le Pont-au-Change, Paris*, 1854 | The Metropolitan Museum of Art, 371937, CC0 |
+| Address | *Le Petit Pont, Paris*, 1850 | Rijksmuseum, RP-P-1944-2828, via Wikimedia Commons, public domain |
+| Sign in | *La Galerie Notre-Dame, Paris*, 1853 | Art Institute of Chicago, 28761, CC0 |
+| Seal your letters | *Le Stryge*, 1853 | Rijksmuseum, RP-P-1973-219, via Wikimedia Commons, public domain |
+| Getting your mail | *Saint-Étienne-du-Mont, Paris*, 1852 | Rijksmuseum, RP-P-1985-497, via Wikimedia Commons, public domain |
+
+The welcome credits its print in a line at the bottom left; Settings › About credits them all.

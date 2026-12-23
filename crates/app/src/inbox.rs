@@ -44,7 +44,7 @@ use crate::bulk;
 use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
+use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -319,10 +319,9 @@ pub struct Inbox {
     setup: Option<Entity<AccountSetup>>,
     /// The account form in a dialog over the settings, while the dialog holds it.
     setup_dialog: WeakEntity<AccountSetup>,
-    /// Shown while the profile has no account and the user hasn't gone on to the setup.
-    welcome: Option<Entity<Welcome>>,
-    /// Shown after the welcome's account is added, until Continue.
-    first_sync: Option<Entity<FirstSync>>,
+    /// The first launch, shown while the profile has no account and after the first is added,
+    /// until Open inbox.
+    onboarding: Option<Entity<Onboarding>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -401,8 +400,7 @@ impl Inbox {
             server: None,
             setup: None,
             setup_dialog: WeakEntity::new_invalid(),
-            welcome: None,
-            first_sync: None,
+            onboarding: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -419,7 +417,7 @@ impl Inbox {
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
-        if inbox.setup.is_none() && inbox.welcome.is_none() {
+        if inbox.setup.is_none() && inbox.onboarding.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
@@ -437,12 +435,8 @@ impl Inbox {
         self.setup.as_ref()
     }
 
-    pub fn welcome(&self) -> Option<&Entity<Welcome>> {
-        self.welcome.as_ref()
-    }
-
-    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
-        self.first_sync.as_ref()
+    pub fn onboarding(&self) -> Option<&Entity<Onboarding>> {
+        self.onboarding.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -489,6 +483,10 @@ impl Inbox {
                 .iter()
                 .chain(self.setup_dialog.upgrade().as_ref())
                 .any(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+            && self
+                .onboarding
+                .as_ref()
+                .is_none_or(|onboarding| onboarding.read(cx).settled(cx))
             && !self
                 .settings
                 .as_ref()
@@ -518,21 +516,19 @@ impl Inbox {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mail.read(cx).accounts().is_empty() {
-            if self.setup.is_none() && self.welcome.is_none() {
-                self.open_welcome(window, cx);
+            if self.setup.is_none() && self.onboarding.is_none() {
+                self.open_onboarding(window, cx);
             }
             return;
         }
-        if self.welcome.take().is_some() {
-            self.list.update(cx, |list, cx| list.focus(window, cx));
-        }
+        // An account added another way, from the settings, ends a welcome nobody went on from.
         if self
-            .setup
+            .onboarding
             .as_ref()
-            .is_some_and(|setup| !setup.read(cx).cancellable())
+            .is_some_and(|onboarding| onboarding.read(cx).on_welcome())
         {
-            self.setup = None;
-            self.open_first_sync(window, cx);
+            self.onboarding = None;
+            self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
         let several = self.mail.read(cx).accounts().len() > 1;
@@ -888,37 +884,20 @@ impl Inbox {
         self.refresh(window, cx);
     }
 
-    fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let welcome = cx.new(|cx| Welcome::new(window, cx));
-        self._subscriptions.push(cx.subscribe_in(
-            &welcome,
-            window,
-            |this, _, _: &WelcomeEvent, window, cx| {
-                this.welcome = None;
-                this.open_setup(false, window, cx);
-            },
-        ));
-        self.welcome = Some(welcome);
-        cx.notify();
-    }
-
-    /// Follows the sync of the account just added, the newest.
-    fn open_first_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.mail.read(cx).accounts().last().map(|state| state.account.id) else {
-            return;
-        };
+    fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
-        let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
+        let onboarding = cx.new(|cx| Onboarding::new(mail, window, cx));
         self._subscriptions.push(cx.subscribe_in(
-            &first_sync,
+            &onboarding,
             window,
-            |this, _, _: &FirstSyncEvent, window, cx| {
-                this.first_sync = None;
+            |this, _, _: &OnboardingEvent, window, cx| {
+                // Dropping it drops the print it had decoded.
+                this.onboarding = None;
                 this.focus_main(window, cx);
                 cx.notify();
             },
         ));
-        self.first_sync = Some(first_sync);
+        self.onboarding = Some(onboarding);
         cx.notify();
     }
 
@@ -989,8 +968,6 @@ impl Inbox {
             &setup,
             window,
             |this, setup, event: &SetupEvent, window, cx| {
-                // The welcome's setup is closed by `reload` once its account is in, with the
-                // first sync step focused.
                 if this.setup.as_ref() != Some(setup) {
                     return;
                 }
@@ -3040,15 +3017,10 @@ impl Render for Inbox {
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
             .or_else(|| {
-                self.first_sync
-                    .as_ref()
-                    .map(|first_sync| first_sync.clone().into_any_element())
-            })
-            .or_else(|| {
-                self.welcome
+                self.onboarding
                     .as_ref()
                     .filter(|_| self.settings.is_none())
-                    .map(|welcome| welcome.clone().into_any_element())
+                    .map(|onboarding| onboarding.clone().into_any_element())
             })
         {
             return div()
@@ -3898,7 +3870,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+    async fn the_onboarding_outlives_its_account_being_added_until_open_inbox(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -3917,26 +3889,23 @@ mod tests {
             })
         });
         let (window, view) = opening.await.expect("open the inbox window");
-        let shown = |cx: &mut TestAppContext| {
+        let step = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 let inbox = view.read(cx);
                 (
-                    inbox.welcome.is_some(),
                     inbox.setup.is_some(),
-                    inbox.first_sync.is_some(),
+                    inbox.onboarding.as_ref().map(|onboarding| onboarding.read(cx).step(cx)),
                 )
             })
         };
-        let press = |cx: &mut TestAppContext, key: &str| {
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.press(key, cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-        };
-        press(cx, "enter");
-        let setup = shown(cx);
+        let opened = step(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let address = step(cx);
         // The sync connects to a server that never answers, so it stays at its start.
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -3956,9 +3925,11 @@ mod tests {
         });
         let added = adding.await.map_err(|error| error.message);
         cx.run_until_parked();
-        let syncing = shown(cx);
-        press(cx, "enter");
-        let continued = shown(cx);
+        let still = step(cx);
+        let onboarding = cx.update(|cx| view.read(cx).onboarding.clone().unwrap());
+        onboarding.update(cx, |_, cx| cx.emit(OnboardingEvent::Done));
+        cx.run_until_parked();
+        let done = step(cx);
         let list_focused = cx
             .update_window(window, |_, window, cx| {
                 view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
@@ -3966,12 +3937,13 @@ mod tests {
             .unwrap();
         drop(server);
         assert_eq!(
-            (setup, added, syncing, continued, list_focused),
+            (opened, address, added, still, done, list_focused),
             (
-                (false, true, false),
+                (false, Some(crate::onboarding::Step::Welcome)),
+                (false, Some(crate::onboarding::Step::Address)),
                 Ok(()),
-                (false, false, true),
-                (false, false, false),
+                (false, Some(crate::onboarding::Step::Address)),
+                (false, None),
                 true
             )
         );

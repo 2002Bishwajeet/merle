@@ -1296,7 +1296,11 @@ impl SettingsScreen {
                             .child(div().text_color(cx.theme().foreground).child(database))
                             .child("Encrypted with SQLCipher. Its key is in the system keyring."),
                     ),
-                ),
+                )
+                .child(Field::new("Artwork").description(
+                    "Etchings by Charles Meryon (1850–54): The Met, Rijksmuseum, Art Institute of Chicago, \
+                     public domain.",
+                )),
             update::about_section(cx),
         ]
     }

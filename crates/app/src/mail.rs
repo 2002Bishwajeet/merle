@@ -116,7 +116,8 @@ impl SyncProgress {
         f32::from(u16::try_from(permille).unwrap_or(1000)) / 10.
     }
 
-    fn counts(&self) -> String {
+    /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
+    pub fn counts(&self) -> String {
         let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
             true => "Inbox",
             false => &self.mailbox,
