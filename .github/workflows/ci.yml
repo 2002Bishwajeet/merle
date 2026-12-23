@@ -185,6 +185,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: ci-screenshots-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -207,25 +210,40 @@ jobs:
           git init -q shots && cd shots
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
-          rm -rf "pr-$PR" && mkdir -p "pr-$PR"
-          for f in "${pngs[@]}"; do
-            rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
-          done
-          git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}"
-          for _ in 1 2 3; do
-            git push -q "$repo" HEAD:ci-screenshots && break
-            git fetch -q --depth 1 "$repo" ci-screenshots && git rebase -q FETCH_HEAD
-          done
+          publish() {
+            git reset -q --hard 2>/dev/null || true
+            if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q -B ci-screenshots FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
+            rm -rf "pr-$PR" && mkdir -p "pr-$PR"
+            for f in "${pngs[@]}"; do
+              rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
+            done
+            git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}" && git push -q "$repo" HEAD:ci-screenshots
+          }
+          pushed=
+          for _ in 1 2 3 4 5; do publish && { pushed=1; break; }; sleep $((RANDOM % 10 + 5)); done
+          [ -n "$pushed" ] || { echo "::warning::could not publish screenshots"; exit 0; }
           base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/$(git rev-parse HEAD)/pr-$PR"
           {
             echo "<!-- ci-screenshots -->"
             echo "### UI screenshots at ${SHA:0:7}"
             echo
+            # A grid: one row per screen, light and dark side by side; each picture links to the full size.
+            cell() { [ -n "$1" ] && echo "<td width=\"50%\"><a href=\"${base}/$1\"><img src=\"${base}/$1\" width=\"100%\" alt=\"${1%.png}\"></a></td>" || echo "<td></td>"; }
+            declare -A seen=()
+            echo "<table>"
+            echo "<tr><th></th><th>Light</th><th>Dark</th></tr>"
             for f in "${pngs[@]}"; do
-              rel=${f#evidence/}
-              echo "<details open><summary>${rel%.png}</summary>"; echo; echo "![${rel%.png}](${base}/${rel})"; echo; echo "</details>"
+              rel=${f#evidence/}; stem=${rel%.png}; key=${stem%-light}; key=${key%-dark}
+              [ -n "${seen[$key]:-}" ] && continue; seen[$key]=1
+              light= dark= other=
+              [ -f "../evidence/$key-light.png" ] && light="$key-light.png"
+              [ -f "../evidence/$key-dark.png" ] && dark="$key-dark.png"
+              [ -z "$light$dark" ] && other="$rel"
+              echo "<tr><td><sub>${key}</sub></td>"
+              if [ -n "$other" ]; then cell "$other"; echo "<td></td>"; else cell "$light"; cell "$dark"; fi
+              echo "</tr>"
             done
+            echo "</table>"
           } > ../comment.md
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- ci-screenshots -->")) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null

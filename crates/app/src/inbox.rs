@@ -22,6 +22,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -44,8 +45,8 @@ use crate::components::{
     Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text, undo_toast,
 };
 use crate::compose::{self, Closed, Compose, Sent};
-use crate::mail::{BodyState, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::onboarding::{Welcome, WelcomeEvent};
+use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
+use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -87,6 +88,8 @@ actions!(
         Reply,
         ReplyAll,
         Forward,
+        /// Opens the draft shown in Drafts for editing.
+        EditDraft,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -180,6 +183,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
@@ -357,6 +361,8 @@ pub struct Inbox {
     setup_dialog: WeakEntity<AccountSetup>,
     /// Shown while the profile has no account and the user hasn't gone on to the setup.
     welcome: Option<Entity<Welcome>>,
+    /// Shown after the welcome's account is added, until Continue.
+    first_sync: Option<Entity<FirstSync>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -379,7 +385,7 @@ pub struct Inbox {
     reading: bool,
     /// The window is narrower than one pane's width, as of the last render.
     one_pane: bool,
-    /// The list column's width in pixels at the base font size while its edge is dragged, until
+    /// The list column's width in pixels as saved while its edge is dragged, until
     /// the drop saves it.
     dragging_list: Option<u32>,
     _subscriptions: Vec<Subscription>,
@@ -438,6 +444,7 @@ impl Inbox {
             setup: None,
             setup_dialog: WeakEntity::new_invalid(),
             welcome: None,
+            first_sync: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -475,6 +482,10 @@ impl Inbox {
 
     pub fn welcome(&self) -> Option<&Entity<Welcome>> {
         self.welcome.as_ref()
+    }
+
+    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
+        self.first_sync.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -569,7 +580,7 @@ impl Inbox {
             .is_some_and(|setup| !setup.read(cx).cancellable())
         {
             self.setup = None;
-            self.list.update(cx, |list, cx| list.focus(window, cx));
+            self.open_first_sync(window, cx);
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
         let several = self.mail.read(cx).accounts().len() > 1;
@@ -755,15 +766,16 @@ impl Inbox {
             key,
             message: shown.message,
             subject: labels::subject(shown.subject.as_deref()).into(),
-            sender: shown
-                .from
-                .first()
-                .map_or_else(|| "(no sender)".to_owned(), mail_mime::display_address)
-                .into(),
+            sender: labels::sender(shown.from.first()).into(),
             date: shown
                 .date
                 .map_or_default(|date| dates::full(date, &self.zone))
                 .into(),
+            folder: self
+                .account_of(shown.mailbox)
+                .map_or_default(MailboxEntry::label)
+                .into(),
+            recipients: self.recipients_of(account, shown.message, cx).into(),
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
@@ -789,6 +801,26 @@ impl Inbox {
             };
         }
         self.reader.update(cx, |reader, cx| reader.show(message, cx));
+    }
+
+    /// Who `message` went to, with `account`'s own address as "me".
+    fn recipients_of(&self, account: AccountId, message: MessageId, cx: &App) -> String {
+        let mail = self.mail.read(cx);
+        let Some(envelope) = mail
+            .store()
+            .message(message)
+            .ok()
+            .flatten()
+            .map(|stored| stored.envelope)
+        else {
+            return String::new();
+        };
+        let own = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == account)
+            .map_or_default(crate::mail::AccountState::email);
+        labels::addressees(envelope.to.iter().chain(&envelope.cc), &own)
     }
 
     fn thread_entries(&self, messages: &[StoredMessage]) -> Vec<ThreadEntry> {
@@ -940,6 +972,26 @@ impl Inbox {
         cx.notify();
     }
 
+    /// Follows the sync of the account just added, the newest.
+    fn open_first_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.mail.read(cx).accounts().last().map(|state| state.account.id) else {
+            return;
+        };
+        let mail = self.mail.clone();
+        let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &first_sync,
+            window,
+            |this, _, _: &FirstSyncEvent, window, cx| {
+                this.first_sync = None;
+                this.focus_main(window, cx);
+                cx.notify();
+            },
+        ));
+        self.first_sync = Some(first_sync);
+        cx.notify();
+    }
+
     fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
         let setup = cx.new(|cx| AccountSetup::new(mail, cancellable, window, cx));
@@ -1006,7 +1058,12 @@ impl Inbox {
         self._subscriptions.push(cx.subscribe_in(
             &setup,
             window,
-            |this, _, event: &SetupEvent, window, cx| {
+            |this, setup, event: &SetupEvent, window, cx| {
+                // The welcome's setup is closed by `reload` once its account is in, with the
+                // first sync step focused.
+                if this.setup.as_ref() != Some(setup) {
+                    return;
+                }
                 this.setup = None;
                 if *event == SetupEvent::Added {
                     this.reload(window, cx);
@@ -1028,6 +1085,10 @@ impl Inbox {
     }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+    }
+
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
@@ -1151,6 +1212,12 @@ impl Inbox {
             }
             ReaderEvent::Unsubscribe { key, sender, how } => {
                 unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
+            }
+            ReaderEvent::ReviewKey => {
+                self.show_settings(window, cx);
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| settings.show(Area::Encryption, window, cx));
+                }
             }
         }
     }
@@ -1278,13 +1345,13 @@ impl Inbox {
         closing
     }
 
-    /// The list column's width in pixels at the base font size, as dragged or saved.
+    /// The list column's width in pixels as saved, as dragged or saved.
     pub fn list_width(&self, cx: &App) -> u32 {
         self.dragging_list
             .unwrap_or_else(|| self.mail.read(cx).settings().list_width)
     }
 
-    /// Saves the list column's width, held between 22 and 36 rem.
+    /// Saves the list column's width, held between 308 and 504 px.
     pub fn save_list_width(&mut self, width: u32, cx: &mut Context<Self>) {
         self.dragging_list = None;
         let saved = self.mail.update(cx, |mail, cx| {
@@ -1985,6 +2052,61 @@ impl Inbox {
         }));
     }
 
+    /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
+    /// else a draft made from the message, whose next save replaces it on the server.
+    fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return;
+        };
+        let Some(copy) = self.mail.read(cx).in_drafts(key) else {
+            window.push_notification("Only a message in Drafts can be edited.", cx);
+            return;
+        };
+        self.close_compose(cx);
+        let mail = self.mail.read(cx);
+        let copy = match copy {
+            InDrafts::Kept(draft) => {
+                self.open_compose(*draft, window, cx);
+                return;
+            }
+            InDrafts::Elsewhere(copy) => copy,
+        };
+        let Some(state) = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == key.account)
+        else {
+            return;
+        };
+        let identities = state.account.identities.clone();
+        let bodies = mail.bodies();
+        let preparing = cx.background_spawn(async move {
+            let saved = bodies
+                .open(message)?
+                .ok_or("Open the message once it has downloaded to edit it.")?;
+            editable(&saved, &identities)
+        });
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let prepared = preparing.await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match prepared {
+                    Ok(draft) => {
+                        let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
+                        let draft = compose::local_draft(id, key.account, None, draft);
+                        let adopted = this.mail.update(cx, |mail, _| mail.adopt_draft(&draft, copy));
+                        match adopted {
+                            Ok(()) => this.open_compose(draft, window, cx),
+                            Err(problem) => window.push_notification(problem, cx),
+                        }
+                    }
+                    Err(problem) => window.push_notification(problem, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
     /// the pane, so the draft read from the store next is the latest.
     fn close_compose(&mut self, cx: &mut Context<Self>) {
@@ -2260,6 +2382,7 @@ impl Inbox {
             Entry::action("Reply", Reply),
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
+            Entry::action("Edit draft", EditDraft),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -2640,8 +2763,8 @@ impl Inbox {
                                         &MarkAllRead,
                                         WINDOW_KEY_CONTEXT,
                                     )
-                                    .icon_only()
-                                    .disabled(unread == 0),
+                                    .icon_only(true)
+                                    .disabled_because((unread == 0).then_some("Nothing is unread")),
                                 )
                             }),
                     )
@@ -2706,7 +2829,7 @@ impl Inbox {
                     &SearchOnServer,
                     WINDOW_KEY_CONTEXT,
                 )
-                .disabled(searching_or_done),
+                .disabled_because(searching_or_done.then_some("The server has been asked")),
             )
             .children(status.map(|status| {
                 div()
@@ -2975,66 +3098,48 @@ impl Inbox {
             .child(h_flex().flex_1().min_w_0().justify_end().child(account))
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
+    /// rules, down to their icons in a window narrower than [`theme::toolbar_labels_from`].
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = self.listing != Listing::Scheduled;
-        let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
-        let space = cx.theme().spacing_tokens();
+        let row = self.selected(cx);
+        let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
+        let unread = row.is_some_and(|row| row.unread);
+        let icon_only =
+            window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
         let button = |id: &'static str, icon, label: &'static str, action: &dyn gpui_kit::Action| {
             ToolbarButton::new(id, icon, label, action, WINDOW_KEY_CONTEXT)
-                .icon_only()
-                .disabled(!selected)
+                .icon_only(icon_only)
+                .disabled_because((!selected).then_some("Select a message first"))
         };
+        let rule = || Separator::vertical().h(TextRole::List.line_height()).mx(space.xs);
         let snooze = match self.listing {
             Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
         };
+        let read = match unread {
+            true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
+            false => button("read", IconName::Mail, "Mark unread", &ToggleRead),
+        };
         h_flex()
-            .px(space.xl)
-            .pt(space.md)
+            .id("reader-toolbar")
+            .test_support()
+            .flex_shrink_0()
+            .h(theme::header_height())
+            .px(theme::reader_inset())
             .gap(space.xs)
             .when(on_threads, |toolbar| {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
                     .child(button("delete", IconName::Trash, "Delete", &Delete))
-                    .child(button(
-                        "move",
-                        IconName::FolderInput,
-                        "Move to a mailbox",
-                        &MoveTo,
-                    ))
+                    .child(rule())
                     .child(snooze)
-                    .child(button("flag", IconName::Flag, "Flag or unflag", &ToggleFlag))
-                    .child(button(
-                        "read",
-                        IconName::MailOpen,
-                        "Mark as read or unread",
-                        &ToggleRead,
-                    ))
-                    .child(button("reply", IconName::Reply, "Reply", &Reply))
-                    .child(button("reply-all", IconName::ReplyAll, "Reply all", &ReplyAll))
-                    .child(button("forward", IconName::Forward, "Forward", &Forward))
+                    .child(button("move", IconName::FolderInput, "Move", &MoveTo))
+                    .child(rule())
+                    .child(read)
             })
-            .child(div().flex_1())
-            .child(
-                ToolbarButton::new(
-                    "new-message",
-                    IconName::SquarePen,
-                    "New message",
-                    &NewMessage,
-                    WINDOW_KEY_CONTEXT,
-                )
-                .icon_only(),
-            )
-            .child(
-                ToolbarButton::new(
-                    "palette",
-                    IconName::Ellipsis,
-                    "Commands",
-                    &OpenPalette,
-                    WINDOW_KEY_CONTEXT,
-                )
-                .icon_only(),
-            )
     }
 }
 
@@ -3046,6 +3151,11 @@ impl Render for Inbox {
             .setup
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
+            .or_else(|| {
+                self.first_sync
+                    .as_ref()
+                    .map(|first_sync| first_sync.clone().into_any_element())
+            })
             .or_else(|| {
                 self.welcome
                     .as_ref()
@@ -3133,6 +3243,7 @@ impl Render for Inbox {
                 cx.listener(|this, _: &ReplyAll, window, cx| this.answer(Answer::ReplyAll, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
+            .on_action(cx.listener(Self::edit_draft))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 if this.close_reader(window, cx) {
                     return;
@@ -3188,7 +3299,9 @@ impl Render for Inbox {
                                     .when(!one_pane || !work_open, |sheet| {
                                         sheet.child(self.render_list_column(one_pane, cx))
                                     })
-                                    .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
+                                    .when(!one_pane || work_open, |sheet| {
+                                        sheet.child(self.render_work(window, cx))
+                                    }),
                             }),
                     ),
             )
@@ -3199,7 +3312,7 @@ impl Render for Inbox {
 impl Inbox {
     /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
     /// scheduled message or the reader.
-    fn render_work(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
             (Some(compose), _) => self.render_compose(compose, cx),
             (None, Some((send, draft))) => v_flex()
@@ -3209,15 +3322,27 @@ impl Inbox {
             (None, None) if self.listing == Listing::Scheduled => v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_toolbar(cx))
+                .child(self.render_toolbar(window, cx))
                 .child(self.render_scheduled(cx)),
             (None, None) => v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_toolbar(cx))
+                .child(self.render_toolbar(window, cx))
                 .child(self.reader.clone()),
         }
     }
+}
+
+/// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
+/// so only the read's trust says the saved copy was encrypted.
+pub(crate) fn editable(
+    saved: &crate::openpgp::Readable,
+    identities: &engine::Identities,
+) -> Result<mail_mime::Draft, String> {
+    if saved.trust.encrypted {
+        return Err("An encrypted draft can't be edited here.".to_owned());
+    }
+    mail_mime::Draft::edit(&saved.message, identities)
 }
 
 fn seen() -> Flags {
@@ -3411,6 +3536,126 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+
+    fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
+        engine::LocalDraft {
+            id,
+            subject: subject.into(),
+            ..crate::mail::tests::local_draft(account, "demo1@example.org", Vec::new())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_opened_from_drafts_saves_back_to_the_same_draft_and_one_written_elsewhere_replaces_its_copy(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (drafts, mailbox) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+            .unwrap();
+        let uid_validity = mailbox.sync.unwrap().uid_validity;
+        let summary = |uid: u32, subject: &str| {
+            crate::mail::tests::summary(
+                uid,
+                engine::Envelope {
+                    subject: Some(subject.into()),
+                    date: Some(SystemTime::now()),
+                    ..engine::Envelope::default()
+                },
+            )
+        };
+        let ids = store
+            .add_messages(
+                drafts,
+                &[summary(1, "First"), summary(2, "Second"), summary(3, "Elsewhere")],
+            )
+            .unwrap();
+        let saved = |uid| engine::SavedDraft {
+            uid_validity,
+            uid: Uid::new(uid).unwrap(),
+        };
+        for (draft, uid) in [(41, 1), (42, 2)] {
+            let kept = kept_draft(draft, account, &format!("Draft {draft}"));
+            store.put_draft(&kept).unwrap();
+            store.draft_saved(account, 0, draft, &[saved(uid)]).unwrap();
+            store.draft_queued_for_server(&kept).unwrap();
+        }
+        store
+            .save_body(
+                ids[2],
+                b"From: demo1@example.org\r\nSubject: Elsewhere\r\n\r\nWritten in another client.\r\n",
+            )
+            .unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let edit = |cx: &mut TestAppContext, uid: u32| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    let key = MailKey {
+                        account,
+                        mailbox: drafts,
+                        uid: Uid::new(uid).unwrap(),
+                    };
+                    inbox.open_message(key, window, cx);
+                    inbox.edit_draft(&EditDraft, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                view.read(cx)
+                    .compose()
+                    .map(|compose| compose.read(cx).draft(cx).id)
+            })
+        };
+        let older = edit(cx, 1);
+        cx.update_window(window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        let adopted = edit(cx, 3);
+        cx.run_until_parked();
+        let mut queued = Vec::new();
+        mail.update(cx, |mail, _| {
+            while let Some(next) = mail.store().next_action(account).unwrap() {
+                mail.store_mut().dequeue(next.id).unwrap();
+                if let engine::Action::AppendDraft { draft, replaces, .. } = next.action {
+                    queued.push((draft, replaces));
+                }
+            }
+        });
+        let copy_of = mail.update(cx, |mail, _| {
+            mail.store()
+                .draft_saved_as(account, uid_validity, Uid::new(3).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        });
+        assert_eq!(
+            (
+                older,
+                queued,
+                adopted.is_some_and(|id| id > 42),
+                copy_of == adopted
+            ),
+            (Some(41), vec![(41, vec![saved(1)])], true, true)
+        );
+    }
 
     #[test]
     fn sending_counts_down_in_seconds() {
@@ -3777,6 +4022,86 @@ mod tests {
         assert_eq!(
             (before, first_page, listed(cx)),
             ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+        });
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let inbox = view.read(cx);
+                (
+                    inbox.welcome.is_some(),
+                    inbox.setup.is_some(),
+                    inbox.first_sync.is_some(),
+                )
+            })
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "enter");
+        let setup = shown(cx);
+        // The sync connects to a server that never answers, so it stays at its start.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let adding = mail.update(cx, |mail, cx| {
+            mail.add_account(
+                crate::mail::NewAccount {
+                    email: "ada@example.org".into(),
+                    password: "secret".into(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    username: "ada".into(),
+                    smtp: None,
+                    oauth: None,
+                },
+                cx,
+            )
+        });
+        let added = adding.await.map_err(|error| error.message);
+        cx.run_until_parked();
+        let syncing = shown(cx);
+        press(cx, "enter");
+        let continued = shown(cx);
+        let list_focused = cx
+            .update_window(window, |_, window, cx| {
+                view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        drop(server);
+        assert_eq!(
+            (setup, added, syncing, continued, list_focused),
+            (
+                (false, true, false),
+                Ok(()),
+                (false, false, true),
+                (false, false, false),
+                true
+            )
         );
     }
 
