@@ -286,7 +286,8 @@ impl Store {
             if let Action::Move { messages, .. }
             | Action::Delete { messages }
             | Action::Trash { messages }
-            | Action::Archive { messages } = action
+            | Action::Archive { messages }
+            | Action::Junk { messages, .. } = action
             {
                 uids.extend(messages.uids);
             }
@@ -528,22 +529,13 @@ impl Store {
 
     /// The stored message to read: the raw message, or the message without its attachments.
     pub fn body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1")
+        inflated_body(&self.conn, id)
     }
 
     /// The raw message, if it is stored whole.
     pub fn source(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1 AND complete")
-    }
-
-    fn stored_body(&self, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
-        let compressed: Option<Vec<u8>> = self.conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
-        compressed
-            .map(|data| {
-                miniz_oxide::inflate::decompress_to_vec(&data)
-                    .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
-            })
-            .transpose()
+        let sql = "SELECT raw FROM bodies WHERE message_id = ?1 AND complete";
+        inflated(&self.conn, id, sql)
     }
 
     /// Up to `limit` messages of `mailbox` without a body whose next background fetch is due at
@@ -579,6 +571,21 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// [`Store::body`], in a transaction or out of one.
+pub(crate) fn inflated_body(conn: &Connection, id: MessageId) -> Result<Option<Vec<u8>>> {
+    inflated(conn, id, "SELECT raw FROM bodies WHERE message_id = ?1")
+}
+
+fn inflated(conn: &Connection, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
+    let compressed: Option<Vec<u8>> = conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
+    compressed
+        .map(|data| {
+            miniz_oxide::inflate::decompress_to_vec(&data)
+                .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
+        })
+        .transpose()
 }
 
 /// Lists the `attachments` of message `id` in place of those listed before, with where each
@@ -640,13 +647,30 @@ fn add_messages(
                 }
                 id
             }
-            None => new_message(tx, account, envelope)?,
+            None => {
+                let id = new_message(tx, account, envelope)?;
+                if role == Some(MailboxRole::Inbox) && !message.flags.seen {
+                    junk_due(tx, mailbox, message.uid, id)?;
+                }
+                id
+            }
         };
         contacts::record_envelope(tx, role, envelope)?;
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
     }
     Ok((ids, moved))
+}
+
+/// Leaves the message just stored as `uid` in the Inbox `mailbox` for the junk filter, unless it
+/// is history: mail that was there before the account was.
+fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM mailboxes
+         WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
+    )?
+    .execute(params![id, mailbox.0, uid.get()])?;
+    Ok(())
 }
 
 /// Stores `message` in `mailbox` as a message of its own, even when the account has another with

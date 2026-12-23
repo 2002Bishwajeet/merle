@@ -105,6 +105,7 @@ fn a_pop3_account_has_a_local_inbox_sent_drafts_archive_and_trash() {
             "Archive Archive",
             "Drafts Drafts",
             "INBOX Inbox",
+            "Junk Junk",
             "Sent Sent",
             "Trash Trash"
         ]

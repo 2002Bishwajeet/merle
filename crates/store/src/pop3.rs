@@ -12,12 +12,13 @@ use crate::{Error, Result, Store};
 
 /// The mailboxes of a POP3 account (SPEC §3.2a). None is on a server, so each numbers its own
 /// messages, under this UIDVALIDITY.
-const LOCAL_MAILBOXES: [(&str, MailboxRole); 5] = [
+const LOCAL_MAILBOXES: [(&str, MailboxRole); 6] = [
     ("INBOX", MailboxRole::Inbox),
     ("Sent", MailboxRole::Sent),
     ("Drafts", MailboxRole::Drafts),
     ("Archive", MailboxRole::Archive),
     ("Trash", MailboxRole::Trash),
+    ("Junk", MailboxRole::Junk),
 ];
 const LOCAL_UID_VALIDITY: UidValidity = UidValidity::new(1).unwrap();
 

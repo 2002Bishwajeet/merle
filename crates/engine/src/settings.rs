@@ -139,6 +139,7 @@ pub struct Settings {
     /// The message list column's width, in pixels at the base font size (14 px to the rem).
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
+    pub junk: Junk,
     pub agents: Agents,
 }
 
@@ -161,8 +162,42 @@ impl Default for Settings {
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
             list_width: DEFAULT_LIST_WIDTH,
+            junk: Junk::default(),
             agents: Agents::default(),
         }
+    }
+}
+
+/// How junk mail is told from good, per account (#164).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Junk {
+    /// Accounts whose new mail the filter that learns from the user doesn't judge.
+    pub unfiltered_accounts: Vec<AccountId>,
+    /// Accounts whose server's verdict, in the `X-Spam` headers it adds, is trusted.
+    pub trusting_accounts: Vec<AccountId>,
+}
+
+impl Junk {
+    pub fn filters(&self, account: AccountId) -> bool {
+        !self.unfiltered_accounts.contains(&account)
+    }
+
+    pub fn set_filter(&mut self, account: AccountId, on: bool) {
+        set_member(&mut self.unfiltered_accounts, account, !on);
+    }
+
+    pub fn trusts_server(&self, account: AccountId) -> bool {
+        self.trusting_accounts.contains(&account)
+    }
+
+    pub fn trust_server(&mut self, account: AccountId, trusted: bool) {
+        set_member(&mut self.trusting_accounts, account, trusted);
+    }
+
+    /// Drops what was set for `account`, as when it is removed.
+    pub fn forget(&mut self, account: AccountId) {
+        self.set_filter(account, true);
+        self.trust_server(account, false);
     }
 }
 
@@ -294,6 +329,21 @@ mod tests {
             enabled: true,
             ..Agents::default()
         }
+    }
+
+    #[test]
+    fn junk_is_filtered_and_the_server_not_trusted_until_changed_per_account() {
+        let mut junk = Junk::default();
+        let before = (junk.filters(ADA), junk.trusts_server(ADA));
+        junk.set_filter(ADA, false);
+        junk.trust_server(ADA, true);
+        let after = (junk.filters(ADA), junk.trusts_server(ADA));
+        let other = (junk.filters(AccountId(2)), junk.trusts_server(AccountId(2)));
+        junk.forget(ADA);
+        assert_eq!(
+            (before, after, other, junk),
+            ((true, false), (false, true), (true, false), Junk::default())
+        );
     }
 
     #[test]
