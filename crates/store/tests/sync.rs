@@ -3202,6 +3202,51 @@ async fn replay_reports_the_cancelled_draft_whose_copy_it_could_not_delete() {
     assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
 }
 
+#[tokio::test]
+async fn the_watcher_retries_deleting_the_cancelled_draft_replay_could_not_delete() {
+    let server = server();
+    let fixture = open();
+    let path = fixture.path.clone();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.after_next("append", move || {
+        let mut app = Store::open(&path, &key()).unwrap();
+        app.cancel_draft(ACCOUNT, 1).unwrap();
+    });
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            server.fail_next("idle", Error::Network("connection reset".into()));
+        }
+    };
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        pending,
+        &mut Pacing::default(),
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    assert_eq!(
+        (
+            drafts_on_server(&server).await,
+            store.cancel_draft(ACCOUNT, 1).unwrap()
+        ),
+        (Vec::<Vec<u8>>::new(), Vec::new())
+    );
+}
+
 fn stored_names(store: &Store) -> Vec<String> {
     let mut names: Vec<String> = store
         .mailboxes(ACCOUNT)

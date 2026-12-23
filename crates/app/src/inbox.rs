@@ -22,6 +22,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -730,15 +731,16 @@ impl Inbox {
             key,
             message: shown.message,
             subject: labels::subject(shown.subject.as_deref()).into(),
-            sender: shown
-                .from
-                .first()
-                .map_or_else(|| "(no sender)".to_owned(), mail_mime::display_address)
-                .into(),
+            sender: labels::sender(shown.from.first()).into(),
             date: shown
                 .date
                 .map_or_default(|date| dates::full(date, &self.zone))
                 .into(),
+            folder: self
+                .account_of(shown.mailbox)
+                .map_or_default(MailboxEntry::label)
+                .into(),
+            recipients: self.recipients_of(account, shown.message, cx).into(),
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
@@ -764,6 +766,26 @@ impl Inbox {
             };
         }
         self.reader.update(cx, |reader, cx| reader.show(message, cx));
+    }
+
+    /// Who `message` went to, with `account`'s own address as "me".
+    fn recipients_of(&self, account: AccountId, message: MessageId, cx: &App) -> String {
+        let mail = self.mail.read(cx);
+        let Some(envelope) = mail
+            .store()
+            .message(message)
+            .ok()
+            .flatten()
+            .map(|stored| stored.envelope)
+        else {
+            return String::new();
+        };
+        let own = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == account)
+            .map_or_default(crate::mail::AccountState::email);
+        labels::addressees(envelope.to.iter().chain(&envelope.cc), &own)
     }
 
     fn thread_entries(&self, messages: &[StoredMessage]) -> Vec<ThreadEntry> {
@@ -1028,6 +1050,10 @@ impl Inbox {
     }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+    }
+
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
@@ -1146,6 +1172,12 @@ impl Inbox {
             }
             ReaderEvent::Unsubscribe { key, sender, how } => {
                 unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
+            }
+            ReaderEvent::ReviewKey => {
+                self.show_settings(window, cx);
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| settings.show(Area::Encryption, window, cx));
+                }
             }
         }
     }
@@ -1572,6 +1604,7 @@ impl Inbox {
         let Listing::Place(place) = self.listing else {
             return;
         };
+        let mut read = Vec::new();
         for mailbox in self.listed_mailboxes(place) {
             let uids = self
                 .mail
@@ -1580,6 +1613,13 @@ impl Inbox {
                 .unread_uids(mailbox)
                 .unwrap_or_default();
             if let Some((account, messages)) = self.messages(mailbox, uids) {
+                read.extend(marked_read(
+                    account,
+                    mailbox,
+                    &messages.uids,
+                    StoreMode::Add,
+                    &seen(),
+                ));
                 let action = MailAction::Flag {
                     messages,
                     mode: StoreMode::Add,
@@ -1588,6 +1628,7 @@ impl Inbox {
                 self.queue(account, &action, window, cx);
             }
         }
+        crate::desktop::read(&read, cx);
     }
 
     /// Adds or removes `flags` on the marked threads, or the selected one, as `mode` says, and
@@ -1602,6 +1643,12 @@ impl Inbox {
     ) {
         let targets = self.targets(cx);
         let mode = mode(&targets);
+        let read: Vec<MailKey> = targets
+            .iter()
+            .flat_map(|(row, account, messages)| {
+                marked_read(*account, row.mailbox, &messages.uids, mode, flags)
+            })
+            .collect();
         let batches = bulk::grouped(
             targets
                 .into_iter()
@@ -1621,6 +1668,7 @@ impl Inbox {
             _ => done[1],
         };
         self.queue_all(actions, done, window, cx);
+        crate::desktop::read(&read, cx);
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
@@ -1817,7 +1865,7 @@ impl Inbox {
         let Some(key) = self.reader.read(cx).key() else {
             return;
         };
-        crate::desktop::read(key, cx);
+        crate::desktop::read(&[key], cx);
         let store = self.mail.read(cx).store();
         let shown = store.message_at(key.mailbox, key.uid).ok().flatten();
         let unread = shown.is_some_and(|message| !message.flags.seen);
@@ -2582,8 +2630,8 @@ impl Inbox {
                                         &MarkAllRead,
                                         WINDOW_KEY_CONTEXT,
                                     )
-                                    .icon_only()
-                                    .disabled(unread == 0),
+                                    .icon_only(true)
+                                    .disabled_because((unread == 0).then_some("Nothing is unread")),
                                 )
                             }),
                     )
@@ -2648,7 +2696,7 @@ impl Inbox {
                     &SearchOnServer,
                     WINDOW_KEY_CONTEXT,
                 )
-                .disabled(searching_or_done),
+                .disabled_because(searching_or_done.then_some("The server has been asked")),
             )
             .children(status.map(|status| {
                 div()
@@ -2917,66 +2965,48 @@ impl Inbox {
             .child(h_flex().flex_1().min_w_0().justify_end().child(account))
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
+    /// rules, down to their icons in a window narrower than [`theme::toolbar_labels_from`].
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = self.listing != Listing::Scheduled;
-        let selected = self.selected_row(cx).is_some() || self.list.read(cx).delegate().any_checked();
-        let space = cx.theme().spacing_tokens();
+        let row = self.selected(cx);
+        let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
+        let unread = row.is_some_and(|row| row.unread);
+        let icon_only =
+            window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
         let button = |id: &'static str, icon, label: &'static str, action: &dyn gpui_kit::Action| {
             ToolbarButton::new(id, icon, label, action, WINDOW_KEY_CONTEXT)
-                .icon_only()
-                .disabled(!selected)
+                .icon_only(icon_only)
+                .disabled_because((!selected).then_some("Select a message first"))
         };
+        let rule = || Separator::vertical().h(TextRole::List.line_height()).mx(space.xs);
         let snooze = match self.listing {
             Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
         };
+        let read = match unread {
+            true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
+            false => button("read", IconName::Mail, "Mark unread", &ToggleRead),
+        };
         h_flex()
-            .px(space.xl)
-            .pt(space.md)
+            .id("reader-toolbar")
+            .test_support()
+            .flex_shrink_0()
+            .h(theme::header_height())
+            .px(theme::reader_inset())
             .gap(space.xs)
             .when(on_threads, |toolbar| {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
                     .child(button("delete", IconName::Trash, "Delete", &Delete))
-                    .child(button(
-                        "move",
-                        IconName::FolderInput,
-                        "Move to a mailbox",
-                        &MoveTo,
-                    ))
+                    .child(rule())
                     .child(snooze)
-                    .child(button("flag", IconName::Flag, "Flag or unflag", &ToggleFlag))
-                    .child(button(
-                        "read",
-                        IconName::MailOpen,
-                        "Mark as read or unread",
-                        &ToggleRead,
-                    ))
-                    .child(button("reply", IconName::Reply, "Reply", &Reply))
-                    .child(button("reply-all", IconName::ReplyAll, "Reply all", &ReplyAll))
-                    .child(button("forward", IconName::Forward, "Forward", &Forward))
+                    .child(button("move", IconName::FolderInput, "Move", &MoveTo))
+                    .child(rule())
+                    .child(read)
             })
-            .child(div().flex_1())
-            .child(
-                ToolbarButton::new(
-                    "new-message",
-                    IconName::SquarePen,
-                    "New message",
-                    &NewMessage,
-                    WINDOW_KEY_CONTEXT,
-                )
-                .icon_only(),
-            )
-            .child(
-                ToolbarButton::new(
-                    "palette",
-                    IconName::Ellipsis,
-                    "Commands",
-                    &OpenPalette,
-                    WINDOW_KEY_CONTEXT,
-                )
-                .icon_only(),
-            )
     }
 }
 
@@ -3135,7 +3165,9 @@ impl Render for Inbox {
                                     .when(!one_pane || !work_open, |sheet| {
                                         sheet.child(self.render_list_column(one_pane, cx))
                                     })
-                                    .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
+                                    .when(!one_pane || work_open, |sheet| {
+                                        sheet.child(self.render_work(window, cx))
+                                    }),
                             }),
                     ),
             )
@@ -3146,7 +3178,7 @@ impl Render for Inbox {
 impl Inbox {
     /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
     /// scheduled message or the reader.
-    fn render_work(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
             (Some(compose), _) => self.render_compose(compose, cx),
             (None, Some((send, draft))) => v_flex()
@@ -3156,12 +3188,12 @@ impl Inbox {
             (None, None) if self.listing == Listing::Scheduled => v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_toolbar(cx))
+                .child(self.render_toolbar(window, cx))
                 .child(self.render_scheduled(cx)),
             (None, None) => v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_toolbar(cx))
+                .child(self.render_toolbar(window, cx))
                 .child(self.reader.clone()),
         }
     }
@@ -3172,6 +3204,26 @@ fn seen() -> Flags {
         seen: true,
         ..Flags::default()
     }
+}
+
+/// The mail in `mailbox` that setting `flags` on `uids` as `mode` says marks read.
+fn marked_read(
+    account: AccountId,
+    mailbox: MailboxId,
+    uids: &[Uid],
+    mode: StoreMode,
+    flags: &Flags,
+) -> Vec<MailKey> {
+    if mode == StoreMode::Remove || !flags.seen {
+        return Vec::new();
+    }
+    uids.iter()
+        .map(|&uid| MailKey {
+            account,
+            mailbox,
+            uid,
+        })
+        .collect()
 }
 
 fn undo_send_label(seconds: u32) -> String {
@@ -3337,6 +3389,32 @@ mod tests {
         );
         assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
         assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
+
+    #[test]
+    fn only_marking_read_names_mail_whose_notifications_go() {
+        let (account, mailbox, uid) = (AccountId(1), MailboxId(2), Uid::new(3).unwrap());
+        let flagged = Flags {
+            flagged: true,
+            ..Flags::default()
+        };
+        let marked = |mode, flags: &Flags| marked_read(account, mailbox, &[uid], mode, flags);
+        assert_eq!(
+            [
+                marked(StoreMode::Add, &seen()),
+                marked(StoreMode::Remove, &seen()),
+                marked(StoreMode::Add, &flagged),
+            ],
+            [
+                vec![MailKey {
+                    account,
+                    mailbox,
+                    uid
+                }],
+                Vec::new(),
+                Vec::new()
+            ]
+        );
     }
 
     struct Probe {

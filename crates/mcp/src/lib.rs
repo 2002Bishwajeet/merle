@@ -2,6 +2,7 @@
 //! save drafts, with email content fenced as untrusted and every call logged.
 
 mod attach;
+mod attachment;
 mod fence;
 mod run;
 mod server;

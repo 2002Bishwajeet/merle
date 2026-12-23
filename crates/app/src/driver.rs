@@ -720,6 +720,17 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_flows_parse() {
+        let flows = [
+            include_str!("../../../scripts/ui/reader.txt"),
+            include_str!("../../../scripts/ui/fixture/reader.txt"),
+        ];
+        for line in flows.iter().flat_map(|flow| flow.lines()) {
+            assert!(parse(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
     fn deliver_names_a_built_in_message() {
         assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
         assert!(parse("deliver").is_err());
