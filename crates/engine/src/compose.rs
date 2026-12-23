@@ -1,6 +1,8 @@
 //! What composing needs apart from the screen: the draft kept in the store while it is written,
 //! reading the addresses typed into a field, and the checks before sending.
 
+use std::sync::Arc;
+
 use crate::{AccountId, Address, MessageId};
 
 /// Attachments over this many bytes in total get a warning: many servers refuse such mail.
@@ -33,7 +35,8 @@ pub struct InlineImage {
     pub content_id: String,
     pub name: String,
     pub content_type: String,
-    pub data: Vec<u8>,
+    /// Shared, so the copies of the draft made to keep, save and send it don't copy the image.
+    pub data: Arc<[u8]>,
 }
 
 impl InlineImage {
@@ -358,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
+    fn recipients_are_every_address_the_size_counts_images_and_copies_share_them() {
         let draft = LocalDraft {
             to: vec![address(None, "to@example.org")],
             cc: vec![address(None, "cc@example.org")],
@@ -368,7 +371,7 @@ mod tests {
                 content_id: "a@x".into(),
                 name: "a.png".into(),
                 content_type: "image/png".into(),
-                data: vec![0; 5],
+                data: vec![0; 5].into(),
             }],
             attachments: vec![
                 AttachedFile {
@@ -387,15 +390,17 @@ mod tests {
             ..LocalDraft::new(1, AccountId(1), address(None, "me@example.org"))
         };
         let emails: Vec<String> = draft.recipients().into_iter().map(|a| a.email).collect();
+        let shared = Arc::ptr_eq(&draft.clone().inline[0].data, &draft.inline[0].data);
         assert_eq!(
-            (emails, draft.attachments_size()),
+            (emails, draft.attachments_size(), shared),
             (
                 vec![
                     "to@example.org".to_owned(),
                     "cc@example.org".to_owned(),
                     "bcc@example.org".to_owned()
                 ],
-                12
+                12,
+                true
             )
         );
     }
