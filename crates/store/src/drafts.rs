@@ -455,6 +455,15 @@ pub(crate) mod tests {
     use super::*;
     use crate::{KeySource, TestKey};
 
+    fn image(content_id: &str) -> InlineImage {
+        InlineImage {
+            content_id: content_id.into(),
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 0].into(),
+        }
+    }
+
     #[test]
     fn a_draft_kept_since_it_was_queued_for_the_server_is_owed_to_it() {
         let dir = TempDir::new().unwrap();
@@ -575,15 +584,6 @@ pub(crate) mod tests {
         Address {
             name: Some("Someone, Else".into()),
             email: email.into(),
-        }
-    }
-
-    fn image(content_id: &str) -> InlineImage {
-        InlineImage {
-            content_id: content_id.into(),
-            name: "a.png".into(),
-            content_type: "image/png".into(),
-            data: vec![0x89, b'P', b'N', b'G', 0].into(),
         }
     }
 

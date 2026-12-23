@@ -1744,27 +1744,6 @@ mod tests {
         }
     }
 
-    /// Every note `key_notes` gives, joined by newlines, and whether any blocks sending.
-    fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
-        let notes = key_notes(draft, keys);
-        let blocks = notes.iter().any(|(_, blocks)| *blocks);
-        let text = notes
-            .into_iter()
-            .map(|(note, _)| note)
-            .collect::<Vec<_>>()
-            .join("\n");
-        (!text.is_empty()).then_some((text, blocks))
-    }
-
-    fn grace_alan_and_barbara() -> LocalDraft {
-        let mut draft = grace_and_alan();
-        draft.cc.push(Address {
-            name: None,
-            email: "barbara@example.org".into(),
-        });
-        draft
-    }
-
     #[test]
     fn recipient_notes_show_at_once_on_a_draft_to_be_encrypted() {
         let encrypted = LocalDraft {
@@ -1811,6 +1790,27 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Every note `key_notes` gives, joined by newlines, and whether any blocks sending.
+    fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
+        let notes = key_notes(draft, keys);
+        let blocks = notes.iter().any(|(_, blocks)| *blocks);
+        let text = notes
+            .into_iter()
+            .map(|(note, _)| note)
+            .collect::<Vec<_>>()
+            .join("\n");
+        (!text.is_empty()).then_some((text, blocks))
+    }
+
+    fn grace_alan_and_barbara() -> LocalDraft {
+        let mut draft = grace_and_alan();
+        draft.cc.push(Address {
+            name: None,
+            email: "barbara@example.org".into(),
+        });
+        draft
     }
 
     #[test]
