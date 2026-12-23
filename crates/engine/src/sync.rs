@@ -9,7 +9,7 @@ use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
     MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
-    WantedBody, replay,
+    WantedBody, cancel_draft, replay,
 };
 
 #[cfg(any(test, feature = "testing"))]
@@ -840,10 +840,14 @@ async fn replay_reporting(
             summary,
         });
     }
-    match replayed.stopped {
-        Some(error) => Err(error),
-        None => Ok((replayed.retry_at, replayed.relist)),
+    if let Some(error) = replayed.stopped {
+        return Err(error);
     }
+    for draft in replayed.undeleted {
+        let retried = cancel_draft(imap, store, account, draft).await;
+        report_failure(retried, "Drafts".to_owned(), on_event)?;
+    }
+    Ok((replayed.retry_at, replayed.relist))
 }
 
 pub(crate) async fn first_of<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {

@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T05:39:02Z	start	new branch from origin/main	no remote branch for #443	git ls-remote exit 2	started
+2026-12-23T05:39:02Z	implement	clamp LOGIN-DELAY in engine poll loop, not pop3 parser	engine sleeps on it; one guard covers every Pop3Session impl	crates/engine/src/pop3.rs MAX_LOGIN_DELAY	done
+2026-12-23T05:39:02Z	implement	retry each Replay::undeleted once via cancel_draft in replay_reporting; persistent failure reported as SyncEvent::Failed for Drafts via report_failure	simplest reading; ends_session errors still stop; no new store query	crates/engine/src/sync.rs replay_reporting	done
+2026-12-23T05:39:02Z	implement	withdraw notifications from set_flag and mark_all_read via marked_read helper; Desktop::withdraw made pure for unit tests	only mark_shown_read called desktop::read	crates/app/src/inbox.rs marked_read; crates/app/src/desktop.rs Desktop::withdraw	done

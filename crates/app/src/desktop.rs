@@ -142,9 +142,9 @@ pub fn mail_changed(change: InboxChange, cx: &mut App) {
     }
 }
 
-/// The user read `key` in this app.
-pub fn read(key: MailKey, cx: &mut App) {
-    withdraw(&[key], cx);
+/// The user read, or marked read, `keys` in this app.
+pub fn read(keys: &[MailKey], cx: &mut App) {
+    withdraw(keys, cx);
 }
 
 /// The mailboxes whose list is on screen; their new mail doesn't notify while a window has focus.
@@ -219,6 +219,21 @@ impl Desktop {
             .collect()
     }
 
+    /// Forgets `gone` mail. Returns the ids of the notifications on screen it left with no
+    /// mail, or `None` when it left none of them without mail.
+    fn withdraw(&mut self, gone: &[MailKey]) -> Option<Vec<u32>> {
+        let withdrawn = self.notifier.withdraw(gone);
+        if withdrawn.is_empty() {
+            return None;
+        }
+        Some(
+            withdrawn
+                .iter()
+                .filter_map(|alert| self.shown.remove(alert))
+                .collect(),
+        )
+    }
+
     fn take_on_screen(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.shown).into_values().collect()
     }
@@ -255,15 +270,9 @@ fn withdraw(gone: &[MailKey], cx: &mut App) {
     if !cx.has_global::<Desktop>() {
         return;
     }
-    let desktop = cx.global_mut::<Desktop>();
-    let withdrawn = desktop.notifier.withdraw(gone);
-    if withdrawn.is_empty() {
+    let Some(ids) = cx.global_mut::<Desktop>().withdraw(gone) else {
         return;
-    }
-    let ids = withdrawn
-        .iter()
-        .filter_map(|alert| desktop.shown.remove(alert))
-        .collect();
+    };
     save(cx);
     close(ids, cx);
 }
@@ -540,6 +549,33 @@ mod tests {
         desktop.notifier.withdraw(&[new_mail(1).key]);
         assert_eq!(desktop.record_shown(alerts[0].id, 7), [7]);
         assert!(desktop.take_on_screen().is_empty());
+    }
+
+    fn keys(uids: &[u32]) -> Vec<MailKey> {
+        uids.iter().map(|&uid| new_mail(uid).key).collect()
+    }
+
+    #[test]
+    fn mail_marked_read_here_closes_its_notifications() {
+        let mut desktop = desktop();
+        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2), new_mail(3)], &[]);
+        for (alert, id) in alerts.iter().zip([7, 8, 9]) {
+            desktop.record_shown(alert.id, id);
+        }
+        assert_eq!(desktop.withdraw(&keys(&[1, 2])), Some(vec![7, 8]));
+        assert_eq!(desktop.take_on_screen(), [9]);
+    }
+
+    #[test]
+    fn marking_part_of_a_summary_read_keeps_it_on_screen() {
+        let mut desktop = desktop();
+        let mail: Vec<NewMail> = (1..=5).map(new_mail).collect();
+        let alerts = desktop.notifier.arrived(&mail, &[]);
+        desktop.record_shown(alerts[0].id, 7);
+        assert_eq!(
+            (desktop.withdraw(&keys(&[1, 2])), desktop.withdraw(&keys(&[3, 4, 5]))),
+            (None, Some(vec![7]))
+        );
     }
 
     #[gpui_kit::test]
