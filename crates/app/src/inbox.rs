@@ -57,7 +57,10 @@ use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{dates, labels};
+use crate::{dates, keys, labels};
+
+#[cfg(test)]
+pub(crate) use crate::keys::COPY as COPY_KEY;
 
 actions!(
     inbox,
@@ -112,47 +115,6 @@ pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
 const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
-const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-k"
-} else {
-    "ctrl-k"
-};
-/// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
-const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-enter"
-} else {
-    "ctrl-enter"
-};
-pub(crate) const COPY_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-c"
-} else {
-    "ctrl-c"
-};
-const FIND_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-f"
-} else {
-    "ctrl-f"
-};
-const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-,"
-} else {
-    "ctrl-,"
-};
-const APPROVE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-enter"
-} else {
-    "ctrl-shift-enter"
-};
-const REJECT_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-backspace"
-} else {
-    "ctrl-shift-backspace"
-};
-const UNDO_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-z"
-} else {
-    "ctrl-z"
-};
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
@@ -183,14 +145,14 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SERVER_SEARCH, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("down", LineDown, Some(reader::KEY_CONTEXT)),
@@ -3560,6 +3522,7 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
