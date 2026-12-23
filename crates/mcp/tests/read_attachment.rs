@@ -173,11 +173,12 @@ impl Setup {
         self.server().following_agent_settings()
     }
 
-    /// A message in `mailbox` whose stored body is `raw`.
+    /// A message in `mailbox` whose stored body is `raw`, its attachments listed as sync lists
+    /// them.
     fn stored_in(&self, mailbox: MailboxId, uid: u32, raw: &[u8]) -> MessageId {
         let mut store = self.store();
         let id = store.add_messages(mailbox, &[summary(uid)]).unwrap()[0];
-        store.set_body(id, raw, "").unwrap();
+        store.save_body(id, raw).unwrap();
         id
     }
 
