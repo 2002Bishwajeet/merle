@@ -509,14 +509,11 @@ impl AccountSetup {
         if self.editing.is_some() || !email.contains('@') || asked == Some(&email) {
             return;
         }
-        if self.stage.is_some() && asked.is_some() {
+        if asked.is_some() {
             self.forget_sign_in(window, cx);
         }
         if !self.untouched(cx) {
             return;
-        }
-        if self.filled.take().is_some() {
-            self.set_servers(Servers::empty(), window, cx);
         }
         if self.stage.is_some() {
             self.servers_shown = false;
@@ -689,6 +686,14 @@ impl AccountSetup {
         }
         if self.stage == Some(SetupStage::Address) {
             return self.continue_to_sign_in(window, cx);
+        }
+        if self.looked_up.is_some() {
+            self.look_up(window, cx);
+        }
+        if self.looking_up.is_some() {
+            self.error = None;
+            cx.notify();
+            return;
         }
         if let Some(confirmation) = self
             .confirmation(cx)
@@ -1505,6 +1510,30 @@ mod tests {
         .unwrap()
     }
 
+    /// Types `email` over the address, then presses Return in it or clicks the form's button.
+    fn change_address(cx: &mut TestAppContext, window: AnyWindowHandle, email: &str, by_return: bool) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("setup-email", cx);
+            window.press("ctrl-a", cx);
+            window.input(email, cx);
+            if by_return {
+                window.press("enter", cx);
+            } else {
+                window.click("add-account", cx);
+            }
+        })
+        .unwrap();
+    }
+
+    fn demo_account() -> Account {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        store.accounts().unwrap().remove(0)
+    }
+
     #[gpui_kit::test]
     async fn a_server_guessed_from_dns_is_never_connected_to_unchecked(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
@@ -1614,6 +1643,67 @@ mod tests {
                 (false, guessed, true)
             )
         );
+    }
+
+    #[gpui_kit::test]
+    async fn adding_an_account_looks_a_changed_address_up_before_signing_in(cx: &mut TestAppContext) {
+        let guessed = "imap.example.com".to_owned();
+        for by_return in [true, false] {
+            let (_directory, window, setup) = open_setup(cx).await;
+            enter_address(cx, window, &setup, "grace@example.net");
+            wait_for_lookup(cx, &setup);
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("setup-servers-checked", cx);
+            })
+            .unwrap();
+            type_in(cx, window, &setup, |setup| &setup.port, "1993");
+            let filled = sign_in_form(cx, &setup);
+            change_address(cx, window, "bob@example.net", by_return);
+            let sending = cx.update(|cx| setup.read(cx).checking());
+            let emptied = sign_in_form(cx, &setup);
+            wait_for_lookup(cx, &setup);
+            let found = sign_in_form(cx, &setup);
+            type_in(cx, window, &setup, |setup| &setup.password, "bob's");
+            assert_eq!(
+                (filled, sending, emptied, found, submit(cx, window, &setup)),
+                (
+                    (
+                        guessed.clone(),
+                        "1993".to_owned(),
+                        "app password".to_owned(),
+                        true
+                    ),
+                    false,
+                    (String::new(), "993".to_owned(), String::new(), false),
+                    (guessed.clone(), "993".to_owned(), String::new(), false),
+                    (false, guessed.clone(), true)
+                ),
+                "by Return: {by_return}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn an_edited_account_keeps_its_servers_when_the_address_changes(cx: &mut TestAppContext) {
+        for by_return in [true, false] {
+            let account = demo_account();
+            let (_directory, window, setup) = open_screen(cx, None, move |mail, window, cx| {
+                AccountSetup::edit(mail, &account, window, cx)
+            })
+            .await;
+            let saved = cx.update(|cx| setup.read(cx).servers(cx));
+            change_address(cx, window, "bob@example.net", by_return);
+            let (servers, email, saving) = cx.update(|cx| {
+                let setup = setup.read(cx);
+                (setup.servers(cx), setup.form(cx).email, setup.checking())
+            });
+            assert_eq!(
+                (servers, email.as_str(), saving),
+                (saved, "bob@example.net", true),
+                "by Return: {by_return}"
+            );
+        }
     }
 
     #[gpui_kit::test]
