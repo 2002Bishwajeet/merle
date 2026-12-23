@@ -139,8 +139,10 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          files=$(ls merle_* Merle_* *-setup.exe 2>/dev/null | sort -u)
-          sha256sum $files > SHA256SUMS
+          shopt -s nullglob
+          files=(merle_* Merle_* *-setup.exe)
+          [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
+          sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
           prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
           {
@@ -152,5 +154,5 @@ jobs:
           # and becomes the latest release.
           if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
           else kind=(--latest); title="Merle ${TAG#v}"; fi
-          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+          gh release create "$TAG" "${files[@]}" SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
             --notes-file notes.md --title "$title"
