@@ -924,10 +924,6 @@ impl<C: Connect> MailServer<C> {
         )?;
         check_subject(args.subject.as_deref().unwrap_or_default())?;
         let (text, html) = written(args.body.as_deref(), args.format, args.html.as_deref())?;
-        check_inline(
-            args.attachments.as_deref().unwrap_or_default(),
-            html.as_deref().unwrap_or_default(),
-        )?;
         let original = match (args.in_reply_to, args.forward) {
             (Some(_), Some(_)) => return Err("Give in_reply_to or forward, not both.".into()),
             (reply, forward) => reply.or(forward),
@@ -952,17 +948,15 @@ impl<C: Connect> MailServer<C> {
                 if !visible(&store, agents.as_ref(), &message, &places) {
                     return Err(no_message(id));
                 }
-                let mut parsed = store
-                    .body(message.id)
-                    .map_err(store_failed)?
-                    .map_or_default(|raw| parse(&raw));
+                let raw = store.body(message.id).map_err(store_failed)?.unwrap_or_default();
+                let mut parsed = parse(&raw);
                 parsed.envelope = message.envelope.clone();
-                Ok((message, parsed))
+                Ok((message, raw, parsed))
             })
             .transpose()?;
         let wanted = match (&original, args.account) {
             (_, Some(id)) => Some(AccountId(id)),
-            (Some((message, _)), None) => account_of(message, &places),
+            (Some((message, ..)), None) => account_of(message, &places),
             (None, None) => None,
         };
         let account = match wanted {
@@ -972,12 +966,13 @@ impl<C: Connect> MailServer<C> {
         .ok_or("There is no such account. list_mailboxes shows them.")?;
         let forward = args.forward.is_some();
         let (mime, answers) = match &original {
-            Some((message, parsed)) if forward => (
-                Draft::forward(parsed, &account.identities.for_reply(&parsed.envelope)),
+            Some((message, raw, parsed)) if forward => (
+                Draft::forward(parsed, &account.identities.for_reply(&parsed.envelope))
+                    .with_quoted_images(parsed, raw),
                 Some((message.id, Answer::Forward)),
             ),
-            Some((message, parsed)) => (
-                Draft::reply(parsed, &account.identities, false),
+            Some((message, raw, parsed)) => (
+                Draft::reply(parsed, &account.identities, false).with_quoted_images(parsed, raw),
                 Some((message.id, Answer::Reply)),
             ),
             None => (Draft::new(&account.identities.default_identity()), None),
@@ -999,12 +994,14 @@ impl<C: Connect> MailServer<C> {
             written_html: html.unwrap_or_default(),
             quoted: mime.quoted,
             quoted_html: mime.quoted_html,
+            inline: mime.inline,
             in_reply_to: mime.in_reply_to.as_deref().map(bare),
             references: mime.references.iter().map(|id| bare(id)).collect(),
             sign: args.sign.unwrap_or_default(),
             encrypt: args.encrypt.unwrap_or_default(),
             ..LocalDraft::new(0, account.id, mime.from)
         };
+        check_inline(args.attachments.as_deref().unwrap_or_default(), &draft)?;
         check_protection(&store, &draft)?;
         Ok((account, draft))
     }
@@ -1042,16 +1039,15 @@ impl<C: Connect> MailServer<C> {
 
     async fn create(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
-        (draft.attachments, draft.inline) = self
-            .attach(args.attachments.as_deref().unwrap_or_default())
+        self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
         self.save_version(&mut self.store(), &account, &mut draft)
     }
 
     /// Keeps the files `given` asks to attach in the store, one at a time, each once it passes
-    /// the checks; none of them when one fails. Those with a content_id come back as the
-    /// message's inline images instead.
-    async fn attach(&self, given: &[Attachment]) -> Result<(Vec<AttachedFile>, Vec<InlineImage>), String> {
+    /// the checks; none of them when one fails. They become `draft`'s files, and those with a
+    /// content_id join its inline images instead.
+    async fn attach(&self, given: &[Attachment], draft: &mut LocalDraft) -> Result<(), String> {
         if given.len() > ATTACHMENTS_MAX {
             return Err(Refused::TooMany.into());
         }
@@ -1074,7 +1070,9 @@ impl<C: Connect> MailServer<C> {
                 }
             }
         }
-        Ok((kept, inline))
+        draft.attachments = kept;
+        draft.inline.append(&mut inline);
+        Ok(())
     }
 
     async fn keep(
@@ -1101,7 +1099,7 @@ impl<C: Connect> MailServer<C> {
                 content_id: content_id.to_owned(),
                 name,
                 content_type,
-                data,
+                data: data.into(),
             }));
         }
         let id = self
@@ -1272,10 +1270,10 @@ impl<C: Connect> MailServer<C> {
                 draft.plain = html.is_none();
                 draft.written_html = html.unwrap_or_default();
             }
-            check_inline(
-                args.attachments.as_deref().unwrap_or_default(),
-                &draft.written_html,
-            )?;
+            if let Some(given) = &args.attachments {
+                draft.inline.retain(|image| image.shown_in(&draft.quoted_html));
+                check_inline(given, &draft)?;
+            }
             let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
             self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
             if let Some(sign) = args.sign {
@@ -1288,7 +1286,7 @@ impl<C: Connect> MailServer<C> {
             (account, draft)
         };
         if let Some(given) = &args.attachments {
-            (draft.attachments, draft.inline) = self.attach(given).await?;
+            self.attach(given, &mut draft).await?;
         }
         self.save_version(&mut self.store(), &account, &mut draft)
     }
@@ -1320,8 +1318,7 @@ impl<C: Connect> MailServer<C> {
     /// Keeps the message for the user to approve in the app and waits for their decision.
     async fn ask_to_send(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
-        (draft.attachments, draft.inline) = self
-            .attach(args.attachments.as_deref().unwrap_or_default())
+        self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
         let asked = self
             .store()

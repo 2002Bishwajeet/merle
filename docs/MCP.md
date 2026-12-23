@@ -93,17 +93,17 @@ data.
 as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
 Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
 tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
-alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the approval
-card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event handlers,
-remote images (so tracking pixels), other styles and links that are not web or mail addresses are
-removed, and a link whose text isn't its address is followed by the address. The HTML goes out as
-multipart/alternative with a plain-text part made from it, and a reply quotes the original below
-in both. `revise_draft` reads a new `body` as its `format` says (`text` when left out). An
-attachment with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or
-Markdown names it as `cid:<content_id>`; it goes through the attachment checks above and counts
-toward the 10 files and 20 MB, and one the body doesn't show is refused. The approval card shows
-the HTML as it is sent, laid out by the reader's renderer, with the plain-text part on a second
-tab.
+alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
+approval card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event
+handlers, remote images (so tracking pixels), other styles and links that are not web or mail
+addresses are removed, and a link whose text isn't its address is followed by the address. The
+HTML goes out as multipart/alternative with a plain-text part made from it, and a reply quotes
+the original below in both, cleaned and with its inline images as the app's own replies quote
+it. `revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment
+with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names
+it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
+files and 20 MB, and one the body doesn't show is refused. The approval card shows the HTML as
+it is sent, laid out by the reader's renderer, with the plain-text part on a second tab.
 
 `create_draft`, `revise_draft` and `send_email` take `sign` and `encrypt` booleans. Merle signs
 with the user's key for the account's address and encrypts to that key and to the keys the user

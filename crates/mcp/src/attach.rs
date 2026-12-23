@@ -4,7 +4,7 @@
 //! inline, shown where the body names it as `cid:` (#417), and counts toward the same limits.
 
 use base64::Engine as _;
-use engine::LARGE_ATTACHMENTS;
+use engine::{LARGE_ATTACHMENTS, LocalDraft};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -94,10 +94,14 @@ const CONTENT_ID_MAX: usize = 100;
 /// scripts.
 pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// Refuses inline images of `given` whose content_id is malformed, repeated, or not shown in
-/// `html`, the HTML the message sends; a plain-text message shows none.
-pub fn check_inline(given: &[Attachment], html: &str) -> Result<(), Refused> {
-    let mut seen = Vec::new();
+/// Refuses inline images of `given` whose content_id is malformed, repeated, taken by an image
+/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none.
+pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {
+    let mut seen: Vec<&str> = draft
+        .inline
+        .iter()
+        .map(|image| image.content_id.as_str())
+        .collect();
     for id in given.iter().filter_map(Attachment::content_id) {
         let valid = !id.is_empty()
             && id.len() <= CONTENT_ID_MAX
@@ -110,7 +114,7 @@ pub fn check_inline(given: &[Attachment], html: &str) -> Result<(), Refused> {
         if seen.contains(&id) {
             return Err(Refused::ContentIdTwice(id.to_owned()));
         }
-        if !html.contains(&format!("cid:{id}")) {
+        if !draft.written_html.contains(&format!("cid:{id}")) {
             return Err(Refused::NotShown(id.to_owned()));
         }
         seen.push(id);
@@ -255,10 +259,21 @@ mod tests {
         })
     }
 
+    fn draft(html: &str) -> LocalDraft {
+        let from = engine::Address {
+            name: None,
+            email: "ada@example.com".into(),
+        };
+        LocalDraft {
+            written_html: html.into(),
+            ..LocalDraft::new(1, engine::AccountId(1), from)
+        }
+    }
+
     #[test]
     fn refusals_of_an_inline_image_need_it_shown() {
         assert_eq!(
-            check_inline(&[inline("chart@x")], "<p>no image</p>"),
+            check_inline(&[inline("chart@x")], &draft("<p>no image</p>")),
             Err(Refused::NotShown("chart@x".into()))
         );
     }
@@ -266,7 +281,7 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_take_a_clean_content_id() {
         assert_eq!(
-            check_inline(&[inline("a\"><b")], "cid:a\"><b"),
+            check_inline(&[inline("a\"><b")], &draft("cid:a\"><b")),
             Err(Refused::BadContentId("a\"><b".into()))
         );
     }
@@ -274,7 +289,7 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_catch_a_repeated_content_id() {
         assert_eq!(
-            check_inline(&[inline("a"), inline("a")], "cid:a"),
+            check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
             Err(Refused::ContentIdTwice("a".into()))
         );
     }
@@ -282,7 +297,7 @@ mod tests {
     #[test]
     fn refusals_leave_a_shown_inline_image_alone() {
         assert_eq!(
-            check_inline(&[inline("chart@x")], "<img src=\"cid:chart@x\">"),
+            check_inline(&[inline("chart@x")], &draft("<img src=\"cid:chart@x\">")),
             Ok(())
         );
     }

@@ -97,7 +97,7 @@ impl ApprovalFile {
 }
 
 /// Every file `draft` carries, read one at a time from the store or the disk, with a thumbnail
-/// of each image, and then every image its text shows inline, however small the text draws it; a
+/// of each image, and then every image it shows inline, however small it draws it; a
 /// file that can't be read is listed as missing. Reads and decodes: call it off the UI thread.
 pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
     let shown = if draft.written_html.is_empty() {
@@ -108,7 +108,7 @@ pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalF
     let inline = draft
         .inline
         .iter()
-        .filter(|image| image.shown_in(shown))
+        .filter(|image| !draft.plain && (image.shown_in(shown) || image.shown_in(&draft.quoted_html)))
         .map(|image| ApprovalFile {
             name: image.name.clone(),
             content_type: image.content_type.clone(),
@@ -455,12 +455,17 @@ mod tests {
             content_id: content_id.into(),
             name: name.into(),
             content_type: "image/png".into(),
-            data: png.clone(),
+            data: png.clone().into(),
         };
         let draft = LocalDraft {
             text: "Hi".into(),
             written_html: r#"<p>Hi</p><img src="cid:x" width="0" height="0">"#.into(),
-            inline: vec![image("x", "hidden.png"), image("y", "unused.png")],
+            quoted_html: r#"<blockquote><img src="cid:q"></blockquote>"#.into(),
+            inline: vec![
+                image("x", "hidden.png"),
+                image("y", "unused.png"),
+                image("q", "quoted.png"),
+            ],
             ..LocalDraft::new(1, account, address("demo1@example.org"))
         };
         let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
@@ -469,12 +474,12 @@ mod tests {
             .collect();
         assert_eq!(
             listed,
-            [(
-                "hidden.png".into(),
+            ["hidden.png", "quoted.png"].map(|name| (
+                name.into(),
                 "image/png".into(),
                 u64::try_from(png.len()).unwrap(),
                 true
-            )]
+            ))
         );
     }
 

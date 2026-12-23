@@ -479,3 +479,97 @@ async fn an_inline_image_the_body_does_not_show_is_refused() {
         (true, true)
     );
 }
+
+/// The Content-ID and bytes of each image `raw` carries.
+fn images(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+    parse(raw)
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                a.content_id.clone().unwrap_or_default(),
+                part_content(raw, &a.part).unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reply_carries_the_images_its_quote_shows_and_a_revision_keeps_them() {
+    let setup = setup();
+    let logo = engine::InlineImage {
+        content_id: "logo@bob".into(),
+        name: "logo.png".into(),
+        content_type: "image/png".into(),
+        data: PNG.into(),
+    };
+    let question = Draft {
+        text: "Lunch? ![logo.png](cid:logo@bob)".into(),
+        rich: true,
+        inline: vec![logo],
+        ..Draft::new(&identity())
+    };
+    setup
+        .store()
+        .save_body(setup.question, &build_message(&question))
+        .unwrap();
+    let client = connect(setup.server()).await;
+    let reply = lunch(json!({"body": "Yes.", "format": "markdown", "in_reply_to": setup.question.0}));
+    let created = call(&client, "create_draft", reply.clone()).await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({
+            "draft": id["draft"],
+            "body": "Yes: ![chart](cid:chart)",
+            "format": "markdown",
+            "attachments": [chart(Some("chart"))],
+        }),
+    )
+    .await;
+    assert!(!failed(&revised), "{}", text(&revised));
+    let drafts = setup.drafts().await;
+    let mut carried: Vec<String> = images(drafts.last().unwrap())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    carried.sort();
+    let mut taken = reply;
+    taken["body"] = json!("Yes: ![x](cid:logo@bob)");
+    taken["attachments"] = json!([chart(Some("logo@bob"))]);
+    let refused = call(&client, "create_draft", taken).await;
+    assert_eq!(
+        (carried, failed(&refused), text(&refused)),
+        (
+            vec!["chart".to_owned(), "logo@bob".to_owned()],
+            true,
+            "Two inline images have the content_id \"logo@bob\"."
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_revision_replaces_an_inline_image_of_the_same_content_id() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let html = "<img src=\"cid:chart\">";
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(json!({"html": html, "attachments": [chart(Some("chart"))]})),
+    )
+    .await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let newer = [PNG, b" newer"].concat();
+    let mut image = chart(Some("chart"));
+    image["data_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&newer));
+    for change in [json!({"attachments": [image]}), json!({"subject": "Dinner"})] {
+        let mut args = change;
+        args["draft"] = id["draft"].clone();
+        let revised = call(&client, "revise_draft", args).await;
+        assert!(!failed(&revised), "{}", text(&revised));
+    }
+    let drafts = setup.drafts().await;
+    assert_eq!(images(drafts.last().unwrap()), [("chart".to_owned(), newer)]);
+}
