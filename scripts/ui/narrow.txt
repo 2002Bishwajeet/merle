@@ -1,0 +1,24 @@
+# The inbox in narrow windows (#254): at 900x700 one pane shows at a time, the list and then the
+# reader over it with Enter, the sidebar an icon rail; then the three panes at 1280x800. Light and dark.
+seed 10000
+wait-idle
+resize 900x700
+wait-idle
+appearance light
+screenshot narrow-list-900x700-light.png
+appearance dark
+screenshot narrow-list-900x700-dark.png
+key enter
+wait-idle
+appearance light
+screenshot narrow-reader-900x700-light.png
+appearance dark
+screenshot narrow-reader-900x700-dark.png
+key escape
+wait-idle
+resize 1280x800
+wait-idle
+appearance light
+screenshot three-panes-1280x800-light.png
+appearance dark
+screenshot three-panes-1280x800-dark.png

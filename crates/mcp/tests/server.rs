@@ -221,6 +221,37 @@ fn body(result: &rmcp::model::CallToolResult) -> String {
     unfenced(result)["body"].as_str().unwrap().to_owned()
 }
 
+fn bob_identity() -> Identity {
+    Identity {
+        name: None,
+        email: "bob@example.com".into(),
+        reply_to: None,
+        signature: String::new(),
+    }
+}
+
+/// Saves ada's secret key in the store, and returns bob's public key, which `bob_keys` signs
+/// with.
+fn with_keys(setup: &Setup) -> (mail_pgp::PublicKey, Keys) {
+    save_keys(setup);
+    let mut bob_keys = Keys::default();
+    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
+    (bob, bob_keys)
+}
+
+fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
+    setup
+        .store()
+        .import_public_key(email, &key.to_bytes().unwrap())
+        .unwrap();
+}
+
+/// A server that lets agents draft and send to bob, with decryption allowed.
+fn encrypting(setup: &Setup) -> MailServer<Fake> {
+    allow_decryption(setup, true);
+    sending(setup)
+}
+
 #[tokio::test]
 async fn offers_only_the_read_and_draft_tools() {
     let setup = setup();
@@ -1890,6 +1921,215 @@ async fn an_address_on_the_allowlist_is_drafted_and_sent() {
         "{} {}",
         text(&drafted),
         text(&sent)
+    );
+}
+
+#[tokio::test]
+async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args.clone()).await;
+    let saved = setup
+        .store()
+        .agent_draft(unfenced_draft(&drafted))
+        .unwrap()
+        .unwrap()
+        .1;
+    let (_, (_, sent)) = tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+    assert_eq!(
+        ((saved.sign, saved.encrypt), (sent.sign, sent.encrypt)),
+        ((true, true), (true, true)),
+        "{}",
+        text(&drafted)
+    );
+}
+
+fn unfenced_draft(result: &rmcp::model::CallToolResult) -> u64 {
+    serde_json::from_str::<Value>(text(result)).unwrap()["draft"]
+        .as_u64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn revise_draft_changes_the_sign_and_encrypt_requests() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let drafted = call(&client, "create_draft", lunch()).await;
+    let id = unfenced_draft(&drafted);
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": id, "sign": true, "encrypt": true}),
+    )
+    .await;
+    let kept = setup.store().agent_draft(id).unwrap().unwrap().1;
+    assert_eq!((kept.sign, kept.encrypt), (true, true), "{}", text(&revised));
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_naming_the_recipients_without_keys() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let args = json!({
+        "to": ["bob@example.com", "carol@example.com"],
+        "cc": ["dave@example.com"],
+        "body": "Hi",
+        "encrypt": true,
+    });
+    let drafted = call(&client, "create_draft", args.clone()).await;
+    let sent = call(&client, "send_email", args).await;
+    assert!(
+        failed(&drafted) && failed(&sent) && setup.store().pending_agent_send().unwrap().is_none(),
+        "{} {}",
+        text(&drafted),
+        text(&sent)
+    );
+    for refusal in [text(&drafted), text(&sent)] {
+        assert!(
+            refusal.contains("carol@example.com")
+                && refusal.contains("dave@example.com")
+                && !refusal.contains("bob@example.com"),
+            "{refusal}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_with_a_bcc_recipient() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["bcc"] = json!(["carol@example.com"]);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("Bcc"),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn sign_is_refused_without_a_key_for_the_account() {
+    let setup = setup();
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    let refused = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("no OpenPGP key"),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn a_key_argument_is_refused() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    let armored = bob.to_armored().unwrap();
+    let client = connect(encrypting(&setup)).await;
+    let mut plain = lunch();
+    plain["sign"] = json!(true);
+    let control = !failed(&call(&client, "create_draft", plain).await);
+    let mut refused = Vec::new();
+    for tool in ["create_draft", "send_email"] {
+        for field in ["public_key", "key", "keys", "fingerprint"] {
+            let mut args = lunch();
+            args["encrypt"] = json!(true);
+            args[field] = json!(armored);
+            refused.push(failed(&call(&client, tool, args).await));
+        }
+    }
+    assert_eq!(
+        (
+            control,
+            refused,
+            setup.store().public_key("bob@example.com").unwrap().is_none()
+        ),
+        (true, vec![true; 8], true)
+    );
+}
+
+#[tokio::test]
+async fn read_message_reports_signature_and_encryption_state() {
+    let setup = setup();
+    let (bob, bob_keys) = with_keys(&setup);
+    let mut stranger_keys = Keys::default();
+    generate_key(&address("bob@example.com"), &mut stranger_keys).unwrap();
+    let signed = |text: &str, keys: &Keys| {
+        let draft = Draft {
+            to: vec![address("ada@example.com")],
+            subject: "Signed".into(),
+            text: text.into(),
+            ..Draft::new(&bob_identity())
+        };
+        protect(&draft, Protection::Sign, &[], keys).unwrap()
+    };
+    let good = signed("Hello Ada.", &bob_keys);
+    let stranger = signed("Hello Ada.", &stranger_keys);
+    let tampered = String::from_utf8(good.clone())
+        .unwrap()
+        .replace("Hello Ada.", "Hello Eve.");
+    let ids = setup.add(&[
+        message(20, "Unknown", "u@example.com", None),
+        message(21, "Verified", "v@example.com", None),
+        message(22, "Bad", "b@example.com", None),
+    ]);
+    let mut store = setup.store();
+    for (id, raw) in ids.iter().zip([&stranger, &good, &tampered.into_bytes()]) {
+        store.set_body(*id, raw, "").unwrap();
+    }
+    drop(store);
+    let plain = {
+        let client = connect(encrypting(&setup)).await;
+        let mut states = Vec::new();
+        for id in std::iter::once(3).chain(ids.iter().map(|id| id.0)) {
+            let read = unfenced(&call(&client, "read_message", json!({"id": id})).await);
+            states.push((read["encryption"].clone(), read["signature"].clone()));
+        }
+        states
+    };
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut known = Vec::new();
+    for id in ids.iter().map(|id| id.0) {
+        let result = call(&client, "read_message", json!({"id": id})).await;
+        assert!(!text(&result).contains("PRIVATE KEY") && !text(&result).contains("PUBLIC KEY"));
+        known.push(unfenced(&result)["signature"].clone());
+    }
+    let undecrypted = {
+        let server = setup.server();
+        let client = connect(server).await;
+        unfenced(&call(&client, "read_message", json!({"id": 3})).await)
+    };
+    assert_eq!(
+        (
+            plain,
+            known,
+            (&undecrypted["encryption"], &undecrypted["signature"])
+        ),
+        (
+            vec![
+                (json!("decrypted"), json!("none")),
+                (json!("none"), json!("unknown_key")),
+                (json!("none"), json!("unknown_key")),
+                (json!("none"), json!("unknown_key")),
+            ],
+            vec![json!("unknown_key"), json!("verified"), json!("bad")],
+            (&json!("not_decrypted"), &json!("unchecked"))
+        )
     );
 }
 

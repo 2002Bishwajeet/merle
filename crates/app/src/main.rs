@@ -12,6 +12,11 @@ impl Render for StartupError {
 }
 
 fn main() {
+    #[allow(unsafe_code)]
+    // SAFETY: the first thing `main` does, before anything starts a thread.
+    unsafe {
+        app::update::set_certificate_paths();
+    }
     #[cfg(feature = "driver")]
     if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
         std::process::exit(app::driver::run());
