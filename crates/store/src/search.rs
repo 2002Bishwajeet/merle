@@ -115,6 +115,21 @@ impl Store {
         only: Option<MessageId>,
         hidden: &[MailboxId],
     ) -> Result<Vec<StoredMessage>> {
+        let (sql, params) = select_sql(query, order, limit, only, hidden);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), stored_message)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// The statement and its parameters behind [`Store::select`].
+fn select_sql(
+    query: &Query,
+    order: Order,
+    limit: usize,
+    only: Option<MessageId>,
+    hidden: &[MailboxId],
+) -> (String, Vec<Value>) {
         let parts = match query {
             Query::And(parts) => parts.as_slice(),
             query => std::slice::from_ref(query),
@@ -154,13 +169,11 @@ impl Store {
             _ => "m.date DESC, m.id DESC",
         };
         params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
-            conditions.join(" AND ")
-        ))?;
-        let rows = stmt.query_map(params_from_iter(params), stored_message)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
+        conditions.join(" AND ")
+    );
+    (sql, params)
 }
 
 /// What `query` asks of a message whose body is not fetched: words that must match may be in the
@@ -254,4 +267,51 @@ fn term_condition(term: &Term, params: &mut Vec<Value>) -> String {
     };
     params.extend(param);
     sql
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::Query;
+    use rusqlite::params_from_iter;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::key::{KeySource, TestKey};
+
+    fn plan(query: &str, order: Order) -> Vec<String> {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
+        let mut stmt = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        stmt.query_map(params_from_iter(params), |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn searching_reads_the_search_index_without_scanning_messages() {
+        for query in ["w1ord", "from:sender42 (w2a OR w3) -is:starred", "w10ord w20ord"] {
+            for order in [Order::Relevance, Order::Newest] {
+                let plan = plan(query, order);
+                assert!(
+                    plan[0].starts_with("SCAN search VIRTUAL TABLE INDEX"),
+                    "{query} {order:?}: {plan:#?}"
+                );
+                assert!(
+                    plan.iter().all(|step| !step.starts_with("SCAN m") && !step.starts_with("SCAN c")),
+                    "{query} {order:?}: {plan:#?}"
+                );
+                if order == Order::Relevance {
+                    assert!(
+                        plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+                        "{query}: {plan:#?}"
+                    );
+                }
+            }
+        }
+    }
 }

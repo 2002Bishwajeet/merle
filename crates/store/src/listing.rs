@@ -37,6 +37,20 @@ pub struct ThreadRow {
     pub snippet: String,
 }
 
+/// The query behind [`Store::rows`] for a page of `threads` threads.
+fn rows_sql(threads: usize) -> String {
+    let placeholders = vec!["?"; threads].join(", ");
+    // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
+    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
+    format!(
+        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
+         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
+         FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+         WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
+         GROUP BY m.thread_id"
+    )
+}
+
 impl Store {
     /// The threads with a message in `mailbox` that isn't snoozed, newest first by their newest
     /// message there; undated messages sort last.
@@ -91,16 +105,7 @@ impl Store {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = vec!["?"; threads.len()].join(", ");
-        // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
-        // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
-             count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
-             FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
-             GROUP BY m.thread_id"
-        ))?;
+        let mut stmt = self.conn.prepare_cached(&rows_sql(threads.len()))?;
         let arguments = [mailbox.0, u64::from(snoozed)]
             .into_iter()
             .chain(threads.iter().map(|thread| thread.0));
@@ -460,6 +465,25 @@ mod tests {
         assert_eq!(
             plan,
             ["SEARCH mailbox_threads USING COVERING INDEX mailbox_threads_newest (mailbox_id=?)"]
+        );
+    }
+
+    #[test]
+    fn paging_rows_reads_the_mailbox_index_without_scanning_messages() {
+        let (_dir, store) = store();
+        let mut stmt = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", rows_sql(64)))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params_from_iter(vec![1u64; 66]), |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        eprintln!("{plan:#?}");
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN m") && !step.starts_with("SCAN c")),
+            "{plan:#?}"
         );
     }
 

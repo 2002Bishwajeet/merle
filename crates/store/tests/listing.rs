@@ -246,6 +246,8 @@ fn each_mailbox_comes_with_its_unseen_messages_counted() {
     );
 }
 
+/// `listing_reads_only_the_thread_tables_index` and `paging_rows_reads_the_mailbox_index_without_scanning_messages`
+/// in `src/listing.rs` pin the query plans behind this without a clock.
 #[test]
 fn perf_lists_and_pages_ten_thousand_messages_quickly() {
     let mut fixture = open();
@@ -267,7 +269,7 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
     let paged = median(|| fixture.store.thread_rows(fixture.inbox, page).unwrap());
     eprintln!("median listing {listed:?}, page {paged:?}");
     assert!(
-        listed < Duration::from_millis(50) && paged < Duration::from_millis(25),
+        listed < Duration::from_millis(150) && paged < Duration::from_millis(75),
         "median listing {listed:?}, page {paged:?}"
     );
 }
