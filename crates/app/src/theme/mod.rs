@@ -213,13 +213,13 @@ pub fn window_size() -> Size<Pixels> {
 /// The width of the message list column for a saved `width`, held between 22 and 36 rem.
 pub fn message_list_width(width: u32) -> Rems {
     let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
-    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / BASE_FONT_SIZE)
+    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / REM_SIZE)
 }
 
 /// The list column's width for a pointer `from_edge` pixels from its left edge, in the pixels
-/// `Settings::list_width` keeps (14 per rem), held between 22 and 36 rem.
+/// `Settings::list_width` keeps, held between 308 and 504 px.
 pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
-    let base = f32::from(from_edge) / f32::from(rem_size) * BASE_FONT_SIZE;
+    let base = f32::from(from_edge) / f32::from(rem_size) * REM_SIZE;
     #[rustfmt::skip]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: held at 0 or more, and a pixel width is far below u32::MAX
     let width = base.round().max(0.) as u32;
@@ -548,17 +548,17 @@ mod tests {
 
     #[test]
     fn list_width_breakpoints_and_drag_stay_between_22_and_36_rem() {
-        let rem = px(BASE_FONT_SIZE);
+        let rem = px(REM_SIZE);
         let at = |pixels: f32| list_width_at(px(pixels), rem);
         assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
-        assert_eq!(list_width_at(px(2. * 392.), px(2. * BASE_FONT_SIZE)), 392);
+        assert_eq!(list_width_at(px(2. * 392.), px(2. * REM_SIZE)), 392);
         assert_eq!(
             (
                 message_list_width(0),
                 message_list_width(392),
                 message_list_width(u32::MAX)
             ),
-            (rems(22.), rems(28.), rems(36.))
+            (rems(308. / REM_SIZE), rems(392. / REM_SIZE), rems(504. / REM_SIZE))
         );
         assert_eq!(one_pane_below(), rems(1000. / REM_SIZE));
     }
@@ -865,12 +865,17 @@ mod tests {
 
     #[test]
     fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
-        for (name, roles) in [
-            ("light", PALETTE.light),
-            ("dark", PALETTE.dark),
-            ("dusk", PALETTE.dusk),
+        let (light, dark, dusk) = themes();
+        for (name, theme, roles) in [
+            ("light", &light, PALETTE.light),
+            ("dark", &dark, PALETTE.dark),
+            ("dusk", &dusk, PALETTE.dusk),
         ] {
             assert_ne!(roles.selected, roles.active, "{name}");
+            assert_eq!(selected_fill(theme), hex(roles.selected), "{name} selected");
+            assert_eq!(theme.list_hover, hex(roles.active), "{name} hover");
+            assert_ne!(selected_fill(theme), theme.list_hover, "{name}");
+            assert_ne!(selected_fill(theme), theme.accent, "{name}");
         }
     }
 
