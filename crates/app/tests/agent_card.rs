@@ -1,14 +1,16 @@
 //! The approval card of a send an agent asked for (ADR-0008): what it shows is what is sent, and
 //! Approve waits until the whole text has been shown.
 
-use std::time::SystemTime;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
 
 use app::agents::{approval_fields, approval_note, asker, seen_whole_body};
-use app::{Inbox, Mail, Profile};
+use app::{ApproveAgentSend, Inbox, Mail, NewMessage, OpenSettings, Profile};
 use engine::{AccountId, Address, LocalDraft};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
 };
 use mail_store::{AgentSend, AgentSendState, Store};
 
@@ -38,10 +40,12 @@ fn the_card_shows_an_idn_domain_as_punycode_apart_from_the_local_part() {
 }
 
 #[test]
-fn the_card_labels_the_client_as_unverified_and_counts_the_text() {
+fn the_card_labels_the_client_as_unverified_and_asks_to_check_attachments_and_the_text() {
     let note = approval_note("h\u{e9}llo");
     assert!(
-        note.contains("not verified") && note.contains("all 5 characters"),
+        note.contains("not verified")
+            && note.contains("every attachment")
+            && note.contains("all 5 characters"),
         "{note}"
     );
 }
@@ -69,10 +73,21 @@ fn the_card_title_drops_format_characters_from_the_clients_name() {
 }
 
 struct Card {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     mail: Entity<Mail>,
     window: AnyWindowHandle,
+    view: Entity<Inbox>,
     send: u64,
+}
+
+fn notes(account: AccountId, from: Address, text: String) -> LocalDraft {
+    LocalDraft {
+        to: vec![address("grace@example.org")],
+        subject: "Notes".into(),
+        text,
+        plain: true,
+        ..LocalDraft::new(0, account, from)
+    }
 }
 
 async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
@@ -91,13 +106,7 @@ async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
         .identities
         .default_identity()
         .address();
-    let mut draft = LocalDraft {
-        to: vec![address("grace@example.org")],
-        subject: "Notes".into(),
-        text,
-        plain: true,
-        ..LocalDraft::new(0, account, from)
-    };
+    let mut draft = notes(account, from, text);
     let send = store
         .ask_to_send(&mut draft, "claude-code", SystemTime::now())
         .unwrap()
@@ -117,21 +126,40 @@ async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
             cx.new(|cx| Inbox::new(shared, window, cx))
         })
     });
-    let (window, _) = opening.await.expect("open the inbox window");
-    for _ in 0..4 {
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))
-            .unwrap();
-    }
-    Card {
-        _directory: directory,
+    let (window, view) = opening.await.expect("open the inbox window");
+    let card = Card {
+        directory,
         mail,
         window,
+        view,
         send,
-    }
+    };
+    card.render(cx);
+    card
 }
 
 impl Card {
+    fn render(&self, cx: &mut TestAppContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn dispatch(&self, action: impl Action, cx: &mut TestAppContext) {
+        let action: Box<dyn Action> = Box::new(action);
+        cx.update_window(self.window, |_, window, cx| window.dispatch_action(action, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn press(&self, key: &str, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| window.press(key, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     fn approve_is_disabled(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, _| {
             window
@@ -143,9 +171,7 @@ impl Card {
     }
 
     fn press_approve(&self, cx: &mut TestAppContext) {
-        cx.update_window(self.window, |_, window, cx| window.press(APPROVE_KEY, cx))
-            .unwrap();
-        cx.run_until_parked();
+        self.press(APPROVE_KEY, cx);
     }
 
     fn state(&self, cx: &mut TestAppContext) -> Option<AgentSendState> {
@@ -177,4 +203,58 @@ async fn a_short_text_can_be_approved_once_the_card_is_shown(cx: &mut TestAppCon
         (disabled, card.state(cx)),
         (false, Some(AgentSendState::Approved))
     );
+}
+
+#[gpui_kit::test]
+async fn the_approve_shortcut_needs_the_card_shown(cx: &mut TestAppContext) {
+    let card = open_card(cx, "Here are the notes.".into()).await;
+    card.dispatch(NewMessage, cx);
+    card.render(cx);
+    card.dispatch(ApproveAgentSend, cx);
+    let behind_compose = card.state(cx);
+    card.press("escape", cx);
+    card.render(cx);
+    card.dispatch(ApproveAgentSend, cx);
+    assert_eq!(
+        (behind_compose, card.state(cx)),
+        (Some(AgentSendState::Pending), Some(AgentSendState::Approved))
+    );
+}
+
+#[gpui_kit::test]
+async fn a_send_that_arrives_behind_settings_asks_for_no_frames(cx: &mut TestAppContext) {
+    let card = open_card(cx, "Here are the notes.".into()).await;
+    card.dispatch(OpenSettings, cx);
+    card.render(cx);
+    let profile = Profile::scratch(card.directory.path());
+    let mut store = Store::open(&profile.database, &profile.key).unwrap();
+    let (account, from) = cx.update(|cx| {
+        let draft = &card.mail.read(cx).pending_agent_send().unwrap().1;
+        (draft.account, draft.from.clone())
+    });
+    store.decide_agent_send(card.send, false).unwrap();
+    store
+        .ask_to_send(
+            &mut notes(account, from, "Another note.".into()),
+            "claude-code",
+            SystemTime::now(),
+        )
+        .unwrap()
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    card.render(cx);
+    let notified = Rc::new(Cell::new(0));
+    let _watch = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(&card.view, move |_, _| notified.set(notified.get() + 1))
+    });
+    cx.update_window(card.window, |_, window, cx| {
+        for _ in 0..3 {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0);
 }

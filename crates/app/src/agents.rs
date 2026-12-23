@@ -133,8 +133,8 @@ pub fn asker(send: &AgentSend) -> String {
 pub fn approval_note(body: &str) -> String {
     format!(
         "Via agent. The name above is what the agent reported about itself, not verified. \
-         Nothing goes until you approve it: check every recipient and all {} characters of the \
-         text.",
+         Nothing goes until you approve it: check every recipient, every attachment and all {} \
+         characters of the text.",
         body.chars().count()
     )
 }

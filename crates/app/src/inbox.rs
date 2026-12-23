@@ -2676,9 +2676,10 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
-    /// takes the card's place.
+    /// takes the card's place, nor behind the setup, settings or welcome screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
-        if self.compose.is_some() {
+        if self.compose.is_some() || self.setup.is_some() || self.settings.is_some() || self.welcome.is_some()
+        {
             return None;
         }
         self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)

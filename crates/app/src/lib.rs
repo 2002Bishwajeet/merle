@@ -42,8 +42,8 @@ use gpui_kit::{
 
 pub use assets::AppAssets;
 pub use inbox::{
-    AddAccount, Archive, Delete, DeleteFolder, FocusSearch, Inbox, OpenPalette, OpenSettings, ToggleFlag,
-    ToggleRead,
+    AddAccount, ApproveAgentSend, Archive, Delete, DeleteFolder, FocusSearch, Inbox, NewMessage, OpenPalette,
+    OpenSettings, ToggleFlag, ToggleRead,
 };
 pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
