@@ -1124,7 +1124,7 @@ impl Mail {
         }
         let bodies = self.bodies.clone();
         let filling = cx.background_spawn(async move {
-            let mut filled = 0;
+            let mut filled = false;
             loop {
                 let batch = bodies.with_store(|store| {
                     store
@@ -1132,11 +1132,15 @@ impl Mail {
                         .map_err(|error| error.to_string())
                 });
                 match batch {
-                    Ok(SNIPPETS_PER_BATCH) => filled += SNIPPETS_PER_BATCH,
-                    Ok(last) => return filled + last > 0,
+                    Ok(count) => {
+                        filled |= count > 0;
+                        if count < SNIPPETS_PER_BATCH {
+                            return filled;
+                        }
+                    }
                     Err(error) => {
                         log::warn!("snippets of older mail weren't filled: {error}");
-                        return filled > 0;
+                        return filled;
                     }
                 }
             }
