@@ -6,7 +6,7 @@
 //! hears about changes as [`MailEvent`]s.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::io::{Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -119,7 +119,8 @@ impl SyncProgress {
         f32::from(u16::try_from(permille).unwrap_or(1000)) / 10.
     }
 
-    fn counts(&self) -> String {
+    /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
+    pub fn counts(&self) -> String {
         let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
             true => "Inbox",
             false => &self.mailbox,
@@ -807,21 +808,38 @@ impl Mail {
     }
 
     /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
-    /// store without its passphrase. Removing the passphrase runs the key's S2K, which can take
-    /// seconds, so it happens off the UI thread on a store connection of its own.
+    /// store without its passphrase. Says whose it is.
     pub fn import_key(&self, armored: String, passphrase: String, cx: &App) -> Task<Result<String, String>> {
+        if openpgp::holds_secret_key(&armored) {
+            let importing = self.import_secret_key(armored, passphrase, cx);
+            return cx.background_spawn(async move {
+                let key = importing.await?;
+                Ok(format!("Imported the key for {}.", key.emails().join(", ")))
+            });
+        }
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            if !armored.contains("PRIVATE KEY BLOCK") {
-                return openpgp::import_public_key(&mut store, &armored);
-            }
-            let key =
-                mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
-                    "Couldn't import the key. Paste an armored secret key and check its passphrase."
-                        .to_owned()
-                })?;
-            Ok(format!("Imported the key for {}.", key.emails().join(", ")))
+            openpgp::import_public_key(&mut store, &armored)
+        })
+    }
+
+    /// Imports a secret key of the user's, answering with its public key. Removing the passphrase
+    /// runs the key's S2K, which can take seconds, so it happens off the UI thread on a store
+    /// connection of its own.
+    pub fn import_secret_key(
+        &self,
+        armored: String,
+        passphrase: String,
+        cx: &App,
+    ) -> Task<Result<PublicKey, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
+                "Couldn't import the key. Check its passphrase, and that it is an armored secret key."
+                    .to_owned()
+            })
         })
     }
 
@@ -2423,8 +2441,13 @@ fn unwritten(error: std::io::Error) -> Error {
 /// A file beside `to` to write a download to, removed when dropped: a download that fails or is
 /// stopped leaves whatever `to` held before.
 fn staged(to: &Path) -> engine::Result<NamedTempFile> {
-    let beside = to.parent().filter(|parent| !parent.as_os_str().is_empty());
-    NamedTempFile::new_in(beside.unwrap_or(Path::new("."))).map_err(unwritten)
+    NamedTempFile::new_in(folder_of(to)).map_err(unwritten)
+}
+
+fn folder_of(to: &Path) -> &Path {
+    to.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 fn put_in_place(file: NamedTempFile, to: &Path) -> engine::Result<()> {
@@ -2460,29 +2483,39 @@ fn kept(store: &mut Store, message: MessageId, part: &[u32]) -> Option<Vec<u8>> 
 }
 
 /// Streams `download`'s attachment from the server to its file, untouched if that fails, and
-/// then keeps a copy of it.
+/// then keeps a copy of what it streamed.
 async fn stream_to_file(
     imap: &mut impl ImapSession,
     store: &mut Store,
     (database, key): (&Path, &Key),
     download: &Download,
 ) -> engine::Result<()> {
-    stream_then_keep(imap, store, download, || keep(database, key, download)).await
+    stream_then_keep(imap, store, download, |copy| {
+        drop(keep(database, key, download, copy));
+    })
+    .await
 }
 
-/// [`stream_to_file`] with the way to keep the copy given: it is started once the file is in
-/// place and not waited for, so the download is done when the file is.
+/// [`stream_to_file`] with the way to keep the copy given: once the file is in place it gets
+/// the bytes streamed, from an unnamed file of their own beside it, unless they are more than
+/// the store keeps. The saved file is never read back: the user may change it at once.
 async fn stream_then_keep(
     imap: &mut impl ImapSession,
     store: &mut Store,
     download: &Download,
-    keep: impl FnOnce(),
+    keep: impl FnOnce(std::fs::File),
 ) -> engine::Result<()> {
     let mut file = staged(&download.to)?;
+    let mut copy = tempfile::tempfile_in(folder_of(&download.to)).ok();
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
         file.write_all(decoded).map_err(unwritten)?;
         transfer.wrote(decoded.len());
+        if transfer.written() > mail_store::KEPT_PARTS_LIMIT
+            || copy.as_mut().is_some_and(|copy| copy.write_all(decoded).is_err())
+        {
+            copy = None;
+        }
         Ok(())
     };
     let streamed = stream_part(
@@ -2496,29 +2529,30 @@ async fn stream_then_keep(
     .await;
     streamed?;
     put_in_place(file, &download.to)?;
-    keep();
+    if let Some(mut copy) = copy
+        && copy.rewind().is_ok()
+    {
+        keep(copy);
+    }
     Ok(())
 }
 
-/// Starts keeping the attachment `download` wrote unless it is larger than the store keeps, on a
-/// thread of its own: copying hundreds of MiB into the database would hold up sync and sending.
-fn keep(database: &Path, key: &Key, download: &Download) {
-    if download.transfer.written() > mail_store::KEPT_PARTS_LIMIT {
-        return;
-    }
+/// Starts keeping `copy`, the attachment `download` wrote, on a thread of its own: copying
+/// hundreds of MiB into the database would hold up sync and sending.
+fn keep(
+    database: &Path,
+    key: &Key,
+    download: &Download,
+    copy: impl std::io::Read + Send + 'static,
+) -> tokio::task::JoinHandle<Result<(), String>> {
     let (database, key) = (database.to_owned(), key.clone());
-    let (to, message, part) = (
-        download.to.clone(),
-        download.message,
-        download.attachment.part.clone(),
-    );
-    drop(tokio::task::spawn_blocking(move || {
-        let written = std::fs::File::open(&to).map_err(|error| error.to_string())?;
+    let (message, part) = (download.message, download.attachment.part.clone());
+    tokio::task::spawn_blocking(move || {
         Store::open(&database, &key)
-            .and_then(|mut store| store.cache_part(message, &part, std::io::BufReader::new(written)))
+            .and_then(|mut store| store.cache_part(message, &part, std::io::BufReader::new(copy)))
             .map_err(|error| error.to_string())
             .inspect_err(|error| log::warn!("a downloaded attachment wasn't kept: {error}"))
-    }));
+    })
 }
 
 /// The inline `images` of `message`, by index, that download: until one fails or nobody waits
@@ -3105,6 +3139,124 @@ pub(crate) mod tests {
         }
     }
 
+    /// `inner`, read only once `open` lets it or 30 s have gone by: it holds up what keeps it.
+    struct Gated<R> {
+        open: Option<std::sync::mpsc::Receiver<()>>,
+        inner: R,
+    }
+
+    impl<R: std::io::Read> std::io::Read for Gated<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(open) = self.open.take() {
+                let _ = open.recv_timeout(Duration::from_secs(30));
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    /// Answers each message with the next of its answers, then takes them all, keeping the
+    /// messages it was given.
+    #[derive(Default)]
+    struct FakeSmtp {
+        answers: VecDeque<engine::Result<()>>,
+        given: Vec<Vec<u8>>,
+    }
+
+    impl Transport for FakeSmtp {
+        async fn send(
+            &mut self,
+            message: &engine::Outgoing,
+            point_of_no_return: &mut (dyn FnMut() + Send),
+        ) -> engine::Result<()> {
+            self.given.push(message.message.clone());
+            let answer = self.answers.pop_front().unwrap_or(Ok(()));
+            if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
+                point_of_no_return();
+            }
+            answer
+        }
+    }
+
+    /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
+    /// server, the store afterwards, and the Message-IDs the server was given.
+    fn delivered(answers: Vec<engine::Result<()>>) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
+        let (directory, _profile, store, submission) = handed_over();
+        let (directory, store, outcomes, given) = delivered_by(directory, store, &submission, answers);
+        let ids = given
+            .iter()
+            .map(|message| engine::message_id(message).unwrap_or_default())
+            .collect();
+        (directory, store, outcomes, ids)
+    }
+
+    /// [`delivered`], submitting as `submission` says, with the messages the server was given.
+    fn delivered_by(
+        directory: tempfile::TempDir,
+        mut store: Store,
+        submission: &Submission,
+        answers: Vec<engine::Result<()>>,
+    ) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<Vec<u8>>) {
+        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Sent", Some(MailboxRole::Sent));
+        let rounds = answers.len();
+        let mut smtp = FakeSmtp {
+            answers: answers.into(),
+            ..FakeSmtp::default()
+        };
+        let mut sender = Sender::default();
+        let outcomes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut imap = server.session();
+                imap.login("demo1@example.org", "secret").await.unwrap();
+                let mut outcomes = Vec::new();
+                for _ in 0..rounds {
+                    let drafts = store.drafts_to_send(submission.account.id).unwrap();
+                    let round = sender
+                        .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
+                        .await;
+                    outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
+                }
+                outcomes
+            });
+        (directory, store, outcomes, smtp.given)
+    }
+
+    #[test]
+    fn an_agent_kept_attachment_is_sent_byte_for_byte() {
+        let (directory, _profile, mut store, submission) = handed_over();
+        let data: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..=255).cycle().take(3 << 20))
+            .collect();
+        let mut draft = store.draft(41).unwrap().unwrap();
+        draft.attachments = vec![engine::AttachedFile {
+            path: String::new(),
+            name: "q1.pdf".into(),
+            size: data.len() as u64,
+            kept: Some(store.keep_file("application/pdf", data.as_slice()).unwrap()),
+        }];
+        store.put_draft(&draft).unwrap();
+        let (_directory, _store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+        let sent = mail_mime::parse(&given[0]);
+        let files: Vec<_> = sent
+            .attachments
+            .iter()
+            .map(|file| {
+                (
+                    file.name.clone(),
+                    mail_mime::part_content(&given[0], &file.part) == Some(data.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (outcomes, files),
+            (vec![Sending::Sent], vec![(Some("q1.pdf".to_owned()), true)])
+        );
+    }
+
     #[test]
     fn sync_progress_reads_with_grouped_counts() {
         let progress = |mailbox: &str, done, total| {
@@ -3461,7 +3613,9 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_kept_attachment_is_written_without_holding_the_body_store(cx: &mut TestAppContext) {
+    async fn a_kept_attachment_is_written_within_a_bounded_wait_while_the_body_store_is_held(
+        cx: &mut TestAppContext,
+    ) {
         let (directory, mail) = open(cx);
         let to = directory.path().join("agenda.csv");
         let kept = &b"time,topic\n"[..];
@@ -3472,17 +3626,17 @@ pub(crate) mod tests {
             bodies
                 .with_store(|_| {
                     locked.send(()).unwrap();
-                    releasing.recv().ok();
-                    Ok(())
+                    let waited = releasing.recv_timeout(Duration::from_secs(10));
+                    Ok(waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout))
                 })
-                .unwrap();
+                .unwrap()
         });
         held.recv().unwrap();
         let written = download(&mail, left_on_the_server(), Some(kept), to.clone(), cx).await;
-        drop(release);
-        holder.join().unwrap();
-        written.unwrap();
-        assert_eq!(std::fs::read(to).unwrap(), kept);
+        let _ = release.send(());
+        let timed_out = holder.join().unwrap();
+        assert!(!timed_out, "the download waited for the body store");
+        assert_eq!((written, std::fs::read(to).unwrap()), (Ok(()), kept.to_vec()));
     }
 
     #[gpui_kit::test]
@@ -3620,32 +3774,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_download_is_finished_without_waiting_for_the_kept_copy() {
+    fn a_download_is_finished_without_waiting_for_the_kept_copy_of_what_it_streamed() {
         let raw = with_large_attachment();
-        let (directory, _, mut store, server, message) = synced_with(&raw);
+        let (directory, profile, mut store, server, message) = synced_with(&raw);
         let download = report_download(&directory, AccountId(1), message, &raw);
-        let (release, blocked) = std::sync::mpsc::channel::<()>();
-        let (started, kept_at) = std::sync::mpsc::channel::<bool>();
-        let to = download.to.clone();
-        let keeping = std::sync::Mutex::new(None);
-        let result = on_server(&server, async |imap| {
-            stream_then_keep(imap, &mut store, &download, || {
-                started.send(to.exists()).ok();
-                *keeping.lock().unwrap() = Some(std::thread::spawn(move || {
-                    blocked.recv().ok();
-                }));
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let runtime = runtime();
+        let mut keeping = None;
+        let result = runtime.block_on(async {
+            let mut imap = server.session();
+            imap.login("demo1@example.org", "secret").await.unwrap();
+            stream_then_keep(&mut imap, &mut store, &download, |copy| {
+                let gated = Gated {
+                    open: Some(gate),
+                    inner: copy,
+                };
+                keeping = Some(keep(&profile.database, &profile.key, &download, gated));
             })
             .await
         });
-        let keeping = keeping.lock().unwrap().take().unwrap();
+        let keeping = keeping.expect("the download hands its copy over to keep");
+        let held_up = !keeping.is_finished();
         let written = std::fs::read(&download.to).unwrap();
+        std::fs::write(&download.to, b"changed once saved").unwrap();
+        release.send(()).unwrap();
+        let kept_it = runtime.block_on(keeping).unwrap();
         let expected = mail_mime::part_content(&raw, &download.attachment.part).unwrap();
         assert_eq!(
-            (result, written == expected, kept_at.recv(), keeping.is_finished()),
-            (Ok(()), true, Ok(true), false)
+            (result, written == expected, held_up, kept_it),
+            (Ok(()), true, true, Ok(()))
         );
-        drop(release);
-        keeping.join().unwrap();
+        assert!(kept(&mut store, message, &download.attachment.part) == Some(expected));
     }
 
     #[test]
@@ -4855,30 +5014,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Answers each message with the next of its answers, then takes them all, keeping the
-    /// Message-IDs it was given.
-    #[derive(Default)]
-    struct FakeSmtp {
-        answers: VecDeque<engine::Result<()>>,
-        given: Vec<String>,
-    }
-
-    impl Transport for FakeSmtp {
-        async fn send(
-            &mut self,
-            message: &engine::Outgoing,
-            point_of_no_return: &mut (dyn FnMut() + Send),
-        ) -> engine::Result<()> {
-            self.given
-                .push(engine::message_id(&message.message).unwrap_or_default());
-            let answer = self.answers.pop_front().unwrap_or(Ok(()));
-            if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
-                point_of_no_return();
-            }
-            answer
-        }
-    }
-
     fn person(email: &str) -> Address {
         Address {
             name: None,
@@ -4910,47 +5045,6 @@ pub(crate) mod tests {
             connect: Smtp::new,
         };
         (directory, profile, store, submission)
-    }
-
-    /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
-    /// server, the store afterwards, and the Message-IDs the server was given.
-    fn delivered(answers: Vec<engine::Result<()>>) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
-        let (directory, _profile, store, submission) = handed_over();
-        delivered_by(directory, store, &submission, answers)
-    }
-
-    /// [`delivered`], submitting as `submission` says.
-    fn delivered_by(
-        directory: tempfile::TempDir,
-        mut store: Store,
-        submission: &Submission,
-        answers: Vec<engine::Result<()>>,
-    ) -> (tempfile::TempDir, Store, Vec<Sending>, Vec<String>) {
-        let server = engine::testing::FakeServer::new("demo1@example.org", "secret");
-        server.add_mailbox("Sent", Some(MailboxRole::Sent));
-        let rounds = answers.len();
-        let mut smtp = FakeSmtp {
-            answers: answers.into(),
-            ..FakeSmtp::default()
-        };
-        let mut sender = Sender::default();
-        let outcomes = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let mut imap = server.session();
-                imap.login("demo1@example.org", "secret").await.unwrap();
-                let mut outcomes = Vec::new();
-                for _ in 0..rounds {
-                    let drafts = store.drafts_to_send(submission.account.id).unwrap();
-                    let round = sender
-                        .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
-                        .await;
-                    outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
-                }
-                outcomes
-            });
-        (directory, store, outcomes, smtp.given)
     }
 
     /// Whether the draft is still in the store and handed over, and who is suggested.

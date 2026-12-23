@@ -1379,27 +1379,54 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
 }
 
 #[gpui_kit::test]
-async fn a_profile_without_accounts_opens_the_welcome_card(cx: &mut TestAppContext) {
+async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
-    let (card, button, focus, mark, title, note) = cx
+    let (page, button, focus, mark, title, note, credit) = cx
         .update_window(opened.window, |_, window, _| {
             (
                 window.find("welcome").bounds(),
-                window.try_find("welcome-add-account").is_some(),
-                window.find("welcome-add-account").focused(),
+                window.try_find("welcome-get-started").is_some(),
+                window.find("welcome-get-started").focused(),
                 window.try_find("welcome-mark").is_some(),
                 window.try_find("welcome-title").is_some(),
                 window.try_find("welcome-note").is_some(),
+                window.try_find("welcome-credit").is_some(),
             )
         })
         .unwrap();
-    let (welcome, setup) = cx.update(|cx| {
+    let (step, setup) = cx.update(|cx| {
         let inbox = opened.inbox.read(cx);
-        (inbox.welcome().is_some(), inbox.setup().is_some())
+        (
+            inbox.onboarding().map(|onboarding| onboarding.read(cx).step(cx)),
+            inbox.setup().is_some(),
+        )
     });
+    let window_width = cx
+        .update_window(opened.window, |_, window, _| window.viewport_size().width)
+        .unwrap();
     assert_eq!(
-        (welcome, setup, button, focus, mark, title, note, card.size.width),
-        (true, false, true, Some(true), true, true, true, px(440.))
+        (
+            step,
+            setup,
+            button,
+            focus,
+            mark,
+            title,
+            note,
+            credit,
+            page.size.width
+        ),
+        (
+            Some(app::onboarding::Step::Welcome),
+            false,
+            true,
+            Some(true),
+            true,
+            true,
+            true,
+            true,
+            window_width
+        )
     );
 }
 
@@ -1417,22 +1444,24 @@ async fn the_welcome_card_offers_no_import(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn enter_on_the_welcome_opens_the_account_setup(cx: &mut TestAppContext) {
+async fn enter_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
     press(cx, opened.window, "enter");
-    let setup = cx
-        .update_window(opened.window, |_, window, _| window.try_find("add-account"))
+    let address = cx
+        .update_window(opened.window, |_, window, _| {
+            window.try_find("setup-address").is_some()
+        })
         .unwrap();
     assert_eq!(
         cx.update(|cx| {
             let inbox = opened.inbox.read(cx);
             (
-                inbox.welcome().is_some(),
+                inbox.onboarding().map(|onboarding| onboarding.read(cx).step(cx)),
                 inbox.setup().is_some(),
-                setup.is_some(),
+                address,
             )
         }),
-        (false, true, true)
+        (Some(app::onboarding::Step::Address), false, true)
     );
 }
 
@@ -1444,7 +1473,7 @@ async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut 
     let (welcome, screen, settings) = cx.update(|cx| {
         let inbox = inbox.read(cx);
         (
-            inbox.welcome().is_some(),
+            inbox.onboarding().is_some(),
             inbox.setup().is_some(),
             inbox.settings().is_some(),
         )

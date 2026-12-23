@@ -29,6 +29,16 @@ pub struct StoredMessage {
     pub envelope: Envelope,
 }
 
+#[cfg(any(test, feature = "testing"))]
+static BODIES_LOADED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many stored bodies this process has loaded whole, so a test can tell reading a part by
+/// its place from loading the message it is in.
+#[cfg(any(test, feature = "testing"))]
+pub fn bodies_loaded() -> usize {
+    BODIES_LOADED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
     m.in_reply_to, m.refs";
@@ -579,6 +589,8 @@ pub(crate) fn inflated_body(conn: &Connection, id: MessageId) -> Result<Option<V
 }
 
 fn inflated(conn: &Connection, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
+    #[cfg(any(test, feature = "testing"))]
+    BODIES_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let compressed: Option<Vec<u8>> = conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
     compressed
         .map(|data| {
@@ -601,8 +613,8 @@ pub(crate) fn list_attachments(
         let body = attachment.stored.then_some(&attachment.body);
         tx.execute(
             "INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding,
-                 sealed, body_start, body_end)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 sealed, body_start, body_end, charset)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id.0,
                 position.to_string(),
@@ -614,6 +626,7 @@ pub(crate) fn list_attachments(
                 sealed,
                 body.map(|range| range.start),
                 body.map(|range| range.end),
+                attachment.charset,
             ],
         )?;
     }
