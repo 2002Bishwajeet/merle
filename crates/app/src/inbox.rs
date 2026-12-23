@@ -1250,7 +1250,12 @@ impl Inbox {
     /// Saves the list column's width, held between 22 and 36 rem.
     pub fn save_list_width(&mut self, width: u32, cx: &mut Context<Self>) {
         self.dragging_list = None;
-        crate::settings::change(&self.mail, cx, |settings| settings.list_width = width);
+        let saved = self.mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.list_width = width, cx)
+        });
+        if let Err(error) = saved {
+            log::warn!("can't save the list width: {error}");
+        }
         cx.notify();
     }
 
