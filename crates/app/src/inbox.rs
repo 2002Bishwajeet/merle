@@ -43,7 +43,7 @@ use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
-use crate::mail::{BodyState, Mail, MailEvent, ServerPage, Status, SyncProgress};
+use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
@@ -89,6 +89,8 @@ actions!(
         Reply,
         ReplyAll,
         Forward,
+        /// Opens the draft shown in Drafts for editing.
+        EditDraft,
         OpenSettings,
         /// Takes back the last archive, delete, flag or read change, or the send still in its
         /// undo-send window.
@@ -141,6 +143,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
@@ -1905,6 +1908,61 @@ impl Inbox {
         }));
     }
 
+    /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
+    /// else a draft made from the message, whose next save replaces it on the server.
+    fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return;
+        };
+        let Some(copy) = self.mail.read(cx).in_drafts(key) else {
+            window.push_notification("Only a message in Drafts can be edited.", cx);
+            return;
+        };
+        self.close_compose(cx);
+        let mail = self.mail.read(cx);
+        let copy = match copy {
+            InDrafts::Kept(draft) => {
+                self.open_compose(*draft, window, cx);
+                return;
+            }
+            InDrafts::Elsewhere(copy) => copy,
+        };
+        let Some(state) = mail
+            .accounts()
+            .iter()
+            .find(|state| state.account.id == key.account)
+        else {
+            return;
+        };
+        let identities = state.account.identities.clone();
+        let bodies = mail.bodies();
+        let preparing = cx.background_spawn(async move {
+            let saved = bodies
+                .open(message)?
+                .ok_or("Open the message once it has downloaded to edit it.")?;
+            editable(&saved, &identities)
+        });
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let prepared = preparing.await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match prepared {
+                    Ok(draft) => {
+                        let id = this.mail.update(cx, |mail, _| mail.new_draft_id());
+                        let draft = compose::local_draft(id, key.account, None, draft);
+                        let adopted = this.mail.update(cx, |mail, _| mail.adopt_draft(&draft, copy));
+                        match adopted {
+                            Ok(()) => this.open_compose(draft, window, cx),
+                            Err(problem) => window.push_notification(problem, cx),
+                        }
+                    }
+                    Err(problem) => window.push_notification(problem, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
     /// the pane, so the draft read from the store next is the latest.
     fn close_compose(&mut self, cx: &mut Context<Self>) {
@@ -2180,6 +2238,7 @@ impl Inbox {
             Entry::action("Reply", Reply),
             Entry::action("Reply all", ReplyAll),
             Entry::action("Forward", Forward),
+            Entry::action("Edit draft", EditDraft),
             Entry::action("Next message in the thread", NextInThread),
             Entry::action("Previous message in the thread", PreviousInThread),
             Entry::action("Simplified view", ToggleSimplified),
@@ -3035,6 +3094,7 @@ impl Render for Inbox {
                 cx.listener(|this, _: &ReplyAll, window, cx| this.answer(Answer::ReplyAll, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
+            .on_action(cx.listener(Self::edit_draft))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 if this.close_reader(window, cx) {
                     return;
@@ -3122,6 +3182,18 @@ impl Inbox {
                 .child(self.reader.clone()),
         }
     }
+}
+
+/// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
+/// so only the read's trust says the saved copy was encrypted.
+pub(crate) fn editable(
+    saved: &crate::openpgp::Readable,
+    identities: &engine::Identities,
+) -> Result<mail_mime::Draft, String> {
+    if saved.trust.encrypted {
+        return Err("An encrypted draft can't be edited here.".to_owned());
+    }
+    mail_mime::Draft::edit(&saved.message, identities)
 }
 
 fn seen() -> Flags {
@@ -3304,6 +3376,126 @@ mod tests {
 
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
+
+    fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
+        engine::LocalDraft {
+            id,
+            subject: subject.into(),
+            ..crate::mail::tests::local_draft(account, "demo1@example.org", Vec::new())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_opened_from_drafts_saves_back_to_the_same_draft_and_one_written_elsewhere_replaces_its_copy(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let (drafts, mailbox) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+            .unwrap();
+        let uid_validity = mailbox.sync.unwrap().uid_validity;
+        let summary = |uid: u32, subject: &str| {
+            crate::mail::tests::summary(
+                uid,
+                engine::Envelope {
+                    subject: Some(subject.into()),
+                    date: Some(SystemTime::now()),
+                    ..engine::Envelope::default()
+                },
+            )
+        };
+        let ids = store
+            .add_messages(
+                drafts,
+                &[summary(1, "First"), summary(2, "Second"), summary(3, "Elsewhere")],
+            )
+            .unwrap();
+        let saved = |uid| engine::SavedDraft {
+            uid_validity,
+            uid: Uid::new(uid).unwrap(),
+        };
+        for (draft, uid) in [(41, 1), (42, 2)] {
+            let kept = kept_draft(draft, account, &format!("Draft {draft}"));
+            store.put_draft(&kept).unwrap();
+            store.draft_saved(account, 0, draft, &[saved(uid)]).unwrap();
+            store.draft_queued_for_server(&kept).unwrap();
+        }
+        store
+            .save_body(
+                ids[2],
+                b"From: demo1@example.org\r\nSubject: Elsewhere\r\n\r\nWritten in another client.\r\n",
+            )
+            .unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let edit = |cx: &mut TestAppContext, uid: u32| {
+            cx.update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    let key = MailKey {
+                        account,
+                        mailbox: drafts,
+                        uid: Uid::new(uid).unwrap(),
+                    };
+                    inbox.open_message(key, window, cx);
+                    inbox.edit_draft(&EditDraft, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                view.read(cx)
+                    .compose()
+                    .map(|compose| compose.read(cx).draft(cx).id)
+            })
+        };
+        let older = edit(cx, 1);
+        cx.update_window(window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        let adopted = edit(cx, 3);
+        cx.run_until_parked();
+        let mut queued = Vec::new();
+        mail.update(cx, |mail, _| {
+            while let Some(next) = mail.store().next_action(account).unwrap() {
+                mail.store_mut().dequeue(next.id).unwrap();
+                if let engine::Action::AppendDraft { draft, replaces, .. } = next.action {
+                    queued.push((draft, replaces));
+                }
+            }
+        });
+        let copy_of = mail.update(cx, |mail, _| {
+            mail.store()
+                .draft_saved_as(account, uid_validity, Uid::new(3).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        });
+        assert_eq!(
+            (
+                older,
+                queued,
+                adopted.is_some_and(|id| id > 42),
+                copy_of == adopted
+            ),
+            (Some(41), vec![(41, vec![saved(1)])], true, true)
+        );
+    }
 
     #[test]
     fn undo_send_choices_stay_within_the_store_window_and_never_off() {
