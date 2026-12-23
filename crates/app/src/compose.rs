@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
-    mentions_attachment,
+    AccountId, Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId,
+    is_valid_email, mentions_attachment,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -95,8 +95,6 @@ const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
         IconName::ListOrdered,
     ),
 ];
-/// Image types pasted or dropped into a rich message's text; others are attached.
-const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// An image larger than this is attached rather than shown in the text, since the draft keeps a
 /// shown one in memory and in the store.
 const INLINE_MAX: u64 = 5_000_000;

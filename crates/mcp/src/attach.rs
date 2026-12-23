@@ -90,10 +90,6 @@ pub enum Refused {
 
 const CONTENT_ID_MAX: usize = 100;
 
-/// The types an inline image may be: those every mail reader shows, and no SVG, which can carry
-/// scripts.
-pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-
 /// Refuses inline images of `given` whose content_id is malformed, repeated, taken by an image
 /// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none.
 pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {

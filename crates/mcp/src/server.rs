@@ -30,7 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, INLINE_TYPES, Refused, Total, check_inline};
+use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total, check_inline};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
@@ -1056,11 +1056,10 @@ impl<C: Connect> MailServer<C> {
             .is_some_and(|agents| agents.executable_attachments);
         let mut total = Total::default();
         let mut kept = Vec::new();
-        let mut inline = Vec::new();
         for attachment in given {
             match self.keep(attachment, executables, &mut total).await {
                 Ok(Kept::File(file)) => kept.push(file),
-                Ok(Kept::Inline(image)) => inline.push(image),
+                Ok(Kept::Inline(image)) => draft.inline.push(image),
                 Err(why) => {
                     let mut store = self.store();
                     for id in kept.iter().filter_map(|file| file.kept) {
@@ -1071,7 +1070,6 @@ impl<C: Connect> MailServer<C> {
             }
         }
         draft.attachments = kept;
-        draft.inline.append(&mut inline);
         Ok(())
     }
 
@@ -1092,7 +1090,7 @@ impl<C: Connect> MailServer<C> {
         total.add(data.len())?;
         let name = crate::attach::checked(&name, &content_type, &data, executables)?;
         if let Some(content_id) = attachment.content_id() {
-            if !INLINE_TYPES.contains(&content_type.to_ascii_lowercase().as_str()) {
+            if !engine::INLINE_TYPES.contains(&content_type.to_ascii_lowercase().as_str()) {
                 return Err(Refused::NotAnImage(name).into());
             }
             return Ok(Kept::Inline(InlineImage {

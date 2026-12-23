@@ -39,6 +39,10 @@ pub struct InlineImage {
     pub data: Arc<[u8]>,
 }
 
+/// The types an inline image may be: those every mail reader shows, and no SVG, which can carry
+/// scripts.
+pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
 impl InlineImage {
     /// Whether `text` still shows the image: a draft sends and keeps only those it does.
     pub fn shown_in(&self, text: &str) -> bool {

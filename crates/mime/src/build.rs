@@ -454,15 +454,26 @@ impl Draft {
     }
 
     fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
-        let shown = if self.written_html.is_empty() {
-            &self.text
-        } else {
-            &self.written_html
-        };
-        self.inline
-            .iter()
-            .filter(move |image| image.shown_in(shown) || image.shown_in(&self.quoted_html))
+        shown_images(&self.inline, &self.text, &self.written_html, &self.quoted_html)
     }
+}
+
+/// The images of `inline` a rich message shows: in `written_html`, or in `text` when there is
+/// none, or in `quoted_html`.
+pub fn shown_images<'a>(
+    inline: &'a [InlineImage],
+    text: &'a str,
+    written_html: &'a str,
+    quoted_html: &'a str,
+) -> impl Iterator<Item = &'a InlineImage> {
+    let body = if written_html.is_empty() {
+        text
+    } else {
+        written_html
+    };
+    inline
+        .iter()
+        .filter(move |image| image.shown_in(body) || image.shown_in(quoted_html))
 }
 
 /// A received message's HTML made safe to send on: cleaned as the reader cleans it, without

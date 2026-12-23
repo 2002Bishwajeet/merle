@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use engine::{Address, Identities, LocalDraft, MailKey, MailboxId, MessageId, Uid};
 use gpui_kit::RenderImage;
-use mail_mime::{Draft, build_message, display_address};
+use mail_mime::{Draft, build_message, display_address, shown_images};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 
 use crate::attachments::preview;
@@ -100,21 +100,19 @@ impl ApprovalFile {
 /// of each image, and then every image it shows inline, however small it draws it; a
 /// file that can't be read is listed as missing. Reads and decodes: call it off the UI thread.
 pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
-    let shown = if draft.written_html.is_empty() {
-        &draft.text
-    } else {
-        &draft.written_html
-    };
-    let inline = draft
-        .inline
-        .iter()
-        .filter(|image| !draft.plain && (image.shown_in(shown) || image.shown_in(&draft.quoted_html)))
-        .map(|image| ApprovalFile {
-            name: image.name.clone(),
-            content_type: image.content_type.clone(),
-            size: u64::try_from(image.data.len()).unwrap_or(u64::MAX),
-            preview: preview(Cursor::new(&image.data)),
-        });
+    let inline = shown_images(
+        &draft.inline,
+        &draft.text,
+        &draft.written_html,
+        &draft.quoted_html,
+    )
+    .filter(|_| !draft.plain)
+    .map(|image| ApprovalFile {
+        name: image.name.clone(),
+        content_type: image.content_type.clone(),
+        size: u64::try_from(image.data.len()).unwrap_or(u64::MAX),
+        preview: preview(Cursor::new(&image.data)),
+    });
     draft
         .attachments
         .iter()
