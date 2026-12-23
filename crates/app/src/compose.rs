@@ -2589,7 +2589,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             compose.update(cx, |compose, cx| {
                 compose.paste(&ClipboardItem::new_image(&image), window, cx);
-                compose.keep(cx);
+                compose.keep(cx).expect("the draft is kept");
             });
         })
         .unwrap();
