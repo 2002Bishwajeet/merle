@@ -1,7 +1,8 @@
-# Undo (#21) on a demo account, which never syncs: archive the newest thread and see the Undo
-# toast, take it back with Ctrl-Z, then flag it and undo from the toast's button. Then send a new
-# message and see the undo-send toast; Ctrl-Z brings it back to the compose pane, as it was
-# written. Light and dark at each step.
+# Undo (#21, #261) on a demo account, which never syncs: archive the newest thread and see the one
+# bottom-centre toast ("Archived · \"subject\" · Undo  Ctrl Z"), take it back with Ctrl-Z, then flag
+# it and undo from the toast's button. Then send a new message and see the same toast count down
+# ("Sending in 9 s"); Ctrl-Z brings it back to the compose pane, as it was written. Light and dark
+# at each step.
 seed 30
 wait-idle
 appearance light

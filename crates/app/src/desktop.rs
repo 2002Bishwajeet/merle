@@ -15,7 +15,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use engine::{Alert, AlertId, AlertKind, InboxChange, MailKey, MailboxId, Notifier};
-use gpui_kit::{App, AppContext as _, Global};
+use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::{
+    App, AppContext as _, Div, Global, InteractiveElement as _, MouseButton, MouseMoveEvent, Stateful, Window,
+};
 
 use crate::labels;
 
@@ -200,6 +203,39 @@ pub fn set_keep_running(keep_running: bool, cx: &mut App) {
 pub fn keeps_running(cx: &App) -> bool {
     cx.try_global::<Desktop>()
         .is_some_and(|desktop| desktop.keep_running && desktop.has_tray())
+}
+
+/// Makes `bar` move the window on macOS, where the title bar is transparent and the top bar
+/// stands in for it ([`crate::window_options`]); a double click zooms or minimises as the user
+/// set. As GPUI Kit's `TitleBar` does: a press a control took (it prevents the default) never
+/// moves the window. Elsewhere the system title bar moves it, and `bar` is left as it is.
+pub(crate) fn drag_area(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    if !cfg!(target_os = "macos") {
+        return bar;
+    }
+    let pressed = window.use_state(cx, |_, _| false);
+    bar.on_double_click(|_, window, _| window.titlebar_double_click())
+        .on_mouse_down(
+            MouseButton::Left,
+            window.listener_for(&pressed, |pressed, _, window, _| {
+                *pressed = !window.default_prevented();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            window.listener_for(&pressed, |pressed, _, _, _| *pressed = false),
+        )
+        .on_mouse_move(
+            window.listener_for(&pressed, |pressed, event: &MouseMoveEvent, window, cx| {
+                let moving = *pressed && event.pressed_button == Some(MouseButton::Left);
+                *pressed = false;
+                if moving {
+                    cx.stop_active_drag(window);
+                    window.start_window_move();
+                }
+            }),
+        )
+        .on_mouse_down_out(window.listener_for(&pressed, |pressed, _, _, _| *pressed = false))
 }
 
 impl Desktop {
