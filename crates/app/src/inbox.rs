@@ -4442,25 +4442,36 @@ mod tests {
 
     const INBOX_AND_JUNK: [MailboxRole; 2] = [MailboxRole::Inbox, MailboxRole::Junk];
 
-    #[gpui_kit::test]
-    async fn junk_keys_move_the_selected_thread_to_junk_and_back(cx: &mut TestAppContext) {
-        let demo = Demo::open(cx, 3).await;
-        demo.run(cx, &select_first);
-        let [all, _] = demo.held(cx, INBOX_AND_JUNK);
-        let in_inbox = demo.reads_junk(cx);
-        demo.press(cx, "!");
-        let marked = demo.held(cx, INBOX_AND_JUNK);
+    fn open_junk(demo: &Demo, cx: &mut TestAppContext) {
         let junk = demo.mailbox(cx, MailboxRole::Junk);
         demo.run(cx, &|inbox, window, cx| {
             inbox.select(Place::Mailbox(junk), window, cx);
         });
+    }
+
+    #[gpui_kit::test]
+    async fn junk_key_moves_the_selected_thread_to_junk(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
         demo.run(cx, &select_first);
-        let in_junk = demo.reads_junk(cx);
-        demo.press(cx, "shift-j");
-        let unmarked = demo.held(cx, INBOX_AND_JUNK);
+        let [inbox, junk] = demo.held(cx, INBOX_AND_JUNK);
+        let read_as_junk = demo.reads_junk(cx);
+        demo.press(cx, "!");
         assert_eq!(
-            (in_inbox, marked, in_junk, unmarked),
-            (Some(false), [all - 1, 1], Some(true), [all, 0])
+            (read_as_junk, demo.held(cx, INBOX_AND_JUNK)),
+            (Some(false), [inbox - 1, junk + 1])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn junk_marked_not_junk_by_its_key_moves_to_the_inbox(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let [inbox, junk] = demo.held(cx, INBOX_AND_JUNK);
+        open_junk(&demo, cx);
+        let read_as_junk = demo.reads_junk(cx);
+        demo.press(cx, "shift-j");
+        assert_eq!(
+            (read_as_junk, demo.held(cx, INBOX_AND_JUNK)),
+            (Some(true), [inbox + 1, junk - 1])
         );
     }
 
@@ -4474,14 +4485,14 @@ mod tests {
         demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
         assert_eq!(
             (marked, demo.held(cx, INBOX_AND_JUNK)),
-            ([before[0] - 1, 1], before)
+            ([before[0] - 1, before[1] + 1], before)
         );
     }
 
     #[gpui_kit::test]
     async fn junk_in_a_rows_context_menu_moves_that_row(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
-        let [all, _] = demo.held(cx, INBOX_AND_JUNK);
+        let [all, junk] = demo.held(cx, INBOX_AND_JUNK);
         let inbox = demo.mailbox(cx, MailboxRole::Inbox);
         let clicked = cx.update(|cx| {
             let store = demo.mail.read(cx).store();
@@ -4507,19 +4518,18 @@ mod tests {
         // Up from an open menu picks its last item.
         demo.press(cx, "up");
         demo.press(cx, "enter");
-        let junk = demo.mailbox(cx, MailboxRole::Junk);
-        let moved: Vec<MessageId> = cx.update(|cx| {
+        let moved = demo.mailbox(cx, MailboxRole::Junk);
+        let newest_junk = cx.update(|cx| {
             let store = demo.mail.read(cx).store();
-            let threads = store.threads(junk).unwrap();
-            let rows = store.thread_rows(junk, &threads).unwrap();
-            rows.iter().map(|row| row.message).collect()
+            let threads = store.threads(moved).unwrap();
+            store.thread_rows(moved, &threads).unwrap()[0].message
         });
         assert_eq!(
-            (items, moved, demo.held(cx, INBOX_AND_JUNK)),
+            (items, newest_junk, demo.held(cx, INBOX_AND_JUNK)),
             (
                 ["Archive", "Delete", "Junk"].map(str::to_owned).to_vec(),
-                vec![clicked],
-                [all - 1, 1]
+                clicked,
+                [all - 1, junk + 1]
             )
         );
     }
@@ -4527,21 +4537,15 @@ mod tests {
     #[gpui_kit::test]
     async fn junk_banner_button_moves_the_shown_message_to_the_inbox(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
-        demo.run(cx, &select_first);
-        let before = demo.held(cx, INBOX_AND_JUNK);
-        demo.press(cx, "!");
-        let junk = demo.mailbox(cx, MailboxRole::Junk);
-        demo.run(cx, &|inbox, window, cx| {
-            inbox.select(Place::Mailbox(junk), window, cx);
-        });
-        demo.run(cx, &select_first);
+        let [inbox, junk] = demo.held(cx, INBOX_AND_JUNK);
+        open_junk(&demo, cx);
         cx.update_window(demo.window, |_, window, cx| {
             window.render_frame(cx);
             window.click("not-junk-banner", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(demo.held(cx, INBOX_AND_JUNK), before);
+        assert_eq!(demo.held(cx, INBOX_AND_JUNK), [inbox + 1, junk - 1]);
     }
 
     #[gpui_kit::test]
