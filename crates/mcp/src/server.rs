@@ -11,7 +11,7 @@ use engine::{
     MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, TransferDecoder, TransferEncoding, display_address, parse,
+    AgentText, Draft, MessageReading, TransferDecoder, display_address, parse,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -692,15 +692,19 @@ impl<C: Connect> MailServer<C> {
                 .map_err(store_failed)?
                 .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
             let parsed = parse(&raw);
+            let account = account_of(&message, &places);
             let (attachments, source) = if parsed.is_encrypted() {
-                match self.decrypt(&store, account_of(&message, &places), &raw, &message.envelope)? {
-                    Ok(opened) => (opened.message.attachments, Some(opened.entity.unwrap_or(raw))),
-                    Err(_) => (parsed.attachments, None),
+                match self.decrypt(&store, account, &raw, &message.envelope)? {
+                    Ok(opened) => (
+                        opened.message.attachments,
+                        Source::Opened(opened.entity.unwrap_or(raw)),
+                    ),
+                    Err(_) => (parsed.attachments, Source::Sealed),
                 }
             } else {
-                (parsed.attachments, Some(raw))
+                (parsed.attachments, Source::Stored(account))
             };
-            (message, attachments, source)
+            (message.id, attachments, source)
         };
         let (mut chars, mut images) = (0, Vec::new());
         let mut listed = Vec::new();
@@ -710,14 +714,14 @@ impl<C: Connect> MailServer<C> {
                 continue;
             };
             let read = match &source {
-                None => Err((Refusal::Encrypted, None)),
-                Some(_) if tokio::time::Instant::now() >= deadline => Err((Refusal::TimedOut, None)),
-                Some(raw) => {
+                Source::Sealed => Err((Refusal::Encrypted, None)),
+                _ if tokio::time::Instant::now() >= deadline => Err((Refusal::TimedOut, None)),
+                source => {
                     let chars_left = TEXT_MAX_CHARS.saturating_sub(chars);
                     let read = self.attachment_content(
-                        &message,
+                        message,
                         attachment,
-                        raw,
+                        source,
                         chars_left,
                         images.len(),
                         deadline,
@@ -765,14 +769,14 @@ impl<C: Connect> MailServer<C> {
         Ok(content)
     }
 
-    /// What an agent gets of `attachment` of `message`, whose stored copy is `raw`, while
-    /// `chars_left` characters of text are left to the call, `images` images were returned
-    /// before it and the call ends at `deadline`.
+    /// What an agent gets of `attachment` of `message`, read from `source`, while `chars_left`
+    /// characters of text are left to the call, `images` images were returned before it and the
+    /// call ends at `deadline`.
     async fn attachment_content(
         &self,
-        message: &StoredMessage,
+        message: MessageId,
         attachment: &mail_mime::Attachment,
-        raw: &[u8],
+        source: &Source,
         chars_left: usize,
         images: usize,
         deadline: tokio::time::Instant,
@@ -787,7 +791,21 @@ impl<C: Connect> MailServer<C> {
         if attachment.size > FETCH_MAX {
             return Err((Refusal::TooLarge, None));
         }
-        let bytes = self.attachment_bytes(message, attachment, raw).await?;
+        let bytes = match source {
+            Source::Opened(entity) => {
+                mail_mime::part_content(entity, &attachment.part).ok_or((Refusal::Unreadable, None))?
+            }
+            Source::Stored(account) => {
+                let room = u64::try_from(FETCH_MAX).unwrap_or(u64::MAX);
+                self.part_bytes(message, *account, &place_of(attachment), room)
+                    .await
+                    .map_err(|unfetched| match unfetched {
+                        Unfetched::TooLarge => (Refusal::TooLarge, None),
+                        Unfetched::Unavailable(why) => (Refusal::Unavailable, Some(why)),
+                    })?
+            }
+            Source::Sealed => return Err((Refusal::Encrypted, None)),
+        };
         let charset = attachment.charset.clone();
         let read = tokio::task::spawn_blocking(move || {
             crate::attachment::read(kind, &bytes, charset.as_deref(), chars_left, deadline.into_std())
@@ -797,76 +815,59 @@ impl<C: Connect> MailServer<C> {
             .map_err(|r| (r, None))
     }
 
-    /// The decoded content of `attachment` of `message`: from `raw` when that holds it, else
-    /// from the copy the store kept, else streamed from the server, at most [`FETCH_MAX`] bytes,
-    /// and kept.
-    async fn attachment_bytes(
+    /// The decoded content of the attachment at `place` of `message`, refused past `room`
+    /// bytes: read out of the stored body by its byte range when that holds it, else the copy
+    /// the store kept, else downloaded from the server of `account` and kept.
+    async fn part_bytes(
         &self,
-        message: &StoredMessage,
-        attachment: &mail_mime::Attachment,
-        raw: &[u8],
-    ) -> Result<Vec<u8>, (Refusal, Option<String>)> {
-        if attachment.stored {
-            return mail_mime::part_content(raw, &attachment.part).ok_or((Refusal::Unreadable, None));
+        message: MessageId,
+        account: Option<AccountId>,
+        place: &AttachmentPlace,
+        room: u64,
+    ) -> Result<Vec<u8>, Unfetched> {
+        let mut data = Vec::new();
+        let mut decoder = TransferDecoder::new(place.encoding);
+        if let Some(range) = &place.body {
+            let found = self.store().stored_content(message, range.clone(), |chunk| {
+                decoder.decode(chunk, &mut data);
+                within(&data, room)
+            });
+            return if found? {
+                Ok(data)
+            } else {
+                Err(Unfetched::Unavailable(SKIPPED_GONE.into()))
+            };
         }
-        let unavailable = |why: String| (Refusal::Unavailable, Some(why));
-        let mut kept = Vec::new();
-        let found = self
-            .store()
-            .cached_part(message.id, &attachment.part, |chunk| capped(&mut kept, chunk));
-        match found {
-            Ok(true) => return Ok(kept),
-            Ok(false) => kept.clear(),
-            Err(engine::Error::TooLarge) => return Err((Refusal::TooLarge, None)),
-            Err(_) => return Err(unavailable(STORE_FAILED.into())),
+        let kept = self.store().cached_part(message, &place.part, |chunk| {
+            data.extend_from_slice(chunk);
+            within(&data, room)
+        });
+        if kept? {
+            return Ok(data);
         }
-        let account = {
-            let store = self.store();
-            let places = places(&store).map_err(|_| unavailable(STORE_FAILED.into()))?;
-            let accounts = store.accounts().map_err(|_| unavailable(STORE_FAILED.into()))?;
-            account_of(message, &places).and_then(|id| accounts.into_iter().find(|a| a.id == id))
-        }
-        .ok_or_else(|| unavailable(SKIPPED_GONE.into()))?;
-        let _slot = self.imap_slot().await.map_err(unavailable)?;
-        let mut decoder = None;
+        let accounts = self.store().accounts().map_err(engine::Error::from)?;
+        let account = accounts
+            .iter()
+            .find(|a| Some(a.id) == account)
+            .ok_or_else(|| Unfetched::Unavailable(SKIPPED_GONE.into()))?;
+        let _slot = self.imap_slot().await.map_err(Unfetched::Unavailable)?;
+        let mut store = self.store.clone();
         let fetched = tokio::time::timeout(IMAP_WORK, async {
-            let mut session = self.connect.connect(&account).await?;
-            let mut store = self.store.clone();
-            engine::fetch_part(
-                &mut session,
-                &mut store,
-                message.id,
-                &attachment.part,
-                |chunk, bytes| {
-                    let encoding = match bytes {
-                        PartBytes::Encoded => attachment.encoding,
-                        PartBytes::Decoded => TransferEncoding::Plain,
-                    };
-                    let mut decoded = Vec::new();
-                    decoder
-                        .get_or_insert_with(|| TransferDecoder::new(encoding))
-                        .decode(chunk, &mut decoded);
-                    capped(&mut kept, &decoded)
-                },
-            )
+            let mut session = self.connect.connect(account).await?;
+            engine::fetch_part(&mut session, &mut store, message, &place.part, |chunk, bytes| {
+                match bytes {
+                    PartBytes::Decoded => data.extend_from_slice(chunk),
+                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
+                }
+                within(&data, room)
+            })
             .await
         })
         .await
-        .map_err(|_| unavailable(FETCH_TIMED_OUT.into()))?;
-        match fetched {
-            Ok(()) => {}
-            Err(engine::Error::TooLarge) => return Err((Refusal::TooLarge, None)),
-            Err(engine::Error::Gone | engine::Error::NotFound(_)) => {
-                return Err(unavailable(SKIPPED_GONE.into()));
-            }
-            Err(engine::Error::UidValidityChanged { .. }) => return Err(unavailable(SKIPPED_REBUILT.into())),
-            Err(error) => return Err(unavailable(fetch_failed(error))),
-        }
-        drop(
-            self.store()
-                .cache_part(message.id, &attachment.part, kept.as_slice()),
-        );
-        Ok(kept)
+        .map_err(|_| Unfetched::Unavailable(FETCH_TIMED_OUT.into()))?;
+        fetched?;
+        drop(self.store().cache_part(message, &place.part, data.as_slice()));
+        Ok(data)
     }
 
     /// The message `args` describe, from the account's own identity, with at most
@@ -973,17 +974,27 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// Saves `draft`, written by `client`, in the store and queues saving it in the account's
-    /// Drafts mailbox, which the app's outbox does once it reaches the server.
-    fn save_version(&self, store: &mut Store, account: &Account, draft: &mut LocalDraft) -> Reply {
+    /// Drafts mailbox, which the app's outbox does once it reaches the server. The files `kept`
+    /// for it are forgotten when it can't be saved.
+    fn save_version(
+        &self,
+        store: &mut Store,
+        account: &Account,
+        draft: &mut LocalDraft,
+        kept: &[AttachedFile],
+    ) -> Reply {
         let mime = Draft::from_local(draft, &account.identities, Vec::new());
         let files = draft.attachments.clone();
         let message = MessageReading::new(&mime, &files);
         let message_id = engine::message_id(message.head()).unwrap_or_default();
-        if !store
-            .put_agent_draft(draft, &client(), &message_id)
-            .map_err(store_failed)?
-        {
-            return Err(NOT_AGENTS_DRAFT.into());
+        let unsaved = match store.put_agent_draft(draft, &client(), &message_id) {
+            Ok(true) => None,
+            Ok(false) => Some(NOT_AGENTS_DRAFT.to_owned()),
+            Err(error) => Some(store_failed(error)),
+        };
+        if let Some(why) = unsaved {
+            forget(store, kept);
+            return Err(why);
         }
         store
             .queue_draft_written(account.id, draft.id, |out, kept| message.write_to(out, kept))
@@ -1005,10 +1016,11 @@ impl<C: Connect> MailServer<C> {
 
     async fn create(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
-        draft.attachments = self
+        let kept = self
             .attach(args.attachments.as_deref().unwrap_or_default())
             .await?;
-        self.save_version(&mut self.store(), &account, &mut draft)
+        draft.attachments.clone_from(&kept);
+        self.save_version(&mut self.store(), &account, &mut draft, &kept)
     }
 
     /// Keeps the files `given` asks to attach in the store, one at a time, each once it passes
@@ -1026,10 +1038,7 @@ impl<C: Connect> MailServer<C> {
             match self.keep(attachment, executables, &mut total).await {
                 Ok(file) => kept.push(file),
                 Err(why) => {
-                    let mut store = self.store();
-                    for id in kept.iter().filter_map(|file| file.kept) {
-                        drop(store.forget_kept_file(id));
-                    }
+                    forget(&mut self.store(), &kept);
                     return Err(why);
                 }
             }
@@ -1092,78 +1101,15 @@ impl<C: Connect> MailServer<C> {
             }
             (message.id, account_of(&message, &places), place)
         };
-        let data = match &place.body {
-            Some(range) => {
-                let mut decoder = TransferDecoder::new(place.encoding);
-                let mut data = Vec::new();
-                let found = self
-                    .store()
-                    .stored_content(message, range.clone(), |chunk| {
-                        decoder.decode(chunk, &mut data);
-                        Ok::<_, mail_store::Error>(())
-                    })
-                    .map_err(store_failed)?;
-                if !found {
-                    return Err(SKIPPED_GONE.into());
-                }
-                data
-            }
-            None => self.fetch_part(message, account, &place, room).await?,
-        };
+        let data = self
+            .part_bytes(message, account, &place, room)
+            .await
+            .map_err(|unfetched| match unfetched {
+                Unfetched::TooLarge => Refused::TooLarge.into(),
+                Unfetched::Unavailable(why) => why,
+            })?;
         let name = place.name.unwrap_or_else(|| "attachment".into());
         Ok((name, place.content_type, data))
-    }
-
-    /// The decoded bytes of the attachment at `place` of `message`, kept in the store or else
-    /// downloaded, refused past `room` bytes.
-    async fn fetch_part(
-        &self,
-        message: MessageId,
-        account: Option<AccountId>,
-        place: &AttachmentPlace,
-        room: u64,
-    ) -> Result<Vec<u8>, String> {
-        let mut data = Vec::new();
-        let cached = self
-            .store()
-            .cached_part(message, &place.part, |chunk| {
-                data.extend_from_slice(chunk);
-                Ok::<_, mail_store::Error>(())
-            })
-            .map_err(store_failed)?;
-        if cached {
-            return Ok(data);
-        }
-        let accounts = self.store().accounts().map_err(store_failed)?;
-        let account = accounts
-            .iter()
-            .find(|a| Some(a.id) == account)
-            .ok_or_else(|| no_message(message.0))?;
-        let _slot = self.imap_slot().await?;
-        let mut decoder = TransferDecoder::new(place.encoding);
-        let mut store = self.store.clone();
-        tokio::time::timeout(IMAP_WORK, async {
-            let mut session = self.connect.connect(account).await?;
-            engine::fetch_part(&mut session, &mut store, message, &place.part, |chunk, bytes| {
-                match bytes {
-                    PartBytes::Decoded => data.extend_from_slice(chunk),
-                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
-                }
-                if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
-                    return Err(engine::Error::TooLarge);
-                }
-                Ok(())
-            })
-            .await
-        })
-        .await
-        .map_err(|_| FETCH_TIMED_OUT.to_owned())?
-        .map_err(|error| match error {
-            engine::Error::TooLarge => Refused::TooLarge.into(),
-            engine::Error::Store(_) => STORE_FAILED.into(),
-            other => fetch_failed(other),
-        })?;
-        Ok(data)
     }
 
     /// The agent's draft `draft` or `message_id` names, and its account, while the agent may
@@ -1230,10 +1176,12 @@ impl<C: Connect> MailServer<C> {
             check_protection(&store, &draft)?;
             (account, draft)
         };
+        let mut kept = Vec::new();
         if let Some(given) = &args.attachments {
-            draft.attachments = self.attach(given).await?;
+            kept = self.attach(given).await?;
+            draft.attachments.clone_from(&kept);
         }
-        self.save_version(&mut self.store(), &account, &mut draft)
+        self.save_version(&mut self.store(), &account, &mut draft, &kept)
     }
 
     fn discard(&self, args: &DraftRef) -> Reply {
@@ -1268,9 +1216,11 @@ impl<C: Connect> MailServer<C> {
             .await?;
         let asked = self
             .store()
-            .ask_to_send(&mut draft, &client(), SystemTime::now())
-            .map_err(store_failed)?;
-        let send = asked.map_err(|refused| match refused {
+            .ask_to_send(&mut draft, &client(), SystemTime::now());
+        if !matches!(asked, Ok(Ok(_))) {
+            forget(&mut self.store(), &draft.attachments);
+        }
+        let send = asked.map_err(store_failed)?.map_err(|refused| match refused {
             SendRefused::AnotherWaits => "Another email waits for the user's approval. Wait until they \
                 decide on it, then try again."
                 .to_owned(),
@@ -1750,13 +1700,66 @@ fn refused(
     })
 }
 
-/// Adds `chunk` to `content`, or fails once that would take it over [`FETCH_MAX`] bytes.
-fn capped(content: &mut Vec<u8>, chunk: &[u8]) -> engine::Result<()> {
-    if content.len() + chunk.len() > FETCH_MAX {
+/// Forgets the `files` kept for a draft or send that was never saved, rather than leave them in
+/// the store for a day.
+fn forget(store: &mut Store, files: &[AttachedFile]) {
+    for id in files.iter().filter_map(|file| file.kept) {
+        drop(store.forget_kept_file(id));
+    }
+}
+
+/// Fails once `content` is over `room` bytes.
+fn within(content: &[u8], room: u64) -> engine::Result<()> {
+    if u64::try_from(content.len()).unwrap_or(u64::MAX) > room {
         return Err(engine::Error::TooLarge);
     }
-    content.extend_from_slice(chunk);
     Ok(())
+}
+
+/// Where read_attachment reads the attachments of a message from.
+enum Source {
+    /// The stored message, each attachment out of its stored body or else from the server of
+    /// the account it is in.
+    Stored(Option<AccountId>),
+    /// The message decrypted, held whole.
+    Opened(Vec<u8>),
+    /// Encrypted, and not opened.
+    Sealed,
+}
+
+/// Why an attachment's bytes were not had.
+enum Unfetched {
+    TooLarge,
+    /// Why, as the agent is told.
+    Unavailable(String),
+}
+
+impl From<engine::Error> for Unfetched {
+    fn from(error: engine::Error) -> Self {
+        Unfetched::Unavailable(match error {
+            engine::Error::TooLarge => return Unfetched::TooLarge,
+            engine::Error::Gone | engine::Error::NotFound(_) => SKIPPED_GONE.into(),
+            engine::Error::UidValidityChanged { .. } => SKIPPED_REBUILT.into(),
+            engine::Error::Store(_) => STORE_FAILED.into(),
+            other => fetch_failed(other),
+        })
+    }
+}
+
+/// Where `attachment`, of a message parsed from its stored body, sits in that body.
+fn place_of(attachment: &mail_mime::Attachment) -> AttachmentPlace {
+    let at = |offset: usize| u64::try_from(offset).unwrap_or(u64::MAX);
+    AttachmentPlace {
+        name: attachment.name.clone(),
+        content_type: attachment.content_type.clone(),
+        size: at(attachment.size),
+        part: attachment.part.clone(),
+        encoding: attachment.encoding,
+        sealed: false,
+        body: attachment
+            .stored
+            .then(|| at(attachment.body.start)..at(attachment.body.end)),
+    }
 }
 
 fn notice(text: &str) -> AgentText {

@@ -1,0 +1,9 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T17:44:38+05:30	start	new branch from origin/main	no remote branch existed	623aa9d	contract committed
+2026-12-23T17:44:38+05:30	plan	tee streamed bytes into an anonymous file beside the download and keep from it	cache never re-reads the saved path; bounded by KEPT_PARTS_LIMIT on disk not memory	crates/app/src/mail.rs stream_then_keep	planned
+2026-12-23T17:44:38+05:30	plan	MCP part reader stays in mcp, no engine helper	TransferDecoder lives in mail-mime which depends on engine, so engine cannot hold the decoder; criteria need one MCP function only	crates/mime/Cargo.toml	planned
+2026-12-23T17:44:38+05:30	plan	forget only files this call kept and only while no draft carries them	a draft saved before a failed queue still carries its files; forgetting would break it	crates/mcp/src/server.rs save_version	planned
+2026-12-23T18:03:22+05:30	plan	read_attachment drops the raw body after listing and reads stored parts by byte range via place_of(attachment)	listing still needs parse for charset (places have none); bytes no longer come from the raw	crates/mcp/src/server.rs part_bytes	done
+2026-12-23T18:03:22+05:30	plan	forward now keeps a part it fetched, as read did	one function means one caching rule	crates/mcp/tests/attachments.rs a_part_fetched_to_forward_is_kept_for_the_next_read	done
+2026-12-23T18:03:22+05:30	test	left-on-server MCP test now stores text parts only	the old setup stored the whole body after fetch_missing so it never fetched a part	crates/mcp/tests/attachments.rs on_server	done
+2026-12-23T18:25:08+05:30	verify	MCP tests attachments + read_attachment	35/35 pass; clippy mail-mcp clean	/tmp log ergane-merle-494-mcp-tests	pass

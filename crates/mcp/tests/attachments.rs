@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{call, connect, failed, text};
+use common::{call, connect, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
@@ -334,28 +334,54 @@ async fn an_attachment_of_an_encrypted_message_is_refused() {
     );
 }
 
+/// A message with text and `report.pdf`: whole, and as the engine stores it when it leaves the
+/// PDF on the server.
+fn report_left_out() -> (Vec<u8>, Vec<u8>) {
+    let head = "From: bob@example.com\r\nSubject: Report\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+        --b\r\nContent-Type: text/plain\r\n\r\nAttached.\r\n\
+        --b\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\
+        Content-Disposition: attachment; filename=\"report.pdf\"";
+    let whole = format!(
+        "{head}\r\n\r\n{}\r\n--b--\r\n",
+        base64::engine::general_purpose::STANDARD.encode(PDF)
+    );
+    let readable = format!("{head};\r\n size={}\r\n\r\n\r\n--b--\r\n", PDF.len());
+    (whole.into_bytes(), readable.into_bytes())
+}
+
+impl Setup {
+    /// A message the server holds whole, of which the store holds only the text, its
+    /// `report.pdf` left on the server.
+    async fn on_server(&self) -> MessageId {
+        let (whole, readable) = report_left_out();
+        // The stored report is uid 1; the server's copy of this one is uid 2.
+        self.imap.deliver("INBOX", &whole).unwrap();
+        let uid = self.imap.deliver("INBOX", &whole).unwrap();
+        let mut session = self.imap.session();
+        session.login("ada", "secret").await.unwrap();
+        let state = session.select("INBOX").await.unwrap();
+        let mut store = self.store();
+        let (inbox, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
+        mailbox.sync = Some(state);
+        store.save_mailbox(AccountId(1), &mailbox).unwrap();
+        let id = store.add_messages(inbox, &[summary(uid.get(), "Report")]).unwrap()[0];
+        store.save_text_parts(id, &readable).unwrap();
+        id
+    }
+}
+
+/// Whether the store keeps no file for agents. Kept files are numbered from 1, so the first
+/// few numbers cover every file a test keeps.
+fn nothing_kept(setup: &Setup) -> bool {
+    let store = setup.store();
+    (1..=10).all(|id| store.kept_file(id).unwrap().is_none())
+}
+
 #[tokio::test]
 async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
     let setup = setup();
-    // The stored report is uid 1; the server's copy of this one is uid 2.
-    setup.imap.deliver("INBOX", &with_report()).unwrap();
-    let uid = setup.imap.deliver("INBOX", &with_report()).unwrap();
-    let mut session = setup.imap.session();
-    session.login("ada", "secret").await.unwrap();
-    let state = session.select("INBOX").await.unwrap();
-    let mut store = setup.store();
-    let (inbox, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
-    mailbox.sync = Some(engine::SyncState {
-        uid_validity: state.uid_validity,
-        uid_next: Uid::new(1).unwrap(),
-        message_count: 0,
-        highest_modseq: None,
-    });
-    store.save_mailbox(AccountId(1), &mailbox).unwrap();
-    let on_server = store
-        .add_messages(inbox, &[summary(uid.get(), "Report")])
-        .unwrap()[0];
-    drop(store);
+    let on_server = setup.on_server().await;
     let client = connect(setup.server()).await;
     let attachments = json!([{"from_message": on_server.0, "index": 0}]);
     let created = call(&client, "create_draft", lunch(&attachments)).await;
@@ -366,6 +392,141 @@ async fn an_attachment_left_on_the_server_is_fetched_for_the_draft() {
             drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
         ),
         (true, vec![vec![pdf("report.pdf")]])
+    );
+}
+
+#[tokio::test]
+async fn a_part_fetched_to_forward_is_kept_for_the_next_read() {
+    let setup = setup();
+    let on_server = setup.on_server().await;
+    let client = connect(setup.server()).await;
+    let attachments = json!([{"from_message": on_server.0, "index": 0}]);
+    let created = call(&client, "create_draft", lunch(&attachments)).await;
+    let mut kept = Vec::new();
+    let cached = setup
+        .store()
+        .cached_part(on_server, &[2], |chunk| {
+            kept.extend_from_slice(chunk);
+            Ok::<_, mail_store::Error>(())
+        })
+        .unwrap();
+    assert_eq!((failed(&created), cached, kept), (false, true, PDF.to_vec()));
+}
+
+#[tokio::test]
+async fn a_stored_attachment_is_read_and_forwarded_as_the_same_bytes() {
+    let setup = setup();
+    let filler: Vec<u8> = (0..=255).cycle().take(300_000).collect();
+    let notes = "day,topic\n".repeat(5_000);
+    let raw = build_message(&Draft {
+        to: vec![address("ada@example.com")],
+        subject: "Files".into(),
+        text: "Two files.".into(),
+        attachments: vec![
+            NewAttachment {
+                name: "a.pdf".into(),
+                content_type: "application/pdf".into(),
+                data: [b"%PDF-1.7\n".as_slice(), &filler].concat(),
+            },
+            NewAttachment {
+                name: "notes.csv".into(),
+                content_type: "text/csv".into(),
+                data: notes.clone().into_bytes(),
+            },
+        ],
+        ..Draft::new(&identity())
+    });
+    let files = setup.stored(2, &raw);
+    let client = connect(setup.server()).await;
+    let read = call(
+        &client,
+        "read_attachment",
+        json!({"id": files.0, "attachments": [1]}),
+    )
+    .await;
+    let attachments = json!([{"from_message": files.0, "index": 1}]);
+    let created = call(&client, "create_draft", lunch(&attachments)).await;
+    let drafts = setup.drafts().await;
+    let read = unfenced(&read)["attachments"][0]["text"].clone();
+    assert_eq!(
+        (
+            read.as_str() == Some(notes.as_str()),
+            failed(&created),
+            drafts.iter().map(|d| attached(d)).collect::<Vec<_>>()
+        ),
+        (
+            true,
+            false,
+            vec![vec![(
+                Some("notes.csv".into()),
+                "text/csv".into(),
+                Some(notes.into_bytes())
+            )]]
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_refused_send_forgets_the_files_it_kept() {
+    let setup = setup();
+    let mut waiting = LocalDraft::new(0, AccountId(1), address("ada@example.com"));
+    waiting.to = vec![address("bob@example.com")];
+    setup
+        .store()
+        .ask_to_send(&mut waiting, "another agent", std::time::SystemTime::now())
+        .unwrap()
+        .unwrap();
+    let client = connect(setup.server()).await;
+    let args = lunch(&json!([
+        given("q1.pdf", "application/pdf", PDF),
+        {"from_message": setup.report.0, "index": 0},
+    ]));
+    let refused = call(&client, "send_email", args).await;
+    assert_eq!(
+        (
+            failed(&refused),
+            text(&refused).starts_with("Another email waits"),
+            nothing_kept(&setup)
+        ),
+        (true, true, true),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn a_draft_that_fails_to_save_forgets_the_files_it_kept() {
+    let setup = setup();
+    let on_server = setup.on_server().await;
+    let client = connect(setup.server()).await;
+    let created = call(&client, "create_draft", lunch(&json!([]))).await;
+    let draft = reply(&created)["draft"].as_u64().unwrap();
+    let path = setup.path.clone();
+    setup.imap.after_next("fetch_part_chunk", move || {
+        let mut store = Store::open(&path, &Key::from_bytes(KEY)).unwrap();
+        let mut edited = store.draft(draft).unwrap().unwrap();
+        edited.text = "Mine now.".into();
+        store.put_draft(&edited).unwrap();
+    });
+    let attachments = json!([
+        given("q1.pdf", "application/pdf", PDF),
+        {"from_message": on_server.0, "index": 0},
+    ]);
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": draft, "attachments": attachments}),
+    )
+    .await;
+    assert_eq!(
+        (
+            failed(&revised),
+            text(&revised).starts_with("There is no such draft of yours"),
+            nothing_kept(&setup)
+        ),
+        (true, true, true),
+        "{}",
+        text(&revised)
     );
 }
 
