@@ -10,9 +10,7 @@ use engine::{
     Acceptance, Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
     MailboxRole, MessageId, PartBytes, Query,
 };
-use mail_mime::{
-    AgentText, Draft, MessageReading, TransferDecoder, display_address, parse,
-};
+use mail_mime::{AgentText, Draft, MessageReading, TransferDecoder, display_address, parse};
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -1101,13 +1099,13 @@ impl<C: Connect> MailServer<C> {
             }
             (message.id, account_of(&message, &places), place)
         };
-        let data = self
-            .part_bytes(message, account, &place, room)
-            .await
-            .map_err(|unfetched| match unfetched {
-                Unfetched::TooLarge => Refused::TooLarge.into(),
-                Unfetched::Unavailable(why) => why,
-            })?;
+        let data =
+            self.part_bytes(message, account, &place, room)
+                .await
+                .map_err(|unfetched| match unfetched {
+                    Unfetched::TooLarge => Refused::TooLarge.into(),
+                    Unfetched::Unavailable(why) => why,
+                })?;
         let name = place.name.unwrap_or_else(|| "attachment".into());
         Ok((name, place.content_type, data))
     }
@@ -1214,9 +1212,7 @@ impl<C: Connect> MailServer<C> {
         draft.attachments = self
             .attach(args.attachments.as_deref().unwrap_or_default())
             .await?;
-        let asked = self
-            .store()
-            .ask_to_send(&mut draft, &client(), SystemTime::now());
+        let asked = self.store().ask_to_send(&mut draft, &client(), SystemTime::now());
         if !matches!(asked, Ok(Ok(_))) {
             forget(&mut self.store(), &draft.attachments);
         }

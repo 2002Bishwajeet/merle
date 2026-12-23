@@ -365,7 +365,9 @@ impl Setup {
         let (inbox, mut mailbox) = store.mailboxes(AccountId(1)).unwrap().remove(0);
         mailbox.sync = Some(state);
         store.save_mailbox(AccountId(1), &mailbox).unwrap();
-        let id = store.add_messages(inbox, &[summary(uid.get(), "Report")]).unwrap()[0];
+        let id = store
+            .add_messages(inbox, &[summary(uid.get(), "Report")])
+            .unwrap()[0];
         store.save_text_parts(id, &readable).unwrap();
         id
     }

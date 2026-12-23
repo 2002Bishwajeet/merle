@@ -3393,10 +3393,7 @@ pub(crate) mod tests {
         let written = download(&mail, left_on_the_server(), Some(kept), to.clone(), cx).await;
         let _ = release.send(());
         let timed_out = holder.join().unwrap();
-        assert!(
-            !timed_out,
-            "the download waited for the body store"
-        );
+        assert!(!timed_out, "the download waited for the body store");
         assert_eq!((written, std::fs::read(to).unwrap()), (Ok(()), kept.to_vec()));
     }
 
