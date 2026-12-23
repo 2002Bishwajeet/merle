@@ -558,7 +558,11 @@ mod tests {
                 message_list_width(392),
                 message_list_width(u32::MAX)
             ),
-            (rems(308. / REM_SIZE), rems(392. / REM_SIZE), rems(504. / REM_SIZE))
+            (
+                rems(308. / REM_SIZE),
+                rems(392. / REM_SIZE),
+                rems(504. / REM_SIZE)
+            )
         );
         assert_eq!(one_pane_below(), rems(1000. / REM_SIZE));
     }
