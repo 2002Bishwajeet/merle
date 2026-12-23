@@ -12,10 +12,11 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
-    Subscription, Window, px, relative, rems, size,
+    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Rems,
+    Render, SharedString, Size, Stateful, Styled, Subscription, Window, px, relative, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -27,9 +28,30 @@ const DUSK: &str = "rust-mail Dusk";
 /// Installs the product palette as GPUI Kit's light and dark themes and applies the current mode.
 /// Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    Root::register_plugin::<RemSize>(cx, |_, _| RemSize);
     install(Appearance::default(), Accent::default(), Theme::global_mut(cx));
     let mode = Theme::global(cx).mode;
     Theme::change(mode, None, cx);
+}
+
+/// Keeps every window's rem at [`REM_SIZE`] and its text at [`BASE_FONT_SIZE`]. It is registered
+/// after Kit's own root plugin, so its `prepare` runs after Kit sets the rem to the font size.
+struct RemSize;
+
+impl Render for RemSize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+impl RootPlugin for RemSize {
+    fn prepare(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        window.set_rem_size(px(REM_SIZE));
+    }
+
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().text.font_size = Some(px(BASE_FONT_SIZE).into());
+    }
 }
 
 /// Applies the appearance and accent the user chose, in every window. Does nothing before
@@ -188,57 +210,57 @@ pub fn window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
 }
 
-/// The width of the message list column for a saved `width`, held between 22 and 36 rem.
+/// The width of the message list column for a saved `width`, held between 308 and 504 px.
 pub fn message_list_width(width: u32) -> Rems {
     let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
-    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / BASE_FONT_SIZE)
+    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / REM_SIZE)
 }
 
 /// The list column's width for a pointer `from_edge` pixels from its left edge, in the pixels
-/// `Settings::list_width` keeps, held between 22 and 36 rem.
+/// `Settings::list_width` keeps, held between 308 and 504 px.
 pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
-    let base = f32::from(from_edge) / f32::from(rem_size) * BASE_FONT_SIZE;
+    let base = f32::from(from_edge) / f32::from(rem_size) * REM_SIZE;
     #[rustfmt::skip]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: held at 0 or more, and a pixel width is far below u32::MAX
     let width = base.round().max(0.) as u32;
     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
 }
 
-/// Below this window width, 1000 px at the base font size, one pane shows at a time: the list,
+/// Below this window width, 1000 px, one pane shows at a time: the list,
 /// or the reader over it.
 pub fn one_pane_below() -> Rems {
-    rems(1000. / BASE_FONT_SIZE)
+    rems(1000. / REM_SIZE)
 }
 
-/// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
+/// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
-    rems(1120. / BASE_FONT_SIZE)
+    rems(1120. / REM_SIZE)
 }
 
 /// The height of the top bar and of every pane header, so their titles share a baseline.
 pub fn header_height() -> Rems {
-    rems(48. / BASE_FONT_SIZE)
+    rems(48. / REM_SIZE)
 }
 
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
-    rems(32. / BASE_FONT_SIZE)
+    rems(32. / REM_SIZE)
 }
 
 /// The height of form controls, onboarding's and the sidebar's Compose button.
 pub fn form_control_height() -> Rems {
-    rems(40. / BASE_FONT_SIZE)
+    rems(40. / REM_SIZE)
 }
 
 /// The widest the top bar's search field draws.
 pub fn search_width() -> Rems {
-    rems(560. / BASE_FONT_SIZE)
+    rems(560. / REM_SIZE)
 }
 
 /// The side of the top bar's mark.
 pub fn top_bar_mark_size() -> Rems {
-    rems(24. / BASE_FONT_SIZE)
+    rems(24. / REM_SIZE)
 }
 
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
@@ -253,7 +275,7 @@ pub fn rail_width() -> Pixels {
 
 /// The height of a sidebar row.
 pub fn sidebar_row_height() -> Rems {
-    rems(36. / BASE_FONT_SIZE)
+    rems(36. / REM_SIZE)
 }
 
 /// The corner radius of the sheet the mail sits on.
@@ -263,7 +285,7 @@ pub fn sheet_radius() -> Pixels {
 
 /// The width of the welcome card.
 pub fn welcome_card_width() -> Rems {
-    rems(440. / BASE_FONT_SIZE)
+    rems(440. / REM_SIZE)
 }
 
 /// The side of the Merle mark on the welcome card, and its corner radius: 15 of the mark's 64.
@@ -273,7 +295,7 @@ pub fn mark_size() -> (Pixels, Pixels) {
 
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
-    rems(12.)
+    rems(168. / REM_SIZE)
 }
 
 /// The most of a compact row's text the sender column takes, so a narrow list keeps room for
@@ -291,29 +313,29 @@ pub fn subject_max_width() -> DefiniteLength {
 /// The height of a message row: about 84 px with two lines comfortable, 36 px compact.
 pub fn message_row_height(density: Density) -> Rems {
     match density {
-        Density::Comfortable => rems(84. / BASE_FONT_SIZE),
-        Density::Compact => rems(36. / BASE_FONT_SIZE),
+        Density::Comfortable => rems(84. / REM_SIZE),
+        Density::Compact => rems(36. / REM_SIZE),
     }
 }
 
 /// The diameter of a sender's avatar, the leading lane of a comfortable message row.
 pub fn avatar_size() -> Rems {
-    rems(32. / BASE_FONT_SIZE)
+    rems(32. / REM_SIZE)
 }
 
 /// The width of a compact message row's leading lane, which holds the unread dot.
 pub fn dot_lane_width() -> Rems {
-    rems(8. / BASE_FONT_SIZE)
+    rems(8. / REM_SIZE)
 }
 
 /// The least width of a message row's time, so times right-align in one column.
 pub fn time_slot_width() -> Rems {
-    rems(5.)
+    rems(70. / REM_SIZE)
 }
 
 /// The width of a message row's flag slot, held empty when the message isn't flagged.
 pub fn flag_slot_width() -> Rems {
-    rems(12. / BASE_FONT_SIZE)
+    rems(12. / REM_SIZE)
 }
 
 /// The width of the `ink` bar inside the left edge of the selected row.
@@ -323,7 +345,7 @@ pub fn cursor_bar_width() -> Pixels {
 
 /// The height of a label chip.
 pub fn chip_height() -> Rems {
-    rems(20. / BASE_FONT_SIZE)
+    rems(20. / REM_SIZE)
 }
 
 /// The corner radius of a label chip.
@@ -339,36 +361,36 @@ pub fn label_tint(theme: &Theme, index: usize) -> Hsla {
 /// The narrowest a message row's snippet draws. With less room beside the subject it wraps onto a
 /// hidden second line rather than drawing a lone ellipsis.
 pub fn snippet_min_width() -> Rems {
-    rems(4.)
+    rems(56. / REM_SIZE)
 }
 
 /// The height of the gallery's mailbox frame. The sidebar lists its rows virtually, so it needs
 /// a definite height to draw them.
 pub fn gallery_mailboxes_height() -> Rems {
-    rems(13.)
+    rems(182. / REM_SIZE)
 }
 
 /// The narrowest the reader header or the remote content bar's text draws before the button
 /// beside it wraps underneath.
 pub fn reader_wrap_width() -> Rems {
-    rems(10.)
+    rems(140. / REM_SIZE)
 }
 
-/// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
+/// The widest the reader's simplified text runs, 660 px, to keep lines
 /// readable.
 pub fn reader_text_width() -> Rems {
-    rems(660. / BASE_FONT_SIZE)
+    rems(660. / REM_SIZE)
 }
 
 /// The reader's padding on every side, inside the 36–48 px docs/DESIGN.md gives it.
 pub fn reader_inset() -> Rems {
-    rems(40. / BASE_FONT_SIZE)
+    rems(40. / REM_SIZE)
 }
 
 /// The widest a block of the reader draws, its inset on both sides around the body's
 /// [`reader_text_width`], so the header, bars and body share one centred column.
 pub fn reader_column_width() -> Rems {
-    rems((660. + 2. * 40.) / BASE_FONT_SIZE)
+    rems((660. + 2. * 40.) / REM_SIZE)
 }
 
 /// The most of the reader header's sender line the name takes, so the address beside it is
@@ -379,24 +401,24 @@ pub fn reader_sender_max_width() -> DefiniteLength {
 
 /// The diameter of the sender's avatar in the reader header.
 pub fn reader_avatar_size() -> Rems {
-    rems(40. / BASE_FONT_SIZE)
+    rems(40. / REM_SIZE)
 }
 
 /// The height of the reader's one-line remote content bar.
 pub fn remote_bar_height() -> Rems {
-    rems(28. / BASE_FONT_SIZE)
+    rems(28. / REM_SIZE)
 }
 
-/// Below this window width, 1200 px at the base font size, the reader toolbar's buttons drop
+/// Below this window width, 1200 px, the reader toolbar's buttons drop
 /// their labels and keep their icons and tooltips.
 pub fn toolbar_labels_from() -> Rems {
-    rems(1200. / BASE_FONT_SIZE)
+    rems(1200. / REM_SIZE)
 }
 
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
 /// scrolls and leaves the rest to the message.
 pub fn thread_list_height() -> Rems {
-    rems(12.)
+    rems(168. / REM_SIZE)
 }
 
 /// How far above and below the lines on screen the reader lays out a plain-text body, so a
@@ -407,29 +429,29 @@ pub fn plain_text_overdraw() -> Pixels {
 
 /// The diameter of the unread dot in a message row.
 pub fn unread_dot_size() -> Rems {
-    rems(6. / BASE_FONT_SIZE)
+    rems(6. / REM_SIZE)
 }
 
 /// The narrowest the text being typed into a recipient field draws before it wraps under the
 /// chips.
 pub fn recipient_input_width() -> Rems {
-    rems(10.)
+    rems(140. / REM_SIZE)
 }
 
 /// The width of the To, Cc, Bcc and Subject labels in the compose pane.
 pub fn compose_label_width() -> Rems {
-    rems(4.)
+    rems(56. / REM_SIZE)
 }
 
 /// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
 /// forms and Compose in docs/DESIGN.md.
 pub fn compose_row_height() -> Rems {
-    rems(40. / BASE_FONT_SIZE)
+    rems(40. / REM_SIZE)
 }
 
 /// The tallest the quoted message below a draft's text grows before it scrolls.
 pub fn quote_height() -> Rems {
-    rems(14.)
+    rems(196. / REM_SIZE)
 }
 
 /// The width of a settings section's label column, beside its panel.
@@ -445,7 +467,7 @@ pub fn settings_panel_width() -> Pixels {
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
-    rems(20.)
+    rems(280. / REM_SIZE)
 }
 
 /// The padding around the Save and Open buttons laid over an image preview.
@@ -453,12 +475,18 @@ pub fn preview_actions_inset() -> Pixels {
     px(2.)
 }
 
-/// The theme's base font size in pixels, `font_size` in `product_themes`: rems are this many
-/// pixels.
+/// The base font size in pixels, `font_size` in `product_themes`. Text with no size of its own draws
+/// at this size.
 const BASE_FONT_SIZE: f32 = 14.;
 
-/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
-/// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
+/// What a rem is in pixels in every window. GPUI Kit sizes its controls in rems tuned to 16 px, so
+/// its buttons and inputs draw their labels at 14 px (`text_sm`, 0.875 rem), the size docs/DESIGN.md
+/// gives. Kit sets the window's rem to the theme's font size, so [`RemSize`] sets it back and gives
+/// the root surface the base font size.
+const REM_SIZE: f32 = 16.;
+
+/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of
+/// [`REM_SIZE`] pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
     /// Times, counts and group labels: 12/16 at 400, with tabular figures.
@@ -485,11 +513,11 @@ pub enum TextRole {
 
 impl TextRole {
     pub fn size(self) -> Rems {
-        rems(self.metrics().0 / BASE_FONT_SIZE)
+        rems(self.metrics().0 / REM_SIZE)
     }
 
     pub fn line_height(self) -> Rems {
-        rems(self.metrics().1 / BASE_FONT_SIZE)
+        rems(self.metrics().1 / REM_SIZE)
     }
 
     pub fn weight(self) -> FontWeight {
@@ -547,25 +575,29 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Hsla, Rgba};
+    use gpui_kit::{AppContext as _, Hsla, Rgba};
 
     use super::*;
 
     #[test]
-    fn list_width_breakpoints_and_drag_stay_between_22_and_36_rem() {
-        let rem = px(BASE_FONT_SIZE);
+    fn list_width_breakpoints_and_drag_stay_between_308_and_504_px() {
+        let rem = px(REM_SIZE);
         let at = |pixels: f32| list_width_at(px(pixels), rem);
         assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
-        assert_eq!(list_width_at(px(2. * 392.), px(2. * BASE_FONT_SIZE)), 392);
+        assert_eq!(list_width_at(px(2. * 392.), px(2. * REM_SIZE)), 392);
         assert_eq!(
             (
                 message_list_width(0),
                 message_list_width(392),
                 message_list_width(u32::MAX)
             ),
-            (rems(22.), rems(28.), rems(36.))
+            (
+                rems(308. / REM_SIZE),
+                rems(392. / REM_SIZE),
+                rems(504. / REM_SIZE)
+            )
         );
-        assert_eq!(one_pane_below(), rems(1000. / BASE_FONT_SIZE));
+        assert_eq!(one_pane_below(), rems(1000. / REM_SIZE));
     }
 
     fn themes() -> (Theme, Theme, Theme) {
@@ -675,7 +707,7 @@ mod tests {
     }
 
     fn pixels(length: Rems) -> f32 {
-        f32::from(length * base_font_size())
+        f32::from(length * px(REM_SIZE))
     }
 
     fn luminance(color: Rgba) -> f32 {
@@ -869,6 +901,22 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
+        let (light, dark, dusk) = themes();
+        for (name, theme, roles) in [
+            ("light", &light, PALETTE.light),
+            ("dark", &dark, PALETTE.dark),
+            ("dusk", &dusk, PALETTE.dusk),
+        ] {
+            assert_ne!(roles.selected, roles.active, "{name}");
+            assert_eq!(selected_fill(theme), hex(roles.selected), "{name} selected");
+            assert_eq!(theme.list_hover, hex(roles.active), "{name} hover");
+            assert_ne!(selected_fill(theme), theme.list_hover, "{name}");
+            assert_ne!(selected_fill(theme), theme.accent, "{name}");
+        }
+    }
+
+    #[test]
     fn the_placeholder_table_takes_the_blue_accent() {
         assert_eq!(Accent::default(), Accent::Blue);
         for roles in [PALETTE.light, PALETTE.dark, PALETTE.dusk] {
@@ -1000,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
+    fn the_pixel_widths_in_design_md_hold_at_the_rem_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 660.);
         let reader = [
@@ -1053,6 +1101,30 @@ mod tests {
                 theme.theme_name()
             );
         }
+    }
+
+    #[test]
+    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
+        assert_eq!(pixels(rems(0.875)), 14.);
+        assert_eq!(base_font_size(), px(14.));
+    }
+
+    #[gpui_kit::test]
+    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+        });
+        let (window, _) = opening.await.expect("open a window");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(window.rem_size(), px(REM_SIZE));
+            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
+        })
+        .unwrap();
     }
 
     #[test]

@@ -278,7 +278,7 @@ impl RecipientInput {
                 .py(space.xs)
                 .rounded(theme.radius)
                 .cursor_pointer()
-                .when(selected, |row| row.bg(theme.accent))
+                .when(selected, |row| row.bg(theme::selected_fill(theme)))
                 .when(!selected, |row| row.hover(|style| style.bg(theme.list_hover)))
                 .child(
                     div()
