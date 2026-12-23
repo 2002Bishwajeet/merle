@@ -663,7 +663,10 @@ mod tests {
             ..LocalDraft::new(1, engine::AccountId(1), addr(None, "ADA@work.example"))
         };
         let built = Draft::from_local(&draft, &identities, vec![attachment.clone()]);
-        assert!(std::sync::Arc::ptr_eq(&built.inline[0].data, &draft.inline[0].data));
+        assert!(std::sync::Arc::ptr_eq(
+            &built.inline[0].data,
+            &draft.inline[0].data
+        ));
         assert_eq!(
             built,
             Draft {
