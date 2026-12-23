@@ -363,6 +363,55 @@ pub struct NewAccount {
     pub oauth: Option<Provider>,
 }
 
+/// The field of the account form a failed check concerns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountField {
+    Email,
+    Password,
+    ImapHost,
+    ImapPort,
+    ImapSecurity,
+    SmtpPort,
+    /// The confirmation that untrusted servers were checked.
+    Trust,
+    /// The form as a whole, such as the keyring refusing the password.
+    Form,
+}
+
+/// Why an account couldn't be checked or saved: one sentence for the user, under the field it
+/// concerns, and what the OS or server said, shown only on request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountError {
+    pub field: AccountField,
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+impl AccountError {
+    pub fn new(field: AccountField, message: impl Into<String>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+            detail: None,
+        }
+    }
+}
+
+impl From<String> for AccountError {
+    fn from(message: String) -> Self {
+        Self::new(AccountField::Form, message)
+    }
+}
+
+impl std::fmt::Display for AccountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "{} ({detail})", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
 pub struct Mail {
     profile: Profile,
     store: Store,
@@ -1467,7 +1516,7 @@ impl Mail {
     /// Logs in to check the account and keeps its password in the keyring, both off the UI
     /// thread, then saves the account and starts syncing it. An account with the same login is
     /// updated in place, so adding it again fixes its password.
-    pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), AccountError>> {
         let account = Account {
             id: self.next_account_id(),
             name: None,
@@ -1496,9 +1545,9 @@ impl Mail {
         account: AccountId,
         edited: NewAccount,
         cx: &mut Context<Self>,
-    ) -> Task<Result<(), String>> {
+    ) -> Task<Result<(), AccountError>> {
         let Some(previous) = self.account(account).cloned() else {
-            return Task::ready(Err("The account was removed.".into()));
+            return Task::ready(Err(String::from("The account was removed.").into()));
         };
         let smtp = smtp_server(&edited);
         let password = match edited.password.is_empty() {
@@ -1507,7 +1556,10 @@ impl Mail {
             false => Some(edited.password),
         };
         let Some(password) = password else {
-            return Task::ready(Err("Enter the app password.".into()));
+            return Task::ready(Err(AccountError::new(
+                AccountField::Password,
+                "Enter the app password.",
+            )));
         };
         let default = previous.identities.default_identity();
         let mut identities = Identities::new(Identity {
@@ -1540,10 +1592,10 @@ impl Mail {
         password: String,
         previous: Option<Account>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<(), String>> {
+    ) -> Task<Result<(), AccountError>> {
         let credential = match self.credential(&account, password) {
             Ok(credential) => credential,
-            Err(error) => return Task::ready(Err(error)),
+            Err(error) => return Task::ready(Err(error.into())),
         };
         let login = Login::new(&account, credential, self.profile.tls.clone());
         let logging_in = self.log_in(login.clone(), account.clone());
@@ -1568,6 +1620,7 @@ impl Mail {
             tokio::task::spawn_blocking(keep)
                 .await
                 .map_err(|error| error.to_string())?
+                .map_err(AccountError::from)
         });
         cx.spawn(async move |this, cx| {
             let password = check.await.map_err(|error| error.to_string())??;
@@ -1580,6 +1633,7 @@ impl Mail {
             }
             this.update(cx, |mail, cx| mail.save_account(account, password, cx))
                 .map_err(closed)?
+                .map_err(AccountError::from)
         })
     }
 
@@ -1632,7 +1686,12 @@ impl Mail {
             account,
         );
         let checking = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
-        cx.background_spawn(async move { checking.await.unwrap_or_else(|error| Err(error.to_string())) })
+        cx.background_spawn(async move {
+            checking
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Stops syncing `account` and takes it away at once, then removes it with all its mail
@@ -1689,7 +1748,7 @@ impl Mail {
         &self,
         login: Login,
         account: Account,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    ) -> impl Future<Output = Result<(), AccountError>> + Send + 'static {
         #[cfg(test)]
         let fake = self.fake_imap.clone();
         async move {
@@ -1952,20 +2011,36 @@ fn runtime() -> Runtime {
         .expect("start the mail runtime")
 }
 
-fn explain(error: &Error, account: &Account) -> String {
-    match (error, account.oauth) {
-        (Error::Auth(_), Some(provider)) => {
-            format!("{} refused the sign-in. Sign in again.", provider.name())
-        }
-        (Error::Auth(_), None) => "The server refused the login. Check the username and app password.".into(),
-        (Error::Network(detail), _) => format!(
-            "Can't reach {}:{}. Check the server and port. ({detail})",
-            account.host, account.port
+fn explain(error: &Error, account: &Account) -> AccountError {
+    let (field, message, detail) = match (error, account.oauth) {
+        (Error::Auth(_), Some(provider)) => (
+            AccountField::Form,
+            format!("{} refused the sign-in. Sign in again.", provider.name()),
+            None,
         ),
-        (other, _) => format!(
-            "{} answered in a way Merle doesn't understand: {other}",
-            account.host
+        (Error::Auth(_), None) => (
+            AccountField::Password,
+            "The server refused the login. Check the username and app password.".to_owned(),
+            None,
         ),
+        (Error::Network(detail), _) => (
+            AccountField::ImapHost,
+            format!(
+                "Can't reach {}:{}. Check the server and port.",
+                account.host, account.port
+            ),
+            Some(detail.clone()),
+        ),
+        (other, _) => (
+            AccountField::ImapHost,
+            format!("{} answered in a way Merle doesn't understand.", account.host),
+            Some(other.to_string()),
+        ),
+    };
+    AccountError {
+        field,
+        message,
+        detail,
     }
 }
 
@@ -3693,7 +3768,7 @@ mod tests {
             mail.fake_imap = Some(engine::testing::FakeServer::new(accepts.0, accepts.1));
             mail.edit_account(account.id, edit(&account), cx)
         });
-        let edited = editing.await;
+        let edited = editing.await.map_err(|error| error.message);
         let kept = mail.update(cx, |mail, _| {
             mail.runtime = None;
             let passwords = &mail.profile.passwords;
@@ -3888,7 +3963,10 @@ mod tests {
         assert_eq!(
             (answered, kept),
             (
-                Err("Enter the app password.".to_owned()),
+                Err(AccountError::new(
+                    AccountField::Password,
+                    "Enter the app password."
+                )),
                 (Some("refresh-1".to_owned()), Some(Provider::Google))
             )
         );
@@ -4344,7 +4422,42 @@ mod tests {
         };
         assert_eq!(
             explain(&Error::Auth("NO [AUTHENTICATIONFAILED]".into()), &account),
-            "The server refused the login. Check the username and app password."
+            AccountError::new(
+                AccountField::Password,
+                "The server refused the login. Check the username and app password."
+            )
+        );
+    }
+
+    #[test]
+    fn an_unreachable_server_keeps_the_os_detail_apart() {
+        let account = Account {
+            id: AccountId(1),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: SmtpServer::named_like("imap.example.org", "ada"),
+            identities: Identities::new(Identity {
+                name: None,
+                email: "ada@example.org".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+            oauth: None,
+        };
+        assert_eq!(
+            explain(
+                &Error::Network("Connection refused (os error 111)".into()),
+                &account
+            ),
+            AccountError {
+                field: AccountField::ImapHost,
+                message: "Can't reach imap.example.org:993. Check the server and port.".into(),
+                detail: Some("Connection refused (os error 111)".into()),
+            }
         );
     }
 
@@ -4367,7 +4480,7 @@ mod tests {
             }),
             oauth: None,
         };
-        let other = explain(&Error::Store("odd".into()), &account);
+        let other = explain(&Error::Store("odd".into()), &account).to_string();
         assert!(
             other.contains("Merle") && !other.contains(concat!("rust", "-mail")),
             "{other}"

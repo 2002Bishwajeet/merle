@@ -6241,6 +6241,7 @@ dependencies = [
  "mail-mime",
  "mail-pop3",
  "miniz_oxide 0.9.1",
+ "proptest",
  "rusqlite",
  "sha2 0.10.9",
  "tempfile",
