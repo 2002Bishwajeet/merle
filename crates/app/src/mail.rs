@@ -56,8 +56,11 @@ const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
-/// How many older bodies [`Mail::fill_owed_snippets`] parses per hold on the bodies' connection.
+/// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
 const SNIPPETS_PER_BATCH: usize = 50;
+/// How long [`Mail::fill_owed_snippets`] leaves the store alone after each batch: longer than
+/// the 100 ms SQLite's busy handler sleeps at most, so a write waiting for the lock gets it.
+const SNIPPETS_PAUSE: Duration = Duration::from_millis(250);
 /// The longest snoozed or scheduled mail waits before the clock is read again.
 const WAKE_CHECK: Duration = Duration::from_secs(60);
 /// How often the store is checked for what agents did over MCP, which runs in its own process.
@@ -1133,23 +1136,26 @@ impl Mail {
         })
     }
 
-    /// Fills, off the UI thread and a batch at a time on the bodies' connection so the reader
-    /// waits for one batch at most, the snippets of bodies stored before messages had one; then
-    /// lists them.
+    /// Fills, off the UI thread and on a connection of its own so the reader never waits for it,
+    /// the snippets of bodies stored before messages had one; then lists them. It pauses after
+    /// each batch to let the UI thread's writes in.
     fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
         if !self.store.owes_snippets().unwrap_or(false) {
             return;
         }
         let bodies = self.bodies.clone();
+        let timers = cx.background_executor().clone();
         let filling = cx.background_spawn(async move {
             let mut filled = false;
+            let mut store = match bodies.own_store() {
+                Ok(store) => store,
+                Err(error) => {
+                    log::warn!("snippets of older mail weren't filled: {error}");
+                    return filled;
+                }
+            };
             loop {
-                let batch = bodies.with_store(|store| {
-                    store
-                        .fill_owed_snippets(SNIPPETS_PER_BATCH)
-                        .map_err(|error| error.to_string())
-                });
-                match batch {
+                match store.fill_owed_snippets(SNIPPETS_PER_BATCH) {
                     Ok(count) => {
                         filled |= count > 0;
                         if count < SNIPPETS_PER_BATCH {
@@ -1161,6 +1167,7 @@ impl Mail {
                         return filled;
                     }
                 }
+                timers.timer(SNIPPETS_PAUSE).await;
             }
         });
         cx.spawn(async move |this, cx| {
@@ -3441,7 +3448,7 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::scratch(directory.path());
         let mut store = Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, 3).unwrap();
+        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
         store.forget_snippets().unwrap();
         drop(store);
         let snippets = |mail: &Mail| {
@@ -3458,9 +3465,25 @@ pub(crate) mod tests {
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let at_open = cx.update(|cx| snippets(mail.read(cx)));
         cx.run_until_parked();
-        let after = cx.update(|cx| snippets(mail.read(cx)));
-        assert_eq!(at_open, 0);
-        assert!(after > 0, "no snippet was filled");
+        let (one_batch, owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        cx.executor().advance_clock(SNIPPETS_PAUSE);
+        cx.run_until_parked();
+        let (after, still_owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        assert_eq!((at_open, owing, still_owing), (0, true, false));
+        assert!(
+            0 < one_batch && one_batch < after,
+            "{one_batch} rows after a batch, {after} after the last"
+        );
     }
 
     #[gpui_kit::test]

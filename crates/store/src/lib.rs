@@ -425,6 +425,31 @@ mod tests {
     }
 
     #[test]
+    fn another_connection_can_write_while_owed_snippets_are_parsed() {
+        let dir = TempDir::new().unwrap();
+        let path = store_from_before_snippets(&dir, &["One.", "Two.", "Three."]);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let other = Store::open(&path, &test_key()).unwrap();
+        other.conn.busy_timeout(Duration::ZERO).unwrap();
+        let filled = store
+            .fill_owed_snippets_with(10, |_| {
+                other
+                    .conn
+                    .execute("UPDATE messages SET snippet = 'Newer.' WHERE id = 2", [])
+                    .unwrap();
+                "Older.".to_owned()
+            })
+            .unwrap();
+        assert_eq!(
+            (filled, snippets(&store)),
+            (
+                3,
+                vec!["Older.".to_owned(), "Newer.".to_owned(), "Older.".to_owned()]
+            )
+        );
+    }
+
+    #[test]
     fn an_account_from_before_smtp_servers_submits_where_it_did() {
         let before = MIGRATIONS
             .iter()

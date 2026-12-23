@@ -512,10 +512,19 @@ impl Store {
     /// one (#252), decompressing and parsing one body at a time, and answers how many it went
     /// through; a body that does not inflate keeps no snippet. Store open only marks them owed,
     /// since parsing every stored body there would hold up the first open after an upgrade: call
-    /// this off the UI thread until it answers fewer than `limit`.
+    /// this off the UI thread until it answers fewer than `limit`. Other connections can write
+    /// while it parses; pause between calls so that they also get in between its own writes.
     pub fn fill_owed_snippets(&mut self, limit: usize) -> Result<usize> {
-        let tx = self.write()?;
-        let after: Option<String> = tx
+        self.fill_owed_snippets_with(limit, |raw| snippet(&mail_mime::parse(raw).agent_text().text))
+    }
+
+    pub(crate) fn fill_owed_snippets_with(
+        &mut self,
+        limit: usize,
+        mut snippet_of: impl FnMut(&[u8]) -> String,
+    ) -> Result<usize> {
+        let after: Option<String> = self
+            .conn
             .query_row(
                 "SELECT value FROM settings WHERE name = ?1",
                 [SNIPPETS_OWED],
@@ -525,21 +534,36 @@ impl Store {
         let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
             return Ok(0);
         };
-        let ids: Vec<u64> = tx
+        let ids: Vec<u64> = self
+            .conn
             .prepare(
                 "SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id
                  WHERE m.id > ?1 AND m.snippet = '' ORDER BY m.id LIMIT ?2",
             )?
             .query_map(params![after, limit], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut read = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
-        let mut write = tx.prepare("UPDATE messages SET snippet = ?2 WHERE id = ?1")?;
+        let mut snippets = Vec::with_capacity(ids.len());
         for &id in &ids {
-            let compressed: Vec<u8> = read.query_row([id], |row| row.get(0))?;
-            let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&compressed) else {
-                continue;
-            };
-            write.execute(params![id, snippet(&mail_mime::parse(&raw).agent_text().text)])?;
+            let compressed: Option<Vec<u8>> = self
+                .conn
+                .prepare_cached("SELECT raw FROM bodies WHERE message_id = ?1")?
+                .query_row([id], |row| row.get(0))
+                .optional()?;
+            let raw = compressed.and_then(|raw| miniz_oxide::inflate::decompress_to_vec(&raw).ok());
+            if let Some(raw) = raw {
+                snippets.push((id, snippet_of(&raw)));
+            }
+        }
+
+        let tx = self.write()?;
+        {
+            let mut write = tx.prepare(
+                "UPDATE messages SET snippet = ?2 WHERE id = ?1 AND snippet = ''
+                 AND EXISTS (SELECT 1 FROM bodies WHERE message_id = ?1)",
+            )?;
+            for (id, snippet) in &snippets {
+                write.execute(params![id, snippet])?;
+            }
         }
         match ids.last() {
             Some(last) if ids.len() == limit => {
@@ -552,7 +576,6 @@ impl Store {
                 tx.execute("DELETE FROM settings WHERE name = ?1", [SNIPPETS_OWED])?;
             }
         }
-        drop((read, write));
         tx.commit()?;
         Ok(ids.len())
     }
