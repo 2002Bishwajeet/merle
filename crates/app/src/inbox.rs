@@ -20,7 +20,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
@@ -70,6 +70,10 @@ actions!(
         Archive,
         /// Moves the selected thread to the account's Trash mailbox.
         Delete,
+        /// Marks the selected thread as junk and moves it to the Junk mailbox.
+        Junk,
+        /// Marks the selected thread as not junk, and moves it from Junk to the Inbox.
+        NotJunk,
         ToggleFlag,
         ToggleRead,
         /// Marks or unmarks the selected thread, to act on several at once.
@@ -134,6 +138,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("p", PreviousInThread, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("#", Delete, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("!", Junk, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new("shift-j", NotJunk, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("s", ToggleFlag, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("b", Snooze, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-b", Unsnooze, Some(TYPING_FREE_CONTEXT)),
@@ -369,7 +375,13 @@ impl Inbox {
         let clear_search = move |window: &mut Window, cx: &mut App| {
             inbox.update(cx, |inbox, cx| inbox.clear_search(window, cx)).ok();
         };
-        let list = cx.new(|cx| ListState::new(ThreadList::new(mail.clone(), clear_search), window, cx));
+        let inbox = cx.weak_entity();
+        let row_menu = move |rows: Vec<ThreadRow>, menu, cx: &mut App| match inbox.upgrade() {
+            Some(inbox) => Self::fill_row_menu(&inbox, &rows, menu, cx),
+            None => menu,
+        };
+        let list = ThreadList::new(mail.clone(), clear_search, row_menu);
+        let list = cx.new(|cx| ListState::new(list, window, cx));
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
         });
@@ -724,6 +736,7 @@ impl Inbox {
             let store = self.mail.read(cx).store();
             store.loads_remote_content(email).unwrap_or(false)
         });
+        let junk = self.looks_like_junk(key, cx);
         let mut message = OpenMessage {
             key,
             message: shown.message,
@@ -741,6 +754,7 @@ impl Inbox {
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
+            junk,
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
@@ -763,6 +777,25 @@ impl Inbox {
             };
         }
         self.reader.update(cx, |reader, cx| reader.show(message, cx));
+    }
+
+    fn holds_junk(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.role))
+    }
+
+    /// Whether the message is in Junk, or was marked junk where it is.
+    fn looks_like_junk(&self, key: MailKey, cx: &App) -> bool {
+        if self.holds_junk(key.mailbox) {
+            return true;
+        }
+        let stored = self.mail.read(cx).store().message_at(key.mailbox, key.uid);
+        let keywords = stored
+            .ok()
+            .flatten()
+            .map_or_default(|message| message.flags.keywords);
+        let marked = |mark: &str| keywords.iter().any(|keyword| keyword.eq_ignore_ascii_case(mark));
+        marked(engine::JUNK) && !marked(engine::NOT_JUNK)
     }
 
     /// Who `message` went to, with `account`'s own address as "me".
@@ -1181,6 +1214,16 @@ impl Inbox {
             ReaderEvent::Unsubscribe { key, sender, how } => {
                 unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
             }
+            &ReaderEvent::NotJunk(key) => {
+                let message = self.mail.read(cx).store().message_at(key.mailbox, key.uid);
+                let row = message.ok().flatten().map(thread_list::found);
+                if let (Some(row), Some((account, messages))) =
+                    (row, self.messages(key.mailbox, vec![key.uid]))
+                {
+                    self.mark_junk(vec![(row, account, messages)], false, window, cx);
+                    self.show_selected(cx);
+                }
+            }
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
         }
     }
@@ -1540,8 +1583,13 @@ impl Inbox {
         window.push_notification(note, cx);
     }
 
-    fn move_to(&mut self, role: MailboxRole, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+    fn move_to(
+        &mut self,
+        targets: Vec<Target>,
+        role: MailboxRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let destination = |this: &Self, account| {
             this.mailboxes
                 .iter()
@@ -1699,7 +1747,8 @@ impl Inbox {
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(MailboxRole::Archive, window, cx);
+        let targets = self.targets(cx);
+        self.move_to(targets, MailboxRole::Archive, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -1707,7 +1756,81 @@ impl Inbox {
             self.delete_scheduled(window, cx);
             return;
         }
-        self.move_to(MailboxRole::Trash, window, cx);
+        let targets = self.targets(cx);
+        self.move_to(targets, MailboxRole::Trash, window, cx);
+    }
+
+    /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
+    /// the Inbox. The junk filter learns from it.
+    fn mark_junk(&mut self, targets: Vec<Target>, junk: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let from_junk = targets.iter().any(|(row, ..)| self.holds_junk(row.mailbox));
+        let done = match (junk, from_junk) {
+            (true, _) => "Moved to Junk",
+            (false, true) => "Moved to Inbox",
+            (false, false) => "Marked as not junk",
+        };
+        let done = toast_text(done, subject_of(&targets).as_deref());
+        let batches = bulk::grouped(
+            targets
+                .into_iter()
+                .filter(|(row, ..)| !(junk && self.holds_junk(row.mailbox)))
+                .map(|(_, account, messages)| (account, messages)),
+        );
+        let actions = batches
+            .into_iter()
+            .map(|(account, messages)| (account, MailAction::Junk { messages, junk }))
+            .collect();
+        self.queue_all(actions, &done, window, cx);
+    }
+
+    /// The context menu of `rows` in the list.
+    fn fill_row_menu(inbox: &Entity<Self>, rows: &[ThreadRow], menu: PopupMenu, cx: &App) -> PopupMenu {
+        if rows.is_empty() {
+            return menu;
+        }
+        type Act = fn(&mut Inbox, Vec<Target>, &mut Window, &mut Context<Inbox>);
+        let item = |label: &'static str, icon, action: Box<dyn gpui_kit::Action>, act: Act| {
+            let (inbox, rows) = (inbox.downgrade(), rows.to_vec());
+            PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
+                .action(action)
+                .on_click(move |_, window, cx| {
+                    inbox
+                        .update(cx, |inbox, cx| {
+                            let targets = inbox.targets_of(rows.clone(), cx);
+                            act(inbox, targets, window, cx);
+                        })
+                        .ok();
+                })
+        };
+        let in_junk = rows.iter().any(|row| inbox.read(cx).holds_junk(row.mailbox));
+        let junk = match in_junk {
+            true => item(
+                "Not junk",
+                IconName::Inbox,
+                Box::new(NotJunk),
+                |inbox, targets, window, cx| inbox.mark_junk(targets, false, window, cx),
+            ),
+            false => item(
+                "Junk",
+                IconName::OctagonAlert,
+                Box::new(Junk),
+                |inbox, targets, window, cx| inbox.mark_junk(targets, true, window, cx),
+            ),
+        };
+        menu.item(item(
+            "Archive",
+            IconName::Archive,
+            Box::new(Archive),
+            |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Archive, window, cx),
+        ))
+        .item(item(
+            "Delete",
+            IconName::Trash,
+            Box::new(Delete),
+            |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Trash, window, cx),
+        ))
+        .item(junk)
     }
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
@@ -2327,6 +2450,8 @@ impl Inbox {
         let mut entries = vec![
             Entry::action("Archive", Archive),
             Entry::action("Delete", Delete),
+            Entry::action("Mark as junk", Junk),
+            Entry::action("Mark as not junk", NotJunk),
             Entry::action("Move to a mailbox", MoveTo),
             Entry::action("Select or unselect", ToggleCheck),
             Entry::action("Mark all as read", MarkAllRead),
@@ -3069,6 +3194,7 @@ impl Inbox {
         let on_threads = self.listing != Listing::Scheduled;
         let row = self.selected(cx);
         let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
+        let in_junk = row.as_ref().is_some_and(|row| self.holds_junk(row.mailbox));
         let unread = row.is_some_and(|row| row.unread);
         let icon_only =
             window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
@@ -3083,6 +3209,10 @@ impl Inbox {
         let snooze = match self.listing {
             Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
+        };
+        let junk = match in_junk {
+            true => button("not-junk", IconName::Inbox, "Not junk", &NotJunk),
+            false => button("junk", IconName::OctagonAlert, "Junk", &Junk),
         };
         let read = match unread {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
@@ -3099,6 +3229,7 @@ impl Inbox {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
                     .child(button("delete", IconName::Trash, "Delete", &Delete))
+                    .child(junk.icon_only(true))
                     .child(rule())
                     .child(snooze)
                     .child(button("move", IconName::FolderInput, "Move", &MoveTo))
@@ -3189,6 +3320,14 @@ impl Render for Inbox {
             }))
             .on_action(cx.listener(Self::archive))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(|this, _: &Junk, window, cx| {
+                let targets = this.targets(cx);
+                this.mark_junk(targets, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NotJunk, window, cx| {
+                let targets = this.targets(cx);
+                this.mark_junk(targets, false, window, cx);
+            }))
             .on_action(cx.listener(Self::snooze))
             .on_action(cx.listener(Self::unsnooze))
             .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
@@ -3515,7 +3654,7 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], l
 #[cfg(test)]
 mod tests {
     use engine::SyncEvent;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
@@ -4260,6 +4399,149 @@ mod tests {
             cx.run_until_parked();
             cx.update(|cx| self.inbox.read(cx).row_count(cx))
         }
+
+        fn press(&self, cx: &mut TestAppContext, key: &str) {
+            cx.update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+
+        fn mailbox(&self, cx: &mut TestAppContext, role: MailboxRole) -> MailboxId {
+            let mailboxes = cx.update(|cx| {
+                let mail = self.mail.read(cx);
+                mail.store().mailboxes(mail.accounts()[0].account.id).unwrap()
+            });
+            let found = mailboxes
+                .into_iter()
+                .find(|(_, mailbox)| mailbox.role == Some(role));
+            found.unwrap().0
+        }
+
+        /// How many threads the mailboxes with these roles hold.
+        fn held<const N: usize>(&self, cx: &mut TestAppContext, roles: [MailboxRole; N]) -> [usize; N] {
+            let mailboxes = roles.map(|role| self.mailbox(cx, role));
+            cx.update(|cx| {
+                let store = self.mail.read(cx).store();
+                mailboxes.map(|mailbox| store.threads(mailbox).unwrap().len())
+            })
+        }
+
+        /// Whether the reader shows a message, and that message as junk.
+        fn reads_junk(&self, cx: &mut TestAppContext) -> Option<bool> {
+            cx.update(|cx| {
+                let inbox = self.inbox.read(cx);
+                let (key, _) = inbox.reader().read(cx).shown()?;
+                Some(inbox.looks_like_junk(key, cx))
+            })
+        }
+    }
+
+    const INBOX_AND_JUNK: [MailboxRole; 2] = [MailboxRole::Inbox, MailboxRole::Junk];
+
+    #[gpui_kit::test]
+    async fn junk_keys_move_the_selected_thread_to_junk_and_back(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &select_first);
+        let [all, _] = demo.held(cx, INBOX_AND_JUNK);
+        let in_inbox = demo.reads_junk(cx);
+        demo.press(cx, "!");
+        let marked = demo.held(cx, INBOX_AND_JUNK);
+        let junk = demo.mailbox(cx, MailboxRole::Junk);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(junk), window, cx);
+        });
+        demo.run(cx, &select_first);
+        let in_junk = demo.reads_junk(cx);
+        demo.press(cx, "shift-j");
+        let unmarked = demo.held(cx, INBOX_AND_JUNK);
+        assert_eq!(
+            (in_inbox, marked, in_junk, unmarked),
+            (Some(false), [all - 1, 1], Some(true), [all, 0])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn junk_can_be_undone(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &select_first);
+        let before = demo.held(cx, INBOX_AND_JUNK);
+        demo.press(cx, "!");
+        let marked = demo.held(cx, INBOX_AND_JUNK);
+        demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+        assert_eq!(
+            (marked, demo.held(cx, INBOX_AND_JUNK)),
+            ([before[0] - 1, 1], before)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn junk_in_a_rows_context_menu_moves_that_row(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let [all, _] = demo.held(cx, INBOX_AND_JUNK);
+        let inbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let clicked = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let threads = store.threads(inbox).unwrap();
+            store.thread_rows(inbox, &threads).unwrap()[1].message
+        });
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(("message", clicked.0), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let items: Vec<String> = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+                items
+                    .iter()
+                    .filter_map(|item| item.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap();
+        // Up from an open menu picks its last item.
+        demo.press(cx, "up");
+        demo.press(cx, "enter");
+        let junk = demo.mailbox(cx, MailboxRole::Junk);
+        let moved: Vec<MessageId> = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let threads = store.threads(junk).unwrap();
+            let rows = store.thread_rows(junk, &threads).unwrap();
+            rows.iter().map(|row| row.message).collect()
+        });
+        assert_eq!(
+            (items, moved, demo.held(cx, INBOX_AND_JUNK)),
+            (
+                ["Archive", "Delete", "Junk"].map(str::to_owned).to_vec(),
+                vec![clicked],
+                [all - 1, 1]
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn junk_banner_button_moves_the_shown_message_to_the_inbox(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &select_first);
+        let before = demo.held(cx, INBOX_AND_JUNK);
+        demo.press(cx, "!");
+        let junk = demo.mailbox(cx, MailboxRole::Junk);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(junk), window, cx);
+        });
+        demo.run(cx, &select_first);
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("not-junk-banner", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(demo.held(cx, INBOX_AND_JUNK), before);
     }
 
     #[gpui_kit::test]

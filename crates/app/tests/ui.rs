@@ -2215,7 +2215,7 @@ async fn a_deleted_folder_is_gone_and_the_inbox_is_shown(cx: &mut TestAppContext
 }
 
 /// The reader toolbar's buttons, left to right.
-const TOOLBAR: [&str; 5] = ["archive", "delete", "snooze", "move", "read"];
+const TOOLBAR: [&str; 6] = ["archive", "delete", "junk", "snooze", "move", "read"];
 
 fn toolbar_buttons(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<ElementSnapshot> {
     cx.update_window(window, |_, window, cx| {
@@ -2236,27 +2236,29 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
         .map(|button| button.description().map(str::to_owned))
         .collect();
     assert_eq!(
-        tooltips[..4],
-        ["Archive", "Delete", "Snooze", "Move"].map(|label| Some(label.to_owned()))
+        tooltips[..5],
+        ["Archive", "Delete", "Junk", "Snooze", "Move"].map(|label| Some(label.to_owned()))
     );
     assert!(
-        tooltips[4]
+        tooltips[5]
             .as_deref()
             .is_some_and(|label| label.starts_with("Mark ")),
         "{:?}",
-        tooltips[4]
+        tooltips[5]
     );
     let bounds: Vec<_> = buttons.iter().map(ElementSnapshot::bounds).collect();
     assert!(
         bounds
             .iter()
-            .all(|button| button.size.height == px(32.) && button.size.width > px(32.)),
-        "labelled 32 px buttons: {bounds:?}"
+            .zip(TOOLBAR)
+            .all(|(button, id)| button.size.height == px(32.)
+                && (button.size.width > px(32.)) == (id != "junk")),
+        "32 px buttons, all but Junk labelled: {bounds:?}"
     );
     let gap = |left: usize| bounds[left + 1].left() - bounds[left].right();
     assert!(
-        gap(1) > gap(0) && gap(3) > gap(2) && gap(1) == gap(3),
-        "a rule splits Archive Delete | Snooze Move | Mark unread: {bounds:?}"
+        gap(0) == gap(1) && gap(2) > gap(1) && gap(4) > gap(3) && gap(2) == gap(4),
+        "a rule splits Archive Delete Junk | Snooze Move | Mark unread: {bounds:?}"
     );
     assert_eq!(toolbar.size.height, px(48.));
     assert!(

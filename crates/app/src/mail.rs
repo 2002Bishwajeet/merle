@@ -16,9 +16,10 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Credential, Delivery, Error, Identities, Identity,
-    ImapSession, InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing,
-    Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
-    Transport, Undo, Wake, fetch_body_up_to, fetch_part, watch_inbox,
+    ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft, MailKey, MailboxId, MailboxRole,
+    MessageId, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode,
+    SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to, fetch_part, filter_junk,
+    watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -44,6 +45,8 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Long enough for a server to search a large mailbox.
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest new mail waits for the junk filter before it is announced unjudged.
+const FILTER_TIMEOUT: Duration = Duration::from_secs(30);
 /// A body connection unused for longer is closed rather than reused: sleep or a NAT may have cut
 /// it without either end noticing, and the next download would wait out `BODY_TIMEOUT` on it.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
@@ -309,6 +312,8 @@ enum Report {
     Stopped(AccountId, Status),
     Body(AccountId, MessageId, engine::Result<()>),
     Inbox(InboxChange),
+    /// The junk filter moved new mail to Junk.
+    Filtered,
     /// A newer request came in before the download started, so it never did.
     Skipped(MessageId),
     /// What became of the drafts a send round tried.
@@ -963,6 +968,17 @@ impl Mail {
             .store
             .queue(account, action)
             .map_err(|error| error.to_string())?;
+        if matches!(action, Action::Junk { .. }) {
+            let bodies = self.bodies();
+            cx.background_spawn(async move {
+                let learned = bodies
+                    .with_store(|store| store.learn_junk_marks(account).map_err(|error| error.to_string()));
+                if let Err(error) = learned {
+                    log::warn!("the junk filter didn't learn from a mark yet: {error}");
+                }
+            })
+            .detach();
+        }
         self.changed(account, cx);
         Ok(undo)
     }
@@ -1803,6 +1819,7 @@ impl Mail {
         let removed = self.accounts.remove(index).account;
         self.removing.insert(account);
         self.settings.agents.forget(account);
+        self.settings.junk.forget(account);
         crate::settings::publish(&self.settings, cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
@@ -1986,6 +2003,7 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
+                Report::Filtered => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {
@@ -2067,6 +2085,10 @@ fn refusal(action: &Action, error: &Error) -> String {
         Action::Delete { messages } => format!("delete {} for good", count(messages.uids.len())),
         Action::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
         Action::Archive { messages } => format!("archive {}", count(messages.uids.len())),
+        Action::Junk { messages, junk } => {
+            let kind = if *junk { "junk" } else { "not junk" };
+            format!("mark {} as {kind}", count(messages.uids.len()))
+        }
         Action::Flag {
             messages,
             mode,
@@ -2249,6 +2271,7 @@ async fn run(
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
+    let (changes, changed) = unbounded_channel();
     let sync = async {
         let store = match Store::open(&database, &key) {
             Ok(store) => store,
@@ -2257,7 +2280,7 @@ async fn run(
                 return;
             }
         };
-        let mut store = InboxChanges::new(store, |change| drop(reports.send(Report::Inbox(change))));
+        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
         let mut pacing = Pacing::default();
         let error = watch_inbox(
             || login.connect(),
@@ -2279,11 +2302,65 @@ async fn run(
     };
     tokio::join!(
         sync,
+        filter_inbox(account, &login, (&database, &key), changed, &wake, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
         send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)
     );
+}
+
+/// Passes on what sync changed in the Inbox, once the junk filter has judged the mail that
+/// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
+/// can't be judged now, as when offline, is passed on and judged when more arrives.
+async fn filter_inbox(
+    account: AccountId,
+    login: &Login,
+    (database, key): (&Path, &Key),
+    mut changes: UnboundedReceiver<InboxChange>,
+    wake: &Notify,
+    reports: &UnboundedSender<Report>,
+) {
+    let mut store = None;
+    // The first round judges what an earlier run of the app left.
+    let mut change = None;
+    loop {
+        let mut moved = Vec::new();
+        if !matches!(change, Some(InboxChange::Gone(_))) {
+            let judging = async {
+                let store = opened(&mut store, database, key)?;
+                if store.junk_wanted(account)?.is_empty() {
+                    return Ok(());
+                }
+                filter_junk(&mut login.connect().await?, store, account, &mut moved).await
+            };
+            if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
+                log::warn!("new mail wasn't checked for junk: {error}");
+            }
+        }
+        if !moved.is_empty() {
+            wake.notify_one();
+            drop(reports.send(Report::Filtered));
+        }
+        if let Some(change) = change.and_then(|change| without(change, &moved)) {
+            drop(reports.send(Report::Inbox(change)));
+        }
+        change = changes.recv().await;
+        if change.is_none() {
+            return;
+        }
+    }
+}
+
+/// `change` without the arrivals among `moved`; `None` when nothing is left of it.
+fn without(change: InboxChange, moved: &[MailKey]) -> Option<InboxChange> {
+    match change {
+        InboxChange::Arrived(mut mail) => {
+            mail.retain(|mail| !moved.contains(&mail.key));
+            (!mail.is_empty()).then_some(InboxChange::Arrived(mail))
+        }
+        gone @ InboxChange::Gone(_) => Some(gone),
+    }
 }
 
 async fn download_files(
@@ -2975,6 +3052,35 @@ pub(crate) mod tests {
             envelope,
             modseq: None,
         }
+    }
+
+    #[test]
+    fn mail_moved_to_junk_is_left_out_of_what_arrived() {
+        let mailbox = MailboxId(1);
+        let mail = |uid| engine::NewMail {
+            key: MailKey {
+                account: AccountId(1),
+                mailbox,
+                uid: engine::Uid::new(uid).unwrap(),
+            },
+            from: None,
+            subject: None,
+            seen: false,
+        };
+        let uids = |change: Option<InboxChange>| -> Vec<u32> {
+            match change {
+                Some(InboxChange::Arrived(mail)) => mail.iter().map(|mail| mail.key.uid.get()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let moved = [mail(2).key];
+        assert_eq!(
+            (
+                uids(without(InboxChange::Arrived(vec![mail(1), mail(2)]), &moved)),
+                without(InboxChange::Arrived(vec![mail(2)]), &moved).is_none(),
+            ),
+            (vec![1], true)
+        );
     }
 
     pub(crate) fn local_draft(
