@@ -1875,6 +1875,79 @@ async fn new_mail_without_qresync_skips_a_message_whose_summary_cannot_be_read()
 }
 
 #[tokio::test]
+async fn new_mail_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    let refused = sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    let failed = refused.iter().any(|e| {
+        matches!(
+            e,
+            SyncEvent::Failed {
+                error: Error::Deferred(_),
+                ..
+            }
+        )
+    });
+    assert!(failed, "{refused:?}");
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn new_mail_without_qresync_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    server.without_qresync();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn history_refused_once_is_fetched_on_the_next_pass() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 450) {
+            server.refuse_summaries(true);
+        }
+    })
+    .await;
+    let after_refusal = uids(&store, "INBOX").len();
+    server.refuse_summaries(false);
+    watch_until_idle(&server, &mut store, drop).await;
+    assert_eq!(after_refusal, 200);
+    assert_eq!(uids(&store, "INBOX"), (1..=450).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn new_mail_moves_past_a_batch_whose_every_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=5);
+    server.break_summary("INBOX", uid(4));
+    server.break_summary("INBOX", uid(5));
+    sync(&server, &mut store).await;
+    server.take_fetched();
+    sync(&server, &mut store).await;
+    assert_eq!(server.take_fetched(), []);
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
+}
+
+#[tokio::test]
 async fn watcher_resumes_history_left_by_an_earlier_connection() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
@@ -3127,6 +3200,51 @@ async fn replay_reports_the_cancelled_draft_whose_copy_it_could_not_delete() {
         .await
         .unwrap();
     assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
+}
+
+#[tokio::test]
+async fn the_watcher_retries_deleting_the_cancelled_draft_replay_could_not_delete() {
+    let server = server();
+    let fixture = open();
+    let path = fixture.path.clone();
+    let mut store = fixture.store;
+    sync(&server, &mut store).await;
+    store.queue(ACCOUNT, &draft_save(1)).unwrap();
+    server.after_next("append", move || {
+        let mut app = Store::open(&path, &key()).unwrap();
+        app.cancel_draft(ACCOUNT, 1).unwrap();
+    });
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
+    let mut attempts = 0;
+    let connect = || {
+        attempts += 1;
+        connection(server.clone(), attempts, 1)
+    };
+    let on_event = |event: SyncEvent| {
+        if event == SyncEvent::Watching {
+            server.fail_next("idle", Error::Network("connection reset".into()));
+        }
+    };
+    watch_inbox(
+        connect,
+        |_| ready(()),
+        pending,
+        &mut Pacing::default(),
+        &mut store,
+        ACCOUNT,
+        on_event,
+    )
+    .await;
+    assert_eq!(
+        (
+            drafts_on_server(&server).await,
+            store.cancel_draft(ACCOUNT, 1).unwrap()
+        ),
+        (Vec::<Vec<u8>>::new(), Vec::new())
+    );
 }
 
 fn stored_names(store: &Store) -> Vec<String> {

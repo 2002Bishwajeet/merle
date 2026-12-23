@@ -20,8 +20,8 @@ pub use build::{
 pub use decode::{TransferDecoder, TransferEncoding};
 pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
 pub use parse::{
-    Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, parse, part_content,
-    pgp_payload, smime_payload, with_part_contents,
+    Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, decode_text, parse,
+    part_content, pgp_payload, smime_payload, with_part_contents,
 };
 pub use quote::{html_quote_start, text_quote_start};
 pub use rich::{markdown_to_html, markdown_to_text};
