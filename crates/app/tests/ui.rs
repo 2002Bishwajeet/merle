@@ -496,6 +496,48 @@ async fn pressing_e_moves_the_selected_thread_to_the_archive(cx: &mut TestAppCon
     );
 }
 
+/// Whether `label` is on screen, and whether the reader shows its key hint.
+fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> (bool, bool) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        (
+            window.try_find_by_label(label).is_some(),
+            window.try_find_by_label(app::KEY_HINT).is_some(),
+        )
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn an_empty_inbox_says_you_are_all_caught_up(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+    })
+    .await;
+    for _newsletter in 0..5 {
+        press(cx, *window, "e");
+    }
+    settle(cx, *window);
+    let rows = cx.update(|cx| inbox.read(cx).row_count(cx));
+    let (zero, hint) = shown_with_hint(cx, *window, "You're all caught up");
+    assert_eq!((rows, zero, hint), (0, true, false));
+}
+
+#[gpui_kit::test]
+async fn an_empty_folder_says_so_in_one_sentence_and_the_reader_stays_blank(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    cx.update_window(opened.window, |_, window, cx| {
+        let (row, _) = sidebar_item(window, "demo1@example.org", "Drafts");
+        window.click(row, cx);
+    })
+    .unwrap();
+    settle(cx, opened.window);
+    let reader = reader(cx, &opened.inbox);
+    let (drafts, hint) = shown_with_hint(cx, opened.window, "No drafts");
+    let notice = cx.update(|cx| reader.read(cx).notice());
+    assert_eq!((drafts, hint, notice), (true, false, None));
+}
+
 #[gpui_kit::test]
 async fn pressing_hash_moves_the_selected_thread_to_the_trash(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;

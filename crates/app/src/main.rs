@@ -7,7 +7,7 @@ struct StartupError(SharedString);
 
 impl Render for StartupError {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        EmptyState::new(self.0.clone())
+        EmptyState::empty(self.0.clone())
     }
 }
 
