@@ -2983,10 +2983,14 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
-    /// takes the card's place, nor behind the setup, settings or welcome screen.
+    /// takes the card's place, nor behind the setup, first sync, settings or welcome screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
-        if self.compose.is_some() || self.setup.is_some() || self.settings.is_some() || self.welcome.is_some()
-        {
+        let covered = self.compose.is_some()
+            || self.setup.is_some()
+            || self.first_sync.is_some()
+            || self.settings.is_some()
+            || self.welcome.is_some();
+        if covered {
             return None;
         }
         self.mail.read(cx).pending_agent_send().map(|(send, _)| send.id)
@@ -3692,6 +3696,49 @@ mod tests {
             ),
             (Some(41), vec![(41, vec![saved(1)])], true, true)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn an_agents_send_waits_behind_the_first_sync(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let mut draft = engine::LocalDraft {
+            to: vec![engine::Address {
+                name: None,
+                email: "grace@example.org".into(),
+            }],
+            ..kept_draft(0, account, "Notes")
+        };
+        let send = store
+            .ask_to_send(&mut draft, "claude-code", SystemTime::now())
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let shown = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |inbox, cx| {
+                    let before = inbox.shown_agent_send(cx);
+                    inbox.open_first_sync(window, cx);
+                    let behind = inbox.shown_agent_send(cx);
+                    inbox.first_sync = None;
+                    [before, behind, inbox.shown_agent_send(cx)]
+                })
+            })
+            .unwrap();
+        assert_eq!(shown, [Some(send), None, Some(send)]);
     }
 
     #[test]

@@ -38,7 +38,7 @@ fn invisible(c: char) -> bool {
 pub(crate) fn one_line(text: &str) -> String {
     let spaced: String = text
         .chars()
-        .filter(|&c| c.general_category() != GeneralCategory::Format)
+        .filter(|&c| !engine::is_format_char(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")

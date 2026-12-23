@@ -33,7 +33,7 @@ pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
 /// An address as the card shows it: a domain that is not plain ASCII appears as punycode and
 /// apart from the local part (`jose @ xn--bcher-kva.example`), so a look-alike of a colleague's
 /// domain cannot pass for it.
-fn shown_address(address: &Address) -> String {
+pub(crate) fn shown_address(address: &Address) -> String {
     let Some((local, domain)) = address.email.rsplit_once('@') else {
         return display_address(address);
     };

@@ -951,7 +951,7 @@ impl<C: Connect> MailServer<C> {
             None => (Draft::new(&account.identities.default_identity()), None),
         };
         let subject = match (&original, args.subject.as_deref()) {
-            (Some(_), None) => plain_subject(&mime.subject),
+            (Some(_), None) => one_line(&mime.subject),
             (Some(_), Some(given)) if forward => mail_mime::prefixed("Fwd", &["fwd", "fw"], Some(given)),
             (Some(_), Some(given)) => mail_mime::prefixed("Re", &["re"], Some(given)),
             (None, given) => given.unwrap_or_default().to_owned(),
@@ -1883,15 +1883,6 @@ fn plain_addresses(emails: &[String]) -> Vec<Address> {
             name: None,
             email: email.clone(),
         })
-        .collect()
-}
-
-/// A subject taken from an original message: one line, without format characters.
-fn plain_subject(subject: &str) -> String {
-    subject
-        .chars()
-        .filter(|&c| !is_format_char(c))
-        .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
 
