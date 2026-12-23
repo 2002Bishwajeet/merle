@@ -1477,7 +1477,7 @@ impl RenderOnce for Field {
 
 /// One option of a segmented control: the chosen one on `selected` in `ink`, the others on
 /// `sheet` in `mute`, so the choice reads on a panel's `field` in light and dark.
-fn segment(id: impl Into<SharedString>, label: &'static str, chosen: bool, cx: &App) -> Button {
+pub(crate) fn segment(id: impl Into<SharedString>, label: &'static str, chosen: bool, cx: &App) -> Button {
     let theme = cx.theme();
     let (fill, text) = if chosen {
         (theme::selected_fill(theme), theme.foreground)

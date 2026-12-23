@@ -185,6 +185,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: ci-screenshots-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -207,16 +210,18 @@ jobs:
           git init -q shots && cd shots
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
-          rm -rf "pr-$PR" && mkdir -p "pr-$PR"
-          for f in "${pngs[@]}"; do
-            rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
-          done
-          git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}"
-          for _ in 1 2 3; do
-            git push -q "$repo" HEAD:ci-screenshots && break
-            git fetch -q --depth 1 "$repo" ci-screenshots && git rebase -q FETCH_HEAD
-          done
+          publish() {
+            git reset -q --hard 2>/dev/null || true
+            if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q -B ci-screenshots FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
+            rm -rf "pr-$PR" && mkdir -p "pr-$PR"
+            for f in "${pngs[@]}"; do
+              rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
+            done
+            git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}" && git push -q "$repo" HEAD:ci-screenshots
+          }
+          pushed=
+          for _ in 1 2 3 4 5; do publish && { pushed=1; break; }; sleep $((RANDOM % 10 + 5)); done
+          [ -n "$pushed" ] || { echo "::warning::could not publish screenshots"; exit 0; }
           base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/$(git rev-parse HEAD)/pr-$PR"
           {
             echo "<!-- ci-screenshots -->"
