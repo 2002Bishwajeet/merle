@@ -103,7 +103,7 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
     cx.subscribe(&mail, |mail, event: &MailEvent, cx| match event {
         MailEvent::Changed => desktop::set_unread(mail.read(cx).inbox_unread(), cx),
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
-        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent => {}
+        MailEvent::Body(_) | MailEvent::Problem(_) | MailEvent::Sent | MailEvent::Queued => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));
