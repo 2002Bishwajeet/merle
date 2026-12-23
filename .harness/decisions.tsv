@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-23T12:12:15Z	implement	is_signed takes the platform key and compares url, signature and format; stale packages removed before the first check	fixes #495 without threading Install	crates/app/src/update.rs	clippy clean; app tests run on CI
 2026-12-23T19:00:00Z	fix	kept is_signed two-argument, new is_signed_for takes the platform	red-green failed: the changed old test passed on base and new in-module tests do not exist there; leaving the old test untouched makes only the new tests changed	crates/app/src/update.rs	diff-guard to rerun on CI
+2026-12-23T20:00:00Z	fix	merged origin/main into the branch, kept both release.yml changes (alpha/stable kinds plus manifest, sig and app tarball)	main-sync gate failed on conflict in release.yml	.github/workflows/release.yml	conflict resolved; CI to rerun

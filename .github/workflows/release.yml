@@ -119,9 +119,10 @@ jobs:
             dist/merle_*.AppImage
             dist/merle_*.deb
             dist/Merle_*.dmg
-            dist/merle_*-setup.exe
+            dist/*-setup.exe
             dist/Merle.app.tar.gz
             dist/*.sig
+          # Windows doesn't build yet (#271): a missing setup only warns until it does.
           if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
@@ -141,7 +142,7 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cargo install cargo-packager --locked --version 0.11.8
-      - name: Publish the pre-release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
@@ -150,8 +151,10 @@ jobs:
           set -euo pipefail
           src/scripts/release/manifest.sh dist "$TAG"
           cd dist
-          files=$(ls merle_* Merle_* Merle.app.tar.gz*)
-          sha256sum $files > SHA256SUMS
+          shopt -s nullglob
+          files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
+          [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
+          sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
           prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
           {
@@ -159,5 +162,9 @@ jobs:
             echo
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
           } > notes.md
-          gh release create "$TAG" $files SHA256SUMS latest.json latest.json.sig -R "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --notes-file notes.md --title "Merle ${TAG#v} (beta)"
+          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
+          # and becomes the latest release.
+          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
+          else kind=(--latest); title="Merle ${TAG#v}"; fi
+          gh release create "$TAG" "${files[@]}" SHA256SUMS latest.json latest.json.sig -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+            --notes-file notes.md --title "$title"
