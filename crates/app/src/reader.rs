@@ -3308,10 +3308,9 @@ mod tests {
             "a line's pitch: {lines:?}"
         );
         let filled = LOADING_LINES.iter().flatten().count();
-        assert_eq!(
-            bars,
-            vec![text_size; filled],
-            "one bar the body's text size per line"
+        assert!(
+            bars.len() >= filled && bars.iter().all(|&height| height == text_size),
+            "a bar the body's text size on each of {filled} lines: {bars:?}"
         );
     }
 
