@@ -29,7 +29,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Empty, Entity, Focusable as _,
+    Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity,
     Window, actions, div, prelude::FluentBuilder as _, svg,
@@ -387,7 +387,7 @@ struct ResizeList;
 
 impl Render for ResizeList {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
+        gpui_kit::Empty
     }
 }
 

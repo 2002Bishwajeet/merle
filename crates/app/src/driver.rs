@@ -945,7 +945,10 @@ mod tests {
             .filter(|command| matches!(command, Command::Resize(_)))
             .collect();
         assert_eq!(missing, Vec::<String>::new());
-        assert_eq!(sizes, vec![&Command::Resize(size(px(1280.), px(800.)))]);
+        assert_eq!(
+            sizes,
+            vec![&Command::Resize(size(Pixels::from(1280.), Pixels::from(800.)))]
+        );
     }
 
     #[test]
