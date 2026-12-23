@@ -8,8 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, LocalDraft,
-    MailboxId,
-    MailboxRole, MessageId, PartBytes, Query,
+    MailboxId, MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{
     AgentText, Draft, MessageReading, TransferDecoder, TransferEncoding, display_address, parse,
