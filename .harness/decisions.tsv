@@ -7,3 +7,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T18:03:22+05:30	plan	forward now keeps a part it fetched, as read did	one function means one caching rule	crates/mcp/tests/attachments.rs a_part_fetched_to_forward_is_kept_for_the_next_read	done
 2026-12-23T18:03:22+05:30	test	left-on-server MCP test now stores text parts only	the old setup stored the whole body after fetch_missing so it never fetched a part	crates/mcp/tests/attachments.rs on_server	done
 2026-12-23T18:25:08+05:30	verify	MCP tests attachments + read_attachment	35/35 pass; clippy mail-mcp clean	/tmp log ergane-merle-494-mcp-tests	pass
+2026-12-23T18:31:10+05:30	verify	app clippy all-targets	clean after let _ for Copy results; app tests run on CI only	/tmp log ergane-merle-494-clippy-app2	pass
