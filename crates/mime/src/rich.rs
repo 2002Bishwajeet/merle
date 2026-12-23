@@ -105,9 +105,13 @@ fn strict_blocks(markdown: &str) -> Vec<&str> {
 
 /// The columns leading spaces and tabs take, a tab reaching the next multiple of four.
 fn columns(indent: &str) -> usize {
-    indent
-        .chars()
-        .fold(0, |column, c| if c == '\t' { column + 4 - column % 4 } else { column + 1 })
+    indent.chars().fold(0, |column, c| {
+        if c == '\t' {
+            column + 4 - column % 4
+        } else {
+            column + 1
+        }
+    })
 }
 
 /// What follows the marker of `line`, when it starts a list item.
@@ -120,7 +124,8 @@ fn list_item(line: &str) -> Option<&str> {
     };
     let after = &line[marker..];
     let marks: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
-    let thematic_break = marks.len() >= 3 && ['-', '*', '_'].iter().any(|mark| marks.iter().all(|c| c == mark));
+    let thematic_break =
+        marks.len() >= 3 && ['-', '*', '_'].iter().any(|mark| marks.iter().all(|c| c == mark));
     (!thematic_break && (after.is_empty() || after.starts_with([' ', '\t'])))
         .then(|| after.trim_start_matches([' ', '\t']))
 }

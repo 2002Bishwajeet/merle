@@ -2485,11 +2485,7 @@ mod tests {
         press(window, &[SELECT_ALL, "backspace"], cx);
         let deleted = cx.update(|cx| compose.read(cx).draft(cx));
         assert_eq!(
-            (
-                text_shows_it,
-                &*pasted.inline[0].data,
-                deleted.inline.len()
-            ),
+            (text_shows_it, &*pasted.inline[0].data, deleted.inline.len()),
             (true, b"png".as_slice(), 0)
         );
     }

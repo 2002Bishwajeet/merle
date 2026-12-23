@@ -1385,12 +1385,10 @@ mod tests {
                 ..draft.with_quoted_images(&original, &raw)
             });
             let sent = parse(&raw);
-            let image = sent.attachments.first().map(|image| {
-                (
-                    image.content_id.clone(),
-                    crate::part_content(&raw, &image.part),
-                )
-            });
+            let image = sent
+                .attachments
+                .first()
+                .map(|image| (image.content_id.clone(), crate::part_content(&raw, &image.part)));
             (
                 sent.html.unwrap_or_default().contains("<img src=\"cid:logo@x\">"),
                 image,
