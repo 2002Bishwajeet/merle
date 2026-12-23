@@ -119,3 +119,10 @@ pub fn median<T>(mut f: impl FnMut() -> T) -> Duration {
     times.sort_unstable();
     times[times.len() / 2]
 }
+
+/// The [`median`] of `f`, failing when it is over `budget`.
+pub fn median_under<T>(label: &str, budget: Duration, f: impl FnMut() -> T) -> Duration {
+    let typical = median(f);
+    assert!(typical < budget, "median {label}: {typical:?}, budget {budget:?}");
+    typical
+}

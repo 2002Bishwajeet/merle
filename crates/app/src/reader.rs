@@ -34,14 +34,14 @@ use gpui_kit::{
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
     Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
-    img, list, point, prelude::FluentBuilder as _, px,
+    img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
 
 use crate::attachments::{self, Attachments, File};
-use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
+use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust, loading_bar};
 use crate::mail::{Download, Transfer};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -82,6 +82,33 @@ const OVERSCAN_TILES: u32 = 1;
 
 /// How long the tiles beyond the viewport are kept after the last scroll.
 const IDLE: Duration = Duration::from_secs(5);
+
+/// What the reader says with no message selected (docs/DESIGN.md, "States").
+pub const KEY_HINT: &str = "J K to move · Enter to open";
+
+/// How much of the body's width each line's bar fills while it loads, a blank line between two
+/// paragraphs.
+const LOADING_LINES: [Option<f32>; 8] = [
+    Some(1.),
+    Some(0.94),
+    Some(0.97),
+    Some(0.62),
+    None,
+    Some(0.96),
+    Some(0.9),
+    Some(0.45),
+];
+
+/// What the reader shows with no message open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placeholder {
+    /// Nothing, when the list's own empty state says it all.
+    Blank,
+    /// No selection: the [`KEY_HINT`].
+    Hint,
+    /// Why the message selected can't open.
+    Notice(SharedString),
+}
 
 /// How often the progress of downloading attachments is drawn.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -362,7 +389,7 @@ impl PlainText {
 /// The selected message: its header, the remote content bar and its body.
 pub struct Reader {
     message: Option<OpenMessage>,
-    placeholder: SharedString,
+    placeholder: Placeholder,
     view: BodyView,
     remote: Remote,
     /// Whether the quoted history at the end of the body is shown.
@@ -410,7 +437,7 @@ impl Reader {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             message: None,
-            placeholder: "No message selected.".into(),
+            placeholder: Placeholder::Hint,
             view: BodyView::Original,
             remote: Remote::Blocked,
             quoted: false,
@@ -584,11 +611,11 @@ impl Reader {
     }
 
     /// Shows no message, just `placeholder`.
-    pub fn clear(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, placeholder: Placeholder, cx: &mut Context<Self>) {
         self.drop_previews(cx);
         self.message = None;
         self.plain_text = None;
-        self.placeholder = placeholder.into();
+        self.placeholder = placeholder;
         self.drop_page(cx);
         self._render = None;
         self.render_in_flight = None;
@@ -781,16 +808,30 @@ impl Reader {
     /// The sentence shown in place of the body, while there is no body to show.
     pub fn notice(&self) -> Option<SharedString> {
         let Some(message) = &self.message else {
-            return Some(self.placeholder.clone());
+            return match &self.placeholder {
+                Placeholder::Blank => None,
+                Placeholder::Hint => Some(KEY_HINT.into()),
+                Placeholder::Notice(notice) => Some(notice.clone()),
+            };
         };
         match &message.body {
-            Body::Html { .. }
-                if self.page.is_none() && self.view == BodyView::Original && self.failure.is_none() =>
-            {
-                Body::Preparing.notice()
-            }
+            Body::Html { .. } if self.laying_out() => Body::Preparing.notice(),
             body => body.notice(),
         }
+    }
+
+    /// Whether the original layout of an HTML body is still to come.
+    fn laying_out(&self) -> bool {
+        self.page.is_none() && self.view == BodyView::Original && self.failure.is_none()
+    }
+
+    /// Whether the body is on its way: downloading, being read or being laid out.
+    fn loading(&self) -> bool {
+        self.message.as_ref().is_some_and(|message| match &message.body {
+            Body::Fetching | Body::Preparing => true,
+            Body::Html { .. } => self.laying_out(),
+            _ => false,
+        })
     }
 
     /// The HTML on screen: without its quoted history unless that is shown.
@@ -1893,26 +1934,20 @@ impl Reader {
         let muted = cx.theme().muted_foreground;
         let space = cx.theme().spacing_tokens();
         let id = message.message.0;
+        if self.loading() {
+            return self.render_loading(id, cx).into_any_element();
+        }
         if let Some(notice) = self.notice() {
             let notice = BodyNotice::new(("body-notice", id), notice);
-            if matches!(message.body, Body::TooLarge) {
-                let download = ReaderEvent::DownloadAnyway {
-                    account: message.key.account,
-                    message: message.message,
-                };
-                return notice
-                    .on_download(cx.listener(move |_, _, _, cx| cx.emit(download.clone())))
-                    .into_any_element();
-            }
-            if !matches!(message.body, Body::Failed(_)) {
+            if !matches!(message.body, Body::TooLarge) {
                 return notice.into_any_element();
             }
-            let retry = ReaderEvent::Retry {
+            let download = ReaderEvent::DownloadAnyway {
                 account: message.key.account,
                 message: message.message,
             };
             return notice
-                .on_retry(cx.listener(move |_, _, _, cx| cx.emit(retry.clone())))
+                .on_download(cx.listener(move |_, _, _, cx| cx.emit(download.clone())))
                 .into_any_element();
         }
         if let (BodyView::Simplified, _) | (_, Some(_)) = (self.view, &self.failure) {
@@ -1967,6 +2002,41 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// The body's final layout with each line a flat bar at the body's text size, the element
+    /// `("body-loading", id)` labelled with what it waits for.
+    fn render_loading(&self, id: u64, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .id(("body-loading", id))
+            .test_support()
+            .aria_label(self.notice().unwrap_or_default())
+            .w_full()
+            .max_w(theme::reader_text_width())
+            .children(LOADING_LINES.iter().enumerate().map(|(index, share)| {
+                h_flex()
+                    .id(("body-loading-line", index))
+                    .test_support()
+                    .w_full()
+                    .h(TextRole::Reader.line_height())
+                    .children(share.map(|share| loading_bar(TextRole::Reader, theme).w(relative(share))))
+            }))
+    }
+
+    /// A body that didn't download, in place of the body, with Retry.
+    fn render_failed(&self, message: &OpenMessage, cx: &Context<Self>) -> EmptyState {
+        let retry = ReaderEvent::Retry {
+            account: message.key.account,
+            message: message.message,
+        };
+        EmptyState::error(
+            self.notice().unwrap_or_default(),
+            "retry-download",
+            cx.listener(move |_, _, _, cx| cx.emit(retry.clone())),
+        )
+    }
+}
+
 impl Focusable for Reader {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1981,7 +2051,11 @@ impl Render for Reader {
                 .flex_1()
                 .min_w_0()
                 .track_focus(&self.focus_handle)
-                .child(EmptyState::new(self.placeholder.clone()));
+                .children(match &self.placeholder {
+                    Placeholder::Blank => None,
+                    Placeholder::Hint => Some(EmptyState::quiet(KEY_HINT)),
+                    Placeholder::Notice(notice) => Some(EmptyState::empty(notice.clone())),
+                });
         };
         let reader = cx.entity().downgrade();
         let viewport = self.viewport;
@@ -2032,10 +2106,11 @@ impl Render for Reader {
                 this.scroll_by(this.page_height(window), cx);
             }))
             .size_full();
-        let body = match &self.plain_text {
-            Some(plain_text) => body.child(render_plain_text(plain_text, id, cx)),
-            None => body.overflow_y_scroll().track_scroll(&self.scroll).child(
-                column().child(
+        let body = match (&message.body, &self.plain_text) {
+            (Body::Failed(_), _) => body.child(self.render_failed(&message, cx)),
+            (_, Some(plain_text)) => body.child(render_plain_text(plain_text, id, cx)),
+            (_, None) => body.overflow_y_scroll().track_scroll(&self.scroll).child(
+                column().pb(cx.theme().spacing_tokens().xl).child(
                     div()
                         .id(("message-content", id))
                         .relative()
@@ -3266,6 +3341,83 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_body_on_its_way_shows_flat_bars_at_the_reader_text_size(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, _) = open_reader(cx, message(3, Body::Fetching)).await;
+        let (label, notice, lines, bars, (line_height, text_size)) = cx
+            .update_window(window, |_, window, cx| {
+                let label = window
+                    .try_find(("body-loading", 3u64))
+                    .and_then(|loading| loading.label().map(str::to_owned));
+                let lines: Vec<_> = (0..LOADING_LINES.len())
+                    .map(|index| window.find(("body-loading-line", index)).bounds())
+                    .collect();
+                let field = cx.theme().skeleton;
+                let bars: Vec<f32> = window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| quad.background == gpui_kit::Background::from(field))
+                    .map(|quad| (quad.bounds.size.height.as_f32() / window.scale_factor()).round())
+                    .collect();
+                let rem = window.rem_size();
+                let role = TextRole::Reader;
+                let sizes = (
+                    f32::from(role.line_height().to_pixels(rem)).round(),
+                    f32::from(role.size().to_pixels(rem)).round(),
+                );
+                (
+                    label,
+                    window.try_find(("body-notice", 3u64)).is_some(),
+                    lines,
+                    bars,
+                    sizes,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            (label.as_deref(), notice),
+            (Some("Downloading the message…"), false)
+        );
+        assert!(
+            lines
+                .windows(2)
+                .all(|pair| f32::from(pair[1].top() - pair[0].top()).round() == line_height),
+            "a line's pitch: {lines:?}"
+        );
+        let filled = LOADING_LINES.iter().flatten().count();
+        assert!(
+            bars.len() >= filled && bars.iter().all(|&height| height == text_size),
+            "a bar the body's text size on each of {filled} lines: {bars:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_body_that_failed_to_download_shows_the_error_state_with_retry(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, _) = open_reader(cx, message(3, Body::Failed("timed out".into()))).await;
+        let (state, body, retry) = cx
+            .update_window(window, |_, window, _| {
+                let body = ("message-body", 3u64);
+                let state = window
+                    .within(body)
+                    .try_find_by_label("The message didn't download: timed out")
+                    .map(|state| state.bounds());
+                (
+                    state,
+                    window.find(body).bounds(),
+                    window.try_find("retry-download").is_some(),
+                )
+            })
+            .unwrap();
+        let state = state.expect("the error state in place of the body");
+        let off_centre = (
+            f32::from(state.center().x - body.center().x).abs().round(),
+            f32::from(state.center().y - body.center().y).abs().round(),
+        );
+        assert_eq!((off_centre, retry), ((0., 0.), true));
+    }
+
+    #[gpui_kit::test]
     async fn a_failed_render_falls_back_to_the_simplified_text(cx: &mut TestAppContext) {
         let reader = cx.new(|cx| {
             let mut reader = Reader::new(cx);
@@ -3972,7 +4124,7 @@ mod tests {
         for leave in [
             (|reader, cx| reader.show(message(2, Body::text("Another")), cx))
                 as fn(&mut Reader, &mut Context<Reader>),
-            |reader, cx| reader.clear("No message selected.", cx),
+            |reader, cx| reader.clear(Placeholder::Hint, cx),
         ] {
             let (window, reader) = selected_page(cx, "<p>An apple.</p>").await;
             let focused = cx
