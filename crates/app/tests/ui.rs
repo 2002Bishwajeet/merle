@@ -2047,13 +2047,18 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
     let buttons = toolbar_buttons(cx, *window);
     let toolbar = bounds_of(cx, *window, "reader-toolbar");
     let header = bounds_of(cx, *window, "reader-header");
-    let tooltips: Vec<_> = buttons.iter().map(|button| button.description().map(str::to_owned)).collect();
+    let tooltips: Vec<_> = buttons
+        .iter()
+        .map(|button| button.description().map(str::to_owned))
+        .collect();
     assert_eq!(
         tooltips[..4],
         ["Archive", "Delete", "Snooze", "Move"].map(|label| Some(label.to_owned()))
     );
     assert!(
-        tooltips[4].as_deref().is_some_and(|label| label.starts_with("Mark ")),
+        tooltips[4]
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Mark ")),
         "{:?}",
         tooltips[4]
     );
@@ -2070,7 +2075,10 @@ async fn the_reader_toolbar_groups_labelled_32_px_buttons_split_by_rules(cx: &mu
         "a rule splits Archive Delete | Snooze Move | Mark unread: {bounds:?}"
     );
     assert_eq!(toolbar.size.height, px(48.));
-    assert!(toolbar.bottom() <= header.top(), "toolbar {toolbar:?} over header {header:?}");
+    assert!(
+        toolbar.bottom() <= header.top(),
+        "toolbar {toolbar:?} over header {header:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -2109,7 +2117,10 @@ async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mu
         subject.size.height >= px(28.) && f32::from(subject.size.height) % 28. == 0.,
         "the subject is set in 28 px lines: {subject:?}"
     );
-    assert!(chip.left() > subject.left() && chip.top() < subject.bottom(), "chip {chip:?}");
+    assert!(
+        chip.left() > subject.left() && chip.top() < subject.bottom(),
+        "chip {chip:?}"
+    );
     assert_eq!(avatar.size, size(px(40.), px(40.)));
     assert!(
         avatar.top() >= subject.bottom()
@@ -2131,7 +2142,8 @@ async fn original_and_simplified_is_a_segmented_control(cx: &mut TestAppContext)
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let reader = reader(cx, inbox);
     let selected = |cx: &mut TestAppContext| {
-        ["show-original", "show-simplified"].map(|id| find_in(cx, *window, id).and_then(|button| button.selected()))
+        ["show-original", "show-simplified"]
+            .map(|id| find_in(cx, *window, id).and_then(|button| button.selected()))
     };
     let original = selected(cx);
     click(cx, *window, "show-simplified");
@@ -2178,8 +2190,12 @@ async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut
 #[gpui_kit::test]
 async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let [bar, load, always] =
-        ["remote-bar", "toggle-remote-content", "always-load-remote-content"].map(|id| bounds_of(cx, *window, id));
+    let [bar, load, always] = [
+        "remote-bar",
+        "toggle-remote-content",
+        "always-load-remote-content",
+    ]
+    .map(|id| bounds_of(cx, *window, id));
     let content = cx
         .update_window(*window, |_, window, _| {
             window.find(("message-content", NEWEST_NEWSLETTER)).bounds()
@@ -2191,7 +2207,9 @@ async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) 
         "aligned to the body column: {bar:?}, {content:?}"
     );
     assert!(
-        load.right() < always.left() && always.right() <= bar.right() && (always.center().y - bar.center().y).abs() < px(1.),
+        load.right() < always.left()
+            && always.right() <= bar.right()
+            && (always.center().y - bar.center().y).abs() < px(1.),
         "one line: load {load:?}, always {always:?} in {bar:?}"
     );
 }

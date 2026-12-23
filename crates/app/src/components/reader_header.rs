@@ -98,9 +98,9 @@ impl Trust {
             Signature::None => None,
             Signature::Verified(signer) => Some(format!("Signed by {signer}")),
             Signature::Accepted(signer) => Some(format!("Signed by {signer} · Key not verified")),
-            Signature::Undecided(signer, origin) => {
-                Some(format!("Signed by {signer} · Key not verified, offered by {origin}"))
-            }
+            Signature::Undecided(signer, origin) => Some(format!(
+                "Signed by {signer} · Key not verified, offered by {origin}"
+            )),
             Signature::Rejected(signer) => Some(format!("Signed by {signer} with a key you rejected")),
             Signature::UnknownKey(address) => Some(format!("Signed · No key for {address} to check it")),
             Signature::OtherSigner(address) => Some(format!("Signed by {address}, not the sender")),
@@ -269,20 +269,18 @@ impl RenderOnce for ReaderHeader {
                     )
                     .when_some(self.folder, |line, folder| {
                         line.child(
-                            h_flex()
-                                .h(TextRole::Subject.line_height())
-                                .child(
-                                    h_flex()
-                                        .id("folder-chip")
-                                        .test_support()
-                                        .h(theme::chip_height())
-                                        .px(space.sm)
-                                        .rounded(theme::chip_radius())
-                                        .bg(theme.secondary)
-                                        .text_role(TextRole::Chip)
-                                        .text_color(theme.foreground)
-                                        .child(folder),
-                                ),
+                            h_flex().h(TextRole::Subject.line_height()).child(
+                                h_flex()
+                                    .id("folder-chip")
+                                    .test_support()
+                                    .h(theme::chip_height())
+                                    .px(space.sm)
+                                    .rounded(theme::chip_radius())
+                                    .bg(theme.secondary)
+                                    .text_role(TextRole::Chip)
+                                    .text_color(theme.foreground)
+                                    .child(folder),
+                            ),
                         )
                     }),
             )
@@ -339,18 +337,15 @@ impl RenderOnce for ReaderHeader {
                         .child(Icon::new(line.tone.icon()).small()),
                 )
                 .child(div().min_w_0().child(line.text))
-                .when_some(
-                    self.on_review_key.filter(|_| line.review_key),
-                    |line, handler| {
-                        line.child(
-                            Button::new("review-key")
-                                .ghost()
-                                .small()
-                                .label("Review key")
-                                .on_click(move |event, window, cx| handler(event, window, cx)),
-                        )
-                    },
-                )
+                .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
+                    line.child(
+                        Button::new("review-key")
+                            .ghost()
+                            .small()
+                            .label("Review key")
+                            .on_click(move |event, window, cx| handler(event, window, cx)),
+                    )
+                })
         });
         v_flex().gap(space.lg).child(subject).child(
             h_flex()
@@ -426,7 +421,12 @@ mod tests {
         let line = line(&trust(true, Signature::Verified("Alice".into())));
         assert_eq!(
             (line.text.as_ref(), line.tone, line.review_key, line.tone.icon()),
-            ("Encrypted · Signed by Alice", Tone::Ok, false, IconName::BadgeCheck)
+            (
+                "Encrypted · Signed by Alice",
+                Tone::Ok,
+                false,
+                IconName::BadgeCheck
+            )
         );
     }
 
@@ -434,7 +434,12 @@ mod tests {
     fn a_failed_signature_is_in_error() {
         for signature in [Signature::Bad, Signature::Rejected("Alice".into())] {
             let line = line(&trust(false, signature));
-            assert_eq!((line.tone, line.review_key), (Tone::Failed, false), "{}", line.text);
+            assert_eq!(
+                (line.tone, line.review_key),
+                (Tone::Failed, false),
+                "{}",
+                line.text
+            );
         }
     }
 
@@ -467,7 +472,12 @@ mod tests {
             Signature::Unverified("Carol".into(), "the certificate has expired".into()),
         ] {
             let line = line(&trust(false, signature));
-            assert_eq!((line.tone, line.review_key), (Tone::Unchecked, false), "{}", line.text);
+            assert_eq!(
+                (line.tone, line.review_key),
+                (Tone::Unchecked, false),
+                "{}",
+                line.text
+            );
         }
     }
 
@@ -481,7 +491,10 @@ mod tests {
         let line = line(&trust);
         assert_eq!(
             (line.text.as_ref(), line.tone),
-            ("Encrypted · Can't decrypt: none of your keys opens it", Tone::Failed)
+            (
+                "Encrypted · Can't decrypt: none of your keys opens it",
+                Tone::Failed
+            )
         );
     }
 

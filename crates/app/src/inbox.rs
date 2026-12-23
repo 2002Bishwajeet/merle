@@ -736,7 +736,13 @@ impl Inbox {
     /// Who `message` went to, with `account`'s own address as "me".
     fn recipients_of(&self, account: AccountId, message: MessageId, cx: &App) -> String {
         let mail = self.mail.read(cx);
-        let Some(envelope) = mail.store().message(message).ok().flatten().map(|stored| stored.envelope) else {
+        let Some(envelope) = mail
+            .store()
+            .message(message)
+            .ok()
+            .flatten()
+            .map(|stored| stored.envelope)
+        else {
             return String::new();
         };
         let own = mail
@@ -2794,11 +2800,7 @@ impl Inbox {
                 .icon_only(icon_only)
                 .disabled_because((!selected).then_some("Select a message first"))
         };
-        let rule = || {
-            Separator::vertical()
-                .h(TextRole::List.line_height())
-                .mx(space.xs)
-        };
+        let rule = || Separator::vertical().h(TextRole::List.line_height()).mx(space.xs);
         let snooze = match self.listing {
             Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),

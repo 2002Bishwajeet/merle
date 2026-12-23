@@ -1771,16 +1771,13 @@ impl Reader {
             (RemoteState::Loaded, _) => "Images loaded".into(),
             (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
         };
-        let why = decrypted.then_some(
-            "A tampered message could use remote images and styles to leak what it says.",
-        );
+        let why = decrypted
+            .then_some("A tampered message could use remote images and styles to leak what it says.");
         let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let dot = || div().flex_shrink_0().child("·");
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id).ghost().small().label(label)
-        };
+        let button = |id: &'static str, label: &'static str| Button::new(id).ghost().small().label(label);
         Some(
             column().pb(space.md).child(
                 h_flex()
@@ -1801,7 +1798,9 @@ impl Reader {
                             .min_w_0()
                             .truncate()
                             .child(text)
-                            .when_some(why, |text, why| text.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))),
+                            .when_some(why, |text, why| {
+                                text.tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+                            }),
                     )
                     .when(self.can_retry(), |bar| {
                         bar.child(dot()).child(
@@ -1860,22 +1859,31 @@ impl Reader {
     /// window's action so its key shows in the tooltip.
     fn render_reply(&self, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
-        let button = |id: &'static str, icon: IconName, label: &'static str, action: &dyn gpui_kit::Action| {
-            let action = action.boxed_clone();
-            Button::new(id)
-                .icon(Icon::new(icon))
-                .label(label)
-                .h(theme::control_height())
-                .tooltip_with_action(label, action.as_ref(), Some(crate::inbox::WINDOW_KEY_CONTEXT))
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        };
+        let button =
+            |id: &'static str, icon: IconName, label: &'static str, action: &dyn gpui_kit::Action| {
+                let action = action.boxed_clone();
+                Button::new(id)
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .h(theme::control_height())
+                    .tooltip_with_action(label, action.as_ref(), Some(crate::inbox::WINDOW_KEY_CONTEXT))
+                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+            };
         column().flex_shrink_0().pt(space.lg).pb(space.xl).child(
             h_flex()
                 .id("reply-actions")
                 .test_support()
                 .gap(space.sm)
                 .child(button("reply", IconName::Reply, "Reply", &crate::inbox::Reply).outline())
-                .child(button("reply-all", IconName::ReplyAll, "Reply all", &crate::inbox::ReplyAll).ghost())
+                .child(
+                    button(
+                        "reply-all",
+                        IconName::ReplyAll,
+                        "Reply all",
+                        &crate::inbox::ReplyAll,
+                    )
+                    .ghost(),
+                )
                 .child(button("forward", IconName::Forward, "Forward", &crate::inbox::Forward).ghost()),
         )
     }

@@ -1,6 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, FontWeight, IntoElement, ParentElement as _, RenderOnce, Rems, SharedString, Styled as _, Window,
+    App, FontWeight, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
 };
 
 use crate::theme::{self, StyledText as _, TextRole};

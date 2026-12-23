@@ -1885,17 +1885,14 @@ impl Render for SettingsScreen {
                     ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        SettingsPanel::new("settings-pages")
-                            .default_selected_index(SelectIndex {
-                                page_ix: self.first_page,
-                                group_ix: None,
-                            })
-                            .pages(pages),
-                    ),
+                div().flex_1().min_h_0().child(
+                    SettingsPanel::new("settings-pages")
+                        .default_selected_index(SelectIndex {
+                            page_ix: self.first_page,
+                            group_ix: None,
+                        })
+                        .pages(pages),
+                ),
             )
     }
 }
