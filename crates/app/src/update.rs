@@ -133,7 +133,7 @@ fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
         .build()?
         .check()?;
     match update {
-        Some(update) if is_signed(&signed, &update, &platform_key()) => Ok(Some(update)),
+        Some(update) if is_signed(&signed, &update) => Ok(Some(update)),
         _ => Err(Error::Network(
             "the manifest changed after its signature was checked".to_owned(),
         )),
@@ -173,9 +173,13 @@ fn platform_key() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+fn is_signed(signed: &RemoteRelease, update: &Update) -> bool {
+    is_signed_for(signed, update, &platform_key())
+}
+
 /// Whether `update` is the release `signed` offers: its version, and the package and format `signed`
 /// lists for `platform`, not another platform's or format's.
-fn is_signed(signed: &RemoteRelease, update: &Update, platform: &str) -> bool {
+fn is_signed_for(signed: &RemoteRelease, update: &Update, platform: &str) -> bool {
     let entry = match &signed.data {
         RemoteReleaseData::Dynamic(entry) => Some(entry),
         RemoteReleaseData::Static { platforms } => platforms.get(platform),
@@ -800,12 +804,11 @@ mod tests {
             signature: signer.sign(b"Merle 0.2.0 as an AppImage"),
             ..update.clone()
         };
-        let platform = platform_key();
         assert_eq!(
             [
-                is_signed(&signed, &update, &platform),
-                is_signed(&signed, &later, &platform),
-                is_signed(&signed, &older_package, &platform)
+                is_signed(&signed, &update),
+                is_signed(&signed, &later),
+                is_signed(&signed, &older_package)
             ],
             [true, false, false]
         );
@@ -827,13 +830,17 @@ mod tests {
             platforms.insert(key.to_owned(), mine);
             signed
         };
-        assert!(is_signed(&with(&platform_key()), &update, &platform_key()));
-        assert!(!is_signed(&with("elsewhere-x86_64"), &update, &platform_key()));
+        assert!(is_signed_for(&with(&platform_key()), &update, &platform_key()));
+        assert!(!is_signed_for(
+            &with("elsewhere-x86_64"),
+            &update,
+            &platform_key()
+        ));
         let other_format = Update {
             format: cargo_packager_updater::UpdateFormat::Nsis,
             ..update
         };
-        assert!(!is_signed(&signed, &other_format, &platform_key()));
+        assert!(!is_signed_for(&signed, &other_format, &platform_key()));
     }
 
     #[test]
