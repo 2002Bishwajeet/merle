@@ -3521,6 +3521,26 @@ mod tests {
         }
     }
 
+    /// The listed threads as the store has them, and whether the compose pane is open.
+    fn mail_state(demo: &Demo, cx: &mut TestAppContext) -> (Vec<ThreadRow>, bool) {
+        cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            let store = inbox.mail.read(cx).store();
+            let mailbox = inbox.current_mailbox().expect("a mailbox is shown");
+            let threads = store.threads(mailbox).unwrap();
+            (
+                store.thread_rows(mailbox, &threads).unwrap(),
+                inbox.compose.is_some(),
+            )
+        })
+    }
+
+    fn press(demo: &Demo, cx: &mut TestAppContext, key: &str) {
+        cx.update_window(demo.window, |_, window, cx| window.press(key, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     #[gpui_kit::test]
     async fn a_draft_opened_from_drafts_saves_back_to_the_same_draft_and_one_written_elsewhere_replaces_its_copy(
         cx: &mut TestAppContext,
@@ -4307,26 +4327,6 @@ mod tests {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });
-    }
-
-    /// The listed threads as the store has them, and whether the compose pane is open.
-    fn mail_state(demo: &Demo, cx: &mut TestAppContext) -> (Vec<ThreadRow>, bool) {
-        cx.update(|cx| {
-            let inbox = demo.inbox.read(cx);
-            let store = inbox.mail.read(cx).store();
-            let mailbox = inbox.current_mailbox().expect("a mailbox is shown");
-            let threads = store.threads(mailbox).unwrap();
-            (
-                store.thread_rows(mailbox, &threads).unwrap(),
-                inbox.compose.is_some(),
-            )
-        })
-    }
-
-    fn press(demo: &Demo, cx: &mut TestAppContext, key: &str) {
-        cx.update_window(demo.window, |_, window, cx| window.press(key, cx))
-            .unwrap();
-        cx.run_until_parked();
     }
 
     #[gpui_kit::test]

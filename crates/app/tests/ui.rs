@@ -148,6 +148,74 @@ async fn composing(cx: &mut TestAppContext) -> Opened {
     opened
 }
 
+/// Sends one pointer event to the window, as the platform would.
+fn pointer(cx: &mut TestAppContext, window: AnyWindowHandle, event: impl gpui_kit::InputEvent) {
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(event.to_platform_input(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn moved(cx: &mut TestAppContext, window: AnyWindowHandle, position: gpui_kit::Point<gpui_kit::Pixels>) {
+    pointer(
+        cx,
+        window,
+        gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui_kit::MouseButton::Left),
+            modifiers: Modifiers::default(),
+        },
+    );
+}
+
+fn button(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    down: bool,
+    click_count: usize,
+) {
+    let (button, modifiers) = (gpui_kit::MouseButton::Left, Modifiers::default());
+    match down {
+        true => pointer(
+            cx,
+            window,
+            gpui_kit::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            },
+        ),
+        false => pointer(
+            cx,
+            window,
+            gpui_kit::MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            },
+        ),
+    }
+}
+
+fn saved_list_width(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> u32 {
+    cx.update(|cx| {
+        inbox
+            .read(cx)
+            .mail()
+            .read(cx)
+            .store()
+            .settings()
+            .unwrap()
+            .list_width
+    })
+}
+
 #[gpui_kit::test]
 async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
     let opened = replying(cx).await;
@@ -2456,32 +2524,6 @@ async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    let rem = 14.;
-    let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
-    assert_eq!(width(cx), px(28. * rem));
-    for (asked, kept) in [(400, 400), (10, 22 * 14), (5000, 36 * 14)] {
-        cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(asked, cx)));
-        settle(cx, *window);
-        let saved = cx.update(|cx| {
-            inbox
-                .read(cx)
-                .mail()
-                .read(cx)
-                .store()
-                .settings()
-                .unwrap()
-                .list_width
-        });
-        assert_eq!(
-            (saved, width(cx)),
-            (kept, px(f32::from(u16::try_from(kept).unwrap())))
-        );
-    }
-}
-
-#[gpui_kit::test]
 async fn the_one_pane_reader_has_a_back_control_to_the_list_at_its_row(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     resize(cx, *window, 900., 700.);
@@ -2522,74 +2564,6 @@ async fn archiving_or_deleting_the_thread_open_in_one_pane_shows_the_list(cx: &m
     assert_eq!((archived, deleted), ((true, true), (true, true)));
 }
 
-/// Sends one pointer event to the window, as the platform would.
-fn pointer(cx: &mut TestAppContext, window: AnyWindowHandle, event: impl gpui_kit::InputEvent) {
-    cx.update_window(window, |_, window, cx| {
-        window.dispatch_event(event.to_platform_input(), cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-}
-
-fn moved(cx: &mut TestAppContext, window: AnyWindowHandle, position: gpui_kit::Point<gpui_kit::Pixels>) {
-    pointer(
-        cx,
-        window,
-        gpui_kit::MouseMoveEvent {
-            position,
-            pressed_button: Some(gpui_kit::MouseButton::Left),
-            modifiers: Modifiers::default(),
-        },
-    );
-}
-
-fn button(
-    cx: &mut TestAppContext,
-    window: AnyWindowHandle,
-    position: gpui_kit::Point<gpui_kit::Pixels>,
-    down: bool,
-    click_count: usize,
-) {
-    let (button, modifiers) = (gpui_kit::MouseButton::Left, Modifiers::default());
-    match down {
-        true => pointer(
-            cx,
-            window,
-            gpui_kit::MouseDownEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-                first_mouse: false,
-            },
-        ),
-        false => pointer(
-            cx,
-            window,
-            gpui_kit::MouseUpEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-            },
-        ),
-    }
-}
-
-fn saved_list_width(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> u32 {
-    cx.update(|cx| {
-        inbox
-            .read(cx)
-            .mail()
-            .read(cx)
-            .store()
-            .settings()
-            .unwrap()
-            .list_width
-    })
-}
-
 #[gpui_kit::test]
 async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_resets(
     cx: &mut TestAppContext,
@@ -2628,22 +2602,6 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
         button(cx, *window, edge, false, count);
     }
     let reset = (width(cx), saved_list_width(cx, inbox));
-    assert_eq!(
-        (default, followed, narrowest, widest, dropped, reset),
-        (
-            px(28. * 14.),
-            (px(450.), 28 * 14),
-            px(22. * 14.),
-            px(36. * 14.),
-            (px(420.), 420),
-            (px(28. * 14.), 28 * 14)
-        )
-    );
-}
-
-#[gpui_kit::test]
-async fn the_layout_is_one_pane_at_999_px_and_two_panes_at_1000(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
     let panes = |cx: &mut TestAppContext, width: f32| {
         resize(cx, *window, width, 800.);
         (
@@ -2651,5 +2609,43 @@ async fn the_layout_is_one_pane_at_999_px_and_two_panes_at_1000(cx: &mut TestApp
             is_shown(cx, *window, "reader-toolbar"),
         )
     };
-    assert_eq!((panes(cx, 999.), panes(cx, 1000.)), ((true, false), (true, true)));
+    let breakpoint = (panes(cx, 999.), panes(cx, 1000.));
+    assert_eq!(
+        (default, followed, narrowest, widest, dropped, reset, breakpoint),
+        (
+            px(28. * 14.),
+            (px(450.), 28 * 14),
+            px(22. * 14.),
+            px(36. * 14.),
+            (px(420.), 420),
+            (px(28. * 14.), 28 * 14),
+            ((true, false), (true, true))
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let rem = 14.;
+    let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
+    assert_eq!(width(cx), px(28. * rem));
+    for (asked, kept) in [(400, 400), (10, 22 * 14), (5000, 36 * 14)] {
+        cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(asked, cx)));
+        settle(cx, *window);
+        let saved = cx.update(|cx| {
+            inbox
+                .read(cx)
+                .mail()
+                .read(cx)
+                .store()
+                .settings()
+                .unwrap()
+                .list_width
+        });
+        assert_eq!(
+            (saved, width(cx)),
+            (kept, px(f32::from(u16::try_from(kept).unwrap())))
+        );
+    }
 }

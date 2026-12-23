@@ -230,6 +230,52 @@ mod tests {
         path
     }
 
+    /// A store at the schema version before snippets, holding a body for each of `texts`.
+    fn store_from_before_snippets(dir: &TempDir, texts: &[&str]) -> std::path::PathBuf {
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN snippet"))
+            .unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
+            [],
+        )
+        .unwrap();
+        for (id, text) in (1..).zip(texts) {
+            conn.execute(
+                "INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (?1, 1, '', '', '', '')",
+                [id],
+            )
+            .unwrap();
+            let raw = format!("Subject: Note\r\nContent-Type: text/plain\r\n\r\n{text}\r\n");
+            conn.execute(
+                "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, 1)",
+                rusqlite::params![id, miniz_oxide::deflate::compress_to_vec(raw.as_bytes(), 6)],
+            )
+            .unwrap();
+        }
+        path
+    }
+
+    fn snippets(store: &Store) -> Vec<String> {
+        store
+            .conn
+            .prepare("SELECT snippet FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
     #[test]
     fn reopens_with_the_same_key() {
         let dir = TempDir::new().unwrap();
@@ -330,52 +376,6 @@ mod tests {
             let uids = store.uids(MailboxId(1)).unwrap();
             assert_eq!(uids, [Uid::new(7).unwrap()], "from version {applied}");
         }
-    }
-
-    /// A store at the schema version before snippets, holding a body for each of `texts`.
-    fn store_from_before_snippets(dir: &TempDir, texts: &[&str]) -> std::path::PathBuf {
-        let before = MIGRATIONS
-            .iter()
-            .position(|sql| sql.contains("ADD COLUMN snippet"))
-            .unwrap();
-        let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
-        conn.execute(
-            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
-            [],
-        )
-        .unwrap();
-        for (id, text) in (1..).zip(texts) {
-            conn.execute(
-                "INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (?1, 1, '', '', '', '')",
-                [id],
-            )
-            .unwrap();
-            let raw = format!("Subject: Note\r\nContent-Type: text/plain\r\n\r\n{text}\r\n");
-            conn.execute(
-                "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, 1)",
-                rusqlite::params![id, miniz_oxide::deflate::compress_to_vec(raw.as_bytes(), 6)],
-            )
-            .unwrap();
-        }
-        path
-    }
-
-    fn snippets(store: &Store) -> Vec<String> {
-        store
-            .conn
-            .prepare("SELECT snippet FROM messages ORDER BY id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
     }
 
     #[test]
