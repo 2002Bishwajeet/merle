@@ -674,13 +674,32 @@ impl Inbox {
         }
     }
 
-    /// What `listing` shows while it has no rows: loading rows while an account it lists syncs,
-    /// inbox zero in an Inbox, one sentence anywhere else.
+    /// Whether `state`'s sync is fetching mail `listing` shows: a mailbox listed that it reports
+    /// progress in or has never synced, or anything listed across accounts.
+    fn fetches_listed(&self, listing: &Listing, state: &AccountState) -> bool {
+        if state.status != Status::Syncing {
+            return false;
+        }
+        let Listing::Place(place) = listing else {
+            return true;
+        };
+        let fetching = state.progress.as_ref().map(|progress| progress.mailbox.as_str());
+        self.mailboxes.iter().any(|mailbox| {
+            mailbox.account == state.account.id
+                && place.lists(mailbox)
+                && (mailbox.uid_validity.is_none() || fetching == Some(mailbox.name.as_str()))
+        })
+    }
+
+    /// What `listing` shows while it has no rows: loading rows while sync fetches a mailbox it
+    /// lists, inbox zero in an Inbox, one sentence anywhere else.
     fn empty(&self, listing: &Listing, cx: &App) -> Empty {
-        let syncing =
-            self.mail.read(cx).accounts().iter().any(|state| {
-                state.status == Status::Syncing && self.lists_account(listing, state.account.id)
-            });
+        let syncing = self
+            .mail
+            .read(cx)
+            .accounts()
+            .iter()
+            .any(|state| self.fetches_listed(listing, state));
         let (role, label) = match listing {
             Listing::Place(Place::Unified(role)) => (Some(*role), String::new()),
             Listing::Place(Place::Mailbox(id)) => self
@@ -808,10 +827,26 @@ impl Inbox {
                 BodyState::Fetching => Body::Fetching,
                 BodyState::Offline => Body::Offline,
                 BodyState::TooLarge => Body::TooLarge,
-                BodyState::Failed(error) => Body::Failed(error.into()),
+                BodyState::Failed(error) => Body::Failed(self.failure(error, account, cx).into()),
             };
         }
         self.reader.update(cx, |reader, cx| reader.show(message, cx));
+    }
+
+    /// Why a body didn't download, and when `account`'s sync last caught up if it has.
+    fn failure(&self, error: String, account: AccountId, cx: &App) -> String {
+        let accounts = self.mail.read(cx).accounts();
+        let synced = accounts
+            .iter()
+            .find(|state| state.account.id == account)
+            .and_then(|state| state.synced_at);
+        match synced {
+            Some(at) => {
+                let when = dates::when(at, SystemTime::now(), &self.zone);
+                format!("{error} (mail last synced {when})")
+            }
+            None => error,
+        }
     }
 
     /// Who `message` went to, with `account`'s own address as "me".
@@ -3783,10 +3818,21 @@ mod tests {
             })
         });
         let (window, view) = opening.await.expect("open the inbox window");
-        let refused = Err(engine::Error::Protocol("BAD try again".into()));
-        mail.update(cx, |mail, cx| mail.report_body(account, message, refused, cx));
+        let refused = || Err(engine::Error::Protocol("BAD try again".into()));
+        mail.update(cx, |mail, cx| mail.report_body(account, message, refused(), cx));
         let reader = cx.update(|cx| view.read(cx).reader().clone());
         let failed = cx.update(|cx| reader.read(cx).notice());
+        mail.update(cx, |mail, cx| {
+            mail.report_sync(account, SyncEvent::Watching, cx);
+            mail.report_body(account, message, refused(), cx);
+        });
+        cx.run_until_parked();
+        let last_good = cx.update(|cx| reader.read(cx).notice()).unwrap_or_default();
+        assert!(
+            last_good
+                .starts_with("The message didn't download: protocol error: BAD try again (mail last synced "),
+            "says when it was last good once sync has caught up: {last_good}"
+        );
         let mut store = mail_store::Store::open(&database, &key).unwrap();
         store
             .save_body(message, b"Content-Type: text/plain\r\n\r\nHere at last.\r\n")
@@ -4251,7 +4297,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_mailbox_with_no_rows_shows_loading_rows_while_its_account_syncs(cx: &mut TestAppContext) {
+    async fn a_mailbox_with_no_rows_shows_loading_rows_only_while_sync_fetches_it(cx: &mut TestAppContext) {
         use gpui_kit::test::TestQueryExt as _;
 
         let demo = Demo::open(cx, 0).await;
@@ -4283,12 +4329,18 @@ mod tests {
             })
             .unwrap()
         };
-        let syncing = SyncEvent::Progress {
-            mailbox: "INBOX".into(),
+        let fetching = |mailbox: &str| SyncEvent::Progress {
+            mailbox: mailbox.into(),
             done: 1,
             total: 5,
         };
-        let (rows, bars, height, empty) = shown(cx, syncing);
+        let (rows, _, _, empty) = shown(cx, fetching("INBOX"));
+        assert_eq!(
+            (rows.len(), empty),
+            (0, true),
+            "another folder's sync leaves Drafts on its empty state"
+        );
+        let (rows, bars, height, empty) = shown(cx, fetching("Drafts"));
         assert_eq!(
             (rows.len(), empty),
             (3, false),
@@ -4305,6 +4357,46 @@ mod tests {
         );
         let (rows, _, _, empty) = shown(cx, SyncEvent::Watching);
         assert_eq!((rows.len(), empty), (0, true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_mailbox_sync_has_never_fetched_shows_loading_rows_whatever_it_fetches_first(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 0).await;
+        let account = cx.update(|cx| demo.mail.read(cx).accounts()[0].account.id);
+        demo.mail.update(cx, |mail, cx| {
+            let unsynced = engine::Mailbox {
+                name: "Projects".into(),
+                delimiter: Some('/'),
+                role: None,
+                sync: None,
+            };
+            mail.store_mut().save_mailbox(account, &unsynced).unwrap();
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        demo.run(cx, &|inbox, window, cx| {
+            let projects = inbox.mailboxes.iter().find(|mailbox| mailbox.name == "Projects");
+            inbox.select(Place::Mailbox(projects.unwrap().id), window, cx);
+        });
+        let loading = |cx: &mut TestAppContext, event| {
+            demo.mail
+                .update(cx, |mail, cx| mail.report_sync(account, event, cx));
+            cx.run_until_parked();
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(("loading-row", 0usize)).is_some()
+            })
+            .unwrap()
+        };
+        let inbox = SyncEvent::Progress {
+            mailbox: "INBOX".into(),
+            done: 1,
+            total: 5,
+        };
+        assert!(loading(cx, inbox), "first sync: its mail is still to come");
+        assert!(!loading(cx, SyncEvent::Watching));
     }
 
     #[gpui_kit::test]

@@ -24,6 +24,7 @@
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
 //! status offline      show the last account offline (or syncing, refused, no-password)
+//! fetching Drafts     show the last account's sync fetching that mailbox
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -41,7 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::autoconfig::{self, Net};
-use engine::{MailKey, MailboxRole, Uid};
+use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
@@ -118,6 +119,7 @@ enum Command {
     WaitIdle(Duration),
     Appearance(ThemeMode),
     Status(Status),
+    Fetching(String),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -227,6 +229,8 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         }),
+        "fetching" if !argument.is_empty() => Command::Fetching(argument.into()),
+        "fetching" => return Err("fetching: missing mailbox".into()),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
             "failed" => Waiting::Failed,
@@ -504,6 +508,23 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"status\":\"{status:?}\""))
+            }
+            Command::Fetching(mailbox) => {
+                let mail = self.mail.clone();
+                let event = SyncEvent::Progress {
+                    mailbox: mailbox.clone(),
+                    done: 1,
+                    total: 5,
+                };
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        mail.report_sync(account.ok_or("fetching: seed a demo account first")?, event, cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"fetching\":{mailbox:?}"))
             }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
@@ -919,6 +940,11 @@ mod tests {
             Ok(Some(Command::Status(Status::LoginRefused)))
         );
         assert_eq!(parse("body failed"), Ok(Some(Command::Body(Waiting::Failed))));
+        assert_eq!(
+            parse("fetching Drafts"),
+            Ok(Some(Command::Fetching("Drafts".into())))
+        );
+        assert!(parse("fetching").is_err());
         assert!(parse("status lost").is_err());
         assert!(parse("body missing").is_err());
     }

@@ -129,6 +129,8 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
+    /// When its sync last caught up with the server, since the app started.
+    pub synced_at: Option<SystemTime>,
     worker: Option<Worker>,
 }
 
@@ -876,6 +878,7 @@ impl Mail {
                 account,
                 status: Status::NoPassword,
                 progress: None,
+                synced_at: None,
                 worker: None,
             });
             if let Some(password) = password {
@@ -1911,6 +1914,7 @@ impl Mail {
                     account,
                     status: Status::NoPassword,
                     progress: None,
+                    synced_at: None,
                     worker: None,
                 });
                 self.accounts.len() - 1
@@ -1950,13 +1954,18 @@ impl Mail {
                         }
                         SyncEvent::TooLarge { .. } => continue,
                     };
-                    if status == Status::UpToDate {
+                    let caught_up = status == Status::UpToDate;
+                    if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                     }
                     self.set_status(account, status);
-                    let state = self.accounts.iter_mut().find(|state| state.account.id == account);
-                    if let (Some(progress), Some(state)) = (progress, state) {
-                        state.progress = Some(progress);
+                    if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+                        if let Some(progress) = progress {
+                            state.progress = Some(progress);
+                        }
+                        if caught_up {
+                            state.synced_at = Some(SystemTime::now());
+                        }
                     }
                 }
                 Report::Stopped(account, status) => {
@@ -2033,7 +2042,7 @@ impl Mail {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "driver"))]
     pub(crate) fn report_sync(&mut self, account: AccountId, event: SyncEvent, cx: &mut Context<Self>) {
         self.receive(vec![Report::Sync(account, event)], cx);
     }
