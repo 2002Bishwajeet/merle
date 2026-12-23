@@ -2706,7 +2706,8 @@ impl Inbox {
     }
 
     /// Builds the HTML email of the send that waits for approval off the UI thread, and gives it
-    /// a reader of its own for the approval card. A plain-text one needs none.
+    /// a reader of its own for the approval card, with a reply's quoted history shown so the
+    /// owner sees the whole body (ADR-0008). A plain-text one needs none.
     fn preview_agent_send(&mut self, cx: &mut Context<Self>) {
         let mail = self.mail.read(cx);
         let waiting = mail
@@ -2736,7 +2737,14 @@ impl Inbox {
             cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
         let building = cx.spawn(async move |_, cx| {
             let message = building.await;
-            shown.update(cx, |reader, cx| reader.show(message, cx)).ok();
+            shown
+                .update(cx, |reader, cx| {
+                    reader.show(message, cx);
+                    if !reader.shows_quoted() {
+                        reader.toggle_quoted(cx);
+                    }
+                })
+                .ok();
         });
         self.agent_preview = Some(AgentPreview {
             send,
@@ -3389,9 +3397,11 @@ mod tests {
         assert_eq!(shown, (false, false, 0));
     }
 
-    /// An inbox window on a demo account with the demo send waiting for approval.
+    /// An inbox window on a demo account with the demo send waiting for approval, quoting
+    /// `quoted_html` below as a reply does.
     async fn inbox_with_agent_send(
         cx: &mut TestAppContext,
+        quoted_html: &str,
     ) -> (tempfile::TempDir, gpui_kit::AnyWindowHandle, Entity<Inbox>, u64) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -3401,7 +3411,7 @@ mod tests {
         let profile = crate::Profile::scratch(directory.path());
         let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
         crate::demo::seed(&mut store, 0).unwrap();
-        let send = crate::agents::ask_for_demo_send(&mut store).unwrap();
+        let send = crate::agents::ask_for_demo_send_quoting(&mut store, quoted_html).unwrap();
         drop(store);
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         let opening = cx.update(|cx| {
@@ -3416,7 +3426,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn the_approval_card_renders_the_html_as_sent_in_a_reader_of_its_own(cx: &mut TestAppContext) {
-        let (_directory, _window, view, send) = inbox_with_agent_send(cx).await;
+        let (_directory, _window, view, send) = inbox_with_agent_send(cx, "").await;
         let shown = cx.update(|cx| {
             view.read(cx).agent_preview.as_ref().map(|preview| {
                 let reader = preview.reader.read(cx);
@@ -3434,8 +3444,21 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_approval_card_shows_a_replys_quoted_original_unfolded(cx: &mut TestAppContext) {
+        let quoted = "<p>On Tuesday, Grace wrote:</p><blockquote type=\"cite\"><p>Lunch?</p></blockquote>";
+        let (_directory, _window, view, _) = inbox_with_agent_send(cx, quoted).await;
+        let shown = cx.update(|cx| {
+            view.read(cx)
+                .agent_preview
+                .as_ref()
+                .map(|preview| preview.reader.read(cx).shows_quoted())
+        });
+        assert_eq!(shown, Some(true));
+    }
+
+    #[gpui_kit::test]
     async fn the_approval_card_shows_the_plain_text_part_one_tab_away_and_back(cx: &mut TestAppContext) {
-        let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
+        let (_directory, window, view, _) = inbox_with_agent_send(cx, "").await;
         let plain_text = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 view.read(cx)
@@ -3462,10 +3485,10 @@ mod tests {
 
     #[gpui_kit::test]
     async fn the_approval_card_drops_its_preview_once_the_send_is_decided(cx: &mut TestAppContext) {
-        let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
+        let (_directory, window, view, _) = inbox_with_agent_send(cx, "").await;
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |inbox, cx| {
-                inbox.reject_agent_send(&RejectAgentSend, window, cx)
+                inbox.reject_agent_send(&RejectAgentSend, window, cx);
             });
         })
         .unwrap();

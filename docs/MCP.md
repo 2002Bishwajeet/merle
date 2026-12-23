@@ -70,7 +70,8 @@ data.
 as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
 Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
 tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
-colour, alignment, emphasis and spacing. Both are sanitised with an allowlist (ammonia): scripts,
+alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the approval
+card. Both are sanitised with an allowlist (ammonia): scripts,
 forms, frames, event handlers, remote images (so tracking pixels), other styles and links that
 are not web or mail addresses are removed, and a link whose text isn't its address is followed
 by the address. The HTML goes out as multipart/alternative with a plain-text part made from it,

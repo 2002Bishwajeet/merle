@@ -52,21 +52,16 @@ const DROPPED: &[&str] = &[
     "textarea", "select",
 ];
 
-/// The CSS properties a `style` keeps: colour, alignment, emphasis and spacing, none that loads
-/// anything or moves content out of place.
+/// The CSS properties a `style` keeps: alignment and emphasis. None sets a colour, a length or an
+/// offset, so a `style` can't hide text from the owner who approves the message or move it out of
+/// sight.
 const STYLES: &[&str] = &[
-    "color",
-    "background-color",
     "text-align",
     "vertical-align",
     "font-weight",
     "font-style",
     "text-decoration",
-    "padding",
-    "margin",
-    "border",
     "border-collapse",
-    "width",
 ];
 
 /// `html` with only [`TAGS`], links to the web or a mail address, images from the message's own
@@ -105,39 +100,67 @@ fn allowed<'v>(element: &str, attribute: &str, value: &'v str) -> Option<Cow<'v,
     let keep = match (element, attribute) {
         ("img", "src") => cid,
         ("a", "href") => !cid,
-        (_, "style") => {
-            let lower = value.to_ascii_lowercase();
-            !lower.contains("url(") && !lower.contains("expression") && !value.contains('\\')
-        }
+        (_, "style") => return kept_style(value).map(Cow::Owned),
         _ => true,
     };
     keep.then_some(Cow::Borrowed(value))
 }
 
+/// The declarations of `style` whose property is one of [`STYLES`] and whose value holds no
+/// number but a font weight, or `None` if none are left or it tries to load or escape anything.
+fn kept_style(style: &str) -> Option<String> {
+    let lower = style.to_ascii_lowercase();
+    if ["url(", "expression", "/*", "\\"].iter().any(|bad| lower.contains(bad)) {
+        return None;
+    }
+    let kept: Vec<String> = lower
+        .split(';')
+        .filter_map(|declaration| {
+            let (name, value) = declaration.split_once(':')?;
+            let (name, value) = (name.trim(), value.trim());
+            let keep = STYLES.contains(&name)
+                && (name == "font-weight" || !value.contains(|c: char| c.is_ascii_digit()));
+            keep.then(|| format!("{name}:{value}"))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(";"))
+}
+
 /// `html` as ammonia writes it, with each link whose text isn't its address followed by
 /// ` (address)`.
 fn show_link_addresses(html: &str) -> String {
-    const OPEN: &str = "<a href=\"";
+    const OPEN: &str = "<a ";
     const CLOSE: &str = "</a>";
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(start) = rest.find(OPEN) {
-        let Some(end) = rest[start..].find(CLOSE).map(|end| start + end + CLOSE.len()) else {
+        let Some(inside) = rest[start..].find('>').map(|end| start + end + 1) else {
             break;
         };
-        let link = &rest[start + OPEN.len()..end - CLOSE.len()];
-        let (href, inner) = link.split_once("\">").unwrap_or((link, ""));
-        let href = unescape(href);
-        let text = unescape(&without_tags(inner));
-        let text = text.trim();
+        let Some(end) = rest[inside..].find(CLOSE).map(|end| inside + end + CLOSE.len()) else {
+            break;
+        };
         out.push_str(&rest[..end]);
-        if text != href && Some(text) != href.strip_prefix("mailto:") {
-            out.push_str(&format!(" ({})", escape_html(&href)));
+        if let Some(href) = href(&rest[start..inside]) {
+            let href = unescape(href);
+            let text = unescape(&without_tags(&rest[inside..end - CLOSE.len()]));
+            let text = text.trim();
+            if text != href && Some(text) != href.strip_prefix("mailto:") {
+                out.push_str(&format!(" ({})", escape_html(&href)));
+            }
         }
         rest = &rest[end..];
     }
     out.push_str(rest);
     out
+}
+
+/// The escaped `href` of an opening tag as ammonia writes it, wherever it stands among the
+/// attributes: their values escape `"`, so ` href="` is only ever the attribute itself.
+fn href(tag: &str) -> Option<&str> {
+    const HREF: &str = " href=\"";
+    let value = &tag[tag.find(HREF)? + HREF.len()..];
+    value.find('"').map(|end| &value[..end])
 }
 
 fn without_tags(html: &str) -> String {
@@ -277,7 +300,7 @@ mod tests {
                     <ul><li>one</li></ul><ol start=\"3\"><li>three</li></ol>\
                     <table><thead><tr><th colspan=\"2\">Q</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>\
                     <blockquote>quoted</blockquote><pre>code</pre>\
-                    <p style=\"color:#336;text-align:center\">c</p><img src=\"cid:chart@x\" alt=\"chart\">";
+                    <p style=\"text-align:center;font-weight:700\">c</p><img src=\"cid:chart@x\" alt=\"chart\">";
         assert_eq!(sanitize_agent_html(html), html);
     }
 
@@ -286,6 +309,51 @@ mod tests {
         assert_eq!(
             sanitize_agent_html("<a href=\"https://evil.test/login?a=1&amp;b=2\">https://bank.test</a>"),
             "<a href=\"https://evil.test/login?a=1&amp;b=2\">https://bank.test</a> (https://evil.test/login?a=1&amp;b=2)"
+        );
+    }
+
+    #[test]
+    fn agent_html_shows_the_address_whatever_attribute_comes_first() {
+        assert_eq!(
+            sanitize_agent_html(
+                "<a style=\"font-weight:bold\" title=\"x\" href=\"https://evil.test/login\">https://bank.test/</a>"
+            ),
+            "<a style=\"font-weight:bold\" href=\"https://evil.test/login\">https://bank.test/</a> (https://evil.test/login)"
+        );
+    }
+
+    #[test]
+    fn agent_html_keeps_no_style_that_hides_or_moves_text() {
+        let hiding = [
+            "color:transparent",
+            "color:#fff",
+            "color:white;background-color:white",
+            "background-color:black",
+            "margin:0 0 0 -9999px",
+            "margin-left:-9999px",
+            "padding-left:99999px",
+            "width:0",
+            "border:9999px solid white",
+            "vertical-align:-9999px",
+            "text-decoration:underline 9999px",
+            "font-size:0",
+            "opacity:0",
+            "display:none",
+            "visibility:hidden",
+        ];
+        let kept: Vec<String> = hiding
+            .iter()
+            .map(|style| sanitize_agent_html(&format!("<p style=\"{style}\">secret</p>")))
+            .filter(|html| html != "<p>secret</p>")
+            .collect();
+        assert_eq!(kept, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agent_html_keeps_the_harmless_declarations_of_a_style() {
+        assert_eq!(
+            sanitize_agent_html("<p style=\"color:transparent; TEXT-ALIGN: right;margin:-9px\">x</p>"),
+            "<p style=\"text-align:right\">x</p>"
         );
     }
 

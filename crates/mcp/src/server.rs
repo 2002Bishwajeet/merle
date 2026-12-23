@@ -238,9 +238,9 @@ struct DraftArgs {
     format: Format,
     /// Or the body as HTML, in place of body: headings, paragraphs, lists, tables, links, bold,
     /// italic, code, blockquotes and inline images by cid. Everything else is removed: scripts,
-    /// forms, frames, event handlers, remote images and styles beyond colour, alignment and
-    /// spacing. A link whose text isn't its address shows the address. It goes out with a
-    /// plain-text part made from it.
+    /// forms, frames, event handlers, remote images and styles beyond alignment and emphasis
+    /// (no colours or lengths). A link whose text isn't its address shows the address. It goes
+    /// out with a plain-text part made from it.
     html: Option<String>,
     /// Id of the message this replies to, as search returns it, so it threads under it.
     in_reply_to: Option<u64>,

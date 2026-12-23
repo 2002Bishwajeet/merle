@@ -224,6 +224,12 @@ const DEMO_NOTES: &str = "Hi Grace,\n\nHere are the notes from Tuesday's review:
 /// first account, written in Markdown, waiting for approval.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
+    ask_for_demo_send_quoting(store, "")
+}
+
+/// [`ask_for_demo_send`] as a reply that quotes `quoted_html` below.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) -> Result<u64, String> {
     let account = store
         .accounts()
         .map_err(|error| error.to_string())?
@@ -242,6 +248,7 @@ pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
         subject: "Notes from Tuesday".into(),
         text: mail_mime::markdown_to_text(DEMO_NOTES),
         written_html: mail_mime::sanitize_agent_html(&mail_mime::markdown_to_html(DEMO_NOTES)),
+        quoted_html: quoted_html.into(),
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
     let client = "claude-code";
