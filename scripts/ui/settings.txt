@@ -83,10 +83,14 @@ click setup-email
 type ada@example.com
 click setup-password
 wait-idle
+# The dialog fades in.
+wait 500
 screenshot settings-09-found-light.png
 appearance dark
 screenshot settings-09-found-dark.png
 click cancel-setup
+# The dialog fades out before the next one opens.
+wait 500
 click settings-add-account
 click setup-email
 type grace@example.net
@@ -94,6 +98,7 @@ click setup-password
 type app password
 wait-idle
 click add-account
+wait 500
 screenshot settings-10-check-server-dark.png
 appearance light
 screenshot settings-10-check-server-light.png
