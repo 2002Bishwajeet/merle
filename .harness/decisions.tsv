@@ -4,3 +4,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T11:40:52+05:30	fix	merged origin/main; kept list width in 14-per-rem units, one_pane_below at 1000/REM_SIZE	#463 list width rems/14 stays 22-36 rem at 16px rem; breakpoint stays 1000px	crates/app/src/theme/mod.rs	merged
 2026-12-23T12:16:19+05:30	fix	list width px via REM_SIZE; untrack verify.sh; theme test uses installed themes	CI failed list-column test (rem now 16) and diff-guard (verify.sh tracked)	crates/app/src/theme/mod.rs	clippy and app tests run on CI only
 2026-12-23T12:43:00+05:30	fix	rename the reworked list-width test	red-green saw the same-named test pass on base	crates/app/src/theme/mod.rs	done
+1798011302	fix	cargo update -p ammonia to 4.2.7	deny failed on RUSTSEC advisory in ammonia 4.2.6, not this branch; lockfile-only patch bump	Cargo.lock	deny passes locally
