@@ -1921,28 +1921,35 @@ async fn no_tool_reads_or_writes_the_recipient_allowlist() {
 #[tokio::test]
 async fn recipients_with_format_characters_are_refused_but_international_ones_are_not() {
     let setup = setup();
-    let client = connect(allowing(
-        &setup,
-        &["bob@example.com", "jos\u{e9}@b\u{fc}cher.example"],
-    ))
-    .await;
-    let mut refused = Vec::new();
-    for email in [
+    let disguised = [
         "ev\u{202e}moc.live@x.test",
         "bob@exam\u{200b}ple.com",
         "b\u{200d}ob@example.com",
         "bob@example.com\u{feff}",
-    ] {
+    ];
+    let mut allowed = vec!["jos\u{e9}@b\u{fc}cher.example"];
+    allowed.extend(disguised);
+    let client = connect(allowing(&setup, &allowed)).await;
+    let mut refused = Vec::new();
+    for email in disguised {
         for tool in ["create_draft", "send_email"] {
             let args = json!({"to": [email], "subject": "Lunch?", "body": "Noon?"});
-            refused.push(failed(&call(&client, tool, args).await));
+            let result = tokio::time::timeout(Duration::from_secs(5), call(&client, tool, args))
+                .await
+                .map(|result| failed(&result) && text(&result).contains("not a plain email address"));
+            refused.push(result.unwrap_or(false));
         }
     }
     let args = json!({"to": ["jos\u{e9}@b\u{fc}cher.example"], "subject": "Lunch?", "body": "Noon?"});
     let international = call(&client, "create_draft", args).await;
     assert_eq!(
-        (refused, failed(&international), setup.drafts().await.len()),
-        (vec![true; 8], false, 1)
+        (
+            refused,
+            failed(&international),
+            setup.drafts().await.len(),
+            setup.store().pending_agent_send().unwrap()
+        ),
+        (vec![true; 8], false, 1, None)
     );
 }
 
