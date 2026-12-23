@@ -35,7 +35,7 @@ wait-idle
 screenshot states-empty-folder-light.png
 appearance dark
 screenshot states-empty-folder-dark.png
-fetching Drafts
+progress Drafts 1 5
 screenshot states-loading-rows-dark.png
 appearance light
 screenshot states-loading-rows-light.png
