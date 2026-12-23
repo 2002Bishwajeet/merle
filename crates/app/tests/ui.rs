@@ -312,6 +312,17 @@ async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn archiving_collapses_the_row_unless_motion_is_reduced(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "e");
+    assert!(cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    press(cx, *window, "e");
+    assert!(!cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
+}
+
+#[gpui_kit::test]
 async fn pressing_j_moves_the_selection_down(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "j");

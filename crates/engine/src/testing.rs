@@ -61,6 +61,7 @@ struct State {
     cut: Vec<(String, Uid, usize)>,
     whole_chunks: bool,
     padded_parts: bool,
+    bare_line_ends: bool,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -111,6 +112,7 @@ impl FakeServer {
                 cut: Vec::new(),
                 whole_chunks: false,
                 padded_parts: false,
+                bare_line_ends: false,
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -198,8 +200,9 @@ impl FakeServer {
         self.lock().unreadable_summaries.push((mailbox.to_owned(), uid));
     }
 
-    /// While `refused`, makes every `fetch_summaries` and `fetch_summaries_of` fail as a tagged
-    /// NO without a response code does, whatever it asks for.
+    /// While `refused`, makes every `fetch_summaries` and `fetch_summaries_of` that names a
+    /// message of the selected mailbox fail as a tagged NO without a response code does. One that
+    /// names none is answered OK with no data, as RFC 9051 has a server answer UIDs it lacks.
     pub fn refuse_summaries(&self, refused: bool) {
         self.lock().summaries_refused = refused;
     }
@@ -210,10 +213,16 @@ impl FakeServer {
         self.lock().cut.push((mailbox.to_owned(), uid, keep));
     }
 
-    /// Makes `fetch_body_chunk` answer the whole message whatever offset and length it is
-    /// asked for, as a server that ignores `<offset.len>` does.
+    /// Makes `fetch_body_chunk` and `fetch_part_chunk` answer the whole message or part whatever
+    /// offset and length they are asked for, as a server that ignores `<offset.len>` does.
     pub fn ignore_ranges(&self) {
         self.lock().whole_chunks = true;
+    }
+
+    /// Makes `fetch_structures` report sizes that count each CRLF as one byte, as a server that
+    /// stores mail with bare LF line ends and sends it with CRLF does.
+    pub fn count_bare_line_ends(&self) {
+        self.lock().bare_line_ends = true;
     }
 
     /// Makes `fetch_part_chunk` answer as many bytes as it is asked for at any offset, filling
@@ -464,7 +473,15 @@ impl FakeSession {
     fn summaries_readable(&self, included: impl Fn(Uid) -> bool) -> Result<()> {
         let selected = self.selected.clone().unwrap_or_default();
         let state = self.server.lock();
-        if state.summaries_refused {
+        let names_a_message = || {
+            state
+                .mailboxes
+                .iter()
+                .filter(|m| m.name == selected)
+                .flat_map(|m| &m.messages)
+                .any(|m| included(uid_of(m.uid)))
+        };
+        if state.summaries_refused && names_a_message() {
             return Err(Error::Protocol("IMAP FETCH failed: NO try again later".into()));
         }
         let unreadable = state
@@ -717,6 +734,9 @@ impl ImapSession for FakeSession {
         let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
         let end = start.saturating_add(max_len as usize).min(body.len());
         let mut chunk = body[start..end].to_vec();
+        if self.server.lock().whole_chunks {
+            chunk = body;
+        }
         if self.server.lock().padded_parts {
             chunk.resize(max_len as usize, b'A');
         }
@@ -726,9 +746,17 @@ impl ImapSession for FakeSession {
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
         self.server.injected_failure("fetch_structures")?;
+        let bare = self.server.lock().bare_line_ends;
         let fetched = self.raw_messages(uids).map(|messages| {
             messages
                 .into_iter()
+                .map(|(uid, raw)| match bare {
+                    true => (
+                        uid,
+                        String::from_utf8_lossy(&raw).replace("\r\n", "\n").into_bytes(),
+                    ),
+                    false => (uid, raw),
+                })
                 .map(|(uid, raw)| MessageStructure {
                     uid,
                     size: raw.len() as u64,

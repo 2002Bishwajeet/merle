@@ -561,6 +561,10 @@ impl<S: LocalStore, F: FnMut(InboxChange)> LocalStore for InboxChanges<S, F> {
     fn forget_draft(&mut self, account: AccountId, draft: u64) -> Result<()> {
         self.store.forget_draft(account, draft)
     }
+
+    fn cancelled_drafts(&self, account: AccountId) -> Result<Vec<u64>> {
+        self.store.cancelled_drafts(account)
+    }
 }
 
 #[cfg(test)]
@@ -708,6 +712,9 @@ mod tests {
         }
         fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
             Ok(())
+        }
+        fn cancelled_drafts(&self, _: AccountId) -> Result<Vec<u64>> {
+            Ok(Vec::new())
         }
     }
 

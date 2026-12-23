@@ -269,6 +269,8 @@ pub enum MailEvent {
     Problem(String),
     /// The SMTP server accepted a message.
     Sent,
+    /// A message can't go now: it waits for the server to be back.
+    Queued,
 }
 
 /// A message body, or why it isn't here yet.
@@ -563,13 +565,14 @@ impl Mail {
         &self.settings
     }
 
-    /// Changes the settings, keeps them in the store and applies them at once.
+    /// Changes the settings, keeps them in the store and applies them at once. The change is
+    /// made to the settings as the store holds them, which `merle-mcp tools` also writes.
     pub fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let mut settings = self.settings.clone();
+        let mut settings = self.store.settings().map_err(|error| error.to_string())?;
         change(&mut settings);
         self.store
             .save_settings(&settings)
@@ -967,6 +970,12 @@ impl Mail {
         Ok(undo)
     }
 
+    /// Whether a worker has `draft` and will report on it with [`MailEvent::Sent`], `Queued` or
+    /// `Problem`; without one it just waits in the store.
+    pub fn is_sending(&self, draft: u64) -> bool {
+        self.sending.contains(&draft)
+    }
+
     /// Takes back a change made with [`Mail::queue`], on the server too if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
         self.store.undo(undo).map_err(|error| error.to_string())?;
@@ -1141,17 +1150,9 @@ impl Mail {
         self.store
             .hand_over(draft.id, Some(SystemTime::now() + hold))
             .map_err(|error| error.to_string())?;
-        match self.worker(draft.account) {
-            Some(worker) => {
-                worker.send.notify_one();
-                self.sending.insert(draft.id);
-            }
-            None => {
-                let email = self.email(draft.account).unwrap_or_default();
-                cx.emit(MailEvent::Problem(format!(
-                    "The message will be sent once {email} syncs."
-                )));
-            }
+        if let Some(worker) = self.worker(draft.account) {
+            worker.send.notify_one();
+            self.sending.insert(draft.id);
         }
         cx.notify();
         Ok(hold)
@@ -2030,10 +2031,7 @@ impl Mail {
             }
             Sending::Waiting => {
                 if self.announced_waiting.insert(draft) {
-                    let email = self.email(account).unwrap_or_default();
-                    cx.emit(MailEvent::Problem(format!(
-                        "Can't send from {email} now. The message will go when the server is back."
-                    )));
+                    cx.emit(MailEvent::Queued);
                 }
             }
             Sending::Failed(problem) => {
@@ -4462,6 +4460,38 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_settings_change_keeps_agent_tools_switched_from_the_command_line(cx: &mut TestAppContext) {
+        use engine::AgentTool::{Flag, Trash};
+        let (_directory, mail) = open(cx);
+        let tools = mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            mail.change_settings(
+                |settings| {
+                    settings.agents.enabled = true;
+                    settings.agents.allow_tool(account, Trash, true);
+                },
+                cx,
+            )
+            .unwrap();
+            let mut cli = Store::open(&mail.profile.database, &mail.profile.key).unwrap();
+            let mut switched = cli.settings().unwrap();
+            switched.agents.allow_tool(account, Trash, false);
+            switched.agents.allow_tool(account, Flag, true);
+            cli.save_settings(&switched).unwrap();
+            mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
+                .unwrap();
+            let stored = cli.settings().unwrap().agents;
+            [
+                stored.allows_tool(account, Trash),
+                stored.allows_tool(account, Flag),
+                mail.settings().agents.allows_tool(account, Trash),
+                mail.settings().agents.allows_tool(account, Flag),
+            ]
+        });
+        assert_eq!(tools, [false, true, false, true]);
+    }
+
+    #[gpui_kit::test]
     async fn a_skipped_download_is_no_longer_pending_and_is_announced(cx: &mut TestAppContext) {
         let (_directory, mail) = open(cx);
         let heard = Rc::new(Cell::new(None));
@@ -5085,10 +5115,7 @@ pub(crate) mod tests {
             (waiting.len(), mail.draft_for(account, None), mail.busy())
         });
         assert_eq!(waiting, (1, None, false));
-        assert_eq!(
-            heard.take(),
-            ["The message will be sent once demo1@example.org syncs."]
-        );
+        assert!(heard.take().is_empty());
     }
 
     #[gpui_kit::test]
