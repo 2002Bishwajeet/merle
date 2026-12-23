@@ -176,7 +176,7 @@ pub(super) struct Tray {
     icon: TrayIcon,
     quiet: CheckMenuItem,
     keep_running: CheckMenuItem,
-    /// What the menu handler, off the UI thread's state, flips when a checkmark is clicked.
+    /// The settings as last shown, for the menu handler to negate: it can't reach [`Desktop`].
     switches: Arc<Switches>,
 }
 
