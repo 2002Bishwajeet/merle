@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T08:16:05+05:30	fix	toast offset by half sidebar via .left(), width 480; reduced-motion ui test	bottom-centre was window-centred and wrapped	crates/app/src/components/undo_toast.rs	clippy ok
 1798009976	start	resumed existing branch, merged origin/main	conflicts in inbox.rs fields only	git log	clippy ok
 2026-12-23T13:47:38+05:30	fix	merge main; replace px(0.) literal in thread_list	main-sync and literals test failed; deny unreproducible locally (advisory/CI)	crates/app/src/thread_list.rs	clippy app clean
+2026-12-23T14:02:54+05:30	fix	bump ammonia 4.2.6 -> 4.2.7 in Cargo.lock	deny failed on RUSTSEC-2026-0716, unrelated to branch; patched release exists	Cargo.lock	cargo deny check advisories ok
