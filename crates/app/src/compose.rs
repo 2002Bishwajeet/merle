@@ -873,6 +873,7 @@ impl Compose {
                     path: path.display().to_string(),
                     name,
                     size: metadata.len(),
+                    kept: None,
                 }),
                 Ok(_) => window
                     .push_notification(format!("{name} is a folder. Attach the files in it instead."), cx),
@@ -1826,6 +1827,7 @@ mod tests {
                 path: "/tmp/slides.pdf".into(),
                 name: "slides.pdf".into(),
                 size: 1,
+                kept: None,
             }],
             ..forgetful.clone()
         };

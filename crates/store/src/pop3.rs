@@ -202,6 +202,7 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
     let uid = next_uid(tx, mailbox)?;
     let parsed = mail_mime::parse(raw);
     let text = parsed.agent_text().text;
+    let sealed = parsed.is_encrypted();
     let summary = MessageSummary {
         uid,
         flags,
@@ -209,7 +210,7 @@ fn append(tx: &Transaction, mailbox: MailboxId, raw: &[u8], flags: Flags) -> Res
         modseq: None,
     };
     let id = add_own_message(tx, mailbox, &summary)?;
-    write_body(tx, id, raw, &text, &parsed.attachments, true)?;
+    write_body(tx, id, raw, &text, &parsed.attachments, sealed, true)?;
     Ok(uid)
 }
 
