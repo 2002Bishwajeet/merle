@@ -1925,31 +1925,6 @@ async fn an_address_on_the_allowlist_is_drafted_and_sent() {
 }
 
 #[tokio::test]
-async fn no_tool_reads_or_writes_the_recipient_allowlist() {
-    let setup = setup();
-    let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
-    let tools = client.list_all_tools().await.unwrap();
-    let refused = call(
-        &client,
-        "create_draft",
-        json!({"to": ["eve@evil.test"], "body": "Hi"}),
-    )
-    .await;
-    assert_eq!(
-        (
-            tools.iter().any(|tool| {
-                let name = tool.name.to_lowercase();
-                name.contains("allow") || name.contains("recipient") || name.contains("setting")
-            }),
-            text(&refused).contains("bob@example.com") || text(&refused).contains("carol@example.com")
-        ),
-        (false, false),
-        "{}",
-        text(&refused)
-    );
-}
-
-#[tokio::test]
 async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
     let setup = setup();
     let (bob, _) = with_keys(&setup);
@@ -2155,5 +2130,30 @@ async fn read_message_reports_signature_and_encryption_state() {
             vec![json!("unknown_key"), json!("verified"), json!("bad")],
             (&json!("not_decrypted"), &json!("unchecked"))
         )
+    );
+}
+
+#[tokio::test]
+async fn no_tool_reads_or_writes_the_recipient_allowlist() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let refused = call(
+        &client,
+        "create_draft",
+        json!({"to": ["eve@evil.test"], "body": "Hi"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            tools.iter().any(|tool| {
+                let name = tool.name.to_lowercase();
+                name.contains("allow") || name.contains("recipient") || name.contains("setting")
+            }),
+            text(&refused).contains("bob@example.com") || text(&refused).contains("carol@example.com")
+        ),
+        (false, false),
+        "{}",
+        text(&refused)
     );
 }
