@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole};
+use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole, holds_junk};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -250,7 +250,7 @@ impl Agents {
                 .iter()
                 .find(|access| access.account == account && access.mailbox == mailbox)
                 .map_or(
-                    !matches!(role, Some(MailboxRole::Junk | MailboxRole::Trash)),
+                    role != Some(MailboxRole::Trash) && !holds_junk(mailbox, role),
                     |access| access.visible,
                 )
     }
@@ -363,6 +363,14 @@ mod tests {
         ]
         .map(|(role, name)| agents.sees_mailbox(ADA, name, role));
         assert_eq!(seen, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_junk_mailbox_without_a_role_is_hidden_until_shown() {
+        let mut agents = enabled();
+        let before = agents.sees_mailbox(ADA, "Junk", None);
+        agents.show_mailbox(ADA, "Junk", true);
+        assert_eq!((before, agents.sees_mailbox(ADA, "Junk", None)), (false, true));
     }
 
     #[test]
