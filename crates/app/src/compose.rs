@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 
 use crate::labels;
-use crate::mail::Mail;
+use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::recipients::{RecipientEvent, RecipientInput};
@@ -430,6 +430,8 @@ pub struct Compose {
     unkept: bool,
     /// Kept in the store since it was last saved to the server: the autosaves since then.
     unsaved_on_server: Option<u32>,
+    /// The autosaves in a row that couldn't keep it; the second is reported.
+    failed_keeps: u32,
     /// Files being dragged over the pane, and its bounds.
     dragged_in: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
     /// They are over the message's text, where images go inline.
@@ -524,6 +526,8 @@ impl Compose {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         ));
+        subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
+        subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
@@ -555,6 +559,7 @@ impl Compose {
             quote_shown: true,
             unkept: false,
             unsaved_on_server: None,
+            failed_keeps: 0,
             dragged_in: None,
             over_text: false,
             keys: KeyStatus::default(),
@@ -738,41 +743,60 @@ impl Compose {
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
         if self.unkept {
-            self.keep(cx);
+            if let Err(problem) = self.keep(cx) {
+                self.failed_keeps += 1;
+                if self.failed_keeps == 2 {
+                    self.report(&problem, cx);
+                }
+            }
         } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
-                self.save_to_server(cx);
+                self.save_to_server(cx).detach();
             }
         }
     }
 
-    fn keep(&mut self, cx: &mut Context<Self>) {
+    fn keep(&mut self, cx: &mut App) -> Result<(), String> {
         let draft = self.draft(cx);
-        match self.mail.update(cx, |mail, _| mail.keep_draft(&draft)) {
-            Ok(()) => {
-                self.unkept = false;
-                self.unsaved_on_server = Some(0);
-            }
-            Err(error) => log::warn!("draft {} wasn't kept: {error}", draft.id),
-        }
+        self.mail.update(cx, |mail, _| mail.keep_draft(&draft))?;
+        self.unkept = false;
+        self.unsaved_on_server = Some(0);
+        self.failed_keeps = 0;
+        Ok(())
     }
 
-    fn save_to_server(&mut self, cx: &mut Context<Self>) {
+    fn report(&self, problem: &str, cx: &mut App) {
+        let problem = format!("The draft wasn't saved: {problem}");
+        self.mail
+            .update(cx, |_, cx| cx.emit(MailEvent::Problem(problem)));
+    }
+
+    fn save_to_server(&mut self, cx: &mut App) -> Task<()> {
         self.unsaved_on_server = None;
         let draft = self.draft(cx);
         self.mail
-            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx));
+            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx))
+    }
+
+    /// Keeps the draft here and starts saving it to the server, as far as it isn't already: the
+    /// task is done once the save is queued. Whatever doesn't get queued, the next start saves.
+    fn flush(&mut self, cx: &mut App) -> Task<()> {
+        if self.unkept
+            && let Err(problem) = self.keep(cx)
+        {
+            self.report(&problem, cx);
+        }
+        if self.unsaved_on_server.is_some() {
+            self.save_to_server(cx)
+        } else {
+            Task::ready(())
+        }
     }
 
     /// Keeps the draft, here and on the server, and closes the pane.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.unkept {
-            self.keep(cx);
-        }
-        if self.unsaved_on_server.is_some() {
-            self.save_to_server(cx);
-        }
+        self.flush(cx).detach();
         cx.emit(Closed);
     }
 
@@ -825,6 +849,8 @@ impl Compose {
         });
         match handed_over {
             Ok(window) => {
+                self.unkept = false;
+                self.unsaved_on_server = None;
                 cx.emit(Sent {
                     draft: id,
                     window,
@@ -2275,6 +2301,84 @@ mod tests {
                 Some(1)
             )
         );
+    }
+
+    /// The text of the new-message draft reopening finds.
+    fn reopened_text(mail: &Entity<Mail>, account: AccountId, cx: &mut TestAppContext) -> Option<String> {
+        mail.update(cx, |mail, _| mail.draft_for(account, None))
+            .map(|draft| draft.text)
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_within_a_second_of_typing_keeps_the_text_for_reopening(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, window, compose) = written("See you at nine", cx).await;
+        drop(compose);
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            reopened_text(&mail, account, cx).as_deref(),
+            Some("See you at nine")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_within_a_second_of_typing_keeps_the_text_for_reopening(cx: &mut TestAppContext) {
+        let (_directory, mail, account, _window, _compose) = written("See you at nine", cx).await;
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.quit();
+        cx.run_until_parked();
+        assert_eq!(
+            reopened_text(&mail, account, cx).as_deref(),
+            Some("See you at nine")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_before_typing_pauses_queues_the_save_to_the_server(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, window, compose) = typed_in(cx).await;
+        drop(compose);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(queued_save(&mail, account, cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    async fn a_second_failed_keep_of_the_draft_is_reported(cx: &mut TestAppContext) {
+        let (_directory, mail, _account, window, _compose) = opened(cx, |_, _, _| LocalDraft {
+            account: AccountId(999),
+            to: Vec::new(),
+            ..draft()
+        })
+        .await;
+        let problems = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let problems = problems.clone();
+            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
+                if matches!(event, MailEvent::Problem(_)) {
+                    problems.set(problems.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("grace@example.org", cx);
+        })
+        .unwrap();
+        let mut reported = Vec::new();
+        for _ in 0..2 {
+            cx.executor().advance_clock(AUTOSAVE);
+            cx.run_until_parked();
+            reported.push(problems.get());
+        }
+        assert_eq!(reported, [0, 1]);
     }
 
     #[gpui_kit::test]

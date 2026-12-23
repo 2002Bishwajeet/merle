@@ -14,6 +14,7 @@ cargo nextest run -p app -E 'test(a_draft_kept_but_not_queued_for_the_server_is_
 # Editing a draft opened from the Drafts mailbox saves back to the same draft, and a second
 # failed save is reported, not silently dropped (tests).
 cargo nextest run -p mail-store -E 'test(a_draft_is_found_by_the_message_that_holds_its_save_on_the_server)'
+cargo nextest run -p mail-store -E 'test(a_draft_adopted_from_its_copy_on_the_server_replaces_it_when_saved)'
 cargo nextest run -p mail-mime -E 'test(/^build::tests::a_saved_draft_/) | test(/^build::tests::a_draft_with_.*_not_edited$/)'
 cargo nextest run -p app -E 'test(a_message_in_drafts_is_the_draft_kept_here_or_one_written_elsewhere)'
 cargo nextest run -p app -E 'test(an_encrypted_draft_read_back_from_drafts_is_not_edited)'
