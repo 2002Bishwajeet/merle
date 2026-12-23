@@ -2311,9 +2311,11 @@ mod tests {
         .await;
         let blocked = cx.update(|cx| {
             let compose = compose.read(cx);
-            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
+            key_notes(&compose.draft, &compose.keys)
+                .iter()
+                .any(|(_, blocks)| *blocks)
         });
-        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), true));
     }
 
     /// The draft whose save to the server is queued, if any.
