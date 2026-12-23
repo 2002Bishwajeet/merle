@@ -296,7 +296,8 @@ impl Store {
         Ok(uids)
     }
 
-    pub(crate) fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
+    /// The UID below which `mailbox`'s older messages are still to be fetched; `None` when none are.
+    pub fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
         let below: Option<u32> = self.conn.query_row(
             "SELECT history_below FROM mailboxes WHERE id = ?1",
             [mailbox.0],

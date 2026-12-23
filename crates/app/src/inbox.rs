@@ -251,6 +251,8 @@ struct MailboxEntry {
     role: Option<MailboxRole>,
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
+    /// Whether sync has yet to fetch some of its older messages.
+    history_left: bool,
     unread: usize,
     /// Every message it holds, counted for Drafts alone.
     total: usize,
@@ -676,7 +678,8 @@ impl Inbox {
     }
 
     /// Whether `state`'s sync is fetching mail `listing` shows: a mailbox listed that it reports
-    /// progress in or has never synced, or anything listed across accounts.
+    /// progress in, has never synced or has history left to fetch, or anything listed across
+    /// accounts.
     fn fetches_listed(&self, listing: &Listing, state: &AccountState) -> bool {
         if state.status != Status::Syncing {
             return false;
@@ -688,7 +691,9 @@ impl Inbox {
         self.mailboxes.iter().any(|mailbox| {
             mailbox.account == state.account.id
                 && place.lists(mailbox)
-                && (mailbox.uid_validity.is_none() || fetching == Some(mailbox.name.as_str()))
+                && (mailbox.uid_validity.is_none()
+                    || mailbox.history_left
+                    || fetching == Some(mailbox.name.as_str()))
         })
     }
 
@@ -3637,6 +3642,7 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 role: mailbox.role,
                 delimiter: mailbox.delimiter,
                 uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
+                history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
                 unread,
                 total: match mailbox.role {
                     Some(MailboxRole::Drafts) => store.message_count(id).unwrap_or_default(),
@@ -3670,7 +3676,7 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], l
 
 #[cfg(test)]
 mod tests {
-    use engine::SyncEvent;
+    use engine::{SyncEvent, SyncState};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
@@ -4551,26 +4557,31 @@ mod tests {
         assert_eq!((rows.len(), empty), (0, true));
     }
 
-    #[gpui_kit::test]
-    async fn a_mailbox_sync_has_never_fetched_shows_loading_rows_whatever_it_fetches_first(
+    /// Whether an empty mailbox stored with `sync` and `history_below` shows loading rows while its
+    /// account fetches the Inbox, and once sync has caught up.
+    async fn loading_rows_during_and_after_sync(
         cx: &mut TestAppContext,
-    ) {
+        sync: Option<SyncState>,
+        history_below: Option<Uid>,
+    ) -> (bool, bool) {
         let demo = Demo::open(cx, 0).await;
         let account = cx.update(|cx| demo.mail.read(cx).accounts()[0].account.id);
-        demo.mail.update(cx, |mail, cx| {
-            let unsynced = engine::Mailbox {
+        let projects = demo.mail.update(cx, |mail, cx| {
+            let mailbox = engine::Mailbox {
                 name: "Projects".into(),
                 delimiter: Some('/'),
                 role: None,
-                sync: None,
+                sync,
             };
-            mail.store_mut().save_mailbox(account, &unsynced).unwrap();
+            let store = mail.store_mut();
+            let id = store.save_mailbox(account, &mailbox).unwrap();
+            engine::LocalStore::set_history_below(store, id, history_below).unwrap();
             mail.reload(cx);
+            id
         });
         cx.run_until_parked();
         demo.run(cx, &|inbox, window, cx| {
-            let projects = inbox.mailboxes.iter().find(|mailbox| mailbox.name == "Projects");
-            inbox.select(Place::Mailbox(projects.unwrap().id), window, cx);
+            inbox.select(Place::Mailbox(projects), window, cx);
         });
         let loading = |cx: &mut TestAppContext, event| {
             demo.mail
@@ -4587,8 +4598,41 @@ mod tests {
             done: 1,
             total: 5,
         };
-        assert!(loading(cx, inbox), "first sync: its mail is still to come");
-        assert!(!loading(cx, SyncEvent::Watching));
+        (loading(cx, inbox), loading(cx, SyncEvent::Watching))
+    }
+
+    fn listed_state(message_count: u32) -> SyncState {
+        SyncState {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid_next: Uid::new(message_count + 1).unwrap(),
+            message_count,
+            highest_modseq: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_mailbox_sync_has_never_fetched_shows_loading_rows_whatever_it_fetches_first(
+        cx: &mut TestAppContext,
+    ) {
+        let shown = loading_rows_during_and_after_sync(cx, None, None).await;
+        assert_eq!(shown, (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_mailbox_with_history_left_shows_loading_rows_while_sync_fetches_the_inbox(
+        cx: &mut TestAppContext,
+    ) {
+        let sync = listed_state(10_000);
+        let shown = loading_rows_during_and_after_sync(cx, Some(sync), Some(sync.uid_next)).await;
+        assert_eq!(shown, (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn an_empty_mailbox_with_no_history_left_keeps_its_empty_state_while_sync_fetches_the_inbox(
+        cx: &mut TestAppContext,
+    ) {
+        let shown = loading_rows_during_and_after_sync(cx, Some(listed_state(0)), None).await;
+        assert_eq!(shown, (false, false));
     }
 
     #[gpui_kit::test]
@@ -5051,6 +5095,7 @@ mod tests {
             role,
             delimiter: Some('/'),
             uid_validity: None,
+            history_left: false,
             unread: 0,
             total: 0,
         }
