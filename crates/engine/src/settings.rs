@@ -13,10 +13,10 @@ pub enum Appearance {
     Dusk,
 }
 
-/// How much of each message the list shows (docs/DESIGN.md, "Quiet density").
+/// How much of each message the list shows (docs/DESIGN.md, "List row").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Density {
-    /// Two lines, about 56 px: sender and date, then subject and a muted snippet.
+    /// Two lines beside the avatar, about 84 px: sender and time, then subject and a muted snippet.
     #[default]
     Comfortable,
     /// One line, about 36 px.
@@ -122,6 +122,8 @@ pub struct Agents {
     pub enabled: bool,
     /// Agents may ask to send mail, which the user approves in the app.
     pub send_with_approval: bool,
+    /// Agents may attach programs and scripts.
+    pub executable_attachments: bool,
     pub hidden_accounts: Vec<AccountId>,
     /// Accounts whose encrypted mail agents may read decrypted.
     pub decrypt_accounts: Vec<AccountId>,

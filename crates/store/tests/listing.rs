@@ -278,6 +278,34 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
 }
 
 #[test]
+fn perf_lists_a_60000_message_inbox_in_under_10_ms() {
+    let mut fixture = open();
+    let archive = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    for first in (1..=100_000).step_by(5_000) {
+        let messages: Vec<MessageSummary> = (first..first + 5_000)
+            .map(|n| match n % 3 {
+                0 => reply(n, u64::from(n) * 60, n - 1),
+                _ => at(n, &format!("Subject {n}"), u64::from(n) * 60),
+            })
+            .collect();
+        let to = if first <= 60_000 { fixture.inbox } else { archive };
+        fixture.store.add_messages(to, &messages).unwrap();
+    }
+    fixture.store.threads_in(&[fixture.inbox]).unwrap();
+    let start = Instant::now();
+    let threads = fixture.store.threads_in(&[fixture.inbox]).unwrap();
+    let listed = start.elapsed();
+    assert_eq!(
+        (threads.len(), listed < Duration::from_millis(10)),
+        (40_000, true),
+        "listing took {listed:?}"
+    );
+}
+
+#[test]
 fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
     let mut fixture = open();
     let mut seen = at(2, "Read", 200);
@@ -290,4 +318,65 @@ fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
         fixture.store.unread_uids(fixture.inbox).unwrap(),
         [uid(1), uid(3)]
     );
+}
+
+#[test]
+fn a_thread_row_carries_its_newest_messages_snippet() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);
+    fixture
+        .store
+        .set_body(ids[0], b"raw", "Noon at the usual place?")
+        .unwrap();
+    fixture
+        .store
+        .set_body(ids[1], b"raw", "Yes,\r\n  see you   there.")
+        .unwrap();
+    assert_eq!(rows(&fixture)[0].snippet, "Yes, see you there.");
+}
+
+#[test]
+fn a_snippet_is_one_line_without_quotes() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), at(2, "Notes", 200)]);
+    fixture
+        .store
+        .set_body(ids[0], b"raw", "> Noon?\n>> Or one?\n\nNoon works.\n")
+        .unwrap();
+    fixture
+        .store
+        .set_body(ids[1], b"raw", &"word ".repeat(200))
+        .unwrap();
+    let rows = rows(&fixture);
+    assert_eq!(rows[1].snippet, "Noon works.");
+    assert!(
+        rows[0].snippet.chars().count() <= mail_store::SNIPPET_CHARS,
+        "{}",
+        rows[0].snippet
+    );
+}
+
+#[test]
+fn a_snippet_leaves_out_image_link_and_heading_markup() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Weekly digest", 100)]);
+    fixture
+        .store
+        .set_body(
+            ids[0],
+            b"raw",
+            "[[Example News]]\n## This week in mail\n[Story one]\nStory #1: [IDLE] explained.\n",
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&fixture)[0].snippet,
+        "This week in mail Story #1: [IDLE] explained."
+    );
+}
+
+#[test]
+fn a_message_without_a_body_has_no_snippet() {
+    let mut fixture = open();
+    add(&mut fixture, &[at(1, "Lunch", 100)]);
+    assert_eq!(rows(&fixture)[0].snippet, "");
 }

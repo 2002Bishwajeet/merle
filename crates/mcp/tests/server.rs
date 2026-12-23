@@ -1560,6 +1560,7 @@ async fn revise_draft_keeps_the_drafts_attachment() {
         path: path.display().to_string(),
         name: "menu.pdf".into(),
         size: 8,
+        kept: None,
     });
     let kept = setup
         .store()

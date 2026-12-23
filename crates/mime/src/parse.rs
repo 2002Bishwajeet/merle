@@ -40,6 +40,11 @@ impl ParsedMessage {
             (None, None) => String::new(),
         }
     }
+
+    /// Whether the message is encrypted with OpenPGP, as a whole or in an armored block.
+    pub fn is_encrypted(&self) -> bool {
+        matches!(self.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted))
+    }
 }
 
 /// A non-body part, listed without its content.

@@ -11,11 +11,11 @@ mod palette;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use engine::{Accent, Appearance, Settings};
+use engine::{Accent, Appearance, Density, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled, Subscription,
-    Window, px, rems, size,
+    App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
+    Subscription, Window, px, relative, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -235,11 +235,6 @@ pub fn sheet_radius() -> Pixels {
     px(16.)
 }
 
-/// The width of the account setup form.
-pub fn setup_form_width() -> Rems {
-    rems(28.)
-}
-
 /// The width of the welcome card.
 pub fn welcome_card_width() -> Rems {
     rems(440. / BASE_FONT_SIZE)
@@ -252,13 +247,73 @@ pub fn mark_size() -> (Pixels, Pixels) {
 
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
-    rems(8.)
+    rems(12.)
+}
+
+/// The most of a compact row's text the sender column takes, so a narrow list keeps room for
+/// the subject.
+pub fn sender_column_max_width() -> DefiniteLength {
+    relative(0.35)
+}
+
+/// The most of a comfortable row's second line the subject takes when a snippet follows it, so
+/// the snippet shows beside a long subject.
+pub fn subject_max_width() -> DefiniteLength {
+    relative(0.7)
+}
+
+/// The height of a message row: about 84 px with two lines comfortable, 36 px compact.
+pub fn message_row_height(density: Density) -> Rems {
+    match density {
+        Density::Comfortable => rems(84. / BASE_FONT_SIZE),
+        Density::Compact => rems(36. / BASE_FONT_SIZE),
+    }
+}
+
+/// The diameter of a sender's avatar, the leading lane of a comfortable message row.
+pub fn avatar_size() -> Rems {
+    rems(32. / BASE_FONT_SIZE)
+}
+
+/// The width of a compact message row's leading lane, which holds the unread dot.
+pub fn dot_lane_width() -> Rems {
+    rems(8. / BASE_FONT_SIZE)
+}
+
+/// The least width of a message row's time, so times right-align in one column.
+pub fn time_slot_width() -> Rems {
+    rems(5.)
+}
+
+/// The width of a message row's flag slot, held empty when the message isn't flagged.
+pub fn flag_slot_width() -> Rems {
+    rems(12. / BASE_FONT_SIZE)
+}
+
+/// The width of the `ink` bar inside the left edge of the selected row.
+pub fn cursor_bar_width() -> Pixels {
+    px(2.)
+}
+
+/// The height of a label chip.
+pub fn chip_height() -> Rems {
+    rems(20. / BASE_FONT_SIZE)
+}
+
+/// The corner radius of a label chip.
+pub fn chip_radius() -> Pixels {
+    px(4.)
+}
+
+/// `label-1` to `label-4`, by `index` modulo four: user label colours and sender avatar tints.
+pub fn label_tint(theme: &Theme, index: usize) -> Hsla {
+    [theme.chart_1, theme.chart_2, theme.chart_3, theme.chart_4][index % 4]
 }
 
 /// The narrowest a message row's snippet draws. With less room beside the subject it wraps onto a
 /// hidden second line rather than drawing a lone ellipsis.
 pub fn snippet_min_width() -> Rems {
-    rems(6.)
+    rems(4.)
 }
 
 /// The height of the gallery's mailbox frame. The sidebar lists its rows virtually, so it needs
@@ -293,7 +348,7 @@ pub fn plain_text_overdraw() -> Pixels {
 
 /// The diameter of the unread dot in a message row.
 pub fn unread_dot_size() -> Rems {
-    rems(0.5)
+    rems(6. / BASE_FONT_SIZE)
 }
 
 /// The narrowest the text being typed into a recipient field draws before it wraps under the
@@ -337,8 +392,10 @@ const BASE_FONT_SIZE: f32 = 14.;
 /// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
-    /// Times, counts, group labels and chips: 12/16 at 400, with tabular figures.
+    /// Times, counts and group labels: 12/16 at 400, with tabular figures.
     Meta,
+    /// Label chips: 11/16 at 500.
+    Chip,
     /// App-owned chrome such as snippets, notices, the trust line and descriptions: 13/18 at 400.
     Chrome,
     /// List rows, nav, controls and field labels: 14/20 at 400.
@@ -374,6 +431,7 @@ impl TextRole {
     fn metrics(self) -> (f32, f32, FontWeight) {
         match self {
             Self::Meta => (12., 16., FontWeight::NORMAL),
+            Self::Chip => (11., 16., FontWeight::MEDIUM),
             Self::Chrome => (13., 18., FontWeight::NORMAL),
             Self::List => (14., 20., FontWeight::NORMAL),
             Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),

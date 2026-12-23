@@ -10,6 +10,8 @@ use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::outbox::queued_on;
+use crate::parts::section;
+use crate::places::encoding_name;
 use crate::{Error, Result, Store, contacts, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
@@ -479,13 +481,20 @@ impl Store {
     /// Stores the raw message compressed and indexes `text`, its readable body, as a message
     /// without attachments.
     pub fn set_body(&mut self, id: MessageId, raw: &[u8], text: &str) -> Result<()> {
-        self.write_body(id, raw, text, &[], true)
+        self.write_body(id, raw, text, &[], false, true)
     }
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
-        self.write_body(id, raw, &parsed.agent_text().text, &parsed.attachments, true)
+        self.write_body(
+            id,
+            raw,
+            &parsed.agent_text().text,
+            &parsed.attachments,
+            parsed.is_encrypted(),
+            true,
+        )
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
@@ -497,6 +506,7 @@ impl Store {
             readable,
             &parsed.agent_text().text,
             &parsed.attachments,
+            parsed.is_encrypted(),
             false,
         )
     }
@@ -507,10 +517,11 @@ impl Store {
         body: &[u8],
         text: &str,
         attachments: &[Attachment],
+        sealed: bool,
         complete: bool,
     ) -> Result<()> {
         let tx = self.write()?;
-        write_body(&tx, id, body, text, attachments, complete)?;
+        write_body(&tx, id, body, text, attachments, sealed, complete)?;
         tx.commit()?;
         Ok(())
     }
@@ -570,18 +581,32 @@ impl Store {
     }
 }
 
-fn list_attachments(tx: &Transaction, id: MessageId, attachments: &[Attachment]) -> Result<()> {
+/// Lists the `attachments` of message `id` in place of those listed before, with where each
+/// sits; `sealed` when the message is encrypted.
+pub(crate) fn list_attachments(
+    tx: &Transaction,
+    id: MessageId,
+    attachments: &[Attachment],
+    sealed: bool,
+) -> Result<()> {
     tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id.0])?;
     for (position, attachment) in (1..).zip(attachments) {
+        let body = attachment.stored.then_some(&attachment.body);
         tx.execute(
-            "INSERT INTO attachments (message_id, part, filename, mime_type, size)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding,
+                 sealed, body_start, body_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id.0,
                 position.to_string(),
                 attachment.name,
                 attachment.content_type,
-                attachment.size
+                attachment.size,
+                section(&attachment.part),
+                encoding_name(attachment.encoding),
+                sealed,
+                body.map(|range| range.start),
+                body.map(|range| range.end),
             ],
         )?;
     }
@@ -666,6 +691,7 @@ pub(crate) fn write_body(
     body: &[u8],
     text: &str,
     attachments: &[Attachment],
+    sealed: bool,
     complete: bool,
 ) -> Result<()> {
     let message = load(tx, id)?.ok_or(Error::NoSuchMessage(id.0))?;
@@ -676,12 +702,12 @@ pub(crate) fn write_body(
     )?;
     if written > 0 {
         tx.execute(
-            "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL
-             WHERE id = ?1",
-            [id.0],
+            "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL,
+             snippet = ?2 WHERE id = ?1",
+            params![id.0, snippet(text)],
         )?;
         index(tx, id.0, &message.envelope, text)?;
-        list_attachments(tx, id, attachments)?;
+        list_attachments(tx, id, attachments, sealed)?;
     }
     Ok(())
 }
@@ -889,6 +915,59 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
 }
 
 pub(crate) const SEEN: u8 = 1;
+/// The most characters of a message's text a thread row carries as its snippet: more than one
+/// line of the widest message list shows.
+pub const SNIPPET_CHARS: usize = 140;
+
+/// Fills the snippet of every message whose body was stored before messages had one (#252),
+/// decompressing and parsing one body at a time. A body that does not inflate keeps no snippet.
+pub(crate) fn backfill_snippets(tx: &Transaction) -> Result<()> {
+    let ids: Vec<u64> = tx
+        .prepare("SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.snippet = ''")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut read = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
+    let mut write = tx.prepare("UPDATE messages SET snippet = ?2 WHERE id = ?1")?;
+    for id in ids {
+        let compressed: Vec<u8> = read.query_row([id], |row| row.get(0))?;
+        let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&compressed) else {
+            continue;
+        };
+        write.execute(params![id, snippet(&mail_mime::parse(&raw).agent_text().text)])?;
+    }
+    Ok(())
+}
+
+/// The start of `text` for the message list: its lines other than quoted ones and those that are
+/// only an image's or a link's text in brackets (a newsletter's logo), without the `#` an HTML
+/// heading becomes, on one line with runs of whitespace as one space.
+fn snippet(text: &str) -> String {
+    let words = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('>') && !(line.starts_with('[') && line.ends_with(']')))
+        .map(|line| {
+            let heading = line.trim_start_matches('#');
+            if heading.len() < line.len() && heading.starts_with(' ') {
+                heading
+            } else {
+                line
+            }
+        })
+        .flat_map(str::split_whitespace);
+    let mut snippet = String::new();
+    for word in words {
+        if !snippet.is_empty() {
+            snippet.push(' ');
+        }
+        snippet.push_str(word);
+        if snippet.len() >= SNIPPET_CHARS {
+            break;
+        }
+    }
+    snippet.chars().take(SNIPPET_CHARS).collect()
+}
+
 const ANSWERED: u8 = 2;
 pub(crate) const FLAGGED: u8 = 4;
 const DELETED: u8 = 8;

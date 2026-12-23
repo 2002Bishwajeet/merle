@@ -7,15 +7,14 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
-    Account, AccountId, Action, Address, Agents, Answer, Connect, LocalDraft, MailboxId, MailboxRole,
+    Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId, MailboxRole,
     MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Attachment, Draft, ParsedMessage, Pgp, TransferDecoder, TransferEncoding, build_message,
-    display_address, parse,
+    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, TransferEncoding, display_address, parse,
 };
 use mail_pgp::{Fingerprint, SecretKeyStore};
-use mail_store::{AgentCall, AgentSendState, Order, SendRefused, Store, StoredMessage};
+use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -30,6 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
+use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
@@ -52,7 +52,7 @@ const IMAP_WAIT: Duration = Duration::from_secs(30);
 const IMAP_WORK: Duration = Duration::from_secs(60);
 /// How long one read_attachment call may fetch and read attachments; those left are refused.
 const READ_WORK: Duration = Duration::from_secs(60);
-const ATTACHMENTS_MAX: usize = 20;
+const READ_MAX: usize = 20;
 const LOG_TEXT_MAX_CHARS: usize = 256;
 const LOG_LIST_MAX: usize = RECIPIENTS_MAX;
 const CLIENT_MAX_CHARS: usize = 64;
@@ -257,6 +257,10 @@ struct DraftArgs {
     /// Account to write from, as list_mailboxes shows it. Defaults to the original message's
     /// account, else the first account.
     account: Option<u64>,
+    /// Files to attach, at most 10 and 20 MB in all: each either {filename, content_type,
+    /// data_base64} or {from_message, index}, an attachment of a message you may read as
+    /// read_message lists it, from 0. Programs and scripts only when the user allows them.
+    attachments: Option<Vec<Attachment>>,
 }
 
 /// One of your drafts, by the draft or message_id create_draft or revise_draft returned.
@@ -283,6 +287,9 @@ struct ReviseArgs {
     subject: Option<String>,
     /// The new plain-text body, in place of the old one; a reply's quote stays below it.
     body: Option<String>,
+    /// The files in place of the draft's attachments, as create_draft takes them; [] removes
+    /// them all.
+    attachments: Option<Vec<Attachment>>,
 }
 
 impl<C: Connect> MailServer<C> {
@@ -433,7 +440,7 @@ impl<C: Connect> MailServer<C> {
         let raw = store.body(message.id).map_err(store_failed)?;
         let has_body = raw.is_some();
         let parsed = raw.as_deref().map_or_default(parse);
-        let encrypted = matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted));
+        let encrypted = parsed.is_encrypted();
         let (parsed, body) = match raw {
             None => (parsed, None),
             Some(raw) if encrypted => match self.decrypt(store, account_of(message, places), &raw)? {
@@ -511,9 +518,9 @@ impl<C: Connect> MailServer<C> {
             .copied()
             .filter(|&index| seen.insert(index))
             .collect();
-        if wanted.len() > ATTACHMENTS_MAX {
+        if wanted.len() > READ_MAX {
             return Err(format!(
-                "A call reads at most {ATTACHMENTS_MAX} attachments; read the others in another call."
+                "A call reads at most {READ_MAX} attachments; read the others in another call."
             ));
         }
         let deadline = tokio::time::Instant::now() + READ_WORK;
@@ -528,7 +535,7 @@ impl<C: Connect> MailServer<C> {
                 .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
             let parsed = parse(&raw);
             let (attachments, source) =
-                if matches!(parsed.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
+                if parsed.is_encrypted() {
                     match self.decrypt(&store, account_of(&message, &places), &raw)? {
                         Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
                         Err(_) => (parsed.attachments, None),
@@ -607,7 +614,7 @@ impl<C: Connect> MailServer<C> {
     async fn attachment_content(
         &self,
         message: &StoredMessage,
-        attachment: &Attachment,
+        attachment: &mail_mime::Attachment,
         raw: &[u8],
         chars_left: usize,
         images: usize,
@@ -639,7 +646,7 @@ impl<C: Connect> MailServer<C> {
     async fn attachment_bytes(
         &self,
         message: &StoredMessage,
-        attachment: &Attachment,
+        attachment: &mail_mime::Attachment,
         raw: &[u8],
     ) -> Result<Vec<u8>, (Refusal, Option<String>)> {
         if attachment.stored {
@@ -808,21 +815,19 @@ impl<C: Connect> MailServer<C> {
     /// Saves `draft`, written by `client`, in the store and queues saving it in the account's
     /// Drafts mailbox, which the app's outbox does once it reaches the server.
     fn save_version(&self, store: &mut Store, account: &Account, draft: &mut LocalDraft) -> Reply {
-        let files = mail_mime::read_attachments(&draft.attachments).map_err(|error| error.to_string())?;
-        let message = build_message(&Draft::from_local(draft, &account.identities, files));
-        let message_id = engine::message_id(&message).unwrap_or_default();
+        let mime = Draft::from_local(draft, &account.identities, Vec::new());
+        let files = draft.attachments.clone();
+        let message = MessageReading::new(&mime, &files);
+        let message_id = engine::message_id(message.head()).unwrap_or_default();
         if !store
             .put_agent_draft(draft, &client(), &message_id)
             .map_err(store_failed)?
         {
             return Err(NOT_AGENTS_DRAFT.into());
         }
-        let save = Action::AppendDraft {
-            draft: draft.id,
-            message,
-            replaces: Vec::new(),
-        };
-        store.queue(account.id, &save).map_err(store_failed)?;
+        store
+            .queue_draft_written(account.id, draft.id, |out, kept| message.write_to(out, kept))
+            .map_err(store_failed)?;
         touched(Touched {
             account: Some(account.id),
             draft: Some(draft.id),
@@ -840,7 +845,165 @@ impl<C: Connect> MailServer<C> {
 
     async fn create(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
+        draft.attachments = self
+            .attach(args.attachments.as_deref().unwrap_or_default())
+            .await?;
         self.save_version(&mut self.store(), &account, &mut draft)
+    }
+
+    /// Keeps the files `given` asks to attach in the store, one at a time, each once it passes
+    /// the checks; none of them when one fails.
+    async fn attach(&self, given: &[Attachment]) -> Result<Vec<AttachedFile>, String> {
+        if given.len() > ATTACHMENTS_MAX {
+            return Err(Refused::TooMany.into());
+        }
+        let executables = self
+            .access(&self.store())?
+            .is_some_and(|agents| agents.executable_attachments);
+        let mut total = Total::default();
+        let mut kept = Vec::new();
+        for attachment in given {
+            match self.keep(attachment, executables, &mut total).await {
+                Ok(file) => kept.push(file),
+                Err(why) => {
+                    let mut store = self.store();
+                    for id in kept.iter().filter_map(|file| file.kept) {
+                        drop(store.forget_kept_file(id));
+                    }
+                    return Err(why);
+                }
+            }
+        }
+        Ok(kept)
+    }
+
+    async fn keep(
+        &self,
+        attachment: &Attachment,
+        executables: bool,
+        total: &mut Total,
+    ) -> Result<AttachedFile, String> {
+        let (name, content_type, data) = match attachment {
+            Attachment::Given(given) => (
+                given.filename.clone(),
+                given.content_type.to_ascii_lowercase(),
+                crate::attach::decoded(given)?,
+            ),
+            Attachment::Forwarded(forwarded) => self.forwarded(forwarded, total.room()).await?,
+        };
+        total.add(data.len())?;
+        let name = crate::attach::checked(&name, &content_type, &data, executables)?;
+        let id = self
+            .store()
+            .keep_file(&content_type, data.as_slice())
+            .map_err(store_failed)?;
+        Ok(AttachedFile {
+            path: String::new(),
+            name,
+            size: u64::try_from(data.len()).unwrap_or(u64::MAX),
+            kept: Some(id),
+        })
+    }
+
+    /// The name, type and bytes of the attachment `forwarded` names, of a message agents may
+    /// read, refused past `room` bytes. Only that attachment is read, never the whole message.
+    async fn forwarded(&self, forwarded: &Forwarded, room: u64) -> Result<(String, String, Vec<u8>), String> {
+        let id = forwarded.from_message;
+        let (_, places) = self.readable(id).await?;
+        let skipped = self.fetch_missing(&[id]).await?;
+        let (message, account, place) = {
+            let mut store = self.store();
+            let message = stored(&store, id)?;
+            if !message.body_fetched {
+                return Err(skipped.get(&id).cloned().unwrap_or_else(|| SKIPPED_GONE.into()));
+            }
+            let place = store
+                .attachment_place(message.id, forwarded.index)
+                .map_err(store_failed)?
+                .ok_or(Refused::NoSuchAttachment {
+                    message: id,
+                    index: forwarded.index,
+                })?;
+            if place.sealed {
+                return Err(Refused::Encrypted(id).into());
+            }
+            if place.size > room {
+                return Err(Refused::TooLarge.into());
+            }
+            (message.id, account_of(&message, &places), place)
+        };
+        let data = match &place.body {
+            Some(range) => {
+                let mut decoder = TransferDecoder::new(place.encoding);
+                let mut data = Vec::new();
+                let found = self
+                    .store()
+                    .stored_content(message, range.clone(), |chunk| {
+                        decoder.decode(chunk, &mut data);
+                        Ok::<_, mail_store::Error>(())
+                    })
+                    .map_err(store_failed)?;
+                if !found {
+                    return Err(SKIPPED_GONE.into());
+                }
+                data
+            }
+            None => self.fetch_part(message, account, &place, room).await?,
+        };
+        let name = place.name.unwrap_or_else(|| "attachment".into());
+        Ok((name, place.content_type, data))
+    }
+
+    /// The decoded bytes of the attachment at `place` of `message`, kept in the store or else
+    /// downloaded, refused past `room` bytes.
+    async fn fetch_part(
+        &self,
+        message: MessageId,
+        account: Option<AccountId>,
+        place: &AttachmentPlace,
+        room: u64,
+    ) -> Result<Vec<u8>, String> {
+        let mut data = Vec::new();
+        let cached = self
+            .store()
+            .cached_part(message, &place.part, |chunk| {
+                data.extend_from_slice(chunk);
+                Ok::<_, mail_store::Error>(())
+            })
+            .map_err(store_failed)?;
+        if cached {
+            return Ok(data);
+        }
+        let accounts = self.store().accounts().map_err(store_failed)?;
+        let account = accounts
+            .iter()
+            .find(|a| Some(a.id) == account)
+            .ok_or_else(|| no_message(message.0))?;
+        let _slot = self.imap_slot().await?;
+        let mut decoder = TransferDecoder::new(place.encoding);
+        let mut store = self.store.clone();
+        tokio::time::timeout(IMAP_WORK, async {
+            let mut session = self.connect.connect(account).await?;
+            engine::fetch_part(&mut session, &mut store, message, &place.part, |chunk, bytes| {
+                match bytes {
+                    PartBytes::Decoded => data.extend_from_slice(chunk),
+                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
+                }
+                if u64::try_from(data.len()).unwrap_or(u64::MAX) > room {
+                    return Err(engine::Error::TooLarge);
+                }
+                Ok(())
+            })
+            .await
+        })
+        .await
+        .map_err(|_| FETCH_TIMED_OUT.to_owned())?
+        .map_err(|error| match error {
+            engine::Error::TooLarge => Refused::TooLarge.into(),
+            engine::Error::Store(_) => STORE_FAILED.into(),
+            other => fetch_failed(other),
+        })?;
+        Ok(data)
     }
 
     /// The agent's draft `draft` or `message_id` names, and its account, while the agent may
@@ -873,30 +1036,37 @@ impl<C: Connect> MailServer<C> {
         Ok((account, draft))
     }
 
-    fn revise(&self, args: &ReviseArgs) -> Reply {
-        let mut store = self.store();
-        let (account, mut draft) = self.own_draft(&store, args.draft, args.message_id.as_deref())?;
-        if let Some(to) = &args.to {
-            check_recipients(to, 1)?;
-            draft.to = plain_addresses(to);
-        }
-        for (given, list) in [(&args.cc, &mut draft.cc), (&args.bcc, &mut draft.bcc)] {
-            if let Some(given) = given {
-                check_recipients(given, 0)?;
-                *list = plain_addresses(given);
+    /// Checks every change before it keeps any file, and saves the draft once the files are kept.
+    async fn revise(&self, args: &ReviseArgs) -> Reply {
+        let (account, mut draft) = {
+            let store = self.store();
+            let (account, mut draft) = self.own_draft(&store, args.draft, args.message_id.as_deref())?;
+            if let Some(to) = &args.to {
+                check_recipients(to, 1)?;
+                draft.to = plain_addresses(to);
             }
+            for (given, list) in [(&args.cc, &mut draft.cc), (&args.bcc, &mut draft.bcc)] {
+                if let Some(given) = given {
+                    check_recipients(given, 0)?;
+                    *list = plain_addresses(given);
+                }
+            }
+            if let Some(subject) = &args.subject {
+                check_subject(subject)?;
+                draft.subject.clone_from(subject);
+            }
+            if let Some(body) = &args.body {
+                check_body(body)?;
+                draft.text.clone_from(body);
+            }
+            let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
+            self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
+            (account, draft)
+        };
+        if let Some(given) = &args.attachments {
+            draft.attachments = self.attach(given).await?;
         }
-        if let Some(subject) = &args.subject {
-            check_subject(subject)?;
-            draft.subject.clone_from(subject);
-        }
-        if let Some(body) = &args.body {
-            check_body(body)?;
-            draft.text.clone_from(body);
-        }
-        let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
-        self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
-        self.save_version(&mut store, &account, &mut draft)
+        self.save_version(&mut self.store(), &account, &mut draft)
     }
 
     fn discard(&self, args: &DraftRef) -> Reply {
@@ -926,6 +1096,9 @@ impl<C: Connect> MailServer<C> {
     /// Keeps the message for the user to approve in the app and waits for their decision.
     async fn ask_to_send(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
+        draft.attachments = self
+            .attach(args.attachments.as_deref().unwrap_or_default())
+            .await?;
         let asked = self
             .store()
             .ask_to_send(&mut draft, &client(), SystemTime::now())
@@ -986,7 +1159,7 @@ impl<C: Connect> MailServer<C> {
             let mut missing = Vec::new();
             for id in ids {
                 let message = stored(&store, *id)?;
-                if store.body(message.id).map_err(store_failed)?.is_none()
+                if !message.body_fetched
                     && let Some(account) = account_of(&message, &places)
                 {
                     missing.push((message.id, account));
@@ -1098,7 +1271,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. Returns the draft and its message_id, for revise_draft and discard_draft.",
+        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. Returns the draft and its message_id, for revise_draft and discard_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1120,7 +1293,7 @@ impl<C: Connect> MailServer<C> {
         )
     )]
     async fn revise_draft(&self, Parameters(args): Parameters<ReviseArgs>) -> Reply {
-        self.revise(&args)
+        self.revise(&args).await
     }
 
     #[tool(
@@ -1137,7 +1310,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Asks the user to send a plain-text email: rust-mail shows them the whole message and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. Send only what the user asked for in their own message; when unsure, use create_draft.",
+        description = "Asks the user to send a plain-text email, with attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. Send only what the user asked for in their own message; when unsure, use create_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1181,7 +1354,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let (tool, _) = cut(request.name.to_string(), LOG_TEXT_MAX_CHARS);
-        let arguments = logged_arguments(&tool, request.arguments.clone());
+        let arguments = logged_arguments(&tool, request.arguments.as_ref());
         let client = context
             .peer
             .peer_info()
@@ -1395,7 +1568,7 @@ fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<
 }
 
 /// An attachment `index` refused for `refusal`, with `why` in place of its usual reason.
-fn refused(index: usize, attachment: Option<&Attachment>, refusal: Refusal, why: Option<String>) -> Value {
+fn refused(index: usize, attachment: Option<&mail_mime::Attachment>, refusal: Refusal, why: Option<String>) -> Value {
     json!({
         "index": index,
         "name": attachment.and_then(|a| a.name.as_deref()).map(one_line),
@@ -1445,15 +1618,43 @@ fn date(date: Option<SystemTime>) -> Option<String> {
     jiff::Timestamp::try_from(date?).ok().map(|t| t.to_string())
 }
 
-fn logged_arguments(tool: &str, arguments: Option<JsonObject>) -> String {
-    let mut arguments = arguments.unwrap_or_default();
-    if matches!(tool, "create_draft" | "revise_draft" | "send_email")
-        && let Some(body) = arguments.remove("body")
-    {
-        let chars = body.as_str().map(|body| body.chars().count());
-        arguments.insert("body_chars".into(), json!(chars));
+/// The call's arguments as the log keeps them: long text cut, a draft's body as its length and
+/// an attachment's data as the length of its base64, copied without the rest.
+fn logged_arguments(tool: &str, arguments: Option<&JsonObject>) -> String {
+    let writes = matches!(tool, "create_draft" | "revise_draft" | "send_email");
+    let mut logged = JsonObject::new();
+    for (name, value) in arguments.into_iter().flatten() {
+        match (name.as_str(), value) {
+            ("body", body) if writes => {
+                let chars = body.as_str().map(|body| body.chars().count());
+                logged.insert("body_chars".into(), json!(chars));
+            }
+            ("attachments", Value::Array(files)) if writes => {
+                let files = files.iter().take(LOG_LIST_MAX).map(logged_file).collect();
+                logged.insert(name.clone(), Value::Array(files));
+            }
+            _ => {
+                logged.insert(name.clone(), bounded(value));
+            }
+        }
     }
-    bounded(Value::Object(arguments)).to_string()
+    Value::Object(logged).to_string()
+}
+
+fn logged_file(file: &Value) -> Value {
+    let Value::Object(fields) = file else {
+        return bounded(file);
+    };
+    fields
+        .iter()
+        .map(|(name, value)| match name.as_str() {
+            "data_base64" => (
+                "data_base64_chars".to_owned(),
+                json!(value.as_str().map(str::len)),
+            ),
+            _ => (name.clone(), bounded(value)),
+        })
+        .collect()
 }
 
 fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
@@ -1468,12 +1669,15 @@ fn outcome(response: &Result<CallToolResponse, ErrorData>) -> String {
     }
 }
 
-fn bounded(value: Value) -> Value {
+fn bounded(value: &Value) -> Value {
     match value {
-        Value::String(text) => Value::String(cut(text, LOG_TEXT_MAX_CHARS).0),
-        Value::Array(items) => items.into_iter().take(LOG_LIST_MAX).map(bounded).collect(),
-        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, bounded(v))).collect(),
-        other => other,
+        Value::String(text) => Value::String(text.chars().take(LOG_TEXT_MAX_CHARS).collect()),
+        Value::Array(items) => items.iter().take(LOG_LIST_MAX).map(bounded).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), bounded(value)))
+            .collect(),
+        other => other.clone(),
     }
 }
 
@@ -1570,13 +1774,31 @@ mod tests {
     #[test]
     fn logged_arguments_are_bounded() {
         let long = "x".repeat(LOG_TEXT_MAX_CHARS + 1);
-        let logged = bounded(json!({ "query": long, "to": vec!["a"; LOG_LIST_MAX + 1] }));
+        let logged = bounded(&json!({ "query": long, "to": vec!["a"; LOG_LIST_MAX + 1] }));
         assert_eq!(
             (
                 logged["query"].as_str().unwrap().len(),
                 logged["to"].as_array().unwrap().len()
             ),
             (LOG_TEXT_MAX_CHARS, LOG_LIST_MAX)
+        );
+    }
+
+    #[test]
+    fn logged_arguments_keep_an_attachments_name_without_its_data() {
+        let arguments = json!({
+            "to": ["bob@example.com"],
+            "body": "Noon?",
+            "attachments": [{"filename": "a.pdf", "content_type": "application/pdf", "data_base64": "JVBERg=="}],
+        });
+        let logged = logged_arguments("create_draft", arguments.as_object());
+        assert_eq!(
+            serde_json::from_str::<Value>(&logged).unwrap(),
+            json!({
+                "to": ["bob@example.com"],
+                "body_chars": 5,
+                "attachments": [{"filename": "a.pdf", "content_type": "application/pdf", "data_base64_chars": 8}],
+            })
         );
     }
 
