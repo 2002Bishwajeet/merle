@@ -619,7 +619,7 @@ fn perf_searches_ten_thousand_messages_in_under_50_ms() {
     ];
     for query in queries {
         assert!(!search(&fixture.store, query, 50).is_empty(), "{query}");
-        let typical = median_under(query, Duration::from_millis(150), || {
+        let typical = median_under(query, Duration::from_millis(50), || {
             search(&fixture.store, query, 50)
         });
         eprintln!("median search {query:?}: {typical:?}");
