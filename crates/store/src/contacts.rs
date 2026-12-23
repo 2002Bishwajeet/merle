@@ -877,6 +877,7 @@ mod tests {
             .record_sent("last", &[person("Zed Zzyzx", "zed@example.com")], at(1))
             .unwrap();
         store.suggest("warm", 8).unwrap();
+        let budget = Duration::from_millis(if cfg!(debug_assertions) { 20 } else { 5 });
         for (prefix, expected) in [("number1", 8), ("qqq", 0), ("zzy", 1)] {
             let mut elapsed = Duration::MAX;
             for _ in 0..5 {
@@ -885,7 +886,7 @@ mod tests {
                 elapsed = elapsed.min(started.elapsed());
                 assert_eq!(found.len(), expected, "{prefix}");
             }
-            assert!(elapsed < Duration::from_millis(5), "{prefix}: {elapsed:?}");
+            assert!(elapsed < budget, "{prefix}: {elapsed:?}");
         }
     }
 }
