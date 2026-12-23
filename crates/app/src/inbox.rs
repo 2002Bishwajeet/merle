@@ -11,6 +11,9 @@ use engine::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::component::attachment::{
+    Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
+};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -2526,11 +2529,13 @@ impl Inbox {
         draft: &LocalDraft,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let files = self.mail.read(cx).pending_agent_files().to_vec();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
         let body = agents::approval_body(draft);
         let seen = self.agent_body_seen();
+        let background = theme.background;
         v_flex()
             .id("agent-send")
             .track_scroll(&self.agent_scroll)
@@ -2562,6 +2567,29 @@ impl Inbox {
                             .child(div().text_role(TextRole::Chrome).child(value))
                     })),
             )
+            .when(!files.is_empty(), |card| {
+                let group = AttachmentGroup::new("agent-send-attachments").with_edge_fade(background);
+                card.child(
+                    group
+                        .children(files.iter().enumerate().map(|(index, file)| {
+                            let media = match &file.preview {
+                                Some(preview) => AttachmentMedia::new().src(preview.clone()),
+                                None => AttachmentMedia::new().child(Icon::new(IconName::File)),
+                            };
+                            Attachment::new()
+                                .id(SharedString::from(format!("agent-send-attachment-{index}")))
+                                .media(media)
+                                .content(
+                                    AttachmentContent::new()
+                                        .title(AttachmentTitle::new(file.name.clone()))
+                                        .description(
+                                            AttachmentDescription::new(file.description()).tabular_figures(),
+                                        ),
+                                )
+                        }))
+                        .flex_wrap(),
+                )
+            })
             .child(
                 div()
                     .id("agent-send-body")
@@ -2575,7 +2603,7 @@ impl Inbox {
                         Button::new("approve-agent-send")
                             .primary()
                             .small()
-                            .disabled(!seen)
+                            .disabled(!seen || files.len() < draft.attachments.len())
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
                             .tooltip_with_action(
