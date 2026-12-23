@@ -9,3 +9,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T12:56:58+05:30	fix	Empty clash from main merge resolved; driver test uses Pixels::from	clippy failed E0252 after merge; literals test flagged px(1280.)	/tmp/ergane-merle-260-clippy.log	clippy pass
 2026-12-23T12:56:58+05:30	verify	states.txt run under xvfb: every command ok, 16 shots opened	deliver undownloaded gives a message without body for body fetching/failed	evidence/260	pass
 2026-12-23T12:56:58+05:30	fix	offline strip sentence wraps instead of truncating	screenshot cut the host to imap.example.o...	crates/app/src/inbox.rs:2682	pass, host visible
+2026-12-23T13:55:11+05:30	fix	bump ammonia 4.2.6 -> 4.2.7 in Cargo.lock only	RUSTSEC-2026-0716 (XSS via set tag) fails deny; fixed upstream in 4.2.7, which ^4 allows, so not an unfixed-advisory STOP	Cargo.lock; cargo deny check advisories	advisories ok; mail-mime 202/202 pass
