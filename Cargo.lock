@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -2856,7 +2856,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "fastrand",
@@ -3127,7 +3127,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "fixture"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "rustls",
@@ -5338,7 +5338,7 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "imap"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6167,7 +6167,7 @@ dependencies = [
 
 [[package]]
 name = "mail-mcp"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "engine",
@@ -6199,7 +6199,7 @@ dependencies = [
 
 [[package]]
 name = "mail-mime"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "ammonia",
  "engine",
@@ -6228,7 +6228,7 @@ dependencies = [
 
 [[package]]
 name = "mail-pgp"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "engine",
@@ -6254,7 +6254,7 @@ dependencies = [
 
 [[package]]
 name = "mail-render"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
@@ -6272,7 +6272,7 @@ dependencies = [
 
 [[package]]
 name = "mail-smime"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -6300,7 +6300,7 @@ dependencies = [
 
 [[package]]
 name = "mail-smtp"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "engine",
@@ -6314,7 +6314,7 @@ dependencies = [
 
 [[package]]
 name = "mail-store"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "dirs 6.0.0",
  "engine",

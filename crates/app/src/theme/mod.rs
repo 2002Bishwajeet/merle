@@ -316,7 +316,95 @@ pub fn welcome_card_width() -> Rems {
 
 /// The height of an appearance swatch on the first sync step.
 pub fn swatch_height() -> Rems {
-    rems(56. / REM_SIZE)
+    rems(72. / REM_SIZE)
+}
+
+/// The first launch's geometry (docs/DESIGN.md "Onboarding"). The welcome text starts 96 px from
+/// the left and 112 px from the top, clear of macOS's traffic lights over a transparent title bar.
+pub fn welcome_inset() -> (Rems, Rems) {
+    (rems(96. / REM_SIZE), rems(112. / REM_SIZE))
+}
+
+/// The widest the welcome's text runs.
+pub fn welcome_text_width() -> Rems {
+    rems(560. / REM_SIZE)
+}
+
+/// The side of the mark on the welcome, and its corner radius: 15 of the mark's 64.
+pub fn welcome_mark_size() -> (Pixels, Pixels) {
+    (px(52.), px(52. * 15. / 64.))
+}
+
+/// The height of the wordmark beside the welcome's mark, the height of its 34 px set name.
+pub fn welcome_wordmark_height() -> Pixels {
+    px(26.)
+}
+
+/// The wordmark's width for its height: `docs/brand/wordmark.svg`'s view box.
+pub fn wordmark_aspect() -> f32 {
+    49.101 / 15.082
+}
+
+/// Where the welcome's etching is anchored when it is cropped to cover the window: 60% across,
+/// at the bottom, so the bridge stays in view and the sky takes the text. A `narrow` window, below
+/// [`step_art_below`], shows it from halfway, which keeps the towers clear of the text.
+pub fn welcome_art_anchor(narrow: bool) -> (f32, f32) {
+    (if narrow { 0.5 } else { 0.6 }, 1.)
+}
+
+/// The height of onboarding's one primary button, a pill.
+pub fn onboarding_button_height() -> Pixels {
+    px(48.)
+}
+
+/// The room beside the label in onboarding's pill button.
+pub fn onboarding_button_padding() -> Rems {
+    rems(24. / REM_SIZE)
+}
+
+/// The height of onboarding's address and password fields.
+pub fn onboarding_input_height() -> Rems {
+    rems(52. / REM_SIZE)
+}
+
+/// The width of a step's left column, beside the art panel.
+pub fn step_column_width() -> Rems {
+    rems(600. / REM_SIZE)
+}
+
+/// A step column's padding: top, left and right.
+pub fn step_column_padding() -> (Rems, Rems, Rems) {
+    (rems(64. / REM_SIZE), rems(96. / REM_SIZE), rems(72. / REM_SIZE))
+}
+
+/// The widest a step's content runs: the column less its padding.
+pub fn step_content_width() -> Rems {
+    rems(432. / REM_SIZE)
+}
+
+/// Below this window width, 1000 px, the art panel is hidden and the column takes the window.
+pub fn step_art_below() -> Rems {
+    rems(1000. / REM_SIZE)
+}
+
+/// One segment of the step progress: 28×4.
+pub fn step_segment_size() -> Size<Pixels> {
+    size(px(28.), px(4.))
+}
+
+/// The height of the first sync's progress bar.
+pub fn first_sync_bar_height() -> Pixels {
+    px(6.)
+}
+
+/// How far a step's content rises as it fades in, and how long it takes.
+pub fn step_rise() -> (Pixels, std::time::Duration) {
+    (px(12.), std::time::Duration::from_millis(200))
+}
+
+/// How long one step's print takes to cross-fade into the next.
+pub fn art_fade() -> std::time::Duration {
+    std::time::Duration::from_millis(450)
 }
 
 /// The roles an appearance swatch draws, from the set it previews.
@@ -347,11 +435,6 @@ pub fn swatches(appearance: Appearance, accent: Accent) -> Vec<Swatch> {
         Appearance::Dark => vec![swatch(&palette.dark)],
         Appearance::Dusk => vec![swatch(&palette.dusk)],
     }
-}
-
-/// The side of the Merle mark on the welcome card, and its corner radius: 15 of the mark's 64.
-pub fn mark_size() -> (Pixels, Pixels) {
-    (px(64.), px(15.))
 }
 
 /// The width of the sender column in a compact message row.
@@ -568,8 +651,16 @@ pub enum TextRole {
     Label,
     /// The reader's subject: 22/28 at 600.
     Subject,
-    /// Onboarding step titles and the settings view title: 24/32 at 600.
+    /// The settings view title: 24/32 at 600.
     ViewTitle,
+    /// The lead line under the welcome headline: 18/28 at 400.
+    Lead,
+    /// The note under an onboarding step title: 16/24 at 400.
+    StepNote,
+    /// Onboarding step titles: 32/40 at 600.
+    StepTitle,
+    /// The welcome headline: 56/60 at 600.
+    Display,
 }
 
 impl TextRole {
@@ -602,6 +693,10 @@ impl TextRole {
             Self::Label => (14., 20., FontWeight::MEDIUM),
             Self::Subject => (22., 28., FontWeight::SEMIBOLD),
             Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
+            Self::Lead => (18., 28., FontWeight::NORMAL),
+            Self::StepNote => (16., 24., FontWeight::NORMAL),
+            Self::StepTitle => (32., 40., FontWeight::SEMIBOLD),
+            Self::Display => (56., 60., FontWeight::SEMIBOLD),
         }
     }
 }
@@ -1089,7 +1184,7 @@ mod tests {
         assert!(!light.shadow && !dark.shadow && !dusk.shadow);
     }
 
-    const ROLES: [TextRole; 9] = [
+    const ROLES: [TextRole; 13] = [
         TextRole::Meta,
         TextRole::Chrome,
         TextRole::List,
@@ -1099,6 +1194,10 @@ mod tests {
         TextRole::SectionTitle,
         TextRole::Subject,
         TextRole::ViewTitle,
+        TextRole::Lead,
+        TextRole::StepNote,
+        TextRole::StepTitle,
+        TextRole::Display,
     ];
 
     #[test]
@@ -1215,6 +1314,10 @@ mod tests {
                 (16., 24., 500.),
                 (22., 28., 600.),
                 (24., 32., 600.),
+                (18., 28., 400.),
+                (16., 24., 400.),
+                (32., 40., 600.),
+                (56., 60., 600.),
             ]
         );
     }
