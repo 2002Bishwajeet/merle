@@ -199,7 +199,7 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
     let undone = Rc::new(Cell::new(0));
     let on_undo = undone.clone();
     cx.update_window(window, |_, window, cx| {
-        let toast = undo_toast("Message archived.", move |window, cx| {
+        let toast = undo_toast(window, "Message archived.", move |window, cx| {
             on_undo.set(on_undo.get() + 1);
             dismiss_undo_toast(window, cx);
         });
@@ -219,7 +219,8 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
 async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Message archived.", |_, _| {}), cx);
+        let toast = undo_toast(window, "Message archived.", |_, _| {});
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -235,8 +236,10 @@ async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
 async fn a_new_undo_toast_replaces_the_old_one(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Archived", |_, _| {}), cx);
-        window.push_notification(undo_toast("Moved to Trash", |_, _| {}), cx);
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = undo_toast(window, "Moved to Trash", |_, _| {});
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -247,8 +250,10 @@ async fn a_new_undo_toast_replaces_the_old_one(cx: &mut TestAppContext) {
 async fn a_status_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Sending in 1 s", |_, _| {}), cx);
-        window.push_notification(status_toast("Sent"), cx);
+        let toast = undo_toast(window, "Sending in 1 s", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = status_toast(window, "Sent");
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();

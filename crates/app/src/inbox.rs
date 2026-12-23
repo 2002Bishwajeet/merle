@@ -463,6 +463,11 @@ impl Inbox {
         self.list.read(cx).selected_index().map(|index| index.row)
     }
 
+    /// Whether a row that just left the list is still collapsing out of it.
+    pub fn row_collapsing(&self, cx: &App) -> bool {
+        self.list.read(cx).delegate().is_collapsing()
+    }
+
     /// The newest message of the thread at `row`, for the driver to drag.
     pub fn message_at_row(&self, row: usize, cx: &mut App) -> Option<MessageId> {
         self.list.update(cx, |list, cx| {
@@ -1027,9 +1032,13 @@ impl Inbox {
             MailEvent::Changed => self.reload(window, cx),
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
-            MailEvent::Queued => window.push_notification(status_toast("Queued, will send when online"), cx),
+            MailEvent::Queued => {
+                let toast = status_toast(window, "Queued, will send when online");
+                window.push_notification(toast, cx);
+            }
             MailEvent::Sent => {
-                window.push_notification(status_toast("Sent"), cx);
+                let toast = status_toast(window, "Sent");
+                window.push_notification(toast, cx);
                 if self.listing == Listing::Scheduled {
                     self.refresh(window, cx);
                 }
@@ -1348,7 +1357,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         let inbox = cx.weak_entity();
-        let toast = undo_toast(done, move |window, cx| {
+        let toast = undo_toast(window, done, move |window, cx| {
             inbox
                 .update(cx, |inbox, cx| inbox.undo_last(&UndoLast, window, cx))
                 .ok();
@@ -1641,7 +1650,10 @@ impl Inbox {
         match snoozed {
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
             // Undo would wake a thread snoozed again rather than give it its former time.
-            Ok(()) if snoozed_again => window.push_notification(status_toast(done), cx),
+            Ok(()) if snoozed_again => {
+                let toast = status_toast(window, done);
+                window.push_notification(toast, cx);
+            }
             Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
         }
     }

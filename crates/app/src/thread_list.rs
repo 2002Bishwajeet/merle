@@ -191,6 +191,11 @@ impl ThreadList {
         });
     }
 
+    /// Whether a row is drawn collapsing out of the list.
+    pub(crate) fn is_collapsing(&self) -> bool {
+        self.leaving.is_some()
+    }
+
     pub(crate) fn set_rows(&mut self, rows: Rows) {
         self.rows = rows;
         self.pages.clear();

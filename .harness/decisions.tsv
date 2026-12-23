@@ -2,3 +2,4 @@ ts	phase	decision	why	evidence	result
 1797989779	start	new branch from origin/main	no earlier work	git log	ok
 1797989779	implement	collapse = leaving ghost row above next row plus top offset on following rows, not a real height change	v_virtual_list sizes are cached uniform, no per-row height API	crates/app/src/thread_list.rs	clippy ok, screenshots read
 1797989779	implement	dropped the immediate "will be sent once X syncs" problem and routed waiting sends to a Queued event	second top-right notification per send	crates/app/src/mail.rs	clippy ok
+2026-12-23T08:16:05+05:30	fix	toast offset by half sidebar via .left(), width 480; reduced-motion ui test	bottom-centre was window-centred and wrapped	crates/app/src/components/undo_toast.rs	clippy ok
