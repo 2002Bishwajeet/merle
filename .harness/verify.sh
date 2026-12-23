@@ -32,4 +32,4 @@ cargo nextest run -p app --test ui -E 'test(the_remote_content_bar_is_one_line_a
 # "scripts/ui/reader.txt and fixture/reader.txt produce screenshots (HTML, plain, signed,
 # encrypted, remote blocked) in light and dark at 1280×800" (CI's ui job plays them; here every
 # line of both flows must parse as a driver command).
-cargo nextest run -p app --lib -E 'test(the_reader_flows_parse)'
+cargo nextest run -p app --features driver --lib -E 'test(the_reader_flows_parse)'

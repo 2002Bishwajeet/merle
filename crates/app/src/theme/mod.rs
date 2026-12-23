@@ -334,6 +334,33 @@ pub fn reader_text_width() -> Rems {
     rems(660. / BASE_FONT_SIZE)
 }
 
+/// The reader's padding on every side, inside the 36–48 px docs/DESIGN.md gives it.
+pub fn reader_inset() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
+/// The widest a block of the reader draws, its inset on both sides around the body's
+/// [`reader_text_width`], so the header, bars and body share one centred column.
+pub fn reader_column_width() -> Rems {
+    rems((660. + 2. * 40.) / BASE_FONT_SIZE)
+}
+
+/// The diameter of the sender's avatar in the reader header.
+pub fn reader_avatar_size() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
+/// The height of the reader's one-line remote content bar.
+pub fn remote_bar_height() -> Rems {
+    rems(28. / BASE_FONT_SIZE)
+}
+
+/// Below this window width, 1200 px at the base font size, the reader toolbar's buttons drop
+/// their labels and keep their icons and tooltips.
+pub fn toolbar_labels_from() -> Rems {
+    rems(1200. / BASE_FONT_SIZE)
+}
+
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
 /// scrolls and leaves the rest to the message.
 pub fn thread_list_height() -> Rems {
@@ -903,6 +930,14 @@ mod tests {
     fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 660.);
+        let reader = [
+            reader_inset(),
+            reader_avatar_size(),
+            remote_bar_height(),
+            toolbar_labels_from(),
+        ]
+        .map(|length| pixels(length).round());
+        assert_eq!(reader, [40., 40., 28., 1200.]);
         let shell = [
             header_height(),
             control_height(),

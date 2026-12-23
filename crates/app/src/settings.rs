@@ -15,7 +15,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel,
+    SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel,
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -124,6 +124,8 @@ pub struct SettingsScreen {
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
     allow: Entity<InputState>,
+    /// The page shown when the settings open.
+    first_page: usize,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -156,9 +158,16 @@ impl SettingsScreen {
             find,
             finding: None,
             allow,
+            first_page: 0,
         };
         screen.reload_keys(cx);
         screen
+    }
+
+    /// Opens the settings on the Encryption page, where contacts' keys are reviewed. Call before
+    /// they are first drawn.
+    pub fn open_on_encryption(&mut self) {
+        self.first_page = ENCRYPTION_PAGE;
     }
 
     /// Whether a connection test, a key or certificate import or export, a key lookup, or reading
@@ -1834,6 +1843,9 @@ fn spaced(fingerprint: &str) -> String {
         .join(" ")
 }
 
+/// Where the Encryption page is among the pages `render` lists.
+const ENCRYPTION_PAGE: usize = 4;
+
 impl Render for SettingsScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1876,7 +1888,14 @@ impl Render for SettingsScreen {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(SettingsPanel::new("settings-pages").pages(pages)),
+                    .child(
+                        SettingsPanel::new("settings-pages")
+                            .default_selected_index(SelectIndex {
+                                page_ix: self.first_page,
+                                group_ix: None,
+                            })
+                            .pages(pages),
+                    ),
             )
     }
 }
