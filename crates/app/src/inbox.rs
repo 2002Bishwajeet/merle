@@ -2679,7 +2679,7 @@ impl Inbox {
                 .border_color(theme.border)
                 .text_role(TextRole::Chrome)
                 .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(sentence))
+                .child(div().min_w_0().child(sentence))
                 .child(div().flex_shrink_0().child("·"))
                 .child(
                     Button::new(id)
