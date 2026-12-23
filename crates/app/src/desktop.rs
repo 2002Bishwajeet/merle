@@ -451,24 +451,6 @@ mod tests {
     }
 
     #[test]
-    fn a_message_shows_its_sender_name_and_subject() {
-        let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
-        assert_eq!(text(&alert), ("Grace Hopper".into(), "Lunch?".into()));
-    }
-
-    #[test]
-    fn a_sender_without_a_name_shows_the_address() {
-        let alert = message(Some(grace(None)), Some("Lunch?"), false);
-        assert_eq!(text(&alert).0, "grace@example.org");
-    }
-
-    #[test]
-    fn an_encrypted_message_says_so_instead_of_a_subject() {
-        let alert = message(Some(grace(None)), None, true);
-        assert_eq!(text(&alert).1, "Encrypted message");
-    }
-
-    #[test]
     fn a_click_on_a_message_opens_it() {
         let alert = message(Some(grace(None)), Some("Lunch?"), false);
         let AlertKind::Message { key, .. } = alert.kind else {
@@ -488,6 +470,24 @@ mod tests {
             sound: false,
         };
         assert_eq!(target(&alert), None);
+    }
+
+    #[test]
+    fn a_message_shows_its_sender_name_and_subject() {
+        let alert = message(Some(grace(Some("Grace Hopper"))), Some("Lunch?"), false);
+        assert_eq!(text(&alert), ("Grace Hopper".into(), "Lunch?".into()));
+    }
+
+    #[test]
+    fn a_sender_without_a_name_shows_the_address() {
+        let alert = message(Some(grace(None)), Some("Lunch?"), false);
+        assert_eq!(text(&alert).0, "grace@example.org");
+    }
+
+    #[test]
+    fn an_encrypted_message_says_so_instead_of_a_subject() {
+        let alert = message(Some(grace(None)), None, true);
+        assert_eq!(text(&alert).1, "Encrypted message");
     }
 
     #[test]
