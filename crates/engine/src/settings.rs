@@ -70,6 +70,19 @@ pub enum Acceptance {
     Verified,
 }
 
+impl Acceptance {
+    /// Whether mail is encrypted to a key of `origin` the user decided this about: not when
+    /// they rejected it, nor when it was found online and they haven't accepted it yet. A key
+    /// mail offered in its Autocrypt header is used until the user rejects it.
+    pub fn encrypts(self, origin: KeyOrigin) -> bool {
+        match self {
+            Acceptance::Rejected => false,
+            Acceptance::Undecided => !matches!(origin, KeyOrigin::Wkd | KeyOrigin::Keyserver),
+            Acceptance::Accepted | Acceptance::Verified => true,
+        }
+    }
+}
+
 /// Where a contact's OpenPGP key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOrigin {
@@ -97,8 +110,18 @@ pub struct Settings {
     pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
     pub check_updates: bool,
+    /// The message list column's width, in pixels at the base font size (14 px to the rem).
+    /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
+    pub list_width: u32,
     pub agents: Agents,
 }
+
+/// The narrowest the message list column goes: 22 rem.
+pub const MIN_LIST_WIDTH: u32 = 22 * 14;
+/// The width of the message list column until the user drags it: 28 rem.
+pub const DEFAULT_LIST_WIDTH: u32 = 28 * 14;
+/// The widest the message list column goes: 36 rem.
+pub const MAX_LIST_WIDTH: u32 = 36 * 14;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -111,6 +134,7 @@ impl Default for Settings {
             compose_plain: false,
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
+            list_width: DEFAULT_LIST_WIDTH,
             agents: Agents::default(),
         }
     }

@@ -2,8 +2,8 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, AccountId, Action, Agents, Appearance, Density, KeyOrigin, Mailbox, MailboxAccess,
-    Messages, Settings, SyncState, Uid, UidValidity,
+    Accent, Acceptance, AccountId, Action, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, KeyOrigin,
+    MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState, Uid, UidValidity,
 };
 use mail_store::{KeptKey, Store};
 
@@ -17,6 +17,7 @@ fn changed() -> Settings {
         compose_plain: true,
         max_body: 10 * 1024 * 1024,
         check_updates: false,
+        list_width: 400,
         agents: Agents {
             enabled: true,
             send_with_approval: true,
@@ -621,4 +622,18 @@ fn an_older_smime_certificate_never_replaces_a_newer_one() {
         store.smime_certificate("bob@example.org").unwrap(),
         Some(b"new".to_vec())
     );
+}
+
+#[test]
+fn list_width_is_kept_and_held_between_22_and_36_rem() {
+    let mut fixture = open();
+    assert_eq!(fixture.store.settings().unwrap().list_width, DEFAULT_LIST_WIDTH);
+    for (saved, kept) in [(400, 400), (1, MIN_LIST_WIDTH), (u32::MAX, MAX_LIST_WIDTH)] {
+        let settings = Settings {
+            list_width: saved,
+            ..Settings::default()
+        };
+        fixture.store.save_settings(&settings).unwrap();
+        assert_eq!(fixture.store.settings().unwrap().list_width, kept);
+    }
 }
