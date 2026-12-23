@@ -1,7 +1,0 @@
-ts	phase	decision	why	evidence	result
-2026-12-23T05:39:02Z	start	new branch from origin/main	no remote branch for #443	git ls-remote exit 2	started
-2026-12-23T05:39:02Z	implement	clamp LOGIN-DELAY in engine poll loop, not pop3 parser	engine sleeps on it; one guard covers every Pop3Session impl	crates/engine/src/pop3.rs MAX_LOGIN_DELAY	done
-2026-12-23T05:39:02Z	implement	retry each Replay::undeleted once via cancel_draft in replay_reporting; persistent failure reported as SyncEvent::Failed for Drafts via report_failure	simplest reading; ends_session errors still stop; no new store query	crates/engine/src/sync.rs replay_reporting	done
-2026-12-23T05:39:02Z	implement	withdraw notifications from set_flag and mark_all_read via marked_read helper; Desktop::withdraw made pure for unit tests	only mark_shown_read called desktop::read	crates/app/src/inbox.rs marked_read; crates/app/src/desktop.rs Desktop::withdraw	done
-2026-12-23T05:48:15Z	verify	engine login_delay, store draft and clippy checks run locally; app tests left to CI	GUI crate tests run on CI only	/tmp logs ergane-merle-443-*	pass; store test red without fix
-2026-12-23T06:11:13Z	fix	inline the keys helper in the new desktop tests	red-green counts lines up to the next #[test] as the previous test, so the helper after a_notification_whose_mail_went_on_its_way_is_closed_at_once marked that unchanged test as changed (green on base)	crates/app/src/desktop.rs:554 ; CI run 51260780838 diff-guard	diff -U0 now starts at the new #[test]; clippy -p app pass
