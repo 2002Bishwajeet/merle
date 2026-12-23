@@ -13,17 +13,19 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, ThemeStyled as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _,
-    PathPromptOptions, Pixels, Render, RenderImage, Role, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, div, ease_out_quint, img,
-    point, prelude::FluentBuilder as _, px, relative, svg,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, Role, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative, svg,
 };
 
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
+use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{Mail, Status};
 use crate::settings::segment;
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
@@ -108,7 +110,10 @@ impl SealChoice {
 
     /// The choice `by` places along from this one, held at the ends.
     fn moved(self, by: isize) -> Self {
-        let index = Self::ALL.iter().position(|choice| *choice == self).unwrap_or_default();
+        let index = Self::ALL
+            .iter()
+            .position(|choice| *choice == self)
+            .unwrap_or_default();
         let last = Self::ALL.len() - 1;
         Self::ALL[index.saturating_add_signed(by).min(last)]
     }
@@ -267,16 +272,24 @@ impl Onboarding {
     pub fn settled(&self, cx: &App) -> bool {
         self.art.loading.is_none()
             && self.art.fading.is_none()
-            && self.seal.import.as_ref().is_none_or(|import| import.importing.is_none())
+            && self
+                .seal
+                .import
+                .as_ref()
+                .is_none_or(|import| import.importing.is_none())
             && self.setup.as_ref().is_none_or(|setup| {
                 let setup = setup.read(cx);
                 !setup.checking() && !setup.looking_up()
             })
     }
 
-    /// Whether the user is still on the welcome, with no account begun.
-    pub fn on_welcome(&self) -> bool {
-        self.stage == Stage::Welcome
+    /// Whether no account is in or being added here, so one added elsewhere ends the onboarding.
+    pub fn idle(&self, cx: &App) -> bool {
+        match self.stage {
+            Stage::Welcome => true,
+            Stage::Account => self.setup.as_ref().is_none_or(|setup| !setup.read(cx).checking()),
+            Stage::Seal | Stage::Sync => false,
+        }
     }
 
     fn get_started(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,12 +305,15 @@ impl Onboarding {
                     this.sync_art(cx);
                     cx.notify();
                 }));
-                self._subscriptions
-                    .push(cx.subscribe_in(&setup, window, |this, _, event: &SetupEvent, window, cx| {
+                self._subscriptions.push(cx.subscribe_in(
+                    &setup,
+                    window,
+                    |this, _, event: &SetupEvent, window, cx| {
                         if *event == SetupEvent::Added {
                             this.added(window, cx);
                         }
-                    }));
+                    },
+                ));
                 self.setup = Some(setup);
             }
         }
@@ -356,7 +372,12 @@ impl Onboarding {
                     setup.update(cx, |setup, cx| setup.back_to_address(window, cx));
                 }
             }
-            Step::Address => self.enter(Stage::Welcome, window, cx),
+            Step::Address => {
+                if let Some(setup) = &self.setup {
+                    setup.update(cx, |setup, _| setup.stop_advancing());
+                }
+                self.enter(Stage::Welcome, window, cx);
+            }
             Step::Sync => self.enter(Stage::Seal, window, cx),
             Step::Welcome | Step::Seal => {}
         }
@@ -379,11 +400,21 @@ impl Onboarding {
             print: self.step(cx).print(),
             night: cx.theme().mode.is_dark(),
         };
-        if self.art.shown.as_ref().is_some_and(|picture| picture.plate == plate) {
+        if self
+            .art
+            .shown
+            .as_ref()
+            .is_some_and(|picture| picture.plate == plate)
+        {
             self.art.loading = None;
             return;
         }
-        if self.art.loading.as_ref().is_some_and(|(loading, _)| *loading == plate) {
+        if self
+            .art
+            .loading
+            .as_ref()
+            .is_some_and(|(loading, _)| *loading == plate)
+        {
             return;
         }
         let decoding = cx.background_spawn(async move { decode(plate.print.jpeg(plate.night)) });
@@ -471,7 +502,13 @@ impl Onboarding {
         }
     }
 
-    fn key_ready(&mut self, fingerprint: String, autocrypt: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn key_ready(
+        &mut self,
+        fingerprint: String,
+        autocrypt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.seal.ready = Some(ReadyKey {
             fingerprint,
             autocrypt,
@@ -542,11 +579,19 @@ impl Onboarding {
     }
 
     fn import_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(import) = self.seal.import.as_mut().filter(|import| import.importing.is_none()) else {
+        let Some(import) = self
+            .seal
+            .import
+            .as_mut()
+            .filter(|import| import.importing.is_none())
+        else {
             return;
         };
         let passphrase = import.passphrase.read(cx).value().to_string();
-        let importing = self.mail.read(cx).import_key(import.armored.clone(), passphrase, cx);
+        let importing = self
+            .mail
+            .read(cx)
+            .import_key(import.armored.clone(), passphrase, cx);
         import.importing = Some(cx.spawn_in(window, async move |this, cx| {
             let imported = importing.await;
             this.update_in(cx, |this, window, cx| this.key_imported(imported, window, cx))
@@ -556,7 +601,12 @@ impl Onboarding {
         cx.notify();
     }
 
-    fn key_imported(&mut self, imported: Result<String, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn key_imported(
+        &mut self,
+        imported: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(error) = imported {
             self.seal.error = Some(error.into());
             if let Some(import) = &mut self.seal.import {
@@ -564,8 +614,15 @@ impl Onboarding {
             }
             return cx.notify();
         }
-        let email = self.owner.as_ref().map(|owner| owner.email.clone()).unwrap_or_default();
-        let keys = self.mail.update(cx, |mail, _| mail.public_keys()).unwrap_or_default();
+        let email = self
+            .owner
+            .as_ref()
+            .map(|owner| owner.email.clone())
+            .unwrap_or_default();
+        let keys = self
+            .mail
+            .update(cx, |mail, _| mail.public_keys())
+            .unwrap_or_default();
         let own = keys.iter().find(|key| key.has_email(&email));
         match own.or(keys.first()) {
             Some(key) => self.key_ready(key.fingerprint().0, own.is_some(), window, cx),
@@ -619,38 +676,6 @@ fn this_computer() -> &'static str {
     }
 }
 
-fn mute(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
-    div()
-        .text_role(TextRole::Chrome)
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-}
-
-/// A step's title and the note under it.
-fn heading(title: &'static str, note: Option<SharedString>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    v_flex()
-        .gap(theme.spacing_tokens().sm)
-        .child(div().text_role(TextRole::StepTitle).child(title))
-        .children(note.map(|note| {
-            div()
-                .text_role(TextRole::StepNote)
-                .text_color(theme.muted_foreground)
-                .child(note)
-        }))
-}
-
-/// Onboarding's one primary button: a 48 px pill.
-fn pill(id: &'static str, label: impl Into<SharedString>) -> Button {
-    let height = theme::onboarding_button_height();
-    Button::new(id)
-        .primary()
-        .large()
-        .h(height)
-        .rounded(height / 2.)
-        .label(label.into())
-}
-
 impl Onboarding {
     fn render_welcome(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -659,7 +684,11 @@ impl Onboarding {
         let (side, radius) = theme::welcome_mark_size();
         let wordmark = theme::welcome_wordmark_height();
         let viewport = window.viewport_size();
-        let return_key = if cfg!(target_os = "macos") { "Return" } else { "Enter" };
+        let return_key = if cfg!(target_os = "macos") {
+            "Return"
+        } else {
+            "Enter"
+        };
         div()
             .id("welcome")
             .test_support()
@@ -745,9 +774,11 @@ impl Onboarding {
                             .mt(space.xxl)
                             .gap(space.lg)
                             .child(
-                                pill("welcome-get-started", "Get started")
+                                step_button("welcome-get-started", "Get started")
                                     .track_focus(&self.welcome)
-                                    .on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.get_started(window, cx)),
+                                    ),
                             )
                             .child(
                                 h_flex()
@@ -797,10 +828,14 @@ impl Onboarding {
             }))
     }
 
-    fn render_seal(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_seal(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let email = self.owner.as_ref().map(|owner| owner.email.clone()).unwrap_or_default();
+        let email = self
+            .owner
+            .as_ref()
+            .map(|owner| owner.email.clone())
+            .unwrap_or_default();
         let error = self.seal.error.clone().map(|error| {
             div()
                 .id("seal-error")
@@ -821,7 +856,7 @@ impl Onboarding {
                 .id("seal-ready")
                 .test_support()
                 .gap(space.xl)
-                .child(heading("Your key is ready", None, cx))
+                .child(step_heading("Your key is ready", None, cx))
                 .child(
                     v_flex()
                         .id("seal-fingerprint")
@@ -839,18 +874,18 @@ impl Onboarding {
                     v_flex()
                         .gap(space.sm)
                         .when(ready.autocrypt, |notes| {
-                            notes.child(mute(
+                            notes.child(muted_line(
                                 "Mail you send now carries your public key, so replies can come back sealed.",
                                 cx,
                             ))
                         })
-                        .child(mute(
+                        .child(muted_line(
                             "Back it up any time from Settings › Encryption › Export secret key.",
                             cx,
                         )),
                 )
                 .child(
-                    pill("seal-continue", "Continue")
+                    step_button("seal-continue", "Continue")
                         .track_focus(&self.button)
                         .on_click(cx.listener(|this, _, window, cx| this.seal_go(window, cx))),
                 )
@@ -878,6 +913,7 @@ impl Onboarding {
                 "Mail stays readable as usual. Settings › Encryption has this later.".into(),
             ),
         ];
+        let keyboard_focus = self.seal.choices.is_focused(window) && window.last_input_was_keyboard();
         let label = match &self.seal.import {
             Some(_) => "Import key",
             None => self.seal.choice.button_label(),
@@ -886,7 +922,7 @@ impl Onboarding {
             .id("seal")
             .test_support()
             .gap(space.xl)
-            .child(heading(
+            .child(step_heading(
                 "Seal your letters",
                 Some(
                     format!(
@@ -913,7 +949,7 @@ impl Onboarding {
                             .test_support()
                             .role(Role::RadioButton)
                             .aria_label(title)
-                            .aria_selected(chosen)
+                            .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
                             .gap(space.xxs)
                             .p(space.lg)
                             .rounded(theme.radius_lg)
@@ -926,8 +962,9 @@ impl Onboarding {
                                     .border_color(theme.muted)
                                     .hover(|card| card.bg(theme.accent)),
                             })
+                            .when(chosen && keyboard_focus, |card| card.focus_ring_style(window, cx))
                             .child(div().text_role(TextRole::Label).child(title))
-                            .child(mute(description, cx))
+                            .child(muted_line(description, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.pick(choice, cx);
                                 this.seal.choices.focus(window, cx);
@@ -938,20 +975,23 @@ impl Onboarding {
                 seal.child(
                     v_form().child(
                         field().label("Passphrase").child(
-                            div().id("seal-passphrase").test_support().child(gpui_kit::Styled::h(
-                                Input::new(&import.passphrase)
-                                    .large()
-                                    .mask_toggle()
-                                    .disabled(importing),
-                                theme::onboarding_input_height(),
-                            )),
+                            div()
+                                .id("seal-passphrase")
+                                .test_support()
+                                .child(gpui_kit::Styled::h(
+                                    Input::new(&import.passphrase)
+                                        .large()
+                                        .mask_toggle()
+                                        .disabled(importing),
+                                    theme::onboarding_input_height(),
+                                )),
                         ),
                     ),
                 )
             })
             .children(error)
             .child(
-                pill("seal-go", label)
+                step_button("seal-go", label)
                     .track_focus(&self.button)
                     .loading(importing)
                     .disabled(importing)
@@ -1012,15 +1052,15 @@ impl Onboarding {
         let (top, left, right) = theme::step_column_padding();
         let with_art = window.viewport_size().width >= theme::step_art_below().to_pixels(window.rem_size());
         let content = match step {
-            Step::Address | Step::SignIn => self
-                .setup
-                .as_ref()
-                .map_or_else(|| div().into_any_element(), |setup| setup.clone().into_any_element()),
-            Step::Seal => self.render_seal(cx),
-            Step::Sync => self
-                .first_sync
-                .as_ref()
-                .map_or_else(|| div().into_any_element(), |sync| sync.clone().into_any_element()),
+            Step::Address | Step::SignIn => self.setup.as_ref().map_or_else(
+                || div().into_any_element(),
+                |setup| setup.clone().into_any_element(),
+            ),
+            Step::Seal => self.render_seal(window, cx),
+            Step::Sync => self.first_sync.as_ref().map_or_else(
+                || div().into_any_element(),
+                |sync| sync.clone().into_any_element(),
+            ),
             Step::Welcome => div().into_any_element(),
         };
         let (rise, duration) = theme::step_rise();
@@ -1040,11 +1080,10 @@ impl Onboarding {
                         false => column.w_full(),
                     })
                     .pt(top)
-                    .pl(left)
-                    .pr(right)
                     .child(
                         h_flex()
-                            .w_full()
+                            .ml(left)
+                            .mr(right)
                             .max_w(theme::step_content_width())
                             .justify_between()
                             .child(
@@ -1068,6 +1107,8 @@ impl Onboarding {
                                 v_flex()
                                     .min_h_full()
                                     .justify_center()
+                                    .pl(left)
+                                    .pr(right)
                                     .py(space.xxl)
                                     .child(
                                         div()
@@ -1262,7 +1303,7 @@ impl Render for FirstSync {
             .test_support()
             .w_full()
             .gap(space.xl)
-            .child(heading("Getting your mail", None, cx))
+            .child(step_heading("Getting your mail", None, cx))
             .child(
                 v_flex()
                     .gap(space.sm)
@@ -1315,7 +1356,7 @@ impl Render for FirstSync {
             )
             .child(
                 h_flex().child(
-                    pill("first-sync-continue", "Open inbox")
+                    step_button("first-sync-continue", "Open inbox")
                         .track_focus(&self.button)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(FirstSyncEvent::Continue))),
                 ),
@@ -1337,7 +1378,7 @@ mod tests {
 
     use super::*;
 
-    /// The provider database knows gmail.com and nothing else.
+    /// The provider database knows gmail.com and nothing else; example.net's mail goes to Google.
     struct GmailNet;
 
     impl Net for GmailNet {
@@ -1351,8 +1392,8 @@ mod tests {
             })
         }
 
-        fn mx(&self, _: &str) -> Option<String> {
-            None
+        fn mx(&self, domain: &str) -> Option<String> {
+            (domain == "example.net").then(|| "aspmx.l.gmail.com".to_owned())
         }
     }
 
@@ -1379,7 +1420,9 @@ mod tests {
         profile.autoconfig = Arc::new(GmailNet);
         profile.oauth = Arc::new(move |_| oauth.clone());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        mail.update(cx, |mail, _| mail.fake_imap = Some(FakeServer::new("ada", "secret")));
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(FakeServer::new("ada", "secret"))
+        });
         let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
@@ -1496,7 +1539,8 @@ mod tests {
         let sign_in = (
             opened.step(cx),
             opened.label(cx, "add-account"),
-            ["setup-lookup", "setup-host", "setup-smtp-host", "setup-password"].map(|id| opened.shows(cx, id)),
+            ["setup-lookup", "setup-host", "setup-smtp-host", "setup-password"]
+                .map(|id| opened.shows(cx, id)),
         );
         opened.click(cx, "onboarding-back");
         let address = opened.step(cx);
@@ -1534,6 +1578,25 @@ mod tests {
                 opened.shows(cx, "setup-password")
             ),
             (Step::SignIn, Some("Continue to Google".to_owned()), false)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_google_server_guessed_from_dns_is_trusted_before_the_browser_opens(cx: &mut TestAppContext) {
+        let endpoint = TokenEndpoint::start(Vec::new());
+        let opened = open(cx, Some(test_client(&endpoint))).await;
+        opened.enter_address(cx, "ada@example.net");
+        let shown =
+            ["setup-found", "setup-untrusted", "setup-servers-checked"].map(|id| opened.shows(cx, id));
+        let label = opened.label(cx, "add-account");
+        opened.click(cx, "add-account");
+        let refused = (
+            opened.shows(cx, "setup-error-trust"),
+            cx.update(|cx| opened.view.read(cx).setup().unwrap().read(cx).signing_in()),
+        );
+        assert_eq!(
+            (label, shown, refused),
+            (Some("Continue to Google".to_owned()), [true; 3], (true, false))
         );
     }
 
@@ -1583,10 +1646,7 @@ mod tests {
         let opened = open(cx, None).await;
         opened.sign_in(cx);
         opened.click(cx, "seal-go");
-        let keys = opened
-            .mail
-            .update(cx, |mail, _| mail.public_keys())
-            .unwrap();
+        let keys = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
         let owned: Vec<String> = keys
             .iter()
             .filter(|key| key.has_email("ada@example.org"))
@@ -1638,14 +1698,7 @@ mod tests {
             )
         );
         assert_eq!(
-            [
-                Step::Welcome,
-                Step::Address,
-                Step::SignIn,
-                Step::Seal,
-                Step::Sync
-            ]
-            .map(Step::print),
+            [Step::Welcome, Step::Address, Step::SignIn, Step::Seal, Step::Sync].map(Step::print),
             [
                 Print::PontAuChange,
                 Print::PetitPont,

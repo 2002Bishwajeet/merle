@@ -1405,7 +1405,17 @@ async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
         .update_window(opened.window, |_, window, _| window.viewport_size().width)
         .unwrap();
     assert_eq!(
-        (step, setup, button, focus, mark, title, note, credit, page.size.width),
+        (
+            step,
+            setup,
+            button,
+            focus,
+            mark,
+            title,
+            note,
+            credit,
+            page.size.width
+        ),
         (
             Some(app::onboarding::Step::Welcome),
             false,
@@ -1438,7 +1448,9 @@ async fn enter_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
     press(cx, opened.window, "enter");
     let address = cx
-        .update_window(opened.window, |_, window, _| window.try_find("setup-address").is_some())
+        .update_window(opened.window, |_, window, _| {
+            window.try_find("setup-address").is_some()
+        })
         .unwrap();
     assert_eq!(
         cx.update(|cx| {

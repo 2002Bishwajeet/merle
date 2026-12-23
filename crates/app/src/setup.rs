@@ -1,14 +1,14 @@
 //! The account setup form: the address and app password, then one line with the servers
 //! autoconfig found (`engine::autoconfig`), whose Edit reveals the IMAP and SMTP fields. On the
 //! first launch the same form is split into two of docs/DESIGN.md's "Onboarding" steps, the
-//! address and then the sign-in, inside the onboarding's step shell. The login is checked against the server before the account is saved,
-//! with its password in the keyring (SPEC §3.1). A Gmail or Microsoft 365 server signs in with
+//! address and then the sign-in, inside the onboarding's step shell. The login is checked against
+//! the server before the account is saved, with its password in the keyring (SPEC §3.1). A Gmail or Microsoft 365 server signs in with
 //! OAuth in the system browser instead, where the build has the provider's client, and the
 //! keyring keeps the refresh token. The same form edits an account, in a dialog.
 
 use engine::autoconfig::{Found, Source};
-use gpui_kit::assets::IconName;
 use engine::{Account, AccountId, Provider, SmtpServer, TlsMode};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::form::{field, v_form};
@@ -23,6 +23,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{AccountError, AccountField, Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -322,7 +323,10 @@ impl AccountSetup {
     fn continue_to_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.email.read(cx).value().contains('@') {
             return self.fail(
-                AccountError::new(AccountField::Email, "Enter your email address, like ada@example.org."),
+                AccountError::new(
+                    AccountField::Email,
+                    "Enter your email address, like ada@example.org.",
+                ),
                 cx,
             );
         }
@@ -336,12 +340,20 @@ impl AccountSetup {
         }
     }
 
+    /// Leaves the address step to the user again: the lookup's answer fills the servers, and the
+    /// next Continue goes on.
+    pub fn stop_advancing(&mut self) {
+        self.advancing = false;
+    }
+
     fn enter_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.advancing = false;
         self.stage = Some(SetupStage::SignIn);
         match self.oauth(cx) {
             Some(_) => self.commit.focus(window, cx),
-            None => self.password.update(cx, |password, cx| password.focus(window, cx)),
+            None => self
+                .password
+                .update(cx, |password, cx| password.focus(window, cx)),
         }
         cx.notify();
     }
@@ -500,6 +512,9 @@ impl AccountSetup {
         }
         if self.filled.take().is_some() {
             self.set_servers(Servers::empty(), window, cx);
+        }
+        if self.stage.is_some() {
+            self.servers_shown = false;
         }
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
@@ -949,45 +964,6 @@ impl AccountSetup {
         email.trim().rsplit('@').next().unwrap_or_default().to_owned()
     }
 
-    /// A first-launch step's title and the note under it.
-    fn step_heading(title: impl Into<SharedString>, note: Option<SharedString>, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        v_flex()
-            .gap(theme.spacing_tokens().sm)
-            .child(
-                div()
-                    .id("setup-step-title")
-                    .test_support()
-                    .text_role(TextRole::StepTitle)
-                    .child(title.into()),
-            )
-            .children(note.map(|note| {
-                div()
-                    .text_role(TextRole::StepNote)
-                    .text_color(theme.muted_foreground)
-                    .child(note)
-            }))
-    }
-
-    /// The first launch's one primary button: a 48 px pill.
-    fn step_button(&self, id: &'static str, label: impl Into<SharedString>) -> Button {
-        let height = theme::onboarding_button_height();
-        Button::new(id)
-            .primary()
-            .large()
-            .h(height)
-            .rounded(height / 2.)
-            .label(label.into())
-            .track_focus(&self.commit)
-    }
-
-    fn mute_line(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
-        div()
-            .text_role(TextRole::Chrome)
-            .text_color(cx.theme().muted_foreground)
-            .child(text.into())
-    }
-
     /// "What's your email address?": the address alone, whose Continue looks its server up.
     fn address_step(&self, cx: &Context<Self>) -> AnyElement {
         let space = cx.theme().spacing_tokens();
@@ -996,7 +972,7 @@ impl AccountSetup {
             .test_support()
             .w_full()
             .gap(space.xl)
-            .child(Self::step_heading(
+            .child(step_heading(
                 "What's your email address?",
                 Some("Merle looks up your provider's settings, so you won't need server names.".into()),
                 cx,
@@ -1014,17 +990,29 @@ impl AccountSetup {
                     .items_start()
                     .gap(space.md)
                     .child(
-                        self.step_button("setup-continue", "Continue")
+                        step_button("setup-continue", "Continue")
+                            .track_focus(&self.commit)
                             .loading(self.advancing)
                             .disabled(self.advancing)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                    .child(Self::mute_line(
-                        "Gmail and Outlook open their own sign-in page. Others use an app password.",
-                        cx,
-                    )),
+                    .child(muted_line(self.sign_in_note(cx), cx)),
             )
             .into_any_element()
+    }
+
+    /// How the next step signs in, naming only the providers this build has an OAuth client for.
+    fn sign_in_note(&self, cx: &App) -> &'static str {
+        let mail = self.mail.read(cx);
+        match (
+            mail.signs_in_with(Provider::Google),
+            mail.signs_in_with(Provider::Microsoft),
+        ) {
+            (true, true) => "Gmail and Outlook open their own sign-in page. Others use an app password.",
+            (true, false) => "Gmail opens its own sign-in page. Others use an app password.",
+            (false, true) => "Outlook opens its own sign-in page. Others use an app password.",
+            (false, false) => "You sign in with an app password from your provider's security settings.",
+        }
     }
 
     /// The servers autoconfig found, in one card whose Change reveals their fields.
@@ -1037,8 +1025,14 @@ impl AccountSetup {
             host => host.to_owned(),
         };
         let line = |host: &str, port: &str, starttls: bool| {
-            let port = port.parse().map_or_else(|_| port.to_owned(), |port| security(port, starttls));
-            Self::mute_line(format!("{host} · {port}"), cx).tabular_figures()
+            let port = port
+                .parse()
+                .map_or_else(|_| port.to_owned(), |port| security(port, starttls));
+            muted_line(format!("{host} · {port}"), cx).tabular_figures()
+        };
+        let (icon, colour) = match self.untrusted(cx) {
+            Some(_) => (IconName::TriangleAlert, theme.muted_foreground),
+            None => (IconName::CircleCheck, theme.success),
         };
         h_flex()
             .id("setup-found")
@@ -1048,11 +1042,7 @@ impl AccountSetup {
             .p(space.lg)
             .rounded(theme.radius_lg)
             .bg(theme.muted)
-            .child(
-                Icon::new(IconName::CircleCheck)
-                    .text_color(theme.success)
-                    .mt(space.xxs),
-            )
+            .child(Icon::new(icon).text_color(colour).mt(space.xxs))
             .child(
                 v_flex()
                     .flex_1()
@@ -1079,6 +1069,26 @@ impl AccountSetup {
             )
     }
 
+    /// The sign-in step's servers: the card of those found, or their fields once Change is pressed,
+    /// a server fails or nothing was found.
+    fn step_servers(&self, cx: &Context<Self>) -> AnyElement {
+        if !self.servers_shown && !self.found_hosts_in_form(cx).is_empty() {
+            return self.found_card(cx).into_any_element();
+        }
+        let nothing_found = matches!(&self.looked_up, Some((_, None))) && self.looking_up.is_none();
+        v_flex()
+            .gap(cx.theme().spacing_tokens().md)
+            .when(nothing_found, |servers| {
+                servers.children(
+                    self.lookup_line(cx)
+                        .map(|line| muted_line(line, cx).id("setup-lookup").test_support()),
+                )
+            })
+            .child(self.server_fields("IMAP", cx))
+            .child(self.server_fields("SMTP", cx))
+            .into_any_element()
+    }
+
     /// "Sign in to example.com" with the app password, or "Sign in with Google" in the browser.
     fn sign_in_step(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -1093,7 +1103,7 @@ impl AccountSetup {
                 None => format!("Continue to {name}").into(),
             };
             return step
-                .child(Self::step_heading(
+                .child(step_heading(
                     format!("Sign in with {name}"),
                     Some(
                         format!(
@@ -1103,17 +1113,22 @@ impl AccountSetup {
                     ),
                     cx,
                 ))
+                .when(self.servers_shown || self.untrusted(cx).is_some(), |step| {
+                    step.child(self.step_servers(cx))
+                })
+                .children(self.untrusted_notice_block(cx))
                 .children(self.error_under(AccountField::Form, cx))
                 .child(
                     v_flex()
                         .items_start()
                         .gap(space.md)
                         .child(
-                            self.step_button("add-account", label)
+                            step_button("add-account", label)
+                            .track_focus(&self.commit)
                                 .disabled(checking)
                                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                         )
-                        .child(Self::mute_line(
+                        .child(muted_line(
                             format!(
                                 "Merle asks only for mail access. You can revoke it in your {name} account."
                             ),
@@ -1122,75 +1137,49 @@ impl AccountSetup {
                 )
                 .into_any_element();
         }
-        let nothing_found = matches!(&self.looked_up, Some((_, None))) && self.looking_up.is_none();
-        let found = !self.servers_shown && !self.found_hosts_in_form(cx).is_empty();
         let keychain = if cfg!(target_os = "macos") {
             "macOS Keychain"
         } else {
             "system keychain"
         };
         let host = self.servers(cx).host;
-        step.child(Self::step_heading(
-            format!("Sign in to {}", self.domain(cx)),
-            None,
-            cx,
-        ))
-        .when(found, |step| step.child(self.found_card(cx)))
-        .when(!found, |step| {
-            step.child(
-                v_flex()
-                    .gap(space.md)
-                    .when(nothing_found, |servers| {
-                        servers.child(
-                            Self::mute_line(
-                                format!(
-                                    "No settings found for {}. Enter the servers from your provider.",
-                                    self.domain(cx)
-                                ),
-                                cx,
-                            )
-                            .id("setup-lookup")
-                            .test_support(),
-                        )
-                    })
-                    .child(self.server_fields("IMAP", cx))
-                    .child(self.server_fields("SMTP", cx)),
+        step.child(step_heading(format!("Sign in to {}", self.domain(cx)), None, cx))
+            .child(self.step_servers(cx))
+            .children(self.untrusted_notice_block(cx))
+            .child(
+                v_form().child(
+                    field()
+                        .label("App password")
+                        .child(named(
+                            "setup-password",
+                            step_input(&self.password, checking).mask_toggle(),
+                        ))
+                        .children(self.error_under(AccountField::Password, cx))
+                        .description(format!(
+                            "Make one in your provider's security settings. Merle keeps it in the {keychain}."
+                        )),
+                ),
             )
-        })
-        .children(self.untrusted_notice_block(cx))
-        .child(
-            v_form().child(
-                field()
-                    .label("App password")
-                    .child(named(
-                        "setup-password",
-                        step_input(&self.password, checking).mask_toggle(),
-                    ))
-                    .children(self.error_under(AccountField::Password, cx))
-                    .description(format!(
-                        "Make one in your provider's security settings. Merle keeps it in the {keychain}."
-                    )),
-            ),
-        )
-        .children(self.error_under(AccountField::Form, cx))
-        .child(
-            v_flex()
-                .items_start()
-                .gap(space.md)
-                .child(
-                    self.step_button("add-account", if checking { "Signing in…" } else { "Sign in" })
-                        .disabled(checking)
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                )
-                .when(checking, |buttons| {
-                    buttons.child(
-                        Self::mute_line(format!("Checking with {host}"), cx)
-                            .id("setup-checking")
-                            .test_support(),
+            .children(self.error_under(AccountField::Form, cx))
+            .child(
+                v_flex()
+                    .items_start()
+                    .gap(space.md)
+                    .child(
+                        step_button("add-account", if checking { "Signing in…" } else { "Sign in" })
+                            .track_focus(&self.commit)
+                            .disabled(checking)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                }),
-        )
-        .into_any_element()
+                    .when(checking, |buttons| {
+                        buttons.child(
+                            muted_line(format!("Checking with {host}"), cx)
+                                .id("setup-checking")
+                                .test_support(),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 }
 
