@@ -1508,6 +1508,30 @@ mod tests {
         .unwrap()
     }
 
+    /// Types `email` over the address, then presses Return in it or clicks the form's button.
+    fn change_address(cx: &mut TestAppContext, window: AnyWindowHandle, email: &str, by_return: bool) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("setup-email", cx);
+            window.press("ctrl-a", cx);
+            window.input(email, cx);
+            if by_return {
+                window.press("enter", cx);
+            } else {
+                window.click("add-account", cx);
+            }
+        })
+        .unwrap();
+    }
+
+    fn demo_account() -> Account {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        store.accounts().unwrap().remove(0)
+    }
+
     #[gpui_kit::test]
     async fn a_server_guessed_from_dns_is_never_connected_to_unchecked(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
@@ -1619,22 +1643,6 @@ mod tests {
         );
     }
 
-    /// Types `email` over the address, then presses Return in it or clicks the form's button.
-    fn change_address(cx: &mut TestAppContext, window: AnyWindowHandle, email: &str, by_return: bool) {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("setup-email", cx);
-            window.press("ctrl-a", cx);
-            window.input(email, cx);
-            if by_return {
-                window.press("enter", cx);
-            } else {
-                window.click("add-account", cx);
-            }
-        })
-        .unwrap();
-    }
-
     #[gpui_kit::test]
     async fn adding_an_account_looks_a_changed_address_up_before_signing_in(cx: &mut TestAppContext) {
         let guessed = "imap.example.com".to_owned();
@@ -1677,8 +1685,9 @@ mod tests {
     #[gpui_kit::test]
     async fn an_edited_account_keeps_its_servers_when_the_address_changes(cx: &mut TestAppContext) {
         for by_return in [true, false] {
-            let (_directory, window, setup) = open_screen(cx, None, |mail, window, cx| {
-                AccountSetup::edit(mail, &saved_account(), window, cx)
+            let account = demo_account();
+            let (_directory, window, setup) = open_screen(cx, None, move |mail, window, cx| {
+                AccountSetup::edit(mail, &account, window, cx)
             })
             .await;
             let saved = cx.update(|cx| setup.read(cx).servers(cx));
@@ -1980,10 +1989,11 @@ mod tests {
                 setup
                     .email
                     .update(cx, |input, cx| input.set_value("grace@example.org", window, cx));
-                setup.look_up(window, cx);
+                setup.submit(window, cx);
             });
         })
         .unwrap();
+        let [refused_during_lookup] = shown(cx, window, ["setup-error-password"]);
         wait_for_lookup(cx, &setup);
         submit(cx, window, &setup);
         let password = top(cx, window, "setup-password");
@@ -2036,6 +2046,7 @@ mod tests {
             "setup-error-smtp-port",
             "setup-smtp-security",
         );
+        assert!(!refused_during_lookup);
         assert_eq!(
             (
                 refused > password,
@@ -2231,8 +2242,9 @@ mod tests {
         );
     }
 
-    fn saved_account() -> Account {
-        Account {
+    #[gpui_kit::test]
+    async fn the_edit_form_shows_the_saved_smtp_server(cx: &mut TestAppContext) {
+        let account = Account {
             id: AccountId(3),
             name: None,
             protocol: engine::Protocol::Imap,
@@ -2253,12 +2265,7 @@ mod tests {
                 reply_to: None,
                 signature: String::new(),
             }),
-        }
-    }
-
-    #[gpui_kit::test]
-    async fn the_edit_form_shows_the_saved_smtp_server(cx: &mut TestAppContext) {
-        let account = saved_account();
+        };
         let saved = account.clone();
         let (_directory, _window, setup) = open_screen(cx, None, move |mail, window, cx| {
             AccountSetup::edit(mail, &saved, window, cx)
