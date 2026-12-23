@@ -247,6 +247,25 @@ async fn a_new_undo_toast_replaces_the_old_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_undo_toast_sits_at_the_bottom_of_the_content_area_not_over_the_sidebar(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    render(cx, window);
+    let (button, viewport) = cx
+        .update_window(window, |_, window, _| (window.find("undo").bounds(), window.viewport_size()))
+        .unwrap();
+    assert!(button.origin.x >= app::theme::sidebar_width(), "clear of the sidebar: {button:?}");
+    assert!(button.bottom() > viewport.height * 0.75, "near the bottom: {button:?}");
+    assert!(button.origin.x < viewport.width * 0.75, "not at the right: {button:?}");
+}
+
+#[gpui_kit::test]
 async fn a_status_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {

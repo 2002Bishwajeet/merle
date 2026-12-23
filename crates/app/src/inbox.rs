@@ -1493,7 +1493,12 @@ impl Inbox {
                 this.send_window = None;
                 if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
                     this.last_undo = None;
-                    dismiss_undo_toast(window, cx);
+                    let toast = if this.mail.read(cx).is_sending(sent.draft) {
+                        status_toast(window, "Sending")
+                    } else {
+                        status_toast(window, "Queued, will send when online")
+                    };
+                    window.push_notification(toast, cx);
                 }
             })
             .ok();

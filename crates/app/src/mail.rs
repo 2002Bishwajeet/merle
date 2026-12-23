@@ -937,6 +937,12 @@ impl Mail {
         Ok(undo)
     }
 
+    /// Whether a worker has `draft` and will report on it with [`MailEvent::Sent`], `Queued` or
+    /// `Problem`; without one it just waits in the store.
+    pub fn is_sending(&self, draft: u64) -> bool {
+        self.sending.contains(&draft)
+    }
+
     /// Takes back a change made with [`Mail::queue`], on the server too if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
         self.store.undo(undo).map_err(|error| error.to_string())?;
