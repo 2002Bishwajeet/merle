@@ -57,8 +57,10 @@ struct State {
     broken: Vec<(String, Error)>,
     unreadable: Vec<(String, Uid)>,
     unreadable_summaries: Vec<(String, Uid)>,
+    summaries_refused: bool,
     cut: Vec<(String, Uid, usize)>,
     whole_chunks: bool,
+    padded_parts: bool,
     fetched: Vec<UidRange>,
     flags_fetched: Vec<UidRange>,
     section_fetches: Vec<Vec<Uid>>,
@@ -105,8 +107,10 @@ impl FakeServer {
                 broken: Vec::new(),
                 unreadable: Vec::new(),
                 unreadable_summaries: Vec::new(),
+                summaries_refused: false,
                 cut: Vec::new(),
                 whole_chunks: false,
+                padded_parts: false,
                 fetched: Vec::new(),
                 flags_fetched: Vec::new(),
                 section_fetches: Vec::new(),
@@ -194,8 +198,14 @@ impl FakeServer {
         self.lock().unreadable_summaries.push((mailbox.to_owned(), uid));
     }
 
-    /// Makes `fetch_sections` answer only the first `keep` bytes of the whole of `uid` of
-    /// `mailbox`, while `fetch_structures` still reports the size of all of it.
+    /// While `refused`, makes every `fetch_summaries` and `fetch_summaries_of` fail as a tagged
+    /// NO without a response code does, whatever it asks for.
+    pub fn refuse_summaries(&self, refused: bool) {
+        self.lock().summaries_refused = refused;
+    }
+
+    /// Makes `fetch_sections` and `fetch_body_chunk` answer only the first `keep` bytes of the
+    /// whole of `uid` of `mailbox`, while `fetch_structures` still reports the size of all of it.
     pub fn cut_body(&self, mailbox: &str, uid: Uid, keep: usize) {
         self.lock().cut.push((mailbox.to_owned(), uid, keep));
     }
@@ -204,6 +214,12 @@ impl FakeServer {
     /// asked for, as a server that ignores `<offset.len>` does.
     pub fn ignore_ranges(&self) {
         self.lock().whole_chunks = true;
+    }
+
+    /// Makes `fetch_part_chunk` answer as many bytes as it is asked for at any offset, filling
+    /// in past the end of the part, as a server that keeps sending does.
+    pub fn keep_sending_parts(&self) {
+        self.lock().padded_parts = true;
     }
 
     /// The UIDs of each `fetch_sections` since the last call.
@@ -447,9 +463,11 @@ impl FakeSession {
     /// broke in the selected mailbox is `included`.
     fn summaries_readable(&self, included: impl Fn(Uid) -> bool) -> Result<()> {
         let selected = self.selected.clone().unwrap_or_default();
-        let unreadable = self
-            .server
-            .lock()
+        let state = self.server.lock();
+        if state.summaries_refused {
+            return Err(Error::Protocol("IMAP FETCH failed: NO try again later".into()));
+        }
+        let unreadable = state
             .unreadable_summaries
             .iter()
             .any(|(mailbox, uid)| *mailbox == selected && included(*uid));
@@ -650,14 +668,20 @@ impl ImapSession for FakeSession {
 
     async fn fetch_body_chunk(&mut self, uid: Uid, offset: u64, max_len: u32) -> Result<Vec<u8>> {
         self.server.injected_failure("fetch_body_chunk")?;
-        let whole = self.server.lock().whole_chunks;
+        let selected = self.selected.clone().unwrap_or_default();
+        let (whole, kept) = {
+            let state = self.server.lock();
+            let kept = state.cut.iter().find(|(m, u, _)| *m == selected && *u == uid);
+            (state.whole_chunks, kept.map(|&(_, _, keep)| keep))
+        };
         self.with_selected(|mailbox| {
             mailbox.messages.iter().find(|m| m.uid == uid.get()).map(|m| {
                 if whole {
                     return m.raw.clone();
                 }
-                let start = usize::try_from(offset).map_or(m.raw.len(), |o| o.min(m.raw.len()));
-                let end = start.saturating_add(max_len as usize).min(m.raw.len());
+                let len = kept.map_or(m.raw.len(), |keep| keep.min(m.raw.len()));
+                let start = usize::try_from(offset).map_or(len, |o| o.min(len));
+                let end = start.saturating_add(max_len as usize).min(len);
                 m.raw[start..end].to_vec()
             })
         })?
@@ -692,8 +716,12 @@ impl ImapSession for FakeSession {
         .unwrap_or_default();
         let start = usize::try_from(offset).map_or(body.len(), |o| o.min(body.len()));
         let end = start.saturating_add(max_len as usize).min(body.len());
+        let mut chunk = body[start..end].to_vec();
+        if self.server.lock().padded_parts {
+            chunk.resize(max_len as usize, b'A');
+        }
         self.server.run_hook("fetch_part_chunk");
-        Ok(body[start..end].to_vec())
+        Ok(chunk)
     }
 
     async fn fetch_structures(&mut self, uids: &[Uid]) -> Result<Vec<MessageStructure>> {
