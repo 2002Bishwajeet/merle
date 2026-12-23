@@ -59,6 +59,7 @@ const RENDER_STACK_BYTES: usize = 64 << 20;
 /// a narrower pane. Blitz lays tables out as grids, where a cell's minimum width would be its
 /// content's, so a 600 px table inside a padded cell would never shrink. Browsers centre
 /// `<table align="center">` (HTML Standard, Rendering, Tables); Blitz has no margins for it.
+/// Nothing scrolls sideways, so preformatted lines wrap and words longer than a line break.
 const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; overflow-wrap: break-word; } \
     pre { white-space: pre-wrap; } \
     table { max-width: 100%; } td, th { min-width: 0; } \
