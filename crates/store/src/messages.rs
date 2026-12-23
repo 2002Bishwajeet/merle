@@ -736,7 +736,7 @@ pub(crate) fn write_body(
     Ok(())
 }
 
-fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
+pub(crate) fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
     Ok(conn
         .query_row(
             &format!("SELECT {MESSAGE_COLUMNS} FROM messages m {FIRST_COPY} WHERE m.id = ?1"),

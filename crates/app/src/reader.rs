@@ -743,13 +743,9 @@ impl Reader {
             .is_some_and(|trust| trust.encrypted)
     }
 
-    /// Remote content would tell the sender of junk that the address is read.
-    fn junk(&self) -> bool {
-        self.message.as_ref().is_some_and(|message| message.junk)
-    }
-
+    /// Encrypted mail, and junk, whose sender would learn that the address is read.
     fn never_loads_remote(&self) -> bool {
-        self.decrypted() || self.junk()
+        self.decrypted() || self.message.as_ref().is_some_and(|message| message.junk)
     }
 
     fn remote_bar_shown(&self) -> bool {

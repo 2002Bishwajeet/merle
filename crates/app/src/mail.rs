@@ -2312,7 +2312,8 @@ async fn run(
 
 /// Passes on what sync changed in the Inbox, once the junk filter has judged the mail that
 /// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
-/// can't be judged now, as when offline, is passed on and judged when more arrives.
+/// can't be judged now, as when offline, is passed on and judged when more arrives. What an
+/// earlier run of the app left is judged before any change.
 async fn filter_inbox(
     account: AccountId,
     login: &Login,
@@ -2322,7 +2323,6 @@ async fn filter_inbox(
     reports: &UnboundedSender<Report>,
 ) {
     let mut store = None;
-    // The first round judges what an earlier run of the app left.
     let mut change = None;
     loop {
         let mut moved = Vec::new();

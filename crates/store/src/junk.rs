@@ -6,7 +6,7 @@ use engine::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::messages::{MESSAGE_COLUMNS, inflated_body, non_zero, stored_message};
+use crate::messages::{MESSAGE_COLUMNS, inflated_body, load, non_zero, stored_message};
 use crate::outbox::queue_in;
 use crate::{Result, Store};
 
@@ -232,18 +232,11 @@ fn learn(tx: &Transaction, account: AccountId, message: u64) -> Result<()> {
         tx.execute("DELETE FROM junk_marks WHERE message_id = ?1", [message])?;
         return Ok(());
     };
-    let envelope = tx
-        .query_row(
-            &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages m JOIN mailbox_messages c ON c.message_id = m.id
-                 WHERE m.id = ?1 LIMIT 1"
-            ),
-            [message],
-            stored_message,
-        )?
-        .envelope;
+    let Some(stored) = load(tx, MessageId(message))? else {
+        return Ok(());
+    };
     let text = inflated_body(tx, MessageId(message))?.map_or_default(|raw| readable(&raw));
-    let tokens = junk_tokens(&envelope, &text);
+    let tokens = junk_tokens(&stored.envelope, &text);
     count(tx, account, junk, tokens.iter().map(String::as_str))?;
     tx.execute(
         "UPDATE junk_marks SET learned = marked, tokens = ?2 WHERE message_id = ?1",
