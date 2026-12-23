@@ -3335,12 +3335,18 @@ async fn cancelled_draft_left_by_a_lost_connection_is_deleted_by_the_next_sessio
     let mut store = fixture.store;
     sync(&server, &mut store).await;
     draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
-    server.fail_next("expunge", Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()));
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
     server.fail_next("expunge", Error::Network("connection reset".into()));
     watch_sessions(&server, &mut store, 2, drop).await;
     let mut reopened = Store::open(&fixture.path, &key()).unwrap();
     assert_eq!(
-        (drafts_on_server(&server).await, reopened.cancelled_drafts(ACCOUNT).unwrap()),
+        (
+            drafts_on_server(&server).await,
+            reopened.cancelled_drafts(ACCOUNT).unwrap()
+        ),
         (Vec::<Vec<u8>>::new(), Vec::new())
     );
     assert_eq!(reopened.cancel_draft(ACCOUNT, 1).unwrap(), Vec::new());
@@ -3353,10 +3359,16 @@ async fn cancelled_draft_left_by_a_refused_login_is_deleted_by_a_later_replay() 
     let mut store = fixture.store;
     sync(&server, &mut store).await;
     draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
-    server.fail_next("expunge", Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()));
+    server.fail_next(
+        "expunge",
+        Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+    );
     server.fail_next("expunge", Error::Auth("session expired".into()));
     let stopped = watch_sessions(&server, &mut store, 2, drop).await;
-    let left = (drafts_on_server(&server).await.len(), store.cancelled_drafts(ACCOUNT).unwrap());
+    let left = (
+        drafts_on_server(&server).await.len(),
+        store.cancelled_drafts(ACCOUNT).unwrap(),
+    );
     let mut reopened = Store::open(&fixture.path, &key()).unwrap();
     watch_until_idle(&server, &mut reopened, drop).await;
     assert_eq!(stopped, Error::Auth("session expired".into()));
@@ -3373,13 +3385,19 @@ async fn refused_drafts_expunge_keeps_the_draft_queued_and_reports_each_replay()
     sync(&server, &mut store).await;
     draft_cancelled_during_its_save(&server, fixture.path.clone(), &mut store);
     for _ in 0..3 {
-        server.fail_next("expunge", Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()));
+        server.fail_next(
+            "expunge",
+            Error::Protocol("EXPUNGE: NO [CANNOT] not allowed".into()),
+        );
     }
     let mut events = Vec::new();
     watch_sessions(&server, &mut store, 2, |event| events.push(event)).await;
     assert_eq!(drafts_failures(&events), 2, "{events:?}");
     assert_eq!(
-        (drafts_on_server(&server).await.len(), store.cancelled_drafts(ACCOUNT).unwrap()),
+        (
+            drafts_on_server(&server).await.len(),
+            store.cancelled_drafts(ACCOUNT).unwrap()
+        ),
         (1, vec![1])
     );
 }
@@ -3397,7 +3415,10 @@ async fn session_ending_during_the_drafts_retry_leaves_the_draft_for_the_next_se
     let mut reopened = Store::open(&fixture.path, &key()).unwrap();
     let queued = reopened.cancelled_drafts(ACCOUNT).unwrap();
     watch_until_idle(&server, &mut reopened, drop).await;
-    assert_eq!((done.stopped, done.undeleted), (Some(Error::Network("connection reset".into())), vec![1]));
+    assert_eq!(
+        (done.stopped, done.undeleted),
+        (Some(Error::Network("connection reset".into())), vec![1])
+    );
     assert_eq!(queued, [1]);
     assert_eq!(drafts_on_server(&server).await, Vec::<Vec<u8>>::new());
 }

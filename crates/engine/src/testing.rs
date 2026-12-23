@@ -751,7 +751,10 @@ impl ImapSession for FakeSession {
             messages
                 .into_iter()
                 .map(|(uid, raw)| match bare {
-                    true => (uid, String::from_utf8_lossy(&raw).replace("\r\n", "\n").into_bytes()),
+                    true => (
+                        uid,
+                        String::from_utf8_lossy(&raw).replace("\r\n", "\n").into_bytes(),
+                    ),
                     false => (uid, raw),
                 })
                 .map(|(uid, raw)| MessageStructure {
