@@ -1037,6 +1037,14 @@ impl Inbox {
         cx.notify();
     }
 
+    /// Opens Settings, if they are not open, at `area`.
+    pub(crate) fn show_settings_at(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.show(area, window, cx));
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.focus_main(window, cx);
@@ -1138,12 +1146,7 @@ impl Inbox {
             ReaderEvent::Unsubscribe { key, sender, how } => {
                 unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
             }
-            ReaderEvent::ReviewKey => {
-                self.show_settings(window, cx);
-                if let Some(settings) = &self.settings {
-                    settings.update(cx, |settings, cx| settings.show(Area::Encryption, window, cx));
-                }
-            }
+            ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
         }
     }
 
@@ -2930,8 +2933,9 @@ impl Inbox {
         cx.notify();
     }
 
-    /// The mark, the search field centred, and the account button with its menu.
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The mark, the search field centred, and the account button with its menu. On macOS it is
+    /// the title bar too: the traffic lights sit at its left and it moves the window.
+    fn render_top_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let mark = div()
@@ -2974,16 +2978,19 @@ impl Inbox {
                 menu.menu("Add account", Box::new(AddAccount))
                     .menu("Settings", Box::new(OpenSettings))
             });
-        h_flex()
+        let bar = h_flex()
             .id("top-bar")
-            .test_support()
             .flex_shrink_0()
             .h(theme::header_height())
             .px(space.md)
+            .when(cfg!(target_os = "macos"), |bar| {
+                bar.pl(theme::traffic_lights_inset())
+            })
             .gap(space.md)
             .child(h_flex().flex_1().min_w_0().child(mark))
             .child(search)
-            .child(h_flex().flex_1().min_w_0().justify_end().child(account))
+            .child(h_flex().flex_1().min_w_0().justify_end().child(account));
+        crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
@@ -3051,11 +3058,22 @@ impl Render for Inbox {
                     .map(|welcome| welcome.clone().into_any_element())
             })
         {
+            let strip = cfg!(target_os = "macos").then(|| {
+                let strip = div().id("title-strip").flex_shrink_0().h(theme::header_height());
+                crate::desktop::drag_area(strip, window, cx)
+            });
             return div()
                 .size_full()
                 .bg(background)
                 .text_color(foreground)
-                .child(screen)
+                .map(|page| match strip {
+                    Some(strip) => page
+                        .flex()
+                        .flex_col()
+                        .child(strip)
+                        .child(div().flex_1().min_h_0().w_full().child(screen)),
+                    None => page.child(screen),
+                })
                 .into_any_element();
         }
         let compact =
@@ -3144,7 +3162,7 @@ impl Render for Inbox {
             .size_full()
             .bg(frame)
             .text_color(foreground)
-            .child(self.render_top_bar(cx))
+            .child(self.render_top_bar(window, cx))
             .child(
                 h_flex()
                     .flex_1()
