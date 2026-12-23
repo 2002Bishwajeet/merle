@@ -11,8 +11,7 @@ use engine::{
     MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, TransferDecoder, TransferEncoding, display_address,
-    parse,
+    AgentText, Draft, MessageReading, TransferDecoder, TransferEncoding, display_address, parse,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
