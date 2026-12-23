@@ -199,7 +199,13 @@ impl FirstSync {
                     .bg(set.frame)
                     .when(index == 0, |half| half.rounded_l(radius))
                     .when(index == last, |half| half.rounded_r(radius))
-                    .child(div().w(relative(0.3)).h(space.sm).rounded(theme.radius).bg(set.cta))
+                    .child(
+                        div()
+                            .w(relative(0.3))
+                            .h(space.sm)
+                            .rounded(theme.radius)
+                            .bg(set.cta),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -229,22 +235,18 @@ impl FirstSync {
             .p_0()
             .bg(theme.sidebar)
             .child(
-                v_flex()
-                    .w_full()
-                    .gap(space.sm)
-                    .child(preview)
-                    .child(
-                        div()
-                            .w_full()
-                            .text_center()
-                            .text_role(TextRole::List)
-                            .text_color(if chosen {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(label),
-                    ),
+                v_flex().w_full().gap(space.sm).child(preview).child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .text_role(TextRole::List)
+                        .text_color(if chosen {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(label),
+                ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.save(|settings| settings.appearance = appearance, cx);
@@ -327,13 +329,20 @@ impl Render for FirstSync {
                                 .outline()
                                 .w_full()
                                 .children(densities.map(|(value, label)| {
-                                    segment(format!("first-sync-density-{}", value.key()), label, value == density, cx)
-                                        .large()
-                                        .flex_1()
-                                        .h(theme::form_control_height())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    segment(
+                                        format!("first-sync-density-{}", value.key()),
+                                        label,
+                                        value == density,
+                                        cx,
+                                    )
+                                    .large()
+                                    .flex_1()
+                                    .h(theme::form_control_height())
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.save(|settings| settings.density = value, cx);
-                                        }))
+                                        },
+                                    ))
                                 })),
                         ),
                     )
@@ -406,10 +415,7 @@ mod tests {
             let line = cx
                 .update_window(self.window, |_, window, cx| {
                     window.render_frame(cx);
-                    window
-                        .find("first-sync-line")
-                        .label()
-                        .map(str::to_owned)
+                    window.find("first-sync-line").label().map(str::to_owned)
                 })
                 .unwrap();
             (cx.update(|cx| self.view.read(cx).progress(cx).0), line)
@@ -456,7 +462,12 @@ mod tests {
         opened.click(cx, "first-sync-density-compact");
         let dark = cx.update(|cx| {
             let kept = opened.mail.read(cx).store().settings().unwrap();
-            (Theme::global(cx).mode, kept.appearance, kept.density, crate::settings::density(cx))
+            (
+                Theme::global(cx).mode,
+                kept.appearance,
+                kept.density,
+                crate::settings::density(cx),
+            )
         });
         opened.click(cx, "first-sync-appearance-light");
         let light = cx.update(|cx| {
@@ -466,7 +477,12 @@ mod tests {
         assert_eq!(
             (dark, light),
             (
-                (ThemeMode::Dark, Appearance::Dark, Density::Compact, Density::Compact),
+                (
+                    ThemeMode::Dark,
+                    Appearance::Dark,
+                    Density::Compact,
+                    Density::Compact
+                ),
                 (ThemeMode::Light, Appearance::Light)
             )
         );
@@ -490,6 +506,9 @@ mod tests {
             })
             .unwrap();
         opened.click(cx, "first-sync-continue");
-        assert_eq!((focused, events.try_recv()), (Some(true), Ok(FirstSyncEvent::Continue)));
+        assert_eq!(
+            (focused, events.try_recv()),
+            (Some(true), Ok(FirstSyncEvent::Continue))
+        );
     }
 }

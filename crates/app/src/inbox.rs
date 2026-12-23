@@ -3686,7 +3686,11 @@ mod tests {
         let shown = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 let inbox = view.read(cx);
-                (inbox.welcome.is_some(), inbox.setup.is_some(), inbox.first_sync.is_some())
+                (
+                    inbox.welcome.is_some(),
+                    inbox.setup.is_some(),
+                    inbox.first_sync.is_some(),
+                )
             })
         };
         let press = |cx: &mut TestAppContext, key: &str| {
