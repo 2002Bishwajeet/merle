@@ -3,12 +3,14 @@
 # again before saving. The profile keeps both accounts for the RSS measurement. Light and dark.
 wait-idle 60000
 click open-settings
+click account-menu-2
 click test-account-2
 wait-idle 60000
 appearance light
 screenshot settings-fixture-01-tested-light.png
 appearance dark
 screenshot settings-fixture-01-tested-dark.png
+click account-menu-2
 click edit-account-2
 # The dialog fades in.
 wait 500
