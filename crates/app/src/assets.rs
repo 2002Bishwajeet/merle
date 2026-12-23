@@ -14,6 +14,45 @@ const INTER: [&[u8]; 3] = [
 pub const MARK_WAVE_PATH: &str = "merle-wave.svg";
 const MARK_WAVE: &[u8] = include_bytes!("../assets/merle-wave.svg");
 
+/// The name alone, as outlines (`docs/brand/wordmark.svg`), drawn in a tint.
+pub const WORDMARK_PATH: &str = "merle-wordmark.svg";
+const WORDMARK: &[u8] = include_bytes!("../assets/merle-wordmark.svg");
+
+/// The etchings by Charles Meryon the first launch shows, one per step, in a night print for the
+/// dark themes and an Aegean-ink one for the light theme (public domain; credits in
+/// `docs/brand/BRAND.md`). They stay encoded in the binary until a step decodes the one it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Print {
+    /// Le Pont-au-Change, 1854: the welcome.
+    PontAuChange,
+    /// Le Petit Pont, 1850: the address.
+    PetitPont,
+    /// La Galerie Notre-Dame, 1853: signing in.
+    Galerie,
+    /// Le Stryge, 1853: sealing letters.
+    Stryge,
+    /// Saint-Étienne-du-Mont, 1852: the first sync.
+    SaintEtienne,
+}
+
+impl Print {
+    /// The print as a JPEG, the night one when `night`.
+    pub fn jpeg(self, night: bool) -> &'static [u8] {
+        match (self, night) {
+            (Self::PontAuChange, true) => include_bytes!("../assets/onboarding/pont-au-change-night.jpg"),
+            (Self::PontAuChange, false) => include_bytes!("../assets/onboarding/pont-au-change-day.jpg"),
+            (Self::PetitPont, true) => include_bytes!("../assets/onboarding/petitpont-night.jpg"),
+            (Self::PetitPont, false) => include_bytes!("../assets/onboarding/petitpont-day.jpg"),
+            (Self::Galerie, true) => include_bytes!("../assets/onboarding/galerie-night.jpg"),
+            (Self::Galerie, false) => include_bytes!("../assets/onboarding/galerie-day.jpg"),
+            (Self::Stryge, true) => include_bytes!("../assets/onboarding/stryge-night.jpg"),
+            (Self::Stryge, false) => include_bytes!("../assets/onboarding/stryge-day.jpg"),
+            (Self::SaintEtienne, true) => include_bytes!("../assets/onboarding/stetienne-night.jpg"),
+            (Self::SaintEtienne, false) => include_bytes!("../assets/onboarding/stetienne-day.jpg"),
+        }
+    }
+}
+
 /// Registers the bundled faces with the text system. The system's faces stay loaded, so text in
 /// scripts Inter lacks (CJK, Arabic, Hebrew, Devanagari, Thai) falls back to them.
 pub fn load_fonts(cx: &App) -> Result<()> {
@@ -68,8 +107,10 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == MARK_WAVE_PATH {
-            return Ok(Some(Cow::Borrowed(MARK_WAVE)));
+        match path {
+            MARK_WAVE_PATH => return Ok(Some(Cow::Borrowed(MARK_WAVE))),
+            WORDMARK_PATH => return Ok(Some(Cow::Borrowed(WORDMARK))),
+            _ => {}
         }
         match MailIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
@@ -155,6 +196,28 @@ mod tests {
     #[test]
     fn loads_the_mark() {
         assert!(AppAssets.load(MARK_WAVE_PATH).unwrap().is_some());
+    }
+
+    #[test]
+    fn loads_the_wordmark() {
+        assert!(AppAssets.load(WORDMARK_PATH).unwrap().is_some());
+    }
+
+    #[test]
+    fn every_print_is_a_jpeg_in_both_lights() {
+        let prints = [
+            Print::PontAuChange,
+            Print::PetitPont,
+            Print::Galerie,
+            Print::Stryge,
+            Print::SaintEtienne,
+        ];
+        for print in prints {
+            for night in [true, false] {
+                assert!(print.jpeg(night).starts_with(&[0xff, 0xd8]), "{print:?} {night}");
+            }
+            assert_ne!(print.jpeg(true), print.jpeg(false), "{print:?}");
+        }
     }
 
     #[test]

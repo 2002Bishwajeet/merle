@@ -167,6 +167,11 @@ fn trust(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Op
     }
 }
 
+/// Whether `armored` is a secret key by its armor header.
+pub fn holds_secret_key(armored: &str) -> bool {
+    armored.contains("PRIVATE KEY BLOCK")
+}
+
 /// The public keys of the user's own secret keys.
 pub fn own_keys(store: &mut Store) -> Result<Vec<PublicKey>, String> {
     mail_pgp::public_keys(&Keys(store)).map_err(|error| error.to_string())
@@ -458,7 +463,11 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
         let mut seen = Vec::new();
         for (email, key) in to {
             if !seen.contains(&email) {
-                lines.push(("Encrypted to", format!("{email}: {}", fingerprint(Some(&key)))));
+                let shown = crate::agents::shown_address(&Address {
+                    name: None,
+                    email: email.clone(),
+                });
+                lines.push(("Encrypted to", format!("{shown}: {}", fingerprint(Some(&key)))));
                 seen.push(email);
             }
         }
@@ -594,6 +603,24 @@ mod tests {
                 ],
                 vec![("Protection", "Not signed, not encrypted".to_owned())]
             )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_shows_an_idn_recipient_of_an_encrypted_send_as_punycode() {
+        let (_ann_dir, mut ann_store, _) = with_key(&ann());
+        let lookalike = address("Bob", "bob@ex\u{430}mple.org");
+        let (_bob_dir, _, key) = with_key(&lookalike);
+        ann_store
+            .import_public_key(&lookalike.email, &key.to_bytes().unwrap())
+            .unwrap();
+        let (_, local) = draft(ann(), lookalike, true, false);
+        assert_eq!(
+            protection_lines(&ann_store, &local).last(),
+            Some(&(
+                "Encrypted to",
+                format!("bob @ xn--exmple-4nf.org: {}", key.fingerprint().0)
+            ))
         );
     }
 

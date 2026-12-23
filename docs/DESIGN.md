@@ -113,13 +113,16 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 
 ## Onboarding
 
-The first launch is a centred 440 px card on `frame`. It has a progress line of four dots from step 2 on. Steps:
+The first launch is an onboarding, not a form (owner, 23 Dec 2026). It sits on `frame`, with etchings by Charles Meryon of Paris (public domain; credits in `docs/brand/BRAND.md` and Settings › About): a night print in Dark and Dusk, an Aegean-ink print in Light. The night prints have warm lights in their real windows, lamps and reflections only; that amber is never a UI colour. On macOS the etchings run under the transparent title bar, so content keeps at least 64 px from the top and nothing interactive sits in the top-left 80×48 (the traffic lights). It works down to 900×700.
 
-1. **Welcome.** The mark, "Your mail, fast and private." at 24/600, one `mute` sentence (all accounts in one inbox, encrypted on this device, OpenPGP built in, agents only where you let them), `Add an account` (primary) and `Import from Thunderbird` (outline, once import exists).
-2. **Add an account.** Email and app password only, both 40 px. Autoconfig's answer appears as one line: "Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit". Edit reveals the IMAP **and** SMTP fields. Errors sit under the field they concern, in one sentence, with OS detail behind "Details". `Back` / `Sign in`. While it connects the form is disabled and the button shows a spinner.
-3. **Getting your mail.** A progress bar at the true ratio, "Inbox · 3,120 of 5,040 headers". While it runs, Appearance (Light / Dark / System swatches) and Density (Comfortable / Compact), applied live.
-4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add merle -- merle-mcp`).
-5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
+1. **Welcome.** The Pont-au-Change etching fills the window (cropped to cover, anchored at the bottom and 60% across). Over its sky, 96 px from the left and 112 px from the top, at most 560 px wide: the mark (52 px) beside the wordmark; "Open code. / Sealed letters." on two lines at 56/600 (`display`); one 18 px line, "All your mail in one fast inbox, encrypted on this Mac. Agents read it only where you let them." ("this computer" off macOS); one pill button, `Get started` (48 px, `cta`), focused so Return goes on, with a `mute` "or press Return" key hint. A 12 px `mute` credit sits bottom-left on a `frame` chip, since the river behind it is dense with lines. Below 1000 px wide the crop moves to halfway across, so the towers stay clear of the text.
+2. **The step shell** holds the next four steps: a 600 px left column (padding 64 top, 96 left, 72 right) and an art panel filling the rest, inset 8 px with a 16 px radius, one print per step that cross-fades (450 ms) into the next. Below 1000 px wide the panel hides. The column's top row has a ghost `Back` (chevron and label) on the left and a progress of four 28×4 segments on the right (`cta` up to the current step, `line` after; accessible as "Step n of 4"). The step's content is centred vertically, at most 432 px wide, and fades in rising 12 px (200 ms, ease-out).
+3. **Address.** "What's your email address?" at 32/600 (`step title`), a `mute` 16 px note ("Merle looks up your provider's settings, so you won't need server names."), the 52 px address field, `Continue` (Return too), and a `mute` line on how the next step signs in: it says Gmail and Outlook open their own sign-in page only in a build that has their OAuth clients. Continue looks the provider up (autoconfig) and goes on once it answers.
+4. **Sign in.** With a password: "Sign in to example.com", then a `field` card with an `ok` check, "Found your servers" and the IMAP and SMTP hosts with port and security, and `Change` to reveal their fields, two to a row; when nothing was found the fields show open under one line saying so. A server found over plain HTTP or by DNS shows a `mute` warning glyph instead of the check, and keeps its notice and trust checkbox, before a password or a browser sign-in alike. Then the 52 px app password with its eye, a `mute` note that Merle keeps it in the system keychain (the macOS Keychain on macOS), and `Sign in`, which reads "Signing in…" while a `mute` "Checking with imap.example.com" shows. Errors sit under the field they concern. With Google or Microsoft: "Sign in with Google", a note that the address signs in on Google's own page in the browser, `Continue to Google`, and a `mute` note that Merle asks only for mail access.
+5. **Seal your letters.** A `mute` paragraph on what an OpenPGP key does, then three radio cards (↑ ↓ move, the chosen one `selected` with a 1 px `cta` edge, the others `field`): "Create a key for me" (recommended), "Use a key I already have" (an .asc file and its passphrase) and "Not now". The button follows the choice: `Create my key`, `Choose key file…`, `Skip for now`. A key made or imported shows "Your key is ready" with its fingerprint in monospace groups of four on a `field` card, and where to back it up; an imported key for another address says so. An address the store already has a key for (its account was removed before) goes straight there, saying so. Back is not offered here: the account is already added.
+6. **Getting your mail.** A 6 px progress bar at the true ratio, "Inbox · 3,120 of 5,040 · you can start reading now" in tabular figures, Appearance (Light / Dark / System, 72 px swatches) and Density (Comfortable / Compact), applied live, and `Open inbox`.
+
+Agent access stays in Settings › Agents and the keys in the palette (Ctrl-K); the earlier plan's "Agent access" and "You're set" steps are dropped.
 
 ## Brand
 
@@ -171,7 +174,11 @@ Code and issues use **role names only**. A palette is one table of values for th
 | 15 | 1.7 | 400 | reader body |
 | 16 | 24 | 600 | pane titles, settings section titles (500) |
 | 22 | 28 | 600 | reader subject |
-| 24 | 32 | 600 | onboarding step titles, settings view title |
+| 24 | 32 | 600 | settings view title |
+| 16 | 24 | 400 | onboarding step notes |
+| 18 | 28 | 400 | the welcome's lead line |
+| 32 | 40 | 600 | onboarding step titles (`step title`) |
+| 56 | 60 | 600 | the welcome headline (`display`), onboarding only |
 
 **Shape and space.** The intent is generous spacing: room around rows and the reader, never cramped.
 
@@ -180,7 +187,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Radius | 8 / 12 / 16, tight or soft: to be decided with the palette (chip, control, card / sheet); avatar full |
 | Spacing | 4 px base: 4, 8, 12, 16, 24, 32 |
 | Pane inset | 16 in the list; 36–48 in the reader; 24 inside settings; sheet inset 8 |
-| Control height | 32 (toolbar, top bar, chrome), 40 (forms, onboarding, Compose) |
+| Control height | 32 (toolbar, top bar, chrome), 40 (forms, Compose); onboarding's fields 52 and its pill button 48 |
 | Header height | 48 for the top bar and every pane header, so titles share a baseline |
 | Rows | list ~84 comfortable (two lines, 12 px padding) / 36 compact; sidebar 36 |
 | Widths | sidebar 232 (rail 56); list 392 (308–504); reader body ~660; settings panel ~640 |
@@ -215,6 +222,7 @@ Allowed:
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).
 - **Overlays.** The palette, pickers and menus use a 100 ms fade and scale from 98%.
+- **Onboarding.** A step's content fades in rising 12 px (200 ms, ease-out); the art panel's print cross-fades into the next step's (450 ms).
 
 Banned:
 - animated counters or badges;

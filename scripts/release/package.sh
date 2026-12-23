@@ -18,6 +18,9 @@ for tool in cargo-packager jq; do
   command -v "$tool" >/dev/null || { echo "package.sh: $tool is missing (docs/RELEASING.md lists the tools)" >&2; exit 2; }
 done
 
+# PRs can't read the update-signing secret, so it arrives empty, and cargo-packager signs whenever the variable is set.
+[ -n "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:-}" ] || unset CARGO_PACKAGER_SIGN_PRIVATE_KEY
+
 cargo build --release --locked -p app -p mail-mcp
 # cargo-packager only reads its own config with --config, so this passes it what it would take from Cargo.toml
 # itself, plus the signing identity, which it reads from no environment variable.
