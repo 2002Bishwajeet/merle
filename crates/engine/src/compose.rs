@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
+    fn recipients_are_every_address_the_size_counts_images_and_copies_share_them() {
         let draft = LocalDraft {
             to: vec![address(None, "to@example.org")],
             cc: vec![address(None, "cc@example.org")],
@@ -390,15 +390,17 @@ mod tests {
             ..LocalDraft::new(1, AccountId(1), address(None, "me@example.org"))
         };
         let emails: Vec<String> = draft.recipients().into_iter().map(|a| a.email).collect();
+        let shared = Arc::ptr_eq(&draft.clone().inline[0].data, &draft.inline[0].data);
         assert_eq!(
-            (emails, draft.attachments_size()),
+            (emails, draft.attachments_size(), shared),
             (
                 vec![
                     "to@example.org".to_owned(),
                     "cc@example.org".to_owned(),
                     "bcc@example.org".to_owned()
                 ],
-                12
+                12,
+                true
             )
         );
     }

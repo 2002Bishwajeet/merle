@@ -631,7 +631,7 @@ mod tests {
     use crate::parse;
 
     #[test]
-    fn from_local_carries_every_field() {
+    fn from_local_carries_every_field_and_shares_the_image_bytes() {
         let identities = Identities::new(Identity {
             name: None,
             email: "ada@work.example".into(),
@@ -663,6 +663,7 @@ mod tests {
             ..LocalDraft::new(1, engine::AccountId(1), addr(None, "ADA@work.example"))
         };
         let built = Draft::from_local(&draft, &identities, vec![attachment.clone()]);
+        assert!(std::sync::Arc::ptr_eq(&built.inline[0].data, &draft.inline[0].data));
         assert_eq!(
             built,
             Draft {
@@ -1254,28 +1255,6 @@ mod tests {
         );
     }
 
-    fn rich_reply() -> Draft {
-        let mut original = original();
-        original.html = Some(
-            "<html><head><title>Your receipt</title><style>p{}</style></head><body><p>Lunch <b>Friday</b>?</p><script>x()</script></body></html>"
-                .into(),
-        );
-        let mut identities = mine();
-        identities.add(identity("bob@example.com", "Ada"));
-        original.envelope.to = vec![addr(None, "bob@example.com")];
-        Draft {
-            text: "Yes, **noon**.\n\n![map.png](cid:map@x)".into(),
-            rich: true,
-            inline: vec![InlineImage {
-                content_id: "map@x".into(),
-                name: "map.png".into(),
-                content_type: "image/png".into(),
-                data: b"png".as_slice().into(),
-            }],
-            ..Draft::reply(&original, &identities, false)
-        }
-    }
-
     #[test]
     fn a_reply_to_html_mail_quotes_its_html_without_scripts() {
         let draft = rich_reply();
@@ -1351,30 +1330,6 @@ mod tests {
         );
     }
 
-    /// A message whose HTML shows the image it carries as `cid:logo@x`.
-    fn html_with_an_image() -> Vec<u8> {
-        b"From: Ann <ann@example.com>\r\n\
-          To: ada@example.com\r\n\
-          Subject: Logo\r\n\
-          Message-ID: <logo@example.com>\r\n\
-          MIME-Version: 1.0\r\n\
-          Content-Type: multipart/related; boundary=\"b\"\r\n\
-          \r\n\
-          --b\r\n\
-          Content-Type: text/html\r\n\
-          \r\n\
-          <p>Our logo: <img src=\"cid:logo@x\"></p>\r\n\
-          --b\r\n\
-          Content-Type: image/png\r\n\
-          Content-ID: <logo@x>\r\n\
-          Content-Disposition: inline; filename=\"logo.png\"\r\n\
-          Content-Transfer-Encoding: base64\r\n\
-          \r\n\
-          cG5n\r\n\
-          --b--\r\n"
-            .to_vec()
-    }
-
     #[test]
     fn quoted_cid_images_go_out_with_the_reply_and_the_forward() {
         let raw = html_with_an_image();
@@ -1402,6 +1357,52 @@ mod tests {
             ),
             (shown.clone(), shown)
         );
+    }
+
+    /// A message whose HTML shows the image it carries as `cid:logo@x`.
+    fn html_with_an_image() -> Vec<u8> {
+        b"From: Ann <ann@example.com>\r\n\
+          To: ada@example.com\r\n\
+          Subject: Logo\r\n\
+          Message-ID: <logo@example.com>\r\n\
+          MIME-Version: 1.0\r\n\
+          Content-Type: multipart/related; boundary=\"b\"\r\n\
+          \r\n\
+          --b\r\n\
+          Content-Type: text/html\r\n\
+          \r\n\
+          <p>Our logo: <img src=\"cid:logo@x\"></p>\r\n\
+          --b\r\n\
+          Content-Type: image/png\r\n\
+          Content-ID: <logo@x>\r\n\
+          Content-Disposition: inline; filename=\"logo.png\"\r\n\
+          Content-Transfer-Encoding: base64\r\n\
+          \r\n\
+          cG5n\r\n\
+          --b--\r\n"
+            .to_vec()
+    }
+
+    fn rich_reply() -> Draft {
+        let mut original = original();
+        original.html = Some(
+            "<html><head><title>Your receipt</title><style>p{}</style></head><body><p>Lunch <b>Friday</b>?</p><script>x()</script></body></html>"
+                .into(),
+        );
+        let mut identities = mine();
+        identities.add(identity("bob@example.com", "Ada"));
+        original.envelope.to = vec![addr(None, "bob@example.com")];
+        Draft {
+            text: "Yes, **noon**.\n\n![map.png](cid:map@x)".into(),
+            rich: true,
+            inline: vec![InlineImage {
+                content_id: "map@x".into(),
+                name: "map.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }],
+            ..Draft::reply(&original, &identities, false)
+        }
     }
 
     #[test]

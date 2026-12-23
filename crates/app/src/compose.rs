@@ -1643,40 +1643,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_draft_to_be_encrypted_to_a_key_not_yet_accepted_asks_to_accept_it() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_and_alan()
-        };
-        assert_eq!(
-            key_notes(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
-            vec![(
-                "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
-                    .into(),
-                true
-            )]
-        );
-    }
-
-    #[test]
-    fn a_draft_to_a_recipient_with_a_pending_key_warns() {
-        let encrypted = LocalDraft {
-            encrypt: true,
-            ..grace_and_alan()
-        };
-        let status = KeyStatus {
-            pending: vec!["alan@example.org".into()],
-            ..keys(true, &[])
-        };
-        assert_eq!(
-            key_notes(&encrypted, &status),
-            vec![(
-                "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
-                    .into(),
-                false
-            )]
-        );
+    /// The one note `key_notes` gives, if any.
+    fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
+        let mut notes = key_notes(draft, keys);
+        assert!(notes.len() <= 1, "more than one note: {notes:?}");
+        notes.pop()
     }
 
     fn grace_alan_and_barbara() -> LocalDraft {
@@ -1737,16 +1708,52 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_to_be_encrypted_to_a_key_not_yet_accepted_asks_to_accept_it() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        assert_eq!(
+            key_note(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
+            Some((
+                "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
+                    .into(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_draft_to_a_recipient_with_a_pending_key_warns() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_and_alan()
+        };
+        let status = KeyStatus {
+            pending: vec!["alan@example.org".into()],
+            ..keys(true, &[])
+        };
+        assert_eq!(
+            key_note(&encrypted, &status),
+            Some((
+                "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
+                    .into(),
+                false
+            ))
+        );
+    }
+
+    #[test]
     fn a_draft_with_a_key_not_yet_accepted_says_why_it_goes_out_unencrypted() {
         assert_eq!(
-            key_notes(
+            key_note(
                 &grace_and_alan(),
                 &unaccepted(&["alan@example.org"], &["alan@example.org"])
             ),
-            vec![(
+            Some((
                 "Won't be encrypted. The key found for alan@example.org isn't accepted yet.".into(),
                 false
-            )]
+            ))
         );
     }
 
@@ -1820,11 +1827,11 @@ mod tests {
     #[test]
     fn a_draft_that_some_recipients_cannot_decrypt_warns_it_goes_out_unencrypted() {
         assert_eq!(
-            key_notes(&grace_and_alan(), &keys(true, &["alan@example.org"])),
-            vec![(
+            key_note(&grace_and_alan(), &keys(true, &["alan@example.org"])),
+            Some((
                 "Won't be encrypted: there's no key for alan@example.org.".into(),
                 false
-            )]
+            ))
         );
     }
 
@@ -1835,11 +1842,11 @@ mod tests {
             ..grace_and_alan()
         };
         assert_eq!(
-            key_notes(&encrypted, &keys(true, &["alan@example.org"])),
-            vec![(
+            key_note(&encrypted, &keys(true, &["alan@example.org"])),
+            Some((
                 "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
                 true
-            )]
+            ))
         );
     }
 
@@ -1854,12 +1861,12 @@ mod tests {
             ..keys(true, &["alan@example.org"])
         };
         assert_eq!(
-            key_notes(&encrypted, &smime),
-            vec![(
+            key_note(&encrypted, &smime),
+            Some((
                 "No certificate for alan@example.org. Ask them to send you signed mail, or turn off Encrypt."
                     .into(),
                 true
-            )]
+            ))
         );
     }
 
@@ -1870,17 +1877,17 @@ mod tests {
             bcc: grace_and_alan().cc,
             ..draft()
         };
-        assert!(key_notes(&encrypted, &keys(true, &[]))[0].1);
+        assert!(matches!(key_note(&encrypted, &keys(true, &[])), Some((_, true))));
     }
 
     #[test]
     fn plain_mail_to_people_without_keys_or_from_a_sender_without_one_has_no_note() {
         assert_eq!(
             [
-                key_notes(&draft(), &keys(true, &["grace@example.org"])),
-                key_notes(&grace_and_alan(), &keys(false, &["alan@example.org"])),
+                key_note(&draft(), &keys(true, &["grace@example.org"])),
+                key_note(&grace_and_alan(), &keys(false, &["alan@example.org"])),
             ],
-            [Vec::new(), Vec::new()]
+            [None, None]
         );
     }
 
@@ -1891,12 +1898,12 @@ mod tests {
             ..draft()
         };
         assert_eq!(
-            key_notes(&encrypted, &keys(false, &[])),
-            vec![(
+            key_note(&encrypted, &keys(false, &[])),
+            Some((
                 "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
                     .into(),
                 true
-            )]
+            ))
         );
     }
 
@@ -1907,12 +1914,12 @@ mod tests {
             ..draft()
         };
         assert_eq!(
-            key_notes(&encrypted, &signing_only()),
-            vec![(
+            key_note(&encrypted, &signing_only()),
+            Some((
                 "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off Encrypt."
                     .into(),
                 true
-            )]
+            ))
         );
     }
 
@@ -2304,11 +2311,9 @@ mod tests {
         .await;
         let blocked = cx.update(|cx| {
             let compose = compose.read(cx);
-            key_notes(&compose.draft, &compose.keys)
-                .iter()
-                .any(|(_, blocks)| *blocks)
+            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
         });
-        assert_eq!((protection(&compose, cx), blocked), ((true, false), true));
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
     }
 
     /// The draft whose save to the server is queued, if any.
@@ -2470,28 +2475,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_pasted_image_goes_into_the_text_and_out_with_it(cx: &mut TestAppContext) {
-        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
-        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
-        cx.update_window(window, |_, window, cx| {
-            compose.update(cx, |compose, cx| {
-                compose.paste(&ClipboardItem::new_image(&image), window, cx)
-            })
-        })
-        .unwrap();
-        let pasted = cx.update(|cx| compose.read(cx).draft(cx));
-        let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
-        let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
-        press(window, &[SELECT_ALL, "backspace"], cx);
-        let deleted = cx.update(|cx| compose.read(cx).draft(cx));
-        assert_eq!(
-            (text_shows_it, &*pasted.inline[0].data, deleted.inline.len()),
-            (true, b"png".as_slice(), 0)
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn autosave_shares_image_bytes_rather_than_copying_them(cx: &mut TestAppContext) {
+    async fn a_pasted_image_goes_into_the_text_and_out_with_it_and_autosave_shares_its_bytes(
+        cx: &mut TestAppContext,
+    ) {
         let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
         let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
         cx.update_window(window, |_, window, cx| {
@@ -2501,12 +2487,20 @@ mod tests {
             });
         })
         .unwrap();
-        let shared = cx.update(|cx| {
+        let (pasted, shared) = cx.update(|cx| {
             let compose = compose.read(cx);
-            let kept = compose.draft(cx);
-            std::sync::Arc::ptr_eq(&compose.draft.inline[0].data, &kept.inline[0].data)
+            let pasted = compose.draft(cx);
+            let shared = std::sync::Arc::ptr_eq(&compose.draft.inline[0].data, &pasted.inline[0].data);
+            (pasted, shared)
         });
-        assert!(shared);
+        let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
+        let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        let deleted = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            (text_shows_it, shared, &*pasted.inline[0].data, deleted.inline.len()),
+            (true, true, b"png".as_slice(), 0)
+        );
     }
 
     #[gpui_kit::test]
