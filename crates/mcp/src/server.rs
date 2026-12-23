@@ -11,7 +11,8 @@ use engine::{
     MessageId, PartBytes, Query,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, TransferEncoding, display_address, parse,
+    AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, TransferEncoding, display_address,
+    parse,
 };
 use mail_pgp::{Fingerprint, SecretKeyStore};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -534,15 +535,14 @@ impl<C: Connect> MailServer<C> {
                 .map_err(store_failed)?
                 .ok_or_else(|| skipped.get(&id).cloned().unwrap_or_else(|| NOT_DOWNLOADED.into()))?;
             let parsed = parse(&raw);
-            let (attachments, source) =
-                if parsed.is_encrypted() {
-                    match self.decrypt(&store, account_of(&message, &places), &raw)? {
-                        Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
-                        Err(_) => (parsed.attachments, None),
-                    }
-                } else {
-                    (parsed.attachments, Some(raw))
-                };
+            let (attachments, source) = if parsed.is_encrypted() {
+                match self.decrypt(&store, account_of(&message, &places), &raw)? {
+                    Ok((opened, entity)) => (opened.attachments, Some(entity.unwrap_or(raw))),
+                    Err(_) => (parsed.attachments, None),
+                }
+            } else {
+                (parsed.attachments, Some(raw))
+            };
             (message, attachments, source)
         };
         let (mut chars, mut images) = (0, Vec::new());
@@ -1568,7 +1568,12 @@ fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<
 }
 
 /// An attachment `index` refused for `refusal`, with `why` in place of its usual reason.
-fn refused(index: usize, attachment: Option<&mail_mime::Attachment>, refusal: Refusal, why: Option<String>) -> Value {
+fn refused(
+    index: usize,
+    attachment: Option<&mail_mime::Attachment>,
+    refusal: Refusal,
+    why: Option<String>,
+) -> Value {
     json!({
         "index": index,
         "name": attachment.and_then(|a| a.name.as_deref()).map(one_line),
