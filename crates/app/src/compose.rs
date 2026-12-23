@@ -775,7 +775,7 @@ impl Compose {
         self.unsaved_on_server = None;
         let draft = self.draft(cx);
         self.mail
-            .update(cx, |mail, cx| mail.save_draft_to_server(draft, cx))
+            .update(cx, |mail, cx| mail.queue_draft_for_server(draft, cx))
     }
 
     /// Keeps the draft here and starts saving it to the server, as far as it isn't already: the
@@ -1618,6 +1618,82 @@ mod tests {
 
     use super::*;
 
+    /// The text of the new-message draft reopening finds.
+    fn reopened_text(mail: &Entity<Mail>, account: AccountId, cx: &mut TestAppContext) -> Option<String> {
+        mail.update(cx, |mail, _| mail.draft_for(account, None))
+            .map(|draft| draft.text)
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_within_a_second_of_typing_keeps_the_text_for_reopening(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, account, window, compose) = written("See you at nine", cx).await;
+        drop(compose);
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            reopened_text(&mail, account, cx).as_deref(),
+            Some("See you at nine")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_within_a_second_of_typing_keeps_the_text_for_reopening(cx: &mut TestAppContext) {
+        let (_directory, mail, account, _window, _compose) = written("See you at nine", cx).await;
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.quit();
+        cx.run_until_parked();
+        assert_eq!(
+            reopened_text(&mail, account, cx).as_deref(),
+            Some("See you at nine")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_before_typing_pauses_queues_the_save_to_the_server(cx: &mut TestAppContext) {
+        let (_directory, mail, account, window, compose) = typed_in(cx).await;
+        drop(compose);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(queued_save(&mail, account, cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    async fn a_second_failed_keep_of_the_draft_is_reported(cx: &mut TestAppContext) {
+        let (_directory, mail, _account, window, _compose) = opened(cx, |_, _, _| LocalDraft {
+            account: AccountId(999),
+            to: Vec::new(),
+            ..draft()
+        })
+        .await;
+        let problems = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let problems = problems.clone();
+            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
+                if matches!(event, MailEvent::Problem(_)) {
+                    problems.set(problems.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("grace@example.org", cx);
+        })
+        .unwrap();
+        let mut reported = Vec::new();
+        for _ in 0..2 {
+            cx.executor().advance_clock(AUTOSAVE);
+            cx.run_until_parked();
+            reported.push(problems.get());
+        }
+        assert_eq!(reported, [0, 1]);
+    }
+
     fn draft() -> LocalDraft {
         let ada = Address {
             name: None,
@@ -2300,82 +2376,6 @@ mod tests {
                 Some(1)
             )
         );
-    }
-
-    /// The text of the new-message draft reopening finds.
-    fn reopened_text(mail: &Entity<Mail>, account: AccountId, cx: &mut TestAppContext) -> Option<String> {
-        mail.update(cx, |mail, _| mail.draft_for(account, None))
-            .map(|draft| draft.text)
-    }
-
-    #[gpui_kit::test]
-    async fn closing_the_window_within_a_second_of_typing_keeps_the_text_for_reopening(
-        cx: &mut TestAppContext,
-    ) {
-        let (_directory, mail, account, window, compose) = written("See you at nine", cx).await;
-        drop(compose);
-        cx.executor().advance_clock(Duration::from_millis(900));
-        cx.update_window(window, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(
-            reopened_text(&mail, account, cx).as_deref(),
-            Some("See you at nine")
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn quitting_within_a_second_of_typing_keeps_the_text_for_reopening(cx: &mut TestAppContext) {
-        let (_directory, mail, account, _window, _compose) = written("See you at nine", cx).await;
-        cx.executor().advance_clock(Duration::from_millis(900));
-        cx.quit();
-        cx.run_until_parked();
-        assert_eq!(
-            reopened_text(&mail, account, cx).as_deref(),
-            Some("See you at nine")
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn closing_the_window_before_typing_pauses_queues_the_save_to_the_server(cx: &mut TestAppContext) {
-        let (_directory, mail, account, window, compose) = typed_in(cx).await;
-        drop(compose);
-        cx.update_window(window, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(queued_save(&mail, account, cx), Some(1));
-    }
-
-    #[gpui_kit::test]
-    async fn a_second_failed_keep_of_the_draft_is_reported(cx: &mut TestAppContext) {
-        let (_directory, mail, _account, window, _compose) = opened(cx, |_, _, _| LocalDraft {
-            account: AccountId(999),
-            to: Vec::new(),
-            ..draft()
-        })
-        .await;
-        let problems = Rc::new(Cell::new(0));
-        cx.update(|cx| {
-            let problems = problems.clone();
-            cx.subscribe(&mail, move |_, event: &MailEvent, _| {
-                if matches!(event, MailEvent::Problem(_)) {
-                    problems.set(problems.get() + 1);
-                }
-            })
-            .detach();
-        });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.input("grace@example.org", cx);
-        })
-        .unwrap();
-        let mut reported = Vec::new();
-        for _ in 0..2 {
-            cx.executor().advance_clock(AUTOSAVE);
-            cx.run_until_parked();
-            reported.push(problems.get());
-        }
-        assert_eq!(reported, [0, 1]);
     }
 
     #[gpui_kit::test]

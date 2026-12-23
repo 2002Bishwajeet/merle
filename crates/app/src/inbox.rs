@@ -3250,71 +3250,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn undo_send_choices_stay_within_the_store_window_and_never_off() {
-        assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
-        assert!(
-            UNDO_SEND_CHOICES
-                .iter()
-                .all(|s| (mail_store::UNDO_SEND_MIN..=mail_store::UNDO_SEND_MAX).contains(s))
-        );
-        assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
-        assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
-    }
-
-    struct Probe {
-        typing: FocusHandle,
-        reading: FocusHandle,
-        toggles: usize,
-    }
-
-    impl Render for Probe {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .key_context(WINDOW_KEY_CONTEXT)
-                .on_action(cx.listener(|this, _: &ToggleSimplified, _, _| this.toggles += 1))
-                .child(
-                    div()
-                        .id("field")
-                        .key_context("Input")
-                        .track_focus(&self.typing)
-                        .size_full(),
-                )
-                .child(div().id("list").track_focus(&self.reading).size_full())
-        }
-    }
-
-    #[gpui_kit::test]
-    async fn single_letter_keys_do_not_fire_while_a_text_input_has_focus(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            init(cx);
-        });
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| Probe {
-                    typing: cx.focus_handle(),
-                    reading: cx.focus_handle(),
-                    toggles: 0,
-                })
-            })
-        });
-        let (window, probe) = opening.await.expect("open the probe window");
-        let press_v = |cx: &mut TestAppContext, focus: fn(&Probe) -> FocusHandle| {
-            cx.update_window(window, |_, window, cx| {
-                window.focus(&focus(probe.read(cx)), cx);
-                window.render_frame(cx);
-                window.press("shift-v", cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.update(|cx| probe.read(cx).toggles)
-        };
-        let typing = press_v(cx, |probe| probe.typing.clone());
-        let reading = press_v(cx, |probe| probe.reading.clone());
-        assert_eq!((typing, reading), (0, 1));
-    }
-
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
             id,
@@ -3433,6 +3368,71 @@ mod tests {
             ),
             (Some(41), vec![(41, vec![saved(1)])], true, true)
         );
+    }
+
+    #[test]
+    fn undo_send_choices_stay_within_the_store_window_and_never_off() {
+        assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
+        assert!(
+            UNDO_SEND_CHOICES
+                .iter()
+                .all(|s| (mail_store::UNDO_SEND_MIN..=mail_store::UNDO_SEND_MAX).contains(s))
+        );
+        assert!(UNDO_SEND_CHOICES.contains(&mail_store::UNDO_SEND_SECONDS));
+        assert_eq!(undo_send_label(5), "Undo send: 5 seconds");
+    }
+
+    struct Probe {
+        typing: FocusHandle,
+        reading: FocusHandle,
+        toggles: usize,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context(WINDOW_KEY_CONTEXT)
+                .on_action(cx.listener(|this, _: &ToggleSimplified, _, _| this.toggles += 1))
+                .child(
+                    div()
+                        .id("field")
+                        .key_context("Input")
+                        .track_focus(&self.typing)
+                        .size_full(),
+                )
+                .child(div().id("list").track_focus(&self.reading).size_full())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn single_letter_keys_do_not_fire_while_a_text_input_has_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| Probe {
+                    typing: cx.focus_handle(),
+                    reading: cx.focus_handle(),
+                    toggles: 0,
+                })
+            })
+        });
+        let (window, probe) = opening.await.expect("open the probe window");
+        let press_v = |cx: &mut TestAppContext, focus: fn(&Probe) -> FocusHandle| {
+            cx.update_window(window, |_, window, cx| {
+                window.focus(&focus(probe.read(cx)), cx);
+                window.render_frame(cx);
+                window.press("shift-v", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| probe.read(cx).toggles)
+        };
+        let typing = press_v(cx, |probe| probe.typing.clone());
+        let reading = press_v(cx, |probe| probe.reading.clone());
+        assert_eq!((typing, reading), (0, 1));
     }
 
     #[gpui_kit::test]

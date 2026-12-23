@@ -1026,8 +1026,13 @@ impl Mail {
     /// Saves `draft` to the account's Drafts mailbox in place of its earlier saves, once it is
     /// built off the UI thread, unless it was sent, discarded or set to be encrypted meanwhile. A
     /// draft to be encrypted stays on this computer, and the saves made before it was are deleted.
-    /// The task is done once the save is queued; dropping it cancels the save.
-    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) -> Task<()> {
+    pub fn save_draft_to_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) {
+        self.queue_draft_for_server(draft, cx).detach();
+    }
+
+    /// `save_draft_to_server`, as a task that is done once the save is queued; dropping it
+    /// cancels the save.
+    pub fn queue_draft_for_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) -> Task<()> {
         // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
         if draft.encrypt {
             self.delete_saved_draft(draft.account, draft.id, cx);
@@ -1079,7 +1084,7 @@ impl Mail {
         match self.store.drafts_owed() {
             Ok(owed) => {
                 for draft in owed {
-                    self.save_draft_to_server(draft, cx).detach();
+                    self.save_draft_to_server(draft, cx);
                 }
             }
             Err(error) => log::warn!("drafts owed to the server weren't read: {error}"),
@@ -1981,7 +1986,7 @@ impl Mail {
             Sending::Failed(problem) => {
                 self.announced_waiting.remove(&draft);
                 if let Ok(Some(back)) = self.store.draft(draft) {
-                    self.save_draft_to_server(back, cx).detach();
+                    self.save_draft_to_server(back, cx);
                 }
                 cx.emit(MailEvent::Problem(problem));
             }
@@ -2924,6 +2929,37 @@ pub(crate) mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
+
+    pub(crate) fn summary(uid: u32, envelope: engine::Envelope) -> engine::MessageSummary {
+        engine::MessageSummary {
+            uid: engine::Uid::new(uid).unwrap(),
+            flags: engine::Flags::default(),
+            envelope,
+            modseq: None,
+        }
+    }
+
+    pub(crate) fn local_draft(
+        account: AccountId,
+        from: &str,
+        attachments: Vec<engine::AttachedFile>,
+    ) -> LocalDraft {
+        let from = Address {
+            name: None,
+            email: from.into(),
+        };
+        LocalDraft {
+            to: vec![Address {
+                name: None,
+                email: "grace@example.org".into(),
+            }],
+            subject: "Notes".into(),
+            text: "Here they are.".into(),
+            plain: true,
+            attachments,
+            ..LocalDraft::new(41, account, from)
+        }
+    }
 
     #[test]
     fn sync_progress_reads_with_grouped_counts() {
@@ -4531,37 +4567,6 @@ pub(crate) mod tests {
         );
     }
 
-    pub(crate) fn summary(uid: u32, envelope: engine::Envelope) -> engine::MessageSummary {
-        engine::MessageSummary {
-            uid: engine::Uid::new(uid).unwrap(),
-            flags: engine::Flags::default(),
-            envelope,
-            modseq: None,
-        }
-    }
-
-    pub(crate) fn local_draft(
-        account: AccountId,
-        from: &str,
-        attachments: Vec<engine::AttachedFile>,
-    ) -> LocalDraft {
-        let from = Address {
-            name: None,
-            email: from.into(),
-        };
-        LocalDraft {
-            to: vec![Address {
-                name: None,
-                email: "grace@example.org".into(),
-            }],
-            subject: "Notes".into(),
-            text: "Here they are.".into(),
-            plain: true,
-            attachments,
-            ..LocalDraft::new(41, account, from)
-        }
-    }
-
     /// Answers each message with the next of its answers, then takes them all, keeping the
     /// Message-IDs it was given.
     #[derive(Default)]
@@ -5046,7 +5051,7 @@ pub(crate) mod tests {
                 encrypt: true,
                 ..draft
             };
-            mail.save_draft_to_server(encrypted, cx).detach();
+            mail.save_draft_to_server(encrypted, cx);
             mail.store
                 .next_action(account)
                 .unwrap()
@@ -5082,13 +5087,13 @@ pub(crate) mod tests {
                 replaces: vec![saved],
             };
             mail.store.queue(account, &save).unwrap();
-            mail.save_draft_to_server(draft.clone(), cx).detach();
+            mail.save_draft_to_server(draft.clone(), cx);
             let encrypted = LocalDraft {
                 encrypt: true,
                 ..draft
             };
             mail.keep_draft(&encrypted).unwrap();
-            mail.save_draft_to_server(encrypted, cx).detach();
+            mail.save_draft_to_server(encrypted, cx);
             account
         });
         cx.run_until_parked();

@@ -455,6 +455,98 @@ pub(crate) mod tests {
     use super::*;
     use crate::{KeySource, TestKey};
 
+    #[test]
+    fn a_draft_kept_since_it_was_queued_for_the_server_is_owed_to_it() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let first = LocalDraft {
+            encrypt: false,
+            ..draft(1, None)
+        };
+        let owed = |store: &Store| -> Vec<u64> {
+            store
+                .drafts_owed()
+                .unwrap()
+                .into_iter()
+                .map(|draft| draft.id)
+                .collect()
+        };
+        store.put_draft(&first).unwrap();
+        let kept = owed(&store);
+        store.draft_queued_for_server(&first).unwrap();
+        let queued = owed(&store);
+        store
+            .put_draft(&LocalDraft {
+                subject: "Edited".into(),
+                ..first.clone()
+            })
+            .unwrap();
+        store.draft_queued_for_server(&first).unwrap();
+        assert_eq!((kept, queued, owed(&store)), (vec![1], vec![], vec![1]));
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_or_being_sent_is_not_owed_to_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store
+            .put_draft(&LocalDraft {
+                encrypt: false,
+                sending: true,
+                ..draft(2, None)
+            })
+            .unwrap();
+        assert_eq!(store.drafts_owed().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_draft_adopted_from_its_copy_on_the_server_replaces_it_when_saved() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let copy = SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(3).unwrap(),
+        };
+        let adopted = LocalDraft {
+            encrypt: false,
+            ..draft(1, None)
+        };
+        store.adopt_draft(&adopted, copy).unwrap();
+        let save = engine::Action::AppendDraft {
+            draft: 1,
+            message: b"Subject: x\r\n\r\nx".to_vec(),
+            replaces: Vec::new(),
+        };
+        store.queue(AccountId(1), &save).unwrap();
+        let replaces = match store.next_action(AccountId(1)).unwrap().map(|next| next.action) {
+            Some(engine::Action::AppendDraft { replaces, .. }) => replaces,
+            _ => Vec::new(),
+        };
+        assert_eq!((replaces, store.drafts_owed().unwrap()), (vec![copy], Vec::new()));
+    }
+
+    #[test]
+    fn a_draft_is_found_by_the_message_that_holds_its_save_on_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store.put_draft(&draft(2, None)).unwrap();
+        let saved = |uid| SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(uid).unwrap(),
+        };
+        store.draft_saved(AccountId(1), 0, 1, &[saved(5)]).unwrap();
+        store.draft_saved(AccountId(1), 0, 2, &[saved(6)]).unwrap();
+        let found = |uid| {
+            store
+                .draft_saved_as(AccountId(1), UidValidity::new(7).unwrap(), Uid::new(uid).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        };
+        assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
+    }
+
     pub(crate) fn store(dir: &TempDir) -> Store {
         let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
@@ -579,98 +671,6 @@ pub(crate) mod tests {
             ],
             [Some(1), None, Some(4)]
         );
-    }
-
-    #[test]
-    fn a_draft_kept_since_it_was_queued_for_the_server_is_owed_to_it() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        let first = LocalDraft {
-            encrypt: false,
-            ..draft(1, None)
-        };
-        let owed = |store: &Store| -> Vec<u64> {
-            store
-                .drafts_owed()
-                .unwrap()
-                .into_iter()
-                .map(|draft| draft.id)
-                .collect()
-        };
-        store.put_draft(&first).unwrap();
-        let kept = owed(&store);
-        store.draft_queued_for_server(&first).unwrap();
-        let queued = owed(&store);
-        store
-            .put_draft(&LocalDraft {
-                subject: "Edited".into(),
-                ..first.clone()
-            })
-            .unwrap();
-        store.draft_queued_for_server(&first).unwrap();
-        assert_eq!((kept, queued, owed(&store)), (vec![1], vec![], vec![1]));
-    }
-
-    #[test]
-    fn a_draft_to_be_encrypted_or_being_sent_is_not_owed_to_the_server() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        store.put_draft(&draft(1, None)).unwrap();
-        store
-            .put_draft(&LocalDraft {
-                encrypt: false,
-                sending: true,
-                ..draft(2, None)
-            })
-            .unwrap();
-        assert_eq!(store.drafts_owed().unwrap(), Vec::new());
-    }
-
-    #[test]
-    fn a_draft_adopted_from_its_copy_on_the_server_replaces_it_when_saved() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        let copy = SavedDraft {
-            uid_validity: UidValidity::new(7).unwrap(),
-            uid: Uid::new(3).unwrap(),
-        };
-        let adopted = LocalDraft {
-            encrypt: false,
-            ..draft(1, None)
-        };
-        store.adopt_draft(&adopted, copy).unwrap();
-        let save = engine::Action::AppendDraft {
-            draft: 1,
-            message: b"Subject: x\r\n\r\nx".to_vec(),
-            replaces: Vec::new(),
-        };
-        store.queue(AccountId(1), &save).unwrap();
-        let replaces = match store.next_action(AccountId(1)).unwrap().map(|next| next.action) {
-            Some(engine::Action::AppendDraft { replaces, .. }) => replaces,
-            _ => Vec::new(),
-        };
-        assert_eq!((replaces, store.drafts_owed().unwrap()), (vec![copy], Vec::new()));
-    }
-
-    #[test]
-    fn a_draft_is_found_by_the_message_that_holds_its_save_on_the_server() {
-        let dir = TempDir::new().unwrap();
-        let mut store = store(&dir);
-        store.put_draft(&draft(1, None)).unwrap();
-        store.put_draft(&draft(2, None)).unwrap();
-        let saved = |uid| SavedDraft {
-            uid_validity: UidValidity::new(7).unwrap(),
-            uid: Uid::new(uid).unwrap(),
-        };
-        store.draft_saved(AccountId(1), 0, 1, &[saved(5)]).unwrap();
-        store.draft_saved(AccountId(1), 0, 2, &[saved(6)]).unwrap();
-        let found = |uid| {
-            store
-                .draft_saved_as(AccountId(1), UidValidity::new(7).unwrap(), Uid::new(uid).unwrap())
-                .unwrap()
-                .map(|draft| draft.id)
-        };
-        assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
     }
 
     #[test]
