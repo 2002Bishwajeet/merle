@@ -1580,7 +1580,10 @@ mod tests {
         let (connected, ..) = submit(cx, window, &setup);
         let (confirmation, error) = cx.update(|cx| {
             let setup = setup.read(cx);
-            (setup.confirmation(cx).map(String::from), setup.error().map(ToString::to_string))
+            (
+                setup.confirmation(cx).map(String::from),
+                setup.error().map(ToString::to_string),
+            )
         });
         assert_eq!(
             (connected, confirmation, error),
