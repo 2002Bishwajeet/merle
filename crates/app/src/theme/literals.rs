@@ -113,7 +113,15 @@ fn has_hex_colour(line: &str) -> bool {
     })
 }
 
+/// Fails when `directory` is outside the checkout the test runs in: checkouts sharing a `CARGO_TARGET_DIR`
+/// reuse each other's binaries, whose compile-time paths point at the other checkout's sources.
 fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
+    let checkout = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it for every test it runs");
+    assert!(
+        directory.starts_with(&checkout),
+        "this test was built in another checkout and would scan {}, not {checkout}; rebuild it",
+        directory.display()
+    );
     for entry in std::fs::read_dir(directory).expect("read the source directory") {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
@@ -126,12 +134,10 @@ fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
 
 #[test]
 fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
-    // Relative to the package root the test starts in: a shared `CARGO_TARGET_DIR` can reuse a binary
-    // built in another checkout, so a compile-time path would scan that one.
-    let source = Path::new("src");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let theme = source.join("theme");
     let mut files = Vec::new();
-    rust_files(source, &mut files);
+    rust_files(&source, &mut files);
     let offenders: Vec<String> = files
         .iter()
         .filter(|path| !path.starts_with(&theme))
@@ -150,16 +156,14 @@ fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
 }
 
 #[test]
-fn the_scan_reads_the_checkout_the_test_runs_in() {
+fn a_binary_built_in_another_checkout_does_not_pass_the_scan() {
     let checkout = tempfile::tempdir().unwrap();
-    std::fs::create_dir(checkout.path().join("src")).unwrap();
-    std::fs::write(checkout.path().join("src/row.rs"), "div().gap(px(12.))\n").unwrap();
     let scan = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals",
         ])
-        .current_dir(checkout.path())
+        .env("CARGO_MANIFEST_DIR", checkout.path())
         .output()
         .unwrap();
     let said = format!(
@@ -168,7 +172,7 @@ fn the_scan_reads_the_checkout_the_test_runs_in() {
         String::from_utf8_lossy(&scan.stderr)
     );
     assert!(
-        !scan.status.success() && said.contains("row.rs:1: div().gap(px(12.))"),
+        !scan.status.success() && said.contains("built in another checkout"),
         "{said}"
     );
 }
