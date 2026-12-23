@@ -1,0 +1,63 @@
+# The states of docs/DESIGN.md "States" (#260), each in light and dark at 1280x800, over a demo
+# account of one generated message under the five newsletters. The generated message has no body
+# downloaded, so the reader can show it on its way (loading bars) and failed (the error state with
+# Retry). Then the strip under the list header while the account is offline and while the server
+# refuses its password; an empty folder, and the same folder while sync runs (loading rows, never
+# an empty state); inbox zero once all six are archived, the reader blank beside it; last the
+# gallery's empty states, where the key hint of no selection shows.
+seed 1
+resize 1280x800
+wait-idle
+key j 5
+wait-idle
+body fetching
+appearance light
+screenshot states-body-loading-light.png
+appearance dark
+screenshot states-body-loading-dark.png
+body failed
+screenshot states-body-error-dark.png
+appearance light
+screenshot states-body-error-light.png
+status offline
+screenshot states-offline-light.png
+appearance dark
+screenshot states-offline-dark.png
+status refused
+screenshot states-login-refused-dark.png
+appearance light
+screenshot states-login-refused-light.png
+status no-password
+click demo1@example.org/Drafts
+wait-idle
+screenshot states-empty-folder-light.png
+appearance dark
+screenshot states-empty-folder-dark.png
+status syncing
+screenshot states-loading-rows-dark.png
+appearance light
+screenshot states-loading-rows-light.png
+status no-password
+click demo1@example.org/Inbox
+wait-idle
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+# The undo toast leaves after five seconds.
+wait 5500
+screenshot states-inbox-zero-light.png
+appearance dark
+screenshot states-inbox-zero-dark.png
+open gallery
+wait 1000
+screenshot states-gallery-dark.png
+appearance light
+screenshot states-gallery-light.png

@@ -22,6 +22,8 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
+//! status offline      show the last account offline (or syncing, refused, no-password)
+//! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
 //! ```
@@ -49,8 +51,9 @@ use gpui_kit::{
 use tempfile::TempDir;
 
 use crate::gallery::Gallery;
+use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::{Inbox, Mail, demo};
+use crate::{Body, Inbox, Mail, demo};
 
 /// Set to `stdin` to run the driver instead of the app.
 pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
@@ -87,6 +90,13 @@ enum View {
     Gallery,
 }
 
+/// A body still to come that `body` shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waiting {
+    Fetching,
+    Failed,
+}
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Open(View),
@@ -105,6 +115,8 @@ enum Command {
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(ThemeMode),
+    Status(Status),
+    Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
 }
@@ -197,6 +209,22 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "dark" => Command::Appearance(ThemeMode::Dark),
             _ => return Err(format!("appearance: expected light or dark, got {argument:?}")),
         },
+        "status" => Command::Status(match argument {
+            "syncing" => Status::Syncing,
+            "offline" => Status::Offline,
+            "refused" => Status::LoginRefused,
+            "no-password" => Status::NoPassword,
+            _ => {
+                return Err(format!(
+                    "status: expected syncing, offline, refused or no-password, got {argument:?}"
+                ));
+            }
+        }),
+        "body" => Command::Body(match argument {
+            "fetching" => Waiting::Fetching,
+            "failed" => Waiting::Failed,
+            _ => return Err(format!("body: expected fetching or failed, got {argument:?}")),
+        }),
         "screenshot" if !argument.is_empty() => Command::Screenshot(argument.into()),
         "screenshot" => return Err("screenshot: missing path".into()),
         "notification-click" => Command::NotificationClick(
@@ -450,6 +478,42 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"send\":{send}"))
+            }
+            Command::Status(status) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        mail.set_status(
+                            account.ok_or("status: seed a demo account first")?,
+                            status.clone(),
+                        );
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"status\":\"{status:?}\""))
+            }
+            Command::Body(waiting) => {
+                let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
+                let body = match waiting {
+                    Waiting::Fetching => Body::Fetching,
+                    Waiting::Failed => Body::Failed("network error: connection reset".into()),
+                };
+                self.cx.update(|cx| {
+                    let reader = inbox.read(cx).reader().clone();
+                    reader.update(cx, |reader, cx| {
+                        let (key, message) = reader.shown().ok_or("body: no message is open")?;
+                        if !reader.waits_for_body() {
+                            return Err("body: the open message's body is here; open one not downloaded");
+                        }
+                        reader.set_body(key, message, body.into(), cx);
+                        Ok(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"body\":\"{waiting:?}\""))
             }
             Command::UpdateReady(version) => {
                 self.cx
@@ -821,6 +885,53 @@ mod tests {
             Ok(Some(Command::NotificationClick(7)))
         );
         assert!(parse("notification-click latest").is_err());
+    }
+
+    #[test]
+    fn status_and_body_name_the_state_to_show() {
+        assert_eq!(
+            parse("status refused"),
+            Ok(Some(Command::Status(Status::LoginRefused)))
+        );
+        assert_eq!(parse("body failed"), Ok(Some(Command::Body(Waiting::Failed))));
+        assert!(parse("status lost").is_err());
+        assert!(parse("body missing").is_err());
+    }
+
+    #[test]
+    fn the_states_flow_screenshots_each_state_in_light_and_dark() {
+        let commands: Vec<Command> = include_str!("../../../scripts/ui/states.txt")
+            .lines()
+            .filter_map(|line| parse(line).unwrap_or_else(|error| panic!("{line:?}: {error}")))
+            .collect();
+        let shots: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Screenshot(path) => Some(path.display().to_string()),
+                _ => None,
+            })
+            .collect();
+        let states = [
+            "body-loading",
+            "body-error",
+            "offline",
+            "login-refused",
+            "empty-folder",
+            "loading-rows",
+            "inbox-zero",
+            "gallery",
+        ];
+        let missing: Vec<String> = states
+            .iter()
+            .flat_map(|state| ["light", "dark"].map(|mode| format!("states-{state}-{mode}.png")))
+            .filter(|shot| !shots.contains(shot))
+            .collect();
+        let sizes: Vec<&Command> = commands
+            .iter()
+            .filter(|command| matches!(command, Command::Resize(_)))
+            .collect();
+        assert_eq!(missing, Vec::<String>::new());
+        assert_eq!(sizes, vec![&Command::Resize(size(px(1280.), px(800.)))]);
     }
 
     #[test]

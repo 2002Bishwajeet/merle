@@ -4,6 +4,7 @@
 mod avatar;
 mod body_notice;
 mod empty_state;
+mod loading;
 mod mailbox_row;
 mod message_row;
 mod reader_header;
@@ -13,6 +14,7 @@ mod undo_toast;
 pub use avatar::Avatar;
 pub use body_notice::BodyNotice;
 pub use empty_state::EmptyState;
+pub use loading::{LoadingRows, loading_bar};
 pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
 pub use reader_header::{ReaderHeader, Signature, Trust};

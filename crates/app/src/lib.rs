@@ -49,8 +49,8 @@ pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;
 pub use reader::{
-    Body, BodyView, NextInThread, OpenMessage, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
-    ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    Body, BodyView, KEY_HINT, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader, ReaderEvent,
+    RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
 };
 
 /// Loads the bundled fonts, installs the product theme and binds the app's keys. Call once after
