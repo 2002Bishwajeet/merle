@@ -551,10 +551,6 @@ mod tests {
         assert!(desktop.take_on_screen().is_empty());
     }
 
-    fn keys(uids: &[u32]) -> Vec<MailKey> {
-        uids.iter().map(|&uid| new_mail(uid).key).collect()
-    }
-
     #[test]
     fn mail_marked_read_here_closes_its_notifications() {
         let mut desktop = desktop();
@@ -564,7 +560,10 @@ mod tests {
         for (alert, id) in alerts.iter().zip([7, 8, 9]) {
             desktop.record_shown(alert.id, id);
         }
-        assert_eq!(desktop.withdraw(&keys(&[1, 2])), Some(vec![7, 8]));
+        assert_eq!(
+            desktop.withdraw(&[1, 2].map(|uid| new_mail(uid).key)),
+            Some(vec![7, 8])
+        );
         assert_eq!(desktop.take_on_screen(), [9]);
     }
 
@@ -576,8 +575,8 @@ mod tests {
         desktop.record_shown(alerts[0].id, 7);
         assert_eq!(
             (
-                desktop.withdraw(&keys(&[1, 2])),
-                desktop.withdraw(&keys(&[3, 4, 5]))
+                desktop.withdraw(&[1, 2].map(|uid| new_mail(uid).key)),
+                desktop.withdraw(&[3, 4, 5].map(|uid| new_mail(uid).key))
             ),
             (None, Some(vec![7]))
         );
