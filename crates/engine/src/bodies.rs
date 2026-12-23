@@ -227,13 +227,18 @@ fn renumbered(
     Ok(stored.map(|s| s.uid_validity) != Some(selected))
 }
 
-/// Whether the server sent less than all of a message fetched whole: nothing, or under half
-/// its RFC822.SIZE, which may count line ends other than the bytes sent do.
+/// Whether the server sent less than all of a message fetched whole.
 fn cut_short(structure: &MessageStructure, plan: &[Section], sections: &[Vec<u8>]) -> bool {
     match (plan, sections) {
-        ([Section::Full], [whole]) => whole.is_empty() || (whole.len() as u64) * 2 < structure.size,
+        ([Section::Full], [whole]) => short_of(whole, Some(structure.size)),
         _ => false,
     }
+}
+
+/// Whether `whole` is less than all of a message of RFC822.SIZE `size`: nothing, or under half
+/// of it, as `size` may count line ends other than the bytes sent do.
+fn short_of(whole: &[u8], size: Option<u64>) -> bool {
+    whole.is_empty() || size.is_some_and(|size| (whole.len() as u64) * 2 < size)
 }
 
 fn save(
@@ -331,10 +336,12 @@ pub async fn fetch_source(
 
 /// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
 /// at most 1 MiB, as for saving an attachment the store doesn't hold: decoded by the server when
-/// it can, or else in its transfer encoding, as each chunk says. A server that won't decode the
-/// part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no longer has
-/// go as in [`fetch_body`], as long as nothing was written yet; an error from `write` stops the
-/// download.
+/// it can, or else in its transfer encoding, as each chunk says. It stops at the size the
+/// part's BODYSTRUCTURE gives, or the whole message's when that gives none; a server that sends
+/// more is an [`Error::Protocol`], and the bytes past it are not written. A server that won't
+/// decode the part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no
+/// longer has go as in [`fetch_body`], as long as nothing was written yet; an error from `write`
+/// stops the download.
 pub async fn fetch_part(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -351,14 +358,22 @@ pub async fn fetch_part(
         let copy = select_copy(imap, store, message).await?;
         let mut offset = 0;
         let fetched = async {
+            let size = part_size(imap, copy.1, part).await?;
             loop {
                 let chunk = imap
                     .fetch_part_chunk(copy.1, part, offset, BODY_CHUNK, bytes)
                     .await?;
                 check_chunk(&chunk, copy.1)?;
-                offset += chunk.len() as u64;
+                let end = offset + chunk.len() as u64;
+                if end > size {
+                    return Err(Error::Protocol(format!(
+                        "UID {} part {part:?} goes past its {size} bytes",
+                        copy.1.get()
+                    )));
+                }
+                offset = end;
                 write(&chunk, bytes)?;
-                if chunk.len() < BODY_CHUNK as usize {
+                if chunk.len() < BODY_CHUNK as usize || offset == size {
                     return Ok(());
                 }
             }
@@ -378,6 +393,20 @@ pub async fn fetch_part(
             }
         }
     }
+}
+
+/// The size BODYSTRUCTURE gives the part at `part` of `uid`: its own, or the whole message's
+/// for a multipart or a part it doesn't list, such as part 1 of a message of one part.
+async fn part_size(imap: &mut impl ImapSession, uid: Uid, part: &[u32]) -> Result<u64> {
+    let structure = imap
+        .fetch_structures(&[uid])
+        .await?
+        .pop()
+        .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))?;
+    Ok(match part_at(&structure.body, part) {
+        Some(found) if found.size > 0 => found.size,
+        _ => structure.size,
+    })
 }
 
 /// A stored copy of `message`, with its mailbox selected. A mailbox that cannot be selected,
@@ -457,7 +486,7 @@ fn check_chunk(chunk: &[u8], uid: Uid) -> Result<()> {
 
 /// The raw message, at most `up_to` bytes. Stops at the size the server reports (RFC822.SIZE)
 /// when its structure can be read; a chunk longer than asked is an [`Error::Protocol`], as from
-/// a server that ignores `<offset.len>`.
+/// a server that ignores `<offset.len>`, and so is an answer that ends [`short_of`] that size.
 async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
     let size = match imap.fetch_structures(&[uid]).await {
         Ok(mut structures) => structures.pop().map(|s| s.size),
@@ -476,6 +505,12 @@ async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Resul
         let len = raw.len() as u64;
         if len > up_to {
             return Err(Error::TooLarge);
+        }
+        if last && short_of(&raw, size) {
+            return Err(Error::Protocol(format!(
+                "UID {} was cut short after {len} bytes",
+                uid.get()
+            )));
         }
         if last || size == Some(len) {
             return Ok(raw);
@@ -1423,6 +1458,56 @@ mod tests {
         let (server, mut session, uid) = inbox_with(&raw).await;
         server.ignore_ranges();
         assert_eq!(fetch_whole(&mut session, uid, 4 * MIB).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_cut_short_is_a_protocol_error() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() / 3);
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_of_nothing_is_a_protocol_error() {
+        let (server, mut session, uid) = inbox_with(&mixed_with_text(100)).await;
+        server.cut_body("INBOX", uid, 0);
+        server.break_message("INBOX", uid);
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_a_little_short_of_its_size_is_kept() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() - 4);
+        let fetched = fetch_whole(&mut session, uid, u64::MAX).await.unwrap();
+        assert_eq!(fetched, raw[..raw.len() - 4]);
+    }
+
+    #[tokio::test]
+    async fn opened_message_cut_short_is_not_stored() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() / 3);
+        let state = session.select("INBOX").await.unwrap();
+        let mut store = OneMessage {
+            mailbox: Mailbox {
+                name: "INBOX".into(),
+                delimiter: None,
+                role: None,
+                sync: Some(state),
+            },
+            uid,
+            saved: None,
+        };
+        let err = fetch_body(&mut session, &mut store, MessageId(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert_eq!(store.saved, None);
     }
 
     #[test]
