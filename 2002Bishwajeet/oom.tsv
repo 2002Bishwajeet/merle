@@ -1,2 +1,7 @@
 time	run	lane	peak	command
 2026-12-22T08:02:29+01:00	2026-12-22T15:20:00+01:00	agent/2002Bishwajeet/271-windows-the-app-builds-runs-and-integrat	3324M	bash .harness/verify.sh
+2026-12-22T12:02:52+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/398-trust-line-names-the-signer-by-the-unsig	2834M	bash .harness/verify.sh
+2026-12-22T12:11:59+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/397-approval-card-can-show-a-recipient-diffe	4096M	bash .harness/verify.sh
+2026-12-22T12:19:08+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/394-account-password-can-go-to-an-smtp-serve	4027M	bash .harness/verify.sh
+2026-12-22T13:43:12+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/400-never-load-remote-content-in-a-decrypted	7046M	bash .harness/verify.sh
+2026-12-22T14:01:37+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/400-never-load-remote-content-in-a-decrypted	6148M	bash .harness/verify.sh
