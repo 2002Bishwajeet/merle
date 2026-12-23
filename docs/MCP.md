@@ -45,6 +45,27 @@ added for you. `create_draft`, `revise_draft` and `send_email` refuse a To, Cc o
 that is not on it (case is ignored) before anything is saved or queued for the server, and
 the error names the address.
 
+`create_draft`, `revise_draft` and `send_email` take `attachments`, each either
+`{filename, content_type, data_base64}` or `{from_message, index}`: attachment `index` (from 0,
+as `read_message` lists them) of a message the agent may read, read out of the stored message on
+its own (never the whole message) or downloaded from the server if the store doesn't hold it, so
+a PDF is forwarded without the agent holding its bytes. A forward's own
+attachments are not carried over unless listed. `revise_draft` replaces the draft's attachments
+with the ones given; `[]` removes them. Each file is decoded, checked and kept in the encrypted
+store one at a time, and the draft or send refers to it there; a draft's files go with it. A
+draft's message for the Drafts mailbox is written into the outbox reading one file at a time, so
+the server never holds its attachments together (a POP3 account's local Drafts copy is built
+whole, as it is parsed to be stored). The
+call is refused, with nothing saved, past 10 attachments or 20 MB in all, for data that is not
+base64, a content type that is not a plain `type/subtype` or that the file's first bytes
+contradict (a PNG that is a PDF), an attachment index a message lacks, or an encrypted message.
+Names lose folders and control characters. Programs and scripts (.exe, .bat, .js, .scr, .app,
+.sh and the like, by name, declared type or bytes) are refused unless you turn on "Agents may
+attach programs and scripts" in Settings, Agents. The approval card lists every attachment with
+its name, type, size and a thumbnail of each image, read from the files the message is sent
+from. The log records each attachment's name and type and the length of its base64, never the
+data.
+
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
 
