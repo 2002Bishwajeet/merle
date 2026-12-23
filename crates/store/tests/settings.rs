@@ -2,8 +2,9 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, AccountId, Action, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, KeyOrigin,
-    MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState, Uid, UidValidity,
+    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density,
+    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState,
+    ToolAccess, Uid, UidValidity,
 };
 use mail_store::{KeptKey, Store};
 
@@ -30,6 +31,10 @@ fn changed() -> Settings {
                 visible: true,
             }],
             recipients: vec!["bob@example.com".into(), "carol@example.com".into()],
+            tools: vec![ToolAccess {
+                account: AccountId(1),
+                tool: AgentTool::MarkRead,
+            }],
         },
     }
 }
@@ -69,6 +74,33 @@ fn saving_settings_again_replaces_them() {
     fixture.store.save_settings(&changed()).unwrap();
     fixture.store.save_settings(&Settings::default()).unwrap();
     assert_eq!(fixture.store.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn agent_tool_switches_are_kept_per_account() {
+    let mut fixture = open();
+    fixture.store.save_account(&account(2)).unwrap();
+    let off = fixture.store.settings().unwrap().agents.tools;
+    let mut settings = Settings::default();
+    settings.agents.enabled = true;
+    settings.agents.allow_tool(AccountId(1), AgentTool::Move, true);
+    settings.agents.allow_tool(AccountId(2), AgentTool::Trash, true);
+    fixture.store.save_settings(&settings).unwrap();
+    drop(fixture.store);
+    let agents = Store::open(&fixture.path, &common::key())
+        .unwrap()
+        .settings()
+        .unwrap()
+        .agents;
+    assert_eq!(
+        (
+            off.is_empty(),
+            agents.allows_tool(AccountId(1), AgentTool::Move),
+            agents.allows_tool(AccountId(1), AgentTool::Trash),
+            agents.allows_tool(AccountId(2), AgentTool::Trash)
+        ),
+        (true, true, false, true)
+    );
 }
 
 #[test]

@@ -563,13 +563,14 @@ impl Mail {
         &self.settings
     }
 
-    /// Changes the settings, keeps them in the store and applies them at once.
+    /// Changes the settings, keeps them in the store and applies them at once. The change is
+    /// made to the settings as the store holds them, which `merle-mcp tools` also writes.
     pub fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let mut settings = self.settings.clone();
+        let mut settings = self.store.settings().map_err(|error| error.to_string())?;
         change(&mut settings);
         self.store
             .save_settings(&settings)
@@ -4415,6 +4416,38 @@ pub(crate) mod tests {
             mail.body(account, MessageId(997))
         });
         assert_ne!(state, BodyState::TooLarge);
+    }
+
+    #[gpui_kit::test]
+    async fn a_settings_change_keeps_agent_tools_switched_from_the_command_line(cx: &mut TestAppContext) {
+        use engine::AgentTool::{Flag, Trash};
+        let (_directory, mail) = open(cx);
+        let tools = mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            mail.change_settings(
+                |settings| {
+                    settings.agents.enabled = true;
+                    settings.agents.allow_tool(account, Trash, true);
+                },
+                cx,
+            )
+            .unwrap();
+            let mut cli = Store::open(&mail.profile.database, &mail.profile.key).unwrap();
+            let mut switched = cli.settings().unwrap();
+            switched.agents.allow_tool(account, Trash, false);
+            switched.agents.allow_tool(account, Flag, true);
+            cli.save_settings(&switched).unwrap();
+            mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
+                .unwrap();
+            let stored = cli.settings().unwrap().agents;
+            [
+                stored.allows_tool(account, Trash),
+                stored.allows_tool(account, Flag),
+                mail.settings().agents.allows_tool(account, Trash),
+                mail.settings().agents.allows_tool(account, Flag),
+            ]
+        });
+        assert_eq!(tools, [false, true, false, true]);
     }
 
     #[gpui_kit::test]
