@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, LocalDraft,
-    MailboxId, MailboxRole, MessageId, PartBytes, Query,
+    MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
 };
 use mail_mime::{AgentText, Draft, MessageReading, TransferDecoder, display_address, parse};
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
@@ -952,7 +952,7 @@ impl<C: Connect> MailServer<C> {
             None => (Draft::new(&account.identities.default_identity()), None),
         };
         let subject = match (&original, args.subject.as_deref()) {
-            (Some(_), None) => mime.subject.clone(),
+            (Some(_), None) => one_line(&mime.subject),
             (Some(_), Some(given)) if forward => mail_mime::prefixed("Fwd", &["fwd", "fw"], Some(given)),
             (Some(_), Some(given)) => mail_mime::prefixed("Re", &["re"], Some(given)),
             (None, given) => given.unwrap_or_default().to_owned(),
@@ -1886,7 +1886,10 @@ fn plain_addresses(emails: &[String]) -> Vec<Address> {
 }
 
 fn check_subject(subject: &str) -> Result<(), String> {
-    if subject.contains(['\r', '\n']) || subject.chars().count() > SUBJECT_MAX_CHARS {
+    if subject.contains(['\r', '\n'])
+        || subject.contains(is_format_char)
+        || subject.chars().count() > SUBJECT_MAX_CHARS
+    {
         return Err(format!(
             "The subject must be one line of at most {SUBJECT_MAX_CHARS} characters."
         ));
@@ -1927,7 +1930,9 @@ fn plain_email(email: &str) -> bool {
         .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'));
     well_formed
         && email.len() <= 254
-        && !email.contains(|c: char| c.is_whitespace() || c.is_control() || "<>,;:\"()[]\\".contains(c))
+        && !email.contains(|c: char| {
+            c.is_whitespace() || c.is_control() || is_format_char(c) || "<>,;:\"()[]\\".contains(c)
+        })
 }
 
 /// Never the error itself: an IMAP error can quote the server, and with it a message.

@@ -69,7 +69,7 @@ Every OS runs the same steps:
 4. Run `scripts/release/package.sh dist` in `bash`.
 5. Upload the installers below as the job's artifact.
 
-The publish job then downloads every artifact, writes `SHA256SUMS` and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
+The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
 
 Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
 
@@ -79,7 +79,7 @@ env:
   CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
 ```
 
-The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes.
+The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes. It runs in the `release` environment, which holds the secrets.
 
 ### Linux
 
@@ -158,7 +158,7 @@ cargo packager signer generate --path ~/merle-signing/updater.key
 It asks for a password and writes two files: `updater.key`, the private key encrypted with that password, and `updater.key.pub`, the public key.
 
 - **The public half** goes in `packaging/updater.pub`, as the one line `updater.key.pub` holds. Land it through a PR. The app compiles it in, so every build from then on checks against it. While the file is empty, Merle never checks for updates.
-- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
+- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Until they are added, the workflow publishes the installers without `latest.json`, so no copy is offered an update. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
 
 The tests sign with a key pair they make in memory and never write down, served from a local HTTP server.
 
