@@ -58,9 +58,8 @@ fn open_store(keys: &dyn KeySource) -> Result<Store, String> {
 fn switch_tools(keys: &dyn KeySource, args: &[String]) -> Result<String, String> {
     let mut store = open_store(keys)?;
     let accounts = store.accounts().map_err(|e| e.to_string())?;
-    let mut settings = store.settings().map_err(|e| e.to_string())?;
-    match args {
-        [] => {}
+    let settings = match args {
+        [] => store.settings().map_err(|e| e.to_string())?,
         [switch, account, tools @ ..] if matches!(switch.as_str(), "on" | "off") && !tools.is_empty() => {
             let account = account
                 .parse()
@@ -68,17 +67,25 @@ fn switch_tools(keys: &dyn KeySource, args: &[String]) -> Result<String, String>
                 .map(AccountId)
                 .filter(|id| accounts.iter().any(|a| a.id == *id))
                 .ok_or_else(|| format!("there is no account {account}"))?;
-            for tool in tools {
-                let tool = AgentTool::from_key(tool).ok_or_else(|| {
-                    let known: Vec<&str> = AgentTool::ALL.iter().map(|tool| tool.key()).collect();
-                    format!("there is no tool {tool}; the tools are {}", known.join(", "))
-                })?;
-                settings.agents.allow_tool(account, tool, switch == "on");
-            }
-            store.save_settings(&settings).map_err(|e| e.to_string())?;
+            let tools = tools
+                .iter()
+                .map(|tool| {
+                    AgentTool::from_key(tool).ok_or_else(|| {
+                        let known: Vec<&str> = AgentTool::ALL.iter().map(|tool| tool.key()).collect();
+                        format!("there is no tool {tool}; the tools are {}", known.join(", "))
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            store
+                .change_settings(|settings| {
+                    for tool in tools {
+                        settings.agents.allow_tool(account, tool, switch == "on");
+                    }
+                })
+                .map_err(|e| e.to_string())?
         }
         _ => return Err(TOOLS_USAGE.into()),
-    }
+    };
     Ok(accounts
         .iter()
         .map(|account| {

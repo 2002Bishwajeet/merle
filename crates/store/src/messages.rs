@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::outbox::queued_on;
 use crate::parts::section;
 use crate::places::encoding_name;
+use crate::settings::AGENTS;
 use crate::{Error, Result, Store, contacts, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
@@ -53,9 +54,15 @@ pub(crate) const MAILBOX_COLUMNS: &str = "b.id, b.name, b.delimiter, b.role, b.u
 
 impl Store {
     /// Inserts or replaces the account and its identities. A POP3 account gets its local
-    /// mailboxes.
+    /// mailboxes. An account new to the store while agent access is on starts hidden from agents.
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
+        let hide_from_agents: bool = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
+             AND EXISTS (SELECT 1 FROM settings WHERE name = ?2 AND value = '1')",
+            params![account.id.0, AGENTS],
+            |row| row.get(0),
+        )?;
         let (protocol, delete_after_days) = match account.protocol {
             Protocol::Imap => ("imap", None),
             Protocol::Pop3 { delete_after_days } => ("pop3", delete_after_days),
@@ -83,6 +90,12 @@ impl Store {
                 account.oauth.map(Provider::key),
             ],
         )?;
+        if hide_from_agents {
+            tx.execute(
+                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, TRUE, FALSE)",
+                [account.id.0],
+            )?;
+        }
         if matches!(account.protocol, Protocol::Pop3 { .. }) {
             pop3::create_local_mailboxes(&tx, account.id)?;
         }
