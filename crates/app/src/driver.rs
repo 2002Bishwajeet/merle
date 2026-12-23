@@ -10,6 +10,7 @@
 //! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
+//! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! key j 10            press a key, optionally repeated before the next frame
@@ -103,6 +104,7 @@ enum Command {
     Resize(Size<Pixels>),
     Seed(usize),
     Deliver(&'static [u8]),
+    Announce(&'static [u8]),
     AgentSend,
     UpdateReady(String),
     Key { key: String, count: usize },
@@ -160,7 +162,12 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "update-ready" => return Err("update-ready: missing version".into()),
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
-            _ => return Err(format!("deliver: expected photos, got {argument:?}")),
+            "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
+            _ => {
+                return Err(format!(
+                    "deliver: expected photos or undownloaded, got {argument:?}"
+                ));
+            }
         },
         "type" if !argument.is_empty() => Command::Type(argument.into()),
         "type" => return Err("type: missing text".into()),
@@ -453,12 +460,15 @@ impl Driver {
                     started.elapsed().as_millis()
                 ))
             }
-            Command::Deliver(raw) => {
+            Command::Deliver(raw) | Command::Announce(raw) => {
+                let put = match command {
+                    Command::Announce(_) => demo::announce,
+                    _ => demo::deliver,
+                };
                 let mail = self.mail.clone();
                 let delivered = self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        let delivered =
-                            demo::deliver(mail.store_mut(), raw).map_err(|error| error.to_string())?;
+                        let delivered = put(mail.store_mut(), raw).map_err(|error| error.to_string())?;
                         mail.reload(cx);
                         Ok::<_, String>(delivered)
                     })
@@ -741,6 +751,10 @@ mod tests {
     #[test]
     fn deliver_names_a_built_in_message() {
         assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
+        assert_eq!(
+            parse("deliver undownloaded"),
+            Ok(Some(Command::Announce(demo::UNDOWNLOADED)))
+        );
         assert!(parse("deliver").is_err());
         assert!(parse("deliver mail.eml").is_err());
     }
