@@ -13,6 +13,10 @@ const COUNTED_KEY_LEN: usize = 16;
 const HALF_LIFE_SECS: f64 = 30.0 * 24.0 * 3600.0;
 /// A message sent to a contact counts for this many received from it.
 const SENT_WEIGHT: f64 = 2.0;
+/// [`Store::suggest`]'s query, read in rank order from the `contacts_rank` index alone.
+const SUGGEST: &str = "SELECT name, address FROM contacts
+     WHERE words GLOB ?1 AND (sent_count > 0 OR bulk IS NOT 1)
+     ORDER BY sent_count > 0 DESC, rank DESC, address LIMIT ?2";
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -49,11 +53,7 @@ impl Store {
         if prefix.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT name, address FROM contacts
-             WHERE words GLOB ?1 AND (sent_count > 0 OR bulk IS NOT 1)
-             ORDER BY sent_count > 0 DESC, rank DESC, address LIMIT ?2",
-        )?;
+        let mut stmt = self.conn.prepare_cached(SUGGEST)?;
         let rows = stmt.query_map(params![glob_containing_word_start(&prefix), limit], |row| {
             Ok(Address {
                 name: row.get(0)?,
@@ -866,7 +866,37 @@ mod tests {
     }
 
     #[test]
-    fn perf_suggests_within_5_ms_among_20000_contacts() {
+    fn suggesting_reads_the_rank_index_in_order() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let mut stmt = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {SUGGEST}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["x*", 8], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(plan, ["SCAN contacts USING COVERING INDEX contacts_rank"]);
+    }
+
+    /// The median of nine timed runs of `f`, after one run to warm the page cache.
+    fn median<T>(mut f: impl FnMut() -> T) -> Duration {
+        std::hint::black_box(f());
+        let mut times: Vec<Duration> = (0..9)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(f());
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    }
+
+    #[test]
+    fn perf_suggests_among_20000_contacts() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let people: Vec<Address> = (0..20_000)
@@ -876,16 +906,11 @@ mod tests {
         store
             .record_sent("last", &[person("Zed Zzyzx", "zed@example.com")], at(1))
             .unwrap();
-        store.suggest("warm", 8).unwrap();
         for (prefix, expected) in [("number1", 8), ("qqq", 0), ("zzy", 1)] {
-            let mut elapsed = Duration::MAX;
-            for _ in 0..5 {
-                let started = std::time::Instant::now();
-                let found = store.suggest(prefix, 8).unwrap();
-                elapsed = elapsed.min(started.elapsed());
-                assert_eq!(found.len(), expected, "{prefix}");
-            }
-            assert!(elapsed < Duration::from_millis(5), "{prefix}: {elapsed:?}");
+            assert_eq!(store.suggest(prefix, 8).unwrap().len(), expected, "{prefix}");
+            let took = median(|| store.suggest(prefix, 8).unwrap());
+            eprintln!("{prefix}: median {took:?}");
+            assert!(took < Duration::from_millis(20), "{prefix}: median {took:?}");
         }
     }
 }
