@@ -506,7 +506,13 @@ impl AccountSetup {
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value().trim().to_owned();
         let asked = self.looked_up.as_ref().map(|(asked, _)| asked);
-        if self.editing.is_some() || !email.contains('@') || asked == Some(&email) || !self.untouched(cx) {
+        if self.editing.is_some() || !email.contains('@') || asked == Some(&email) {
+            return;
+        }
+        if self.stage.is_some() && asked.is_some() {
+            self.forget_sign_in(window, cx);
+        }
+        if !self.untouched(cx) {
             return;
         }
         if self.filled.take().is_some() {
@@ -523,6 +529,16 @@ impl AccountSetup {
                 .ok();
         }));
         cx.notify();
+    }
+
+    /// Drops what was filled in, typed and trusted for another address, so none of it reaches this
+    /// one's provider.
+    fn forget_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_servers(Servers::empty(), window, cx);
+        self.filled = None;
+        self.checked_hosts.clear();
+        self.password
+            .update(cx, |password, cx| password.set_value("", window, cx));
     }
 
     fn found(&mut self, found: Option<Found>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1526,6 +1542,94 @@ mod tests {
 
     /// The server the form holds after the lookup for a Gmail address, the provider it signs in
     /// with in the browser, and whether it asks for an app password.
+    /// The first launch's form on its sign-in step for `email`, having typed it on the address step.
+    fn go_to_sign_in(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        setup: &Entity<AccountSetup>,
+        email: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            setup.update(cx, |setup, cx| {
+                setup.back_to_address(window, cx);
+                setup
+                    .email
+                    .update(cx, |input, cx| input.set_value(email.to_owned(), window, cx));
+                setup.submit(window, cx);
+            });
+        })
+        .unwrap();
+        wait_for_lookup(cx, setup);
+        assert_eq!(cx.update(|cx| setup.read(cx).stage()), Some(SetupStage::SignIn));
+    }
+
+    /// The IMAP host, port and password in the form, and whether its servers are trusted.
+    fn sign_in_form(cx: &mut TestAppContext, setup: &Entity<AccountSetup>) -> (String, String, String, bool) {
+        cx.update(|cx| {
+            let setup = setup.read(cx);
+            let form = setup.form(cx);
+            (
+                form.host,
+                form.port,
+                form.password,
+                !setup.checked_hosts.is_empty(),
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn another_address_keeps_no_server_trust_or_password_of_the_one_before(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+        let guessed = "imap.example.com".to_owned();
+        let filled = (guessed.clone(), "1993".to_owned(), "secret".to_owned(), true);
+        let fill_in = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("setup-servers-checked", cx);
+            })
+            .unwrap();
+            type_in(cx, window, &setup, |setup| &setup.port, "1993");
+            type_in(cx, window, &setup, |setup| &setup.password, "secret");
+        };
+        go_to_sign_in(cx, window, &setup, "grace@example.net");
+        fill_in(cx);
+        go_to_sign_in(cx, window, &setup, "grace@example.net");
+        let same_address = sign_in_form(cx, &setup);
+        go_to_sign_in(cx, window, &setup, "bob@other.org");
+        let other_domain = sign_in_form(cx, &setup);
+        go_to_sign_in(cx, window, &setup, "grace@example.net");
+        fill_in(cx);
+        go_to_sign_in(cx, window, &setup, "bob@example.net");
+        let other_mailbox = sign_in_form(cx, &setup);
+        type_in(cx, window, &setup, |setup| &setup.password, "bob's");
+        assert_eq!(
+            (
+                same_address,
+                other_domain,
+                other_mailbox,
+                submit(cx, window, &setup)
+            ),
+            (
+                filled,
+                (String::new(), "993".to_owned(), String::new(), false),
+                (guessed.clone(), "993".to_owned(), String::new(), false),
+                (false, guessed, true)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_guessed_server_ticked_as_trusted_is_signed_in_to(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+        go_to_sign_in(cx, window, &setup, "grace@example.net");
+        type_in(cx, window, &setup, |setup| &setup.password, "secret");
+        let (unticked, ..) = submit(cx, window, &setup);
+        cx.update_window(window, |_, window, cx| window.click("setup-servers-checked", cx))
+            .unwrap();
+        let (ticked, ..) = submit(cx, window, &setup);
+        assert_eq!((unticked, ticked), (false, true));
+    }
+
     async fn gmail_form(cx: &mut TestAppContext, oauth: Option<Client>) -> (String, Option<Provider>, bool) {
         let (_directory, window, setup) = open_setup_with(cx, oauth).await;
         enter_address(cx, window, &setup, "ada@gmail.com");

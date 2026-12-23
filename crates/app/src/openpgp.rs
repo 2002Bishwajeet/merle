@@ -167,6 +167,11 @@ fn trust(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact: Op
     }
 }
 
+/// Whether `armored` is a secret key by its armor header.
+pub fn holds_secret_key(armored: &str) -> bool {
+    armored.contains("PRIVATE KEY BLOCK")
+}
+
 /// The public keys of the user's own secret keys.
 pub fn own_keys(store: &mut Store) -> Result<Vec<PublicKey>, String> {
     mail_pgp::public_keys(&Keys(store)).map_err(|error| error.to_string())

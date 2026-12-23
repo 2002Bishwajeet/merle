@@ -803,21 +803,38 @@ impl Mail {
     }
 
     /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
-    /// store without its passphrase. Removing the passphrase runs the key's S2K, which can take
-    /// seconds, so it happens off the UI thread on a store connection of its own.
+    /// store without its passphrase. Says whose it is.
     pub fn import_key(&self, armored: String, passphrase: String, cx: &App) -> Task<Result<String, String>> {
+        if openpgp::holds_secret_key(&armored) {
+            let importing = self.import_secret_key(armored, passphrase, cx);
+            return cx.background_spawn(async move {
+                let key = importing.await?;
+                Ok(format!("Imported the key for {}.", key.emails().join(", ")))
+            });
+        }
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
-            if !armored.contains("PRIVATE KEY BLOCK") {
-                return openpgp::import_public_key(&mut store, &armored);
-            }
-            let key =
-                mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
-                    "Couldn't import the key. Paste an armored secret key and check its passphrase."
-                        .to_owned()
-                })?;
-            Ok(format!("Imported the key for {}.", key.emails().join(", ")))
+            openpgp::import_public_key(&mut store, &armored)
+        })
+    }
+
+    /// Imports a secret key of the user's, answering with its public key. Removing the passphrase
+    /// runs the key's S2K, which can take seconds, so it happens off the UI thread on a store
+    /// connection of its own.
+    pub fn import_secret_key(
+        &self,
+        armored: String,
+        passphrase: String,
+        cx: &App,
+    ) -> Task<Result<PublicKey, String>> {
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
+        cx.background_spawn(async move {
+            let mut store = Store::open(&database, &key).map_err(|error| error.to_string())?;
+            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|_| {
+                "Couldn't import the key. Check its passphrase, and that it is an armored secret key."
+                    .to_owned()
+            })
         })
     }
 

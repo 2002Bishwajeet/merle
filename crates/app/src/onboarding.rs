@@ -23,10 +23,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
     Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative, svg,
 };
+use mail_pgp::PublicKey;
 
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
 use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{Mail, Status};
+use crate::openpgp::holds_secret_key;
 use crate::settings::{fingerprint, segment};
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, Swatch, TextRole};
@@ -126,17 +128,20 @@ struct KeyImport {
     importing: Option<Task<()>>,
 }
 
-/// The key made or imported: its fingerprint, and whether it is the account's own, so mail sent
-/// from it carries the key in its Autocrypt header.
+/// The key made, imported or already kept: its fingerprint, and whether it is for the account's
+/// address, so mail sent from it carries the key in its Autocrypt header.
 struct ReadyKey {
     fingerprint: String,
-    autocrypt: bool,
+    for_owner: bool,
+    already_kept: bool,
 }
 
 struct Seal {
     choice: SealChoice,
     /// The radio group of choices, which takes ↑ ↓ and Space.
     choices: FocusHandle,
+    /// The file chooser and the reading of the file chosen.
+    choosing: Option<Task<()>>,
     import: Option<KeyImport>,
     ready: Option<ReadyKey>,
     error: Option<SharedString>,
@@ -225,6 +230,7 @@ impl Onboarding {
             seal: Seal {
                 choice: SealChoice::Create,
                 choices: cx.focus_handle().tab_stop(true),
+                choosing: None,
                 import: None,
                 ready: None,
                 error: None,
@@ -250,19 +256,27 @@ impl Onboarding {
         }
     }
 
+    fn importing(&self) -> bool {
+        self.seal
+            .import
+            .as_ref()
+            .is_some_and(|import| import.importing.is_some())
+    }
+
     /// Whether nothing is being decoded, looked up, checked or imported.
     pub fn settled(&self, cx: &App) -> bool {
         self.art.loading.is_none()
             && self.art.fading.is_none()
-            && self
-                .seal
-                .import
-                .as_ref()
-                .is_none_or(|import| import.importing.is_none())
+            && !self.importing()
             && self.setup.as_ref().is_none_or(|setup| {
                 let setup = setup.read(cx);
                 !setup.checking() && !setup.looking_up()
             })
+    }
+
+    /// Whether the account was added here, so the steps left are about it.
+    pub fn has_account(&self) -> bool {
+        matches!(self.stage, Stage::Seal | Stage::Sync)
     }
 
     /// Whether no account is in or being added here, so one added elsewhere ends the onboarding.
@@ -304,11 +318,33 @@ impl Onboarding {
             .accounts()
             .last()
             .map(|state| state.account.identities.default_identity().address());
+        self.keep_own_key(cx);
         self.enter(Stage::Seal, window, cx);
+    }
+
+    /// Readies the key the store already has for the account's address, as an account removed
+    /// leaves its key: mail goes out with that one, whatever is made after it.
+    fn keep_own_key(&mut self, cx: &mut Context<Self>) -> bool {
+        let email = self.owner_email();
+        let keys = self
+            .mail
+            .update(cx, |mail, _| mail.public_keys())
+            .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+            .unwrap_or_default();
+        let Some(key) = keys.iter().find(|key| key.has_email(&email)) else {
+            return false;
+        };
+        self.seal.ready = Some(ReadyKey {
+            fingerprint: key.fingerprint().0,
+            for_owner: true,
+            already_kept: true,
+        });
+        true
     }
 
     fn enter(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
+        self.seal.choosing = None;
         if stage == Stage::Sync && self.first_sync.is_none() {
             self.open_first_sync(window, cx);
         }
@@ -421,8 +457,14 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// Chooses what to do about a key, giving up a file being chosen for another choice. An import
+    /// that runs is waited for.
     fn pick(&mut self, choice: SealChoice, cx: &mut Context<Self>) {
+        if self.importing() {
+            return;
+        }
         if choice != self.seal.choice {
+            self.seal.choosing = None;
             self.seal.import = None;
         }
         self.seal.choice = choice;
@@ -449,6 +491,10 @@ impl Onboarding {
         if self.seal.import.is_some() {
             return self.import_key(window, cx);
         }
+        if self.seal.choice != SealChoice::Skip && self.keep_own_key(cx) {
+            self.button.focus(window, cx);
+            return cx.notify();
+        }
         match self.seal.choice {
             SealChoice::Create => self.create_key(window, cx),
             SealChoice::Import => self.choose_key_file(window, cx),
@@ -461,7 +507,7 @@ impl Onboarding {
             return;
         };
         match self.mail.update(cx, |mail, _| mail.generate_key(&owner)) {
-            Ok(key) => self.key_ready(key.fingerprint().0, true, window, cx),
+            Ok(key) => self.key_ready(&key, window, cx),
             Err(error) => {
                 self.seal.error = Some(error.into());
                 cx.notify();
@@ -469,16 +515,11 @@ impl Onboarding {
         }
     }
 
-    fn key_ready(
-        &mut self,
-        fingerprint: String,
-        autocrypt: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn key_ready(&mut self, key: &PublicKey, window: &mut Window, cx: &mut Context<Self>) {
         self.seal.ready = Some(ReadyKey {
-            fingerprint,
-            autocrypt,
+            fingerprint: key.fingerprint().0,
+            for_owner: key.has_email(&self.owner_email()),
+            already_kept: false,
         });
         self.seal.import = None;
         self.seal.error = None;
@@ -493,7 +534,7 @@ impl Onboarding {
             multiple: false,
             prompt: Some("Choose".into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
+        self.seal.choosing = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked
                 .await
                 .map(|picked| picked.map(|paths| paths?.into_iter().next()))
@@ -505,13 +546,15 @@ impl Onboarding {
                 .await;
             this.update_in(cx, |this, window, cx| this.key_file_read(read, window, cx))
                 .ok();
-        })
-        .detach();
+        }));
     }
 
     fn key_file_read(&mut self, read: std::io::Result<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stage != Stage::Seal || self.seal.choice != SealChoice::Import || self.seal.ready.is_some() {
+            return;
+        }
         match read {
-            Ok(armored) if armored.contains("PRIVATE KEY BLOCK") => {
+            Ok(armored) if holds_secret_key(&armored) => {
                 let passphrase = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
@@ -558,7 +601,7 @@ impl Onboarding {
         let importing = self
             .mail
             .read(cx)
-            .import_key(import.armored.clone(), passphrase, cx);
+            .import_secret_key(import.armored.clone(), passphrase, cx);
         import.importing = Some(cx.spawn_in(window, async move |this, cx| {
             let imported = importing.await;
             this.update_in(cx, |this, window, cx| this.key_imported(imported, window, cx))
@@ -575,27 +618,17 @@ impl Onboarding {
 
     fn key_imported(
         &mut self,
-        imported: Result<String, String>,
+        imported: Result<PublicKey, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = imported {
-            self.seal.error = Some(error.into());
-            if let Some(import) = &mut self.seal.import {
-                import.importing = None;
-            }
-            return cx.notify();
-        }
-        let email = self.owner_email();
-        let keys = self
-            .mail
-            .update(cx, |mail, _| mail.public_keys())
-            .unwrap_or_default();
-        let own = keys.iter().find(|key| key.has_email(&email));
-        match own.or(keys.first()) {
-            Some(key) => self.key_ready(key.fingerprint().0, own.is_some(), window, cx),
-            None => {
-                self.seal.import = None;
+        match imported {
+            Ok(key) => self.key_ready(&key, window, cx),
+            Err(error) => {
+                self.seal.error = Some(error.into());
+                if let Some(import) = &mut self.seal.import {
+                    import.importing = None;
+                }
                 cx.notify();
             }
         }
@@ -823,11 +856,23 @@ impl Onboarding {
                 .child(error)
         });
         if let Some(ready) = &self.seal.ready {
+            let kept = ready.already_kept.then(|| {
+                SharedString::from(format!(
+                    "Merle already had one for {email}, so mail from it uses that key."
+                ))
+            });
+            let sent = match ready.for_owner {
+                true => "Mail you send now carries your public key, so replies can come back sealed.".into(),
+                false => format!(
+                    "This key isn't for {email}, so mail from there won't carry it. Settings \u{203a} \
+                     Encryption can make one that is."
+                ),
+            };
             return v_flex()
                 .id("seal-ready")
                 .test_support()
                 .gap(space.xl)
-                .child(step_heading("Your key is ready", None, cx))
+                .child(step_heading("Your key is ready", kept, cx))
                 .child(
                     v_flex()
                         .id("seal-fingerprint")
@@ -841,12 +886,13 @@ impl Onboarding {
                 .child(
                     v_flex()
                         .gap(space.sm)
-                        .when(ready.autocrypt, |notes| {
-                            notes.child(muted_line(
-                                "Mail you send now carries your public key, so replies can come back sealed.",
-                                cx,
-                            ))
-                        })
+                        .child(
+                            div()
+                                .id("seal-ready-note")
+                                .test_support()
+                                .aria_label(sent.clone())
+                                .child(muted_line(sent, cx)),
+                        )
                         .child(muted_line(
                             "Back it up any time from Settings › Encryption › Export secret key.",
                             cx,
@@ -859,11 +905,7 @@ impl Onboarding {
                 )
                 .into_any_element();
         }
-        let importing = self
-            .seal
-            .import
-            .as_ref()
-            .is_some_and(|import| import.importing.is_some());
+        let importing = self.importing();
         let cards = [
             (
                 SealChoice::Create,
@@ -1327,6 +1369,7 @@ impl Render for FirstSync {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use engine::SyncEvent;
@@ -1623,6 +1666,157 @@ mod tests {
         assert_eq!(owned.len(), 1);
         assert_eq!((shown.clone(), label), (owned.first().cloned(), shown));
         assert_eq!(opened.label(cx, "seal-continue"), Some("Continue".to_owned()));
+    }
+
+    /// The fingerprint shown as ready, with the note under it.
+    fn ready(opened: &Opened, cx: &mut TestAppContext) -> (Option<String>, Option<String>) {
+        (
+            opened.label(cx, "seal-fingerprint"),
+            opened.label(cx, "seal-ready-note"),
+        )
+    }
+
+    /// Chooses to import a key and `path` as its file.
+    fn choose_key_file(opened: &Opened, cx: &mut TestAppContext, path: PathBuf) {
+        opened.click(cx, "seal-import");
+        opened.click(cx, "seal-go");
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        opened.settle(cx);
+    }
+
+    fn key_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pgp/tests/fixtures")
+            .join(name)
+    }
+
+    /// Ada's secret key, made elsewhere and exported under "sesame", with its fingerprint.
+    fn exported_key(directory: &Path) -> (PathBuf, String) {
+        let profile = crate::Profile::scratch(&directory.join("elsewhere"));
+        std::fs::create_dir_all(directory.join("elsewhere")).unwrap();
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let mut keys = crate::openpgp::Keys(&mut store);
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
+        let key = mail_pgp::generate_key(&ada, &mut keys).unwrap().fingerprint();
+        let armored = mail_pgp::export_secret_key(&key, "sesame", &keys).unwrap();
+        let path = directory.join("ada.asc");
+        std::fs::write(&path, armored).unwrap();
+        (path, key.0)
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_file_imports_with_its_passphrase_and_a_wrong_one_asks_again(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        let (path, fingerprint) = exported_key(opened._directory.path());
+        opened.sign_in(cx);
+        choose_key_file(&opened, cx, path);
+        opened.with_window(cx, |window, cx| window.input("wrong", cx));
+        opened.click(cx, "seal-go");
+        let wrong = (
+            opened.shows(cx, "seal-error"),
+            opened.shows(cx, "seal-passphrase"),
+            opened.shows(cx, "seal-ready"),
+        );
+        opened.type_in(cx, "seal-passphrase", "sesame");
+        opened.with_window(cx, |window, cx| window.click("seal-go", cx));
+        let picked_during_the_import = cx.update(|cx| {
+            opened.view.update(cx, |view, cx| {
+                view.pick(SealChoice::Skip, cx);
+                (view.seal.choice, view.seal.import.is_some())
+            })
+        });
+        opened.settle(cx);
+        assert_eq!(wrong, (true, true, false));
+        assert_eq!(picked_during_the_import, (SealChoice::Import, true));
+        assert_eq!(
+            ready(&opened, cx),
+            (
+                Some(fingerprint),
+                Some(
+                    "Mail you send now carries your public key, so replies can come back sealed.".to_owned()
+                )
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_public_key_file_is_refused_as_holding_no_secret_key(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        choose_key_file(&opened, cx, key_fixture("alice.pub.asc"));
+        assert_eq!(
+            ["seal-error", "seal-passphrase", "seal-ready"].map(|id| opened.shows(cx, id)),
+            [true, false, false]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_imported_key_for_another_address_is_the_one_shown_and_says_so(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        let carol = Address {
+            name: None,
+            email: "carol@example.org".into(),
+        };
+        opened
+            .mail
+            .update(cx, |mail, _| mail.generate_key(&carol))
+            .unwrap();
+        opened.sign_in(cx);
+        choose_key_file(&opened, cx, key_fixture("alice.sec.asc"));
+        opened.with_window(cx, |window, cx| window.input("alice-passphrase", cx));
+        opened.press(cx, "enter");
+        let (fingerprint, note) = ready(&opened, cx);
+        assert_eq!(
+            fingerprint.as_deref(),
+            Some("63499363A41D974A4E82806E551D141741314832")
+        );
+        assert!(
+            note.as_deref()
+                .is_some_and(|note| note.starts_with("This key isn't for ada@example.org,")),
+            "{note:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_that_has_a_key_goes_straight_to_it(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        let ada = Address {
+            name: None,
+            email: "ada@example.org".into(),
+        };
+        let kept = opened.mail.update(cx, |mail, _| mail.generate_key(&ada)).unwrap();
+        opened.sign_in(cx);
+        let shown = (opened.step(cx), ready(&opened, cx).0);
+        opened.press(cx, "enter");
+        let keys = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+        assert_eq!(
+            (shown, opened.step(cx), keys.len()),
+            ((Step::Seal, Some(kept.fingerprint().0)), Step::Sync, 1)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_file_chosen_after_picking_not_now_is_ignored(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        opened.click(cx, "seal-import");
+        opened.click(cx, "seal-go");
+        opened.click(cx, "seal-skip");
+        cx.simulate_path_prompt_response(|_| Some(vec![key_fixture("alice.sec.asc")]));
+        opened.settle(cx);
+        let late = (
+            opened.shows(cx, "seal-passphrase"),
+            opened.shows(cx, "seal-error"),
+            opened.label(cx, "seal-go"),
+        );
+        opened.click(cx, "seal-go");
+        assert_eq!(
+            (late, opened.step(cx)),
+            ((false, false, Some("Skip for now".to_owned())), Step::Sync)
+        );
     }
 
     #[gpui_kit::test]

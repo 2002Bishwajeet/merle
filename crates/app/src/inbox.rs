@@ -526,8 +526,13 @@ impl Inbox {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mail.read(cx).accounts().is_empty() {
-            if self.setup.is_none() && self.onboarding.is_none() {
+            let left_without_account = self
+                .onboarding
+                .as_ref()
+                .is_some_and(|onboarding| onboarding.read(cx).has_account());
+            if self.setup.is_none() && (self.onboarding.is_none() || left_without_account) {
                 self.open_onboarding(window, cx);
+                self.focus_main(window, cx);
             }
             return;
         }
@@ -4006,11 +4011,13 @@ mod tests {
         cx.update(|cx| Some(view.read(cx).onboarding()?.read(cx).step(cx)))
     }
 
-    #[gpui_kit::test]
-    async fn the_onboarding_outlives_its_account_being_added_until_open_inbox(cx: &mut TestAppContext) {
-        let (_directory, window, view) = open_at_the_address(cx).await;
-        let address = onboarding_step(cx, &view);
-        // The sync connects to a server that never answers, so it stays at its start.
+    /// Goes on from the address as ada@example.org until the account is added. Its sync connects to
+    /// the server returned, which never answers, so it stays at its start.
+    fn sign_in_on_the_address(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        view: &Entity<Inbox>,
+    ) -> std::net::TcpListener {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port().to_string();
         let settle = |cx: &mut TestAppContext| {
@@ -4047,6 +4054,14 @@ mod tests {
         })
         .unwrap();
         settle(cx);
+        server
+    }
+
+    #[gpui_kit::test]
+    async fn the_onboarding_outlives_its_account_being_added_until_open_inbox(cx: &mut TestAppContext) {
+        let (_directory, window, view) = open_at_the_address(cx).await;
+        let address = onboarding_step(cx, &view);
+        let _server = sign_in_on_the_address(cx, window, &view);
         let added = onboarding_step(cx, &view);
         let onboarding = cx.update(|cx| view.read(cx).onboarding().cloned().unwrap());
         onboarding.update(cx, |_, cx| cx.emit(OnboardingEvent::Done));
@@ -4065,6 +4080,46 @@ mod tests {
                 None,
                 true
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_the_account_just_added_starts_the_onboarding_over(cx: &mut TestAppContext) {
+        let (_directory, window, view) = open_at_the_address(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let remove = |cx: &mut TestAppContext| {
+            let step = onboarding_step(cx, &view);
+            let account = cx.update(|cx| mail.read(cx).accounts()[0].account.id);
+            let removing = mail.update(cx, |mail, cx| mail.remove_account(account, cx));
+            cx.run_until_parked();
+            (step, onboarding_step(cx, &view), removing)
+        };
+        let _first = sign_in_on_the_address(cx, window, &view);
+        let (seal, after_seal, removing) = remove(cx);
+        removing.await;
+        press(cx, "enter");
+        let _second = sign_in_on_the_address(cx, window, &view);
+        for key in ["down", "down", "enter"] {
+            press(cx, key);
+        }
+        let (sync, after_sync, removing) = remove(cx);
+        removing.await;
+        assert_eq!(
+            [seal, after_seal, sync, after_sync].map(Option::unwrap),
+            [
+                OnboardingStep::Seal,
+                OnboardingStep::Welcome,
+                OnboardingStep::Sync,
+                OnboardingStep::Welcome
+            ]
         );
     }
 
