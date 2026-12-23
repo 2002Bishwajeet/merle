@@ -1953,6 +1953,8 @@ async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) 
     type_in_focus(cx, *window, "Work");
     click(cx, *window, "ok");
     let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx, *window);
     press(cx, *window, "escape");
     let open = cx.update(|cx| inbox.read(cx).settings().is_some());
     assert_eq!(
