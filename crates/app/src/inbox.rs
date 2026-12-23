@@ -2352,9 +2352,10 @@ impl Inbox {
             .border_r_0()
             .collapsed(compact)
             .header(back)
-            .child(SidebarGroup::new("Settings").child(SidebarBlock::Menu(Box::new(
-                SidebarMenu::new().children(rows),
-            ))))
+            .child(
+                SidebarGroup::new("Settings")
+                    .child(SidebarBlock::Menu(Box::new(SidebarMenu::new().children(rows)))),
+            )
     }
 
     fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1757,7 +1757,9 @@ async fn settings_open_in_the_sheet_with_the_areas_in_the_sidebar(cx: &mut TestA
     assert_eq!(
         (areas, shell, titled, open),
         (
-            app::settings::Area::ALL.map(|area| area.label().to_owned()).to_vec(),
+            app::settings::Area::ALL
+                .map(|area| area.label().to_owned())
+                .to_vec(),
             [true, true],
             (Some("Encryption".to_owned()), px(32.), true),
             false
@@ -1862,7 +1864,10 @@ async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) 
     let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
     assert_eq!(
         (asked, label),
-        ((Some("Rename account".to_owned()), Some("Save".to_owned())), "Work".to_owned())
+        (
+            (Some("Rename account".to_owned()), Some("Save".to_owned())),
+            "Work".to_owned()
+        )
     );
 }
 
@@ -1880,9 +1885,14 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
         (row, items, asked, kept),
         (
             true,
-            ["Test connection", "Edit servers\u{2026}", "Rename\u{2026}", "Remove account\u{2026}"]
-                .map(str::to_owned)
-                .to_vec(),
+            [
+                "Test connection",
+                "Edit servers\u{2026}",
+                "Rename\u{2026}",
+                "Remove account\u{2026}"
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             (
                 Some("Remove \u{201c}demo1@example.org\u{201d}?".to_owned()),
                 Some("Remove".to_owned())
