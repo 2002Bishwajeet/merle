@@ -41,7 +41,9 @@ use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
-use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
+use crate::components::{
+    Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text, undo_toast,
+};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
@@ -56,7 +58,10 @@ use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{dates, labels};
+use crate::{dates, keys, labels};
+
+#[cfg(test)]
+pub(crate) use crate::keys::COPY as COPY_KEY;
 
 actions!(
     inbox,
@@ -111,47 +116,6 @@ pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
 const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
-const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-k"
-} else {
-    "ctrl-k"
-};
-/// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
-const SERVER_SEARCH_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-enter"
-} else {
-    "ctrl-enter"
-};
-pub(crate) const COPY_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-c"
-} else {
-    "ctrl-c"
-};
-const FIND_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-f"
-} else {
-    "ctrl-f"
-};
-const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-,"
-} else {
-    "ctrl-,"
-};
-const APPROVE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-enter"
-} else {
-    "ctrl-shift-enter"
-};
-const REJECT_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-backspace"
-} else {
-    "ctrl-shift-backspace"
-};
-const UNDO_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-z"
-} else {
-    "ctrl-z"
-};
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
@@ -182,14 +146,14 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(UNDO_KEY, UndoLast, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(APPROVE_KEY, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(REJECT_KEY, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(FIND_KEY, FindInMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(COPY_KEY, CopySelection, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new(PALETTE_KEY, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SETTINGS_KEY, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(SERVER_SEARCH_KEY, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::SERVER_SEARCH, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("down", LineDown, Some(reader::KEY_CONTEXT)),
@@ -377,6 +341,8 @@ pub struct Inbox {
     last_undo: Option<Undoable>,
     /// Ends the undo-send window of the last send.
     send_window: Option<Task<()>>,
+    /// Ends the drawing of a row collapsing out of the list.
+    collapse: Option<Task<()>>,
     /// Below the one-pane width, the reader is open over the list.
     reading: bool,
     /// The window is narrower than one pane's width, as of the last render.
@@ -451,6 +417,7 @@ impl Inbox {
             opening: None,
             last_undo: None,
             send_window: None,
+            collapse: None,
             reading: false,
             one_pane: false,
             dragging_list: None,
@@ -490,6 +457,11 @@ impl Inbox {
     /// Row of the selected message, if any.
     pub fn selected_row(&self, cx: &App) -> Option<usize> {
         self.list.read(cx).selected_index().map(|index| index.row)
+    }
+
+    /// Whether a row that just left the list is still collapsing out of it.
+    pub fn row_collapsing(&self, cx: &App) -> bool {
+        self.list.read(cx).delegate().is_collapsing()
     }
 
     /// How far the list is scrolled, for tests of a list that is hidden and shown again.
@@ -642,13 +614,22 @@ impl Inbox {
         crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
-        self.list.update(cx, |list, cx| {
+        let collapsing = self.list.update(cx, |list, cx| {
             let before = list.selected_index().map(|index| index.row);
             let selected = before.and_then(|row| list.delegate_mut().row(row, cx).cloned());
             if !unchanged {
                 list.delegate_mut().clear_checked();
             }
+            let gone = match &rows {
+                Rows::Threads(new) if unchanged && !cx.reduce_motion() => {
+                    thread_list::removed_index(list.delegate().threads(), new)
+                        .and_then(|at| Some((at, list.delegate_mut().row(at, cx)?.clone())))
+                }
+                _ => None,
+            };
+            let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows);
+            list.delegate_mut().set_leaving(gone);
             let rows = list.delegate().len();
             let kept = selected
                 .filter(|_| !new_search)
@@ -662,7 +643,20 @@ impl Inbox {
                 list.scroll_to_selected_item(window, cx);
             }
             cx.notify();
+            collapsing
         });
+        if collapsing {
+            self.collapse = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(thread_list::COLLAPSE * 2).await;
+                this.update(cx, |this, cx| {
+                    this.list.update(cx, |list, cx| {
+                        list.delegate_mut().set_leaving(None);
+                        cx.notify();
+                    });
+                })
+                .ok();
+            }));
+        }
         self.show_selected(cx);
         cx.notify();
     }
@@ -1076,6 +1070,14 @@ impl Inbox {
         cx.notify();
     }
 
+    /// Opens Settings, if they are not open, at `area`.
+    pub(crate) fn show_settings_at(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.show(area, window, cx));
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.focus_main(window, cx);
@@ -1093,8 +1095,11 @@ impl Inbox {
             MailEvent::Changed => self.reload(window, cx),
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
+            MailEvent::Queued => {
+                push_status(window, QUEUED, cx);
+            }
             MailEvent::Sent => {
-                window.push_notification("Message sent.", cx);
+                push_status(window, "Sent", cx);
                 if self.listing == Listing::Scheduled {
                     self.refresh(window, cx);
                 }
@@ -1181,12 +1186,7 @@ impl Inbox {
             ReaderEvent::Unsubscribe { key, sender, how } => {
                 unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
             }
-            ReaderEvent::ReviewKey => {
-                self.show_settings(window, cx);
-                if let Some(settings) = &self.settings {
-                    settings.update(cx, |settings, cx| settings.show(Area::Encryption, window, cx));
-                }
-            }
+            ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
         }
     }
 
@@ -1400,7 +1400,7 @@ impl Inbox {
     fn queue_all(
         &mut self,
         actions: Vec<(AccountId, MailAction)>,
-        done: &'static str,
+        done: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1408,7 +1408,7 @@ impl Inbox {
         for (account, action) in actions {
             let undo = self.queue(account, &action, window, cx);
             if let (true, Some(undo)) = (single, undo) {
-                self.offer_undo(Undoable::Change(undo), done, window, cx);
+                self.offer_undo(Undoable::Change(undo), done.to_owned(), window, cx);
             }
         }
     }
@@ -1419,10 +1419,11 @@ impl Inbox {
         &mut self,
         targets: Vec<Target>,
         destination: impl Fn(&Self, AccountId) -> Result<String, String>,
-        done: &'static str,
+        verb: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let done = toast_text(verb, subject_of(&targets).as_deref());
         let batches = bulk::grouped(
             targets
                 .into_iter()
@@ -1438,7 +1439,7 @@ impl Inbox {
                 Err(problem) => problems.push(problem),
             }
         }
-        self.queue_all(moves, done, window, cx);
+        self.queue_all(moves, &done, window, cx);
         for problem in problems {
             window.push_notification(problem, cx);
         }
@@ -1456,8 +1457,18 @@ impl Inbox {
         let autohide = !matches!(undoable, Undoable::Send(_));
         self.last_undo = Some(undoable);
         self.send_window = None;
+        self.push_undo_toast(done, autohide, window, cx);
+    }
+
+    fn push_undo_toast(
+        &self,
+        done: impl Into<SharedString>,
+        autohide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let inbox = cx.weak_entity();
-        let toast = undo_toast(done, move |window, cx| {
+        let toast = undo_toast(window, done, move |window, cx| {
             inbox
                 .update(cx, |inbox, cx| inbox.undo_last(&UndoLast, window, cx))
                 .ok();
@@ -1499,20 +1510,32 @@ impl Inbox {
             let when = dates::when(at, SystemTime::now(), &self.zone);
             self.offer_undo(
                 Undoable::Scheduled(sent.draft),
-                format!("Scheduled for {when}."),
+                format!("Scheduled for {when}"),
                 window,
                 cx,
             );
             return;
         }
-        self.offer_undo(Undoable::Send(sent.draft), "Sending\u{2026}", window, cx);
+        let seconds = sent.window.as_secs().max(1);
+        self.offer_undo(Undoable::Send(sent.draft), sending_in(seconds), window, cx);
         self.send_window = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(sent.window).await;
+            for left in (1..seconds).rev() {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                this.update_in(cx, |this, window, cx| {
+                    if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
+                        this.push_undo_toast(sending_in(left), false, window, cx);
+                    }
+                })
+                .ok();
+            }
+            let last = sent.window.saturating_sub(Duration::from_secs(seconds - 1));
+            cx.background_executor().timer(last).await;
             this.update_in(cx, |this, window, cx| {
                 this.send_window = None;
                 if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
                     this.last_undo = None;
-                    dismiss_undo_toast(window, cx);
+                    let sending = this.mail.read(cx).is_sending(sent.draft);
+                    push_status(window, if sending { "Sending" } else { QUEUED }, cx);
                 }
             })
             .ok();
@@ -1538,8 +1561,8 @@ impl Inbox {
                 .ok_or_else(|| format!("This account has no {} mailbox.", role_name(role)))
         };
         let done = match role {
-            MailboxRole::Archive => "Archived.",
-            _ => "Moved to Trash.",
+            MailboxRole::Archive => "Archived",
+            _ => "Moved to Trash",
         };
         self.move_targets(targets, destination, done, window, cx);
     }
@@ -1575,7 +1598,7 @@ impl Inbox {
             true => Ok(to.name.clone()),
             false => Err("Mail can't move to another account.".to_owned()),
         };
-        self.move_targets(targets, destination, "Moved.", window, cx);
+        self.move_targets(targets, destination, "Moved", window, cx);
     }
 
     fn open_move_picker(&mut self, _: &MoveTo, window: &mut Window, cx: &mut Context<Self>) {
@@ -1657,6 +1680,7 @@ impl Inbox {
     ) {
         let targets = self.targets(cx);
         let mode = mode(&targets);
+        let subject = subject_of(&targets);
         let read: Vec<MailKey> = targets
             .iter()
             .flat_map(|(row, account, messages)| {
@@ -1681,7 +1705,7 @@ impl Inbox {
             StoreMode::Add => done[0],
             _ => done[1],
         };
-        self.queue_all(actions, done, window, cx);
+        self.queue_all(actions, &toast_text(done, subject.as_deref()), window, cx);
         crate::desktop::read(&read, cx);
     }
 
@@ -1699,8 +1723,9 @@ impl Inbox {
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
     fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
-        let targets: Vec<_> = self
-            .targets(cx)
+        let selected = self.targets(cx);
+        let subject = subject_of(&selected);
+        let targets: Vec<_> = selected
             .into_iter()
             .map(|(row, account, _)| (account, row.mailbox, row.thread))
             .collect();
@@ -1714,7 +1739,14 @@ impl Inbox {
             "Snooze",
             move |until, window, cx| {
                 this.update(cx, |this, cx| {
-                    this.snooze_until(targets.clone(), until, snoozed_again, window, cx);
+                    this.snooze_until(
+                        targets.clone(),
+                        subject.as_deref(),
+                        until,
+                        snoozed_again,
+                        window,
+                        cx,
+                    );
                 })
                 .ok();
             },
@@ -1726,6 +1758,7 @@ impl Inbox {
     fn snooze_until(
         &mut self,
         targets: Vec<(AccountId, MailboxId, ThreadId)>,
+        subject: Option<&str>,
         until: SystemTime,
         snoozed_again: bool,
         window: &mut Window,
@@ -1735,14 +1768,19 @@ impl Inbox {
             self.mail
                 .update(cx, |mail, cx| mail.snooze(account, mailbox, thread, until, cx))
         });
-        let done = format!(
-            "Snoozed until {}.",
-            dates::when(until, SystemTime::now(), &self.zone)
+        let done = toast_text(
+            &format!(
+                "Snoozed until {}",
+                dates::when(until, SystemTime::now(), &self.zone)
+            ),
+            subject,
         );
         match snoozed {
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
             // Undo would wake a thread snoozed again rather than give it its former time.
-            Ok(()) if snoozed_again => window.push_notification(done, cx),
+            Ok(()) if snoozed_again => {
+                push_status(window, done, cx);
+            }
             Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
         }
     }
@@ -1842,19 +1880,13 @@ impl Inbox {
             ..Flags::default()
         };
         let mode = |targets: &[Target]| bulk::flag_mode(targets.iter().map(|(row, ..)| row.flagged));
-        self.set_flag(&flagged, mode, ["Flagged.", "Unflagged."], window, cx);
+        self.set_flag(&flagged, mode, ["Flagged", "Unflagged"], window, cx);
     }
 
     fn toggle_read(&mut self, _: &ToggleRead, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
         let mode = |targets: &[Target]| bulk::read_mode(targets.iter().map(|(row, ..)| row.unread));
-        self.set_flag(
-            &seen(),
-            mode,
-            ["Marked as read.", "Marked as unread."],
-            window,
-            cx,
-        );
+        self.set_flag(&seen(), mode, ["Marked as read", "Marked as unread"], window, cx);
     }
 
     fn mark_shown_read_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1959,7 +1991,7 @@ impl Inbox {
                 .open(message)?
                 .ok_or("Open the message once it has downloaded to answer it.")?;
             let encrypted = original.trust.encrypted;
-            let original = original.message;
+            let (raw, original) = (original.raw, original.message);
             let draft = match answer {
                 Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
                 Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),
@@ -1967,7 +1999,10 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
-            let draft = mail_mime::Draft { rich, ..draft };
+            let draft = mail_mime::Draft {
+                rich,
+                ..draft.with_quoted_images(&original, &raw)
+            };
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2994,8 +3029,9 @@ impl Inbox {
         cx.notify();
     }
 
-    /// The mark, the search field centred, and the account button with its menu.
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The mark, the search field centred, and the account button with its menu. On macOS it is
+    /// the title bar too: the traffic lights sit at its left and it moves the window.
+    fn render_top_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let mark = div()
@@ -3038,16 +3074,19 @@ impl Inbox {
                 menu.menu("Add account", Box::new(AddAccount))
                     .menu("Settings", Box::new(OpenSettings))
             });
-        h_flex()
+        let bar = h_flex()
             .id("top-bar")
-            .test_support()
             .flex_shrink_0()
             .h(theme::header_height())
             .px(space.md)
+            .when(cfg!(target_os = "macos"), |bar| {
+                bar.pl(theme::traffic_lights_inset())
+            })
             .gap(space.md)
             .child(h_flex().flex_1().min_w_0().child(mark))
             .child(search)
-            .child(h_flex().flex_1().min_w_0().justify_end().child(account))
+            .child(h_flex().flex_1().min_w_0().justify_end().child(account));
+        crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
@@ -3129,11 +3168,22 @@ impl Render for Inbox {
                     .map(|welcome| welcome.clone().into_any_element())
             })
         {
+            let strip = cfg!(target_os = "macos").then(|| {
+                let strip = div().id("title-strip").flex_shrink_0().h(theme::header_height());
+                crate::desktop::drag_area(strip, window, cx)
+            });
             return div()
                 .size_full()
                 .bg(background)
                 .text_color(foreground)
-                .child(screen)
+                .map(|page| match strip {
+                    Some(strip) => page
+                        .flex()
+                        .flex_col()
+                        .child(strip)
+                        .child(div().flex_1().min_h_0().w_full().child(screen)),
+                    None => page.child(screen),
+                })
                 .into_any_element();
         }
         let compact =
@@ -3236,7 +3286,7 @@ impl Render for Inbox {
             .size_full()
             .bg(frame)
             .text_color(foreground)
-            .child(self.render_top_bar(cx))
+            .child(self.render_top_bar(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -3338,6 +3388,25 @@ fn seen() -> Flags {
         seen: true,
         ..Flags::default()
     }
+}
+
+/// The subject of the one thread `targets` holds, for a toast to name.
+fn subject_of(targets: &[Target]) -> Option<String> {
+    match targets {
+        [(row, ..)] => Some(labels::subject(row.subject.as_deref())),
+        _ => None,
+    }
+}
+
+const QUEUED: &str = "Queued, will send when online";
+
+fn push_status(window: &mut Window, message: impl Into<SharedString>, cx: &mut App) {
+    let toast = status_toast(window, message);
+    window.push_notification(toast, cx);
+}
+
+fn sending_in(seconds: u64) -> String {
+    format!("Sending in {seconds} s")
 }
 
 /// The mail in `mailbox` that setting `flags` on `uids` as `mode` says marks read.
@@ -3512,6 +3581,7 @@ mod tests {
     use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
@@ -3651,6 +3721,11 @@ mod tests {
             ),
             (Some(41), vec![(41, vec![saved(1)])], true, true)
         );
+    }
+
+    #[test]
+    fn sending_counts_down_in_seconds() {
+        assert_eq!(sending_in(9), "Sending in 9 s");
     }
 
     #[test]
@@ -4390,7 +4465,7 @@ mod tests {
                 .map(|(row, account, _)| (account, row.mailbox, row.thread))
                 .collect();
             let until = SystemTime::now() + Duration::from_secs(60 * 60);
-            inbox.snooze_until(targets, until, false, window, cx);
+            inbox.snooze_until(targets, None, until, false, window, cx);
         });
         let snoozed = demo.run(cx, &|inbox, window, cx| {
             inbox.show_local(Some(LocalView::Snoozed), window, cx);

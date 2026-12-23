@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::components::{
-    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, undo_toast,
+    Density, EmptyState, MessageRow, ReaderHeader, ToolbarButton, Trust, dismiss_undo_toast, status_toast,
+    undo_toast,
 };
 use app::gallery::Gallery;
 use gpui_kit::assets::IconName;
@@ -233,7 +234,7 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
     let undone = Rc::new(Cell::new(0));
     let on_undo = undone.clone();
     cx.update_window(window, |_, window, cx| {
-        let toast = undo_toast("Message archived.", move |window, cx| {
+        let toast = undo_toast(window, "Message archived.", move |window, cx| {
             on_undo.set(on_undo.get() + 1);
             dismiss_undo_toast(window, cx);
         });
@@ -253,7 +254,8 @@ async fn undo_runs_the_handler_which_may_close_the_toast_itself(cx: &mut TestApp
 async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     let (window, _) = open_bench(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.push_notification(undo_toast("Message archived.", |_, _| {}), cx);
+        let toast = undo_toast(window, "Message archived.", |_, _| {});
+        window.push_notification(toast, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -263,6 +265,68 @@ async fn the_undo_toast_leaves_after_five_seconds(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1500));
     cx.run_until_parked();
     assert_eq!(notification_count(cx, window), 0);
+}
+
+#[gpui_kit::test]
+async fn a_new_undo_toast_replaces_the_old_one(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = undo_toast(window, "Moved to Trash", |_, _| {});
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(notification_count(cx, window), 1);
+}
+
+#[gpui_kit::test]
+async fn the_undo_toast_sits_at_the_bottom_of_the_content_area_not_over_the_sidebar(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Archived", |_, _| {});
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    render(cx, window);
+    let (button, viewport) = cx
+        .update_window(window, |_, window, _| {
+            (window.find("undo").bounds(), window.viewport_size())
+        })
+        .unwrap();
+    assert!(
+        button.origin.x >= app::theme::sidebar_width(),
+        "clear of the sidebar: {button:?}"
+    );
+    assert!(
+        button.bottom() > viewport.height * 0.75,
+        "near the bottom: {button:?}"
+    );
+    assert!(
+        button.origin.x < viewport.width * 0.75,
+        "not at the right: {button:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_status_toast_replaces_the_undo_toast(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let toast = undo_toast(window, "Sending in 1 s", |_, _| {});
+        window.push_notification(toast, cx);
+        let toast = status_toast(window, "Sent");
+        window.push_notification(toast, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(cx, window);
+    let undo_left = cx
+        .update_window(window, |_, window, _| window.try_find("undo").is_some())
+        .unwrap();
+    assert_eq!((notification_count(cx, window), undo_left), (1, false));
 }
 
 async fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
