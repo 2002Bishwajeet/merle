@@ -547,7 +547,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_width_breakpoints_and_drag_stay_between_22_and_36_rem() {
+    fn list_width_breakpoints_and_drag_stay_between_308_and_504_px() {
         let rem = px(REM_SIZE);
         let at = |pixels: f32| list_width_at(px(pixels), rem);
         assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
