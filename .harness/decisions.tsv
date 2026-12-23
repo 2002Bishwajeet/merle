@@ -18,3 +18,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T06:17:49+05:30	note	macOS perf_suggests_within_5_ms_among_20000_contacts failure left alone	mail-store contacts untouched by this branch; perf_* wall-clock test on CI runner	crates/store/src/contacts.rs:888	not in scope
 2026-12-23T07:22:14+05:30	fix	merge origin/main; rename read_attachment test file and READ_MAX const	main-sync failed: branch behind main; #416 added attach.rs, tests/attachments.rs and ATTACHMENTS_MAX that clashed	crates/mcp/src/server.rs:55	clippy mail-mcp mail-mime clean
 2026-12-23T07:26:02+05:30	fix	verified merge	mcp and mime tests pass after merging main	/tmp/ergane-merle-415-test.log	376 passed
+2026-12-23T02:36:01Z	fix	point verify.sh at --test read_attachment	after merging #416 the read_attachment tests live in crates/mcp/tests/read_attachment.rs; attachments.rs filter matched 0 tests	.harness/verify.sh:6	verify passes, all blocks run >=1 test (/tmp/ergane-merle-415-verify.log)
