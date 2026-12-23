@@ -47,7 +47,7 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
+use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -322,10 +322,9 @@ pub struct Inbox {
     setup: Option<Entity<AccountSetup>>,
     /// The account form in a dialog over the settings, while the dialog holds it.
     setup_dialog: WeakEntity<AccountSetup>,
-    /// Shown while the profile has no account and the user hasn't gone on to the setup.
-    welcome: Option<Entity<Welcome>>,
-    /// Shown after the welcome's account is added, until Continue.
-    first_sync: Option<Entity<FirstSync>>,
+    /// The first launch, shown while the profile has no account and after the first is added,
+    /// until Open inbox.
+    onboarding: Option<Entity<Onboarding>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -424,8 +423,7 @@ impl Inbox {
             server: None,
             setup: None,
             setup_dialog: WeakEntity::new_invalid(),
-            welcome: None,
-            first_sync: None,
+            onboarding: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -447,7 +445,7 @@ impl Inbox {
         };
         inbox.reload(window, cx);
         inbox.preview_agent_send(cx);
-        if inbox.setup.is_none() && inbox.welcome.is_none() {
+        if inbox.setup.is_none() && inbox.onboarding.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
@@ -465,12 +463,8 @@ impl Inbox {
         self.setup.as_ref()
     }
 
-    pub fn welcome(&self) -> Option<&Entity<Welcome>> {
-        self.welcome.as_ref()
-    }
-
-    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
-        self.first_sync.as_ref()
+    pub fn onboarding(&self) -> Option<&Entity<Onboarding>> {
+        self.onboarding.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -523,6 +517,10 @@ impl Inbox {
                 .iter()
                 .chain(self.setup_dialog.upgrade().as_ref())
                 .any(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+            && self
+                .onboarding
+                .as_ref()
+                .is_none_or(|onboarding| onboarding.read(cx).settled(cx))
             && !self
                 .settings
                 .as_ref()
@@ -552,21 +550,23 @@ impl Inbox {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mail.read(cx).accounts().is_empty() {
-            if self.setup.is_none() && self.welcome.is_none() {
-                self.open_welcome(window, cx);
+            let left_without_account = self
+                .onboarding
+                .as_ref()
+                .is_some_and(|onboarding| onboarding.read(cx).has_account());
+            if self.setup.is_none() && (self.onboarding.is_none() || left_without_account) {
+                self.open_onboarding(window, cx);
+                self.focus_main(window, cx);
             }
             return;
         }
-        if self.welcome.take().is_some() {
-            self.list.update(cx, |list, cx| list.focus(window, cx));
-        }
         if self
-            .setup
+            .onboarding
             .as_ref()
-            .is_some_and(|setup| !setup.read(cx).cancellable())
+            .is_some_and(|onboarding| onboarding.read(cx).idle(cx))
         {
-            self.setup = None;
-            self.open_first_sync(window, cx);
+            self.onboarding = None;
+            self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
         let several = self.mail.read(cx).accounts().len() > 1;
@@ -944,37 +944,19 @@ impl Inbox {
         self.refresh(window, cx);
     }
 
-    fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let welcome = cx.new(|cx| Welcome::new(window, cx));
-        self._subscriptions.push(cx.subscribe_in(
-            &welcome,
-            window,
-            |this, _, _: &WelcomeEvent, window, cx| {
-                this.welcome = None;
-                this.open_setup(false, window, cx);
-            },
-        ));
-        self.welcome = Some(welcome);
-        cx.notify();
-    }
-
-    /// Follows the sync of the account just added, the newest.
-    fn open_first_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.mail.read(cx).accounts().last().map(|state| state.account.id) else {
-            return;
-        };
+    fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
-        let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
+        let onboarding = cx.new(|cx| Onboarding::new(mail, window, cx));
         self._subscriptions.push(cx.subscribe_in(
-            &first_sync,
+            &onboarding,
             window,
-            |this, _, _: &FirstSyncEvent, window, cx| {
-                this.first_sync = None;
+            |this, _, _: &OnboardingEvent, window, cx| {
+                this.onboarding = None;
                 this.focus_main(window, cx);
                 cx.notify();
             },
         ));
-        self.first_sync = Some(first_sync);
+        self.onboarding = Some(onboarding);
         cx.notify();
     }
 
@@ -1045,8 +1027,6 @@ impl Inbox {
             &setup,
             window,
             |this, setup, event: &SetupEvent, window, cx| {
-                // The welcome's setup is closed by `reload` once its account is in, with the
-                // first sync step focused.
                 if this.setup.as_ref() != Some(setup) {
                     return;
                 }
@@ -1064,9 +1044,10 @@ impl Inbox {
 
     /// Focuses the settings when they are open, else the message list.
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.settings {
-            Some(settings) => settings.read(cx).focus_handle(cx).focus(window, cx),
-            None => self.list.update(cx, |list, cx| list.focus(window, cx)),
+        match (&self.settings, &self.onboarding) {
+            (Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
+            (None, Some(onboarding)) => onboarding.focus_handle(cx).focus(window, cx),
+            (None, None) => self.list.update(cx, |list, cx| list.focus(window, cx)),
         }
     }
 
@@ -3113,13 +3094,12 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
-    /// takes the card's place, nor behind the setup, first sync, settings or welcome screen.
+    /// takes the card's place, nor behind the setup, settings or onboarding screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
         let covered = self.compose.is_some()
             || self.setup.is_some()
-            || self.first_sync.is_some()
             || self.settings.is_some()
-            || self.welcome.is_some();
+            || self.onboarding.is_some();
         if covered {
             return None;
         }
@@ -3332,39 +3312,24 @@ impl Render for Inbox {
         self.sync_agent_scroll(window, cx);
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
-        if let Some(screen) = self
-            .setup
-            .as_ref()
-            .map(|setup| setup.clone().into_any_element())
-            .or_else(|| {
-                self.first_sync
-                    .as_ref()
-                    .map(|first_sync| first_sync.clone().into_any_element())
-            })
-            .or_else(|| {
-                self.welcome
-                    .as_ref()
-                    .filter(|_| self.settings.is_none())
-                    .map(|welcome| welcome.clone().into_any_element())
-            })
-        {
+        let onboarding = self.onboarding.clone().filter(|_| self.settings.is_none());
+        if self.setup.is_some() || onboarding.is_some() {
             let strip = cfg!(target_os = "macos").then(|| {
                 let strip = div().id("title-strip").flex_shrink_0().h(theme::header_height());
                 crate::desktop::drag_area(strip, window, cx)
             });
-            return div()
-                .size_full()
-                .bg(background)
-                .text_color(foreground)
-                .map(|page| match strip {
-                    Some(strip) => page
-                        .flex()
-                        .flex_col()
-                        .child(strip)
-                        .child(div().flex_1().min_h_0().w_full().child(screen)),
-                    None => page.child(screen),
-                })
-                .into_any_element();
+            let page = v_flex().size_full().bg(background).text_color(foreground);
+            return match &self.setup {
+                Some(setup) => page
+                    .children(strip)
+                    .child(div().flex_1().min_h_0().w_full().child(setup.clone())),
+                // Its etchings run under the title bar, and its controls stay clear of it.
+                None => page
+                    .relative()
+                    .children(onboarding)
+                    .children(strip.map(|strip| strip.absolute().top_0().left_0().w_full())),
+            }
+            .into_any_element();
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
@@ -3736,10 +3701,11 @@ fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], l
 mod tests {
     use engine::SyncEvent;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{FocusHandle, TestAppContext, WindowOptions};
+    use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
+    use crate::onboarding::Step as OnboardingStep;
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
@@ -3862,7 +3828,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_agents_send_waits_behind_the_first_sync(cx: &mut TestAppContext) {
+    async fn an_agents_send_waits_behind_the_onboarding(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -3894,9 +3860,9 @@ mod tests {
             .update_window(window, |_, window, cx| {
                 view.update(cx, |inbox, cx| {
                     let before = inbox.shown_agent_send(cx);
-                    inbox.open_first_sync(window, cx);
+                    inbox.open_onboarding(window, cx);
                     let behind = inbox.shown_agent_send(cx);
-                    inbox.first_sync = None;
+                    inbox.onboarding = None;
                     [before, behind, inbox.shown_agent_send(cx)]
                 })
             })
@@ -4371,8 +4337,11 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+    /// An Inbox window over a profile without accounts, gone on from the welcome to the address,
+    /// whose IMAP server takes ada's "secret".
+    async fn open_at_the_address(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, AnyWindowHandle, Entity<Inbox>) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -4384,23 +4353,101 @@ mod tests {
         mail.update(cx, |mail, _| {
             mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
         });
-        let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Inbox::new(shared, window, cx))
+                cx.new(|cx| Inbox::new(mail, window, cx))
             })
         });
         let (window, view) = opening.await.expect("open the inbox window");
-        let shown = |cx: &mut TestAppContext| {
-            cx.update(|cx| {
-                let inbox = view.read(cx);
-                (
-                    inbox.welcome.is_some(),
-                    inbox.setup.is_some(),
-                    inbox.first_sync.is_some(),
-                )
-            })
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (directory, window, view)
+    }
+
+    fn onboarding_step(cx: &mut TestAppContext, view: &Entity<Inbox>) -> Option<OnboardingStep> {
+        cx.update(|cx| Some(view.read(cx).onboarding()?.read(cx).step(cx)))
+    }
+
+    /// Goes on from the address as ada@example.org until the account is added. Its sync connects to
+    /// the server returned, which never answers, so it stays at its start.
+    fn sign_in_on_the_address(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        view: &Entity<Inbox>,
+    ) -> std::net::TcpListener {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port().to_string();
+        let settle = |cx: &mut TestAppContext| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if cx.update(|cx| view.read(cx).onboarding().is_none_or(|o| o.read(cx).settled(cx))) {
+                    return;
+                }
+                cx.executor().advance_clock(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the onboarding never settled");
         };
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("ada@example.org", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        settle(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for (id, text) in [
+                ("setup-host", "127.0.0.1"),
+                ("setup-port", &port),
+                ("setup-username", "ada"),
+                ("setup-password", "secret"),
+            ] {
+                window.click(id, cx);
+                window.press("ctrl-a", cx);
+                window.input(text, cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        settle(cx);
+        server
+    }
+
+    #[gpui_kit::test]
+    async fn the_onboarding_outlives_its_account_being_added_until_open_inbox(cx: &mut TestAppContext) {
+        let (_directory, window, view) = open_at_the_address(cx).await;
+        let address = onboarding_step(cx, &view);
+        let _server = sign_in_on_the_address(cx, window, &view);
+        let added = onboarding_step(cx, &view);
+        let onboarding = cx.update(|cx| view.read(cx).onboarding().cloned().unwrap());
+        onboarding.update(cx, |_, cx| cx.emit(OnboardingEvent::Done));
+        cx.run_until_parked();
+        let done = onboarding_step(cx, &view);
+        let list_focused = cx
+            .update_window(window, |_, window, cx| {
+                view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert_eq!(
+            (address, added, done, list_focused),
+            (
+                Some(OnboardingStep::Address),
+                Some(OnboardingStep::Seal),
+                None,
+                true
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_the_account_just_added_starts_the_onboarding_over(cx: &mut TestAppContext) {
+        let (_directory, window, view) = open_at_the_address(cx).await;
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
         let press = |cx: &mut TestAppContext, key: &str| {
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
@@ -4409,11 +4456,41 @@ mod tests {
             .unwrap();
             cx.run_until_parked();
         };
+        let remove = |cx: &mut TestAppContext| {
+            let step = onboarding_step(cx, &view);
+            let account = cx.update(|cx| mail.read(cx).accounts()[0].account.id);
+            let removing = mail.update(cx, |mail, cx| mail.remove_account(account, cx));
+            cx.run_until_parked();
+            (step, onboarding_step(cx, &view), removing)
+        };
+        let _first = sign_in_on_the_address(cx, window, &view);
+        let (seal, after_seal, removing) = remove(cx);
+        removing.await;
         press(cx, "enter");
-        let setup = shown(cx);
-        // The sync connects to a server that never answers, so it stays at its start.
+        let _second = sign_in_on_the_address(cx, window, &view);
+        for key in ["down", "down", "enter"] {
+            press(cx, key);
+        }
+        let (sync, after_sync, removing) = remove(cx);
+        removing.await;
+        assert_eq!(
+            [seal, after_seal, sync, after_sync].map(Option::unwrap),
+            [
+                OnboardingStep::Seal,
+                OnboardingStep::Welcome,
+                OnboardingStep::Sync,
+                OnboardingStep::Welcome
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_added_in_the_settings_ends_an_onboarding_with_none_added(cx: &mut TestAppContext) {
+        let (_directory, _window, view) = open_at_the_address(cx).await;
+        let address = onboarding_step(cx, &view);
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
+        let mail = cx.update(|cx| view.read(cx).mail.clone());
         let adding = mail.update(cx, |mail, cx| {
             mail.add_account(
                 crate::mail::NewAccount {
@@ -4430,24 +4507,9 @@ mod tests {
         });
         let added = adding.await.map_err(|error| error.message);
         cx.run_until_parked();
-        let syncing = shown(cx);
-        press(cx, "enter");
-        let continued = shown(cx);
-        let list_focused = cx
-            .update_window(window, |_, window, cx| {
-                view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
-            })
-            .unwrap();
-        drop(server);
         assert_eq!(
-            (setup, added, syncing, continued, list_focused),
-            (
-                (false, true, false),
-                Ok(()),
-                (false, false, true),
-                (false, false, false),
-                true
-            )
+            (address, added, onboarding_step(cx, &view)),
+            (Some(OnboardingStep::Address), Ok(()), None)
         );
     }
 
