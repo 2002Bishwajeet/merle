@@ -486,6 +486,18 @@ impl Store {
         self.write_body(id, raw, text, &[], false, true)
     }
 
+    /// Whether bodies stored before messages had a snippet may still lack one, for
+    /// [`Store::fill_owed_snippets`] to fill.
+    pub fn owes_snippets(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM settings WHERE name = ?1", [SNIPPETS_OWED], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
     /// Fills the snippets of up to `limit` messages whose bodies were stored before messages had
     /// one (#252), and answers how many it went through. Store open only marks them owed, since
     /// parsing every stored body there would hold up the first open after an upgrade: call this

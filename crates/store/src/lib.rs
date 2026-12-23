@@ -383,11 +383,16 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = store_from_before_snippets(&dir, &["Your invoice is ready."]);
         let mut store = Store::open(&path, &test_key()).unwrap();
-        let at_open = snippets(&store);
+        let at_open = (snippets(&store), store.owes_snippets().unwrap());
         let filled = store.fill_owed_snippets(10).unwrap();
         assert_eq!(
-            (at_open, filled, snippets(&store)),
-            (vec![String::new()], 1, vec!["Your invoice is ready.".to_owned()])
+            (at_open, filled, snippets(&store), store.owes_snippets().unwrap()),
+            (
+                (vec![String::new()], true),
+                1,
+                vec!["Your invoice is ready.".to_owned()],
+                false
+            )
         );
     }
 

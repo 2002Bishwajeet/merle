@@ -1110,6 +1110,9 @@ impl Mail {
     /// waits for one batch at most, the snippets of bodies stored before messages had one; then
     /// lists them.
     fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
+        if !self.store.owes_snippets().unwrap_or(false) {
+            return;
+        }
         let bodies = self.bodies.clone();
         let filling = cx.background_spawn(async move {
             let mut filled = 0;
