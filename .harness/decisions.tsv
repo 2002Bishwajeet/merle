@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T10:49:41+05:30	start	new branch from origin/main	no remote branch, no earlier trail	git ls-remote exit 2	started
+2026-12-23T10:54:11+05:30	implement	lazy continuation fixed in mime rich.rs, not compose.rs	the HTML and text parts are made by mail_mime::markdown_to_html/text; the criterion forces it (CLAUDE.md: touch what the change forces); no new feature	crates/mime/src/rich.rs strict_blocks	mail-mime 204/204 pass
+2026-12-23T10:54:11+05:30	implement	lazy line = non-blank line after a list item not indented to its content column, or after a quote line without >	simplest reading meeting criterion; matches #202 (line stays separate); indented/> lines still continue per CommonMark	crates/mime/src/rich.rs tests lazy_continuation_*	pass
