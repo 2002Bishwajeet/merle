@@ -32,7 +32,7 @@ screenshot inbox-900x700-dark.png
 resize 1280x800
 wait-idle
 key ctrl-,
-click 0-1
+click settings/Appearance
 click density-compact
 key escape
 wait-idle

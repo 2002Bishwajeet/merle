@@ -13,6 +13,9 @@ use engine::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::component::attachment::{
+    Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
+};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -22,13 +25,14 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Empty, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
-    div, prelude::FluentBuilder as _, svg,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity,
+    Window, actions, div, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -46,7 +50,7 @@ use crate::reader::{
     OpenMessage, PageDown, PageUp, Parsed, PreviousInThread, Reader, ReaderEvent, RetryRemoteContent,
     ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
-use crate::settings::{SettingsEvent, SettingsScreen};
+use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Rows, ThreadList};
@@ -101,9 +105,9 @@ actions!(
 
 const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
-/// Single-letter keys must not fire while a text input or the compose pane has focus: gpui-kit's
-/// inputs set the "Input" key context.
-const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose";
+/// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
+/// gpui-kit's inputs set the "Input" key context.
+const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
@@ -347,6 +351,8 @@ pub struct Inbox {
     search: Entity<InputState>,
     server: Option<ServerResults>,
     setup: Option<Entity<AccountSetup>>,
+    /// The account form in a dialog over the settings, while the dialog holds it.
+    setup_dialog: WeakEntity<AccountSetup>,
     /// Shown while the profile has no account and the user hasn't gone on to the setup.
     welcome: Option<Entity<Welcome>>,
     /// Shown instead of the mail until closed; account setup shows over it.
@@ -426,6 +432,7 @@ impl Inbox {
             search,
             server: None,
             setup: None,
+            setup_dialog: WeakEntity::new_invalid(),
             welcome: None,
             settings: None,
             zone: TimeZone::system(),
@@ -506,8 +513,9 @@ impl Inbox {
             && !self.reader.read(cx).rendering()
             && !self
                 .setup
-                .as_ref()
-                .is_some_and(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+                .iter()
+                .chain(self.setup_dialog.upgrade().as_ref())
+                .any(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
             && !self
                 .settings
                 .as_ref()
@@ -906,19 +914,60 @@ impl Inbox {
         self.show_setup(setup, window, cx);
     }
 
-    fn edit_account(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the account form as a dialog over the settings: for `account`, or a new one.
+    fn open_setup_dialog(&mut self, account: Option<AccountId>, window: &mut Window, cx: &mut Context<Self>) {
         let mail = self.mail.clone();
-        let Some(state) = mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .find(|state| state.account.id == account)
-        else {
-            return;
+        let account = match account {
+            None => None,
+            Some(id) => {
+                let Some(state) = mail
+                    .read(cx)
+                    .accounts()
+                    .iter()
+                    .find(|state| state.account.id == id)
+                else {
+                    return;
+                };
+                Some(state.account.clone())
+            }
         };
-        let account = state.account.clone();
-        let setup = cx.new(|cx| AccountSetup::edit(mail, &account, window, cx));
-        self.show_setup(setup, window, cx);
+        let title = match account {
+            Some(_) => "Edit account",
+            None => "Add a mail account",
+        };
+        let setup = cx.new(|cx| {
+            match &account {
+                Some(account) => AccountSetup::edit(mail, account, window, cx),
+                None => AccountSetup::new(mail, true, window, cx),
+            }
+            .in_dialog()
+        });
+        self._subscriptions.push(cx.subscribe_in(
+            &setup,
+            window,
+            |this, _, event: &SetupEvent, window, cx| {
+                window.close_dialog(cx);
+                if *event == SetupEvent::Added {
+                    this.reload(window, cx);
+                }
+                this.focus_main(window, cx);
+                cx.notify();
+            },
+        ));
+        self.setup_dialog = setup.downgrade();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let space = cx.theme().spacing_tokens();
+            let width = theme::welcome_card_width().to_pixels(window.rem_size()) + space.xl * 2.;
+            let closable = !setup.read(cx).checking();
+            dialog
+                .title(title)
+                .w(width)
+                .keyboard(closable)
+                .overlay_closable(closable)
+                .close_button(closable)
+                .child(setup.clone())
+                .footer(setup.update(cx, |setup, cx| setup.buttons(cx)))
+        });
     }
 
     fn show_setup(&mut self, setup: Entity<AccountSetup>, window: &mut Window, cx: &mut Context<Self>) {
@@ -956,16 +1005,18 @@ impl Inbox {
             &settings,
             window,
             |this, _, event: &SettingsEvent, window, cx| match *event {
-                SettingsEvent::Close => {
-                    this.settings = None;
-                    this.focus_main(window, cx);
-                    cx.notify();
-                }
-                SettingsEvent::AddAccount => this.open_setup(true, window, cx),
-                SettingsEvent::EditAccount(account) => this.edit_account(account, window, cx),
+                SettingsEvent::Close => this.close_settings(window, cx),
+                SettingsEvent::AddAccount => this.open_setup_dialog(None, window, cx),
+                SettingsEvent::EditAccount(account) => this.open_setup_dialog(Some(account), window, cx),
             },
         ));
         self.settings = Some(settings);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.focus_main(window, cx);
         cx.notify();
     }
 
@@ -2382,6 +2433,47 @@ impl Inbox {
             .child(sidebar)
     }
 
+    /// While Settings is open, the sidebar lists its areas under a way back to the mail
+    /// (docs/DESIGN.md, "Settings").
+    fn render_settings_sidebar(
+        &self,
+        settings: &Entity<SettingsScreen>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let shown = settings.read(cx).area();
+        let rows: Vec<_> = Area::ALL
+            .iter()
+            .map(|&area| {
+                let settings = settings.clone();
+                MailboxRow::new(area.label(), area.icon())
+                    .id(SharedString::from(format!("settings/{}", area.label())))
+                    .active(area == shown)
+                    .item(cx)
+                    .on_click(move |_, window, cx| {
+                        settings.update(cx, |settings, cx| settings.show(area, window, cx));
+                    })
+            })
+            .collect();
+        let back = Button::new("settings-back")
+            .outline()
+            .icon(Icon::new(IconName::ArrowLeft))
+            .when(!compact, |button| button.label("Back to mail").w_full())
+            .h(theme::form_control_height())
+            .accessibility_label("Back to mail")
+            .tooltip_with_action("Back to mail", &CloseSettings, Some(settings::KEY_CONTEXT))
+            .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)));
+        Sidebar::new("settings-areas")
+            .w(theme::sidebar_width())
+            .border_r_0()
+            .collapsed(compact)
+            .header(back)
+            .child(
+                SidebarGroup::new("Settings")
+                    .child(SidebarBlock::Menu(Box::new(SidebarMenu::new().children(rows)))),
+            )
+    }
+
     fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
         let in_mailbox = matches!(self.listing, Listing::Place(_));
@@ -2602,9 +2694,11 @@ impl Inbox {
         draft: &LocalDraft,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let files = self.mail.read(cx).pending_agent_files().to_vec();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
+        let background = theme.background;
         v_flex()
             .id("agent-send")
             .flex_1()
@@ -2619,7 +2713,7 @@ impl Inbox {
                     .child(format!("{} asks to send this email", agents::asker(send))),
             )
             .child(div().text_role(TextRole::Chrome).text_color(muted).child(
-                "Via agent. Nothing goes until you approve it: check every recipient and the whole text.",
+                "Via agent. Nothing goes until you approve it: check every recipient, the whole text and every attachment.",
             ))
             .child(
                 v_flex()
@@ -2631,6 +2725,23 @@ impl Inbox {
                             .child(div().text_role(TextRole::Chrome).child(value))
                     })),
             )
+            .when(!files.is_empty(), |card| {
+                let group = AttachmentGroup::new("agent-send-attachments").with_edge_fade(background);
+                card.child(group.children(files.iter().enumerate().map(|(index, file)| {
+                    let media = match &file.preview {
+                        Some(preview) => AttachmentMedia::new().src(preview.clone()),
+                        None => AttachmentMedia::new().child(Icon::new(IconName::File)),
+                    };
+                    Attachment::new()
+                        .id(SharedString::from(format!("agent-send-attachment-{index}")))
+                        .media(media)
+                        .content(
+                            AttachmentContent::new()
+                                .title(AttachmentTitle::new(file.name.clone()))
+                                .description(AttachmentDescription::new(file.description()).tabular_figures()),
+                        )
+                })).flex_wrap())
+            })
             .child(
                 h_flex()
                     .gap(space.sm)
@@ -2640,6 +2751,7 @@ impl Inbox {
                             .small()
                             .icon(Icon::new(IconName::Check))
                             .label("Approve and send")
+                            .disabled(files.len() < draft.attachments.len())
                             .tooltip_with_action(
                                 "Approve and send",
                                 &ApproveAgentSend,
@@ -2838,13 +2950,9 @@ impl Render for Inbox {
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
             .or_else(|| {
-                self.settings
-                    .as_ref()
-                    .map(|settings| settings.clone().into_any_element())
-            })
-            .or_else(|| {
                 self.welcome
                     .as_ref()
+                    .filter(|_| self.settings.is_none())
                     .map(|welcome| welcome.clone().into_any_element())
             })
         {
@@ -2946,7 +3054,10 @@ impl Render for Inbox {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.render_sidebar(compact, window, cx))
+                    .map(|shell| match &self.settings {
+                        Some(settings) => shell.child(self.render_settings_sidebar(settings, compact, cx)),
+                        None => shell.child(self.render_sidebar(compact, window, cx)),
+                    })
                     .child(
                         h_flex()
                             .id("sheet")
@@ -2974,10 +3085,14 @@ impl Render for Inbox {
                                     this.save_list_width(width, cx);
                                 }
                             }))
-                            .when(!one_pane || !work_open, |sheet| {
-                                sheet.child(self.render_list_column(one_pane, cx))
-                            })
-                            .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
+                            .map(|sheet| match &self.settings {
+                                Some(settings) => sheet.child(settings.clone()),
+                                None => sheet
+                                    .when(!one_pane || !work_open, |sheet| {
+                                        sheet.child(self.render_list_column(one_pane, cx))
+                                    })
+                                    .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
+                            }),
                     ),
             )
             .into_any_element()

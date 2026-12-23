@@ -1,10 +1,12 @@
-# Settings (#26) on a demo account, which never syncs: open Settings from the sidebar and go
-# through each section. Pick compact rows and a green accent and see the list change at once
-# behind the screen; write new messages in plain text and switch back (#56); generate a key,
-# find a contact's key online and accept it, and open the import form; turn agents on and look
-# at what they may see; look at About, then at an update ready to install (#273). Then add an
-# account whose server the provider database knows, and one whose server was guessed from DNS,
-# which asks to be checked first. Light and dark at each step.
+# Settings (#26, #263) on a demo account, which never syncs: open Settings from the sidebar and go
+# through each area in the sheet, the sidebar listing the areas (screenshots are named
+# settings-<step>-<area>-<appearance>.png). Open the account's menu, which ends with Remove. Pick
+# compact rows and a green accent, see "Saved", and see the list change once back in the mail;
+# write new messages in plain text and switch back (#56); generate a key, find a contact's key
+# online and accept it, and open the import form; turn agents on and look at what they may see;
+# look at About, then at an update ready to install (#273). Then add an account whose server the
+# provider database knows, and one whose server was guessed from DNS, which asks to be checked
+# first. Light and dark at each step.
 seed 30
 wait-idle
 appearance light
@@ -13,7 +15,13 @@ wait-idle
 screenshot settings-01-accounts-light.png
 appearance dark
 screenshot settings-01-accounts-dark.png
-click 0-1
+click account-menu-1
+wait 300
+screenshot settings-01b-account-menu-dark.png
+appearance light
+screenshot settings-01b-account-menu-light.png
+key escape
+click settings/Appearance
 click density-compact
 click accent-green
 wait 400
@@ -27,18 +35,18 @@ screenshot settings-03-compact-green-light.png
 appearance dark
 screenshot settings-03-compact-green-dark.png
 key ctrl-,
-click 0-2
+click settings/Notifications
 screenshot settings-04-notifications-dark.png
 appearance light
 screenshot settings-04-notifications-light.png
-click 0-3
+click settings/Compose
 click plain-text-default
 screenshot settings-04b-compose-light.png
 appearance dark
 screenshot settings-04b-compose-dark.png
 click plain-text-default
 appearance light
-click 0-4
+click settings/Encryption
 click generate-key-demo1@example.org
 screenshot settings-05-encryption-light.png
 appearance dark
@@ -59,14 +67,14 @@ screenshot settings-06-import-dark.png
 appearance light
 screenshot settings-06-import-light.png
 click cancel-import
-click 0-5
+click settings/Agents
 click agents-enabled
 wait 400
 appearance light
 screenshot settings-07-agents-light.png
 appearance dark
 screenshot settings-07-agents-dark.png
-click 0-6
+click settings/About
 screenshot settings-08-about-dark.png
 appearance light
 screenshot settings-08-about-light.png
@@ -77,16 +85,20 @@ screenshot settings-08-update-ready-light.png
 appearance dark
 screenshot settings-08-update-ready-dark.png
 wait 6000
-click 0-0
+click settings/Accounts
 click settings-add-account
 click setup-email
 type ada@example.com
 click setup-password
 wait-idle
+# The dialog fades in.
+wait 500
 screenshot settings-09-found-light.png
 appearance dark
 screenshot settings-09-found-dark.png
 click cancel-setup
+# The dialog fades out before the next one opens.
+wait 500
 click settings-add-account
 click setup-email
 type grace@example.net
@@ -94,11 +106,12 @@ click setup-password
 type app password
 wait-idle
 click add-account
+wait 500
 screenshot settings-10-check-server-dark.png
 appearance light
 screenshot settings-10-check-server-light.png
 click cancel-setup
-click 0-1
+click settings/Appearance
 click density-comfortable
 click accent-blue
 key escape
@@ -107,7 +120,7 @@ appearance light
 screenshot settings-11-restored-light.png
 # Dusk applies at once and keeps the inbox behind it.
 key ctrl-,
-click 0-1
+click settings/Appearance
 click appearance-dusk
 wait-idle
 screenshot settings-11-appearance-dusk.png
@@ -115,7 +128,7 @@ key escape
 wait-idle
 screenshot settings-11-inbox-dusk.png
 key ctrl-,
-click 0-1
+click settings/Appearance
 click appearance-system
 click appearance-dark
 key escape
@@ -123,6 +136,7 @@ wait-idle
 appearance light
 # Removing the only account asks first, then leaves the setup screen.
 key ctrl-,
+click account-menu-1
 click remove-account-1
 wait 500
 screenshot settings-12-remove-light.png

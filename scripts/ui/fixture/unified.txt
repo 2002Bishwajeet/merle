@@ -12,12 +12,13 @@ click setup-email
 type bob@rust-mail.test
 click setup-password
 type bob-fixture-pw
+wait-idle
 click setup-host
 type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
-click add-account
+key enter
 wait-idle 60000
 click all/Inbox
 wait-idle 60000
@@ -39,6 +40,7 @@ appearance dark
 screenshot unified-03-all-sent-dark.png
 click open-settings
 wait-idle
+click account-menu-3
 click rename-account-3
 # The dialog fades in.
 wait 500
@@ -83,6 +85,7 @@ appearance dark
 screenshot unified-08-all-inboxes-dark.png
 click open-settings
 wait-idle
+click account-menu-3
 click remove-account-3
 wait 500
 screenshot unified-09-remove-dark.png

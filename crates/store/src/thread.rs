@@ -64,16 +64,12 @@ pub(crate) fn assign(
         threads.extend(latest);
     }
     let thread = threads.iter().copied().min().unwrap_or(id);
+    let mut merge = tx.prepare_cached("UPDATE messages SET thread_id = ?1 WHERE thread_id = ?2")?;
     for other in threads.iter().filter(|&&t| t != thread) {
-        tx.execute(
-            "UPDATE messages SET thread_id = ?1 WHERE thread_id = ?2",
-            params![thread, other],
-        )?;
+        merge.execute(params![thread, other])?;
     }
-    tx.execute(
-        "UPDATE messages SET thread_id = ?1, thread_subject = ?2 WHERE id = ?3",
-        params![thread, subject, id],
-    )?;
+    tx.prepare_cached("UPDATE messages SET thread_id = ?1, thread_subject = ?2 WHERE id = ?3")?
+        .execute(params![thread, subject, id])?;
     Ok(())
 }
 

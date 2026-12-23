@@ -166,6 +166,10 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.chart_4 = role(roles.labels[3]);
 
     colors.danger = role(roles.error);
+    colors.button_danger = role(roles.error);
+    colors.button_danger_hover = role(roles.error);
+    colors.button_danger_active = role(roles.error);
+    colors.button_danger_foreground = role(roles.sheet);
     colors
 }
 
@@ -255,11 +259,6 @@ pub fn sidebar_row_height() -> Rems {
 /// The corner radius of the sheet the mail sits on.
 pub fn sheet_radius() -> Pixels {
     px(16.)
-}
-
-/// The width of the account setup form.
-pub fn setup_form_width() -> Rems {
-    rems(28.)
 }
 
 /// The width of the welcome card.
@@ -400,6 +399,16 @@ pub fn quote_height() -> Rems {
     rems(14.)
 }
 
+/// The width of a settings section's label column, beside its panel.
+pub fn settings_label_width() -> Pixels {
+    px(320.)
+}
+
+/// The widest a settings section's panel draws, so its controls stay next to their labels.
+pub fn settings_panel_width() -> Pixels {
+    px(640.)
+}
+
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
@@ -429,8 +438,12 @@ pub enum TextRole {
     List,
     /// The reader's body: 15 with a 1.7 line height, at 400.
     Reader,
-    /// Pane titles and settings section titles: 16/24 at 600.
+    /// Pane titles: 16/24 at 600.
     PaneTitle,
+    /// Settings section titles: 16/24 at 500.
+    SectionTitle,
+    /// Field labels: 14/20 at 500.
+    Label,
     /// The reader's subject: 22/28 at 600.
     Subject,
     /// Onboarding step titles and the settings view title: 24/32 at 600.
@@ -463,6 +476,8 @@ impl TextRole {
             Self::List => (14., 20., FontWeight::NORMAL),
             Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),
             Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
+            Self::SectionTitle => (16., 24., FontWeight::MEDIUM),
+            Self::Label => (14., 20., FontWeight::MEDIUM),
             Self::Subject => (22., 28., FontWeight::SEMIBOLD),
             Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
         }
@@ -694,6 +709,12 @@ mod tests {
             ("primary button", theme.primary_foreground, theme.primary, 4.5),
             ("error text", theme.danger, theme.background, 4.5),
             ("danger button", theme.danger_foreground, theme.danger, 4.5),
+            (
+                "solid danger button",
+                theme.button_danger_foreground,
+                theme.button_danger,
+                4.5,
+            ),
             ("focus ring", theme.ring, theme.background, 3.),
             ("unread dot", theme.primary, theme.background, 3.),
         ];
@@ -926,12 +947,14 @@ mod tests {
         assert!(!light.shadow && !dark.shadow && !dusk.shadow);
     }
 
-    const ROLES: [TextRole; 7] = [
+    const ROLES: [TextRole; 9] = [
         TextRole::Meta,
         TextRole::Chrome,
         TextRole::List,
+        TextRole::Label,
         TextRole::Reader,
         TextRole::PaneTitle,
+        TextRole::SectionTitle,
         TextRole::Subject,
         TextRole::ViewTitle,
     ];
@@ -958,6 +981,37 @@ mod tests {
         .map(|length| pixels(length).round());
         assert_eq!(shell, [48., 32., 40., 560., 24., 36.]);
         assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
+        assert_eq!(
+            (settings_label_width(), settings_panel_width()),
+            (px(320.), px(640.))
+        );
+    }
+
+    #[test]
+    fn a_settings_section_title_is_16_500() {
+        let title = TextRole::SectionTitle;
+        assert_eq!(
+            (pixels(title.size()), pixels(title.line_height()), title.weight()),
+            (16., 24., FontWeight::MEDIUM)
+        );
+    }
+
+    #[test]
+    fn danger_buttons_are_solid_error() {
+        let (light, dark, dusk) = themes();
+        for theme in [light, dark, dusk] {
+            let fills = [
+                theme.button_danger,
+                theme.button_danger_hover,
+                theme.button_danger_active,
+            ];
+            assert_eq!(
+                (fills, theme.button_danger_foreground),
+                ([theme.danger; 3], theme.background),
+                "{}",
+                theme.theme_name()
+            );
+        }
     }
 
     #[test]
@@ -981,8 +1035,10 @@ mod tests {
                 (12., 16., 400.),
                 (13., 18., 400.),
                 (14., 20., 400.),
+                (14., 20., 500.),
                 (15., 25.5, 400.),
                 (16., 24., 600.),
+                (16., 24., 500.),
                 (22., 28., 600.),
                 (24., 32., 600.),
             ]
