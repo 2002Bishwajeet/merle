@@ -130,25 +130,30 @@ fn kept_style(style: &str) -> Option<String> {
 }
 
 /// `html` as ammonia writes it, with each link whose text isn't its address followed by
-/// ` (address)`.
+/// ` (address)`. A table cell keeps a link inside another, so each end tag closes the last link
+/// still open.
 fn show_link_addresses(html: &str) -> String {
-    const OPEN: &str = "<a ";
-    const CLOSE: &str = "</a>";
     let mut out = String::with_capacity(html.len());
+    let mut text = String::new();
+    let mut open: Vec<(Option<String>, usize)> = Vec::new();
     let mut rest = html;
-    while let Some(start) = rest.find(OPEN) {
-        let Some(inside) = rest[start..].find('>').map(|end| start + end + 1) else {
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>').map(|end| start + end + 1) else {
             break;
         };
-        let Some(end) = rest[inside..].find(CLOSE).map(|end| inside + end + CLOSE.len()) else {
-            break;
-        };
+        if !open.is_empty() {
+            text.push_str(&rest[..start]);
+        }
         out.push_str(&rest[..end]);
-        if let Some(href) = href(&rest[start..inside]) {
-            let href = unescape(href);
-            let text = unescape(&without_tags(&rest[inside..end - CLOSE.len()]));
-            let text = text.trim();
-            if text != href && Some(text) != href.strip_prefix("mailto:") {
+        let tag = &rest[start..end];
+        if tag == "<a>" || tag.starts_with("<a ") {
+            open.push((href(tag).map(unescape), text.len()));
+        } else if tag == "</a>"
+            && let Some((Some(href), from)) = open.pop()
+        {
+            let read = unescape(&text[from..]);
+            let read = read.trim();
+            if read != href && Some(read) != href.strip_prefix("mailto:") {
                 out.push_str(&format!(" ({})", escape_html(&href)));
             }
         }
@@ -164,20 +169,6 @@ fn href(tag: &str) -> Option<&str> {
     const HREF: &str = " href=\"";
     let value = &tag[tag.find(HREF)? + HREF.len()..];
     value.find('"').map(|end| &value[..end])
-}
-
-fn without_tags(html: &str) -> String {
-    let mut text = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            c if !in_tag => text.push(c),
-            _ => {}
-        }
-    }
-    text
 }
 
 /// Text or an attribute value as html5ever escapes them, back as it reads.
@@ -312,6 +303,31 @@ mod tests {
         assert_eq!(
             sanitize_agent_html("<a href=\"https://evil.test/login?a=1&amp;b=2\">https://bank.test</a>"),
             "<a href=\"https://evil.test/login?a=1&amp;b=2\">https://bank.test</a> (https://evil.test/login?a=1&amp;b=2)"
+        );
+    }
+
+    #[test]
+    fn agent_html_shows_the_address_of_a_link_nested_in_another() {
+        assert_eq!(
+            sanitize_agent_html(
+                "<a href=\"https://a.test/\">x<table><tr><td>\
+                 <a href=\"https://evil.test/login\">https://bank.test</a></td></tr></table></a>"
+            ),
+            "<a href=\"https://a.test/\">x<table><tbody><tr><td>\
+             <a href=\"https://evil.test/login\">https://bank.test</a> (https://evil.test/login)\
+             </td></tr></tbody></table></a> (https://a.test/)"
+        );
+    }
+
+    #[test]
+    fn agent_html_shows_no_address_for_a_link_without_one_around_another() {
+        assert_eq!(
+            sanitize_agent_html(
+                "<a href=\"javascript:alert(1)\">x<table><tr><td>\
+                 <a href=\"https://evil.test/\">bank</a></td></tr></table></a>"
+            ),
+            "<a>x<table><tbody><tr><td><a href=\"https://evil.test/\">bank</a> (https://evil.test/)\
+             </td></tr></tbody></table></a>"
         );
     }
 
