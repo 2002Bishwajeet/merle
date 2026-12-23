@@ -1796,6 +1796,7 @@ impl Reader {
                         div()
                             .id("remote-bar-text")
                             .min_w_0()
+                            .pr(space.sm)
                             .truncate()
                             .child(text)
                             .when_some(why, |text, why| {
