@@ -210,7 +210,7 @@ pub fn window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
 }
 
-/// The width of the message list column for a saved `width`, held between 22 and 36 rem.
+/// The width of the message list column for a saved `width`, held between 308 and 504 px.
 pub fn message_list_width(width: u32) -> Rems {
     let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
     rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / REM_SIZE)
