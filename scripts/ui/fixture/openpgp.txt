@@ -32,7 +32,7 @@ screenshot openpgp-02-signed-light.png
 key escape
 key escape
 click open-settings
-click 0-4
+click settings/Encryption
 click generate-key-alice@rust-mail.test
 wait-idle
 screenshot openpgp-03-keys-light.png
