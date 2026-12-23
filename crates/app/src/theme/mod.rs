@@ -232,7 +232,7 @@ pub fn one_pane_below() -> Rems {
     rems(1000. / REM_SIZE)
 }
 
-/// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
+/// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
     rems(1120. / REM_SIZE)
@@ -295,7 +295,7 @@ pub fn mark_size() -> (Pixels, Pixels) {
 
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
-    rems(12.)
+    rems(168. / REM_SIZE)
 }
 
 /// The most of a compact row's text the sender column takes, so a narrow list keeps room for
@@ -330,7 +330,7 @@ pub fn dot_lane_width() -> Rems {
 
 /// The least width of a message row's time, so times right-align in one column.
 pub fn time_slot_width() -> Rems {
-    rems(5.)
+    rems(70. / REM_SIZE)
 }
 
 /// The width of a message row's flag slot, held empty when the message isn't flagged.
@@ -361,22 +361,22 @@ pub fn label_tint(theme: &Theme, index: usize) -> Hsla {
 /// The narrowest a message row's snippet draws. With less room beside the subject it wraps onto a
 /// hidden second line rather than drawing a lone ellipsis.
 pub fn snippet_min_width() -> Rems {
-    rems(4.)
+    rems(56. / REM_SIZE)
 }
 
 /// The height of the gallery's mailbox frame. The sidebar lists its rows virtually, so it needs
 /// a definite height to draw them.
 pub fn gallery_mailboxes_height() -> Rems {
-    rems(13.)
+    rems(182. / REM_SIZE)
 }
 
 /// The narrowest the reader header or the remote content bar's text draws before the button
 /// beside it wraps underneath.
 pub fn reader_wrap_width() -> Rems {
-    rems(10.)
+    rems(140. / REM_SIZE)
 }
 
-/// The widest the reader's simplified text runs, 660 px at the base font size, to keep lines
+/// The widest the reader's simplified text runs, 660 px, to keep lines
 /// readable.
 pub fn reader_text_width() -> Rems {
     rems(660. / REM_SIZE)
@@ -385,7 +385,7 @@ pub fn reader_text_width() -> Rems {
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
 /// scrolls and leaves the rest to the message.
 pub fn thread_list_height() -> Rems {
-    rems(12.)
+    rems(168. / REM_SIZE)
 }
 
 /// How far above and below the lines on screen the reader lays out a plain-text body, so a
@@ -402,12 +402,12 @@ pub fn unread_dot_size() -> Rems {
 /// The narrowest the text being typed into a recipient field draws before it wraps under the
 /// chips.
 pub fn recipient_input_width() -> Rems {
-    rems(10.)
+    rems(140. / REM_SIZE)
 }
 
 /// The width of the To, Cc, Bcc and Subject labels in the compose pane.
 pub fn compose_label_width() -> Rems {
-    rems(4.)
+    rems(56. / REM_SIZE)
 }
 
 /// The height of a To, Cc, Bcc or Subject row in the compose pane: the 40 px control height of
@@ -418,7 +418,7 @@ pub fn compose_row_height() -> Rems {
 
 /// The tallest the quoted message below a draft's text grows before it scrolls.
 pub fn quote_height() -> Rems {
-    rems(14.)
+    rems(196. / REM_SIZE)
 }
 
 /// The width of a settings section's label column, beside its panel.
@@ -434,7 +434,7 @@ pub fn settings_panel_width() -> Pixels {
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
-    rems(20.)
+    rems(280. / REM_SIZE)
 }
 
 /// The padding around the Save and Open buttons laid over an image preview.
@@ -452,8 +452,8 @@ const BASE_FONT_SIZE: f32 = 14.;
 /// the root surface the base font size.
 const REM_SIZE: f32 = 16.;
 
-/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of the
-/// theme's base font, so they follow interface zoom with the rest of GPUI Kit.
+/// A row of the type table in docs/DESIGN.md ("Type, shape and space"). Sizes are in rems of
+/// [`REM_SIZE`] pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
     /// Times, counts and group labels: 12/16 at 400, with tabular figures.
