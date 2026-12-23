@@ -5,3 +5,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T06:52:51+05:30	verify	run the driver-flow parse test with --features driver	the driver module only compiles with that feature, so the block matched no test	.harness/verify.sh	fixed
 2026-12-23T07:06:38+05:30	verify	driver flow reader.txt and gallery screenshots opened and checked	light and dark at 1280x800 and 900x700; fixed truncated sender name and 10.5 px xsmall button labels	evidence/253 (local, not committed)	pass
 2026-12-23T07:06:38+05:30	verify	fixture flows not run locally	they need the shared podman fixture and the alice and openpgp flows first; the CI ui job plays them	scripts/ui/fixture/reader.txt	deferred to CI
+2026-12-23T07:13:00+05:30	fix	segmented test reads checked(), chip may wrap under the subject	ButtonGroup children advertise toggled, which snapshots report as checked; the test platform font wraps the chip	/tmp ci-gate verify log	fixed

@@ -2118,8 +2118,8 @@ async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mu
         "the subject is set in 28 px lines: {subject:?}"
     );
     assert!(
-        chip.left() > subject.left() && chip.top() < subject.bottom(),
-        "chip {chip:?}"
+        chip.left() >= subject.left() && chip.top() >= subject.top() && chip.bottom() <= avatar.top(),
+        "the folder chip follows the subject: {chip:?} after {subject:?}"
     );
     assert_eq!(avatar.size, size(px(40.), px(40.)));
     assert!(
@@ -2143,7 +2143,7 @@ async fn original_and_simplified_is_a_segmented_control(cx: &mut TestAppContext)
     let reader = reader(cx, inbox);
     let selected = |cx: &mut TestAppContext| {
         ["show-original", "show-simplified"]
-            .map(|id| find_in(cx, *window, id).and_then(|button| button.selected()))
+            .map(|id| find_in(cx, *window, id).and_then(|button| button.checked()))
     };
     let original = selected(cx);
     click(cx, *window, "show-simplified");
