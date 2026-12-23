@@ -2561,7 +2561,8 @@ async fn the_one_pane_reader_has_a_back_control_to_the_list_at_its_row(cx: &mut 
 
 #[gpui_kit::test]
 async fn archiving_or_deleting_the_thread_open_in_one_pane_shows_the_list(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
     resize(cx, *window, 900., 700.);
     let shown_after = |cx: &mut TestAppContext, key: &str| {
         press(cx, *window, "enter");
@@ -2573,16 +2574,19 @@ async fn archiving_or_deleting_the_thread_open_in_one_pane_shows_the_list(cx: &m
     let archived = shown_after(cx, "e");
     let deleted = shown_after(cx, "#");
     resize(cx, *window, 1280., 800.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
     cx.update_window(*window, |_, window, cx| {
-        let (archive, _) = sidebar_item(window, "demo1@example.org", "Archive");
-        window.click(archive, cx);
+        let (row, _) = sidebar_item(window, "demo1@example.org", "Archive");
+        window.click(row, cx);
     })
     .unwrap();
     resize(cx, *window, 900., 700.);
-    let nothing_to_move = shown_after(cx, "e");
+    let listed = cx.update(|cx| inbox.read(cx).current_mailbox());
+    let already_archived = shown_after(cx, "e");
     assert_eq!(
-        (archived, deleted, nothing_to_move),
-        ((true, true), (true, true), (true, false))
+        (archived, deleted, listed, already_archived),
+        ((true, true), (true, true), Some(archive), (true, false))
     );
 }
 
