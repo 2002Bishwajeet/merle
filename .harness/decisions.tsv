@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1798004362	start	new branch from origin/main	-	-	ok
+1798004362	implement	port 16px rem plugin from 4ad3d6d; start() clears progress; recipients selected uses selected_fill	brief	crates/app	clippy ok; app tests run in CI

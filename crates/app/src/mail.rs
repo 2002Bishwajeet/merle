@@ -879,6 +879,7 @@ impl Mail {
                 return;
             }
         };
+        state.progress = None;
         let login = Login::new(&state.account, credential, self.profile.tls.clone());
         let submission = Submission {
             account: state.account.clone(),
@@ -3824,6 +3825,38 @@ mod tests {
         })
         .await;
         assert_eq!(smtp, office365());
+    }
+
+    #[gpui_kit::test]
+    async fn a_restart_clears_the_previous_syncs_progress(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let adding = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(FakeServer::new("ada", "secret"));
+            mail.add_account(
+                NewAccount {
+                    password: "secret".into(),
+                    ..edited(&account, "ada", "")
+                },
+                cx,
+            )
+        });
+        adding.await.unwrap();
+        let after = mail.update(cx, |mail, _| {
+            mail.accounts[0].progress = Some(SyncProgress {
+                mailbox: "INBOX".into(),
+                done: 3,
+                total: 9,
+            });
+            mail.start(0, "secret".into());
+            let after = mail.accounts[0].progress.clone();
+            mail.runtime = None;
+            after
+        });
+        drop(server);
+        assert_eq!(after, None);
     }
 
     #[gpui_kit::test]
