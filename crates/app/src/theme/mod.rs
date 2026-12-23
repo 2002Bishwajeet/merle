@@ -11,7 +11,7 @@ mod palette;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use engine::{Accent, Appearance, Density, Settings};
+use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
     App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
@@ -188,9 +188,26 @@ pub fn window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
 }
 
-/// The width of the message list column beside the reader.
-pub fn message_list_width() -> Rems {
-    rems(24.)
+/// The width of the message list column for a saved `width`, held between 22 and 36 rem.
+pub fn message_list_width(width: u32) -> Rems {
+    let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
+    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / BASE_FONT_SIZE)
+}
+
+/// The list column's width for a pointer `from_edge` pixels from its left edge, in the pixels
+/// `Settings::list_width` keeps, held between 22 and 36 rem.
+pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
+    let base = f32::from(from_edge) / f32::from(rem_size) * BASE_FONT_SIZE;
+    #[rustfmt::skip]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: held at 0 or more, and a pixel width is far below u32::MAX
+    let width = base.round().max(0.) as u32;
+    width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+}
+
+/// Below this window width, 1000 px at the base font size, one pane shows at a time: the list,
+/// or the reader over it.
+pub fn one_pane_below() -> Rems {
+    rems(1000. / BASE_FONT_SIZE)
 }
 
 /// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
@@ -227,6 +244,11 @@ pub fn top_bar_mark_size() -> Rems {
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
 pub fn sidebar_width() -> Pixels {
     px(232.)
+}
+
+/// The width of the icon rail the sidebar shrinks to; the sidebar itself is 48 px, centred in it.
+pub fn rail_width() -> Pixels {
+    px(56.)
 }
 
 /// The height of a sidebar row.
@@ -336,6 +358,39 @@ pub fn reader_wrap_width() -> Rems {
 /// readable.
 pub fn reader_text_width() -> Rems {
     rems(660. / BASE_FONT_SIZE)
+}
+
+/// The reader's padding on every side, inside the 36–48 px docs/DESIGN.md gives it.
+pub fn reader_inset() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
+/// The widest a block of the reader draws, its inset on both sides around the body's
+/// [`reader_text_width`], so the header, bars and body share one centred column.
+pub fn reader_column_width() -> Rems {
+    rems((660. + 2. * 40.) / BASE_FONT_SIZE)
+}
+
+/// The most of the reader header's sender line the name takes, so the address beside it is
+/// what shortens first.
+pub fn reader_sender_max_width() -> DefiniteLength {
+    relative(0.6)
+}
+
+/// The diameter of the sender's avatar in the reader header.
+pub fn reader_avatar_size() -> Rems {
+    rems(40. / BASE_FONT_SIZE)
+}
+
+/// The height of the reader's one-line remote content bar.
+pub fn remote_bar_height() -> Rems {
+    rems(28. / BASE_FONT_SIZE)
+}
+
+/// Below this window width, 1200 px at the base font size, the reader toolbar's buttons drop
+/// their labels and keep their icons and tooltips.
+pub fn toolbar_labels_from() -> Rems {
+    rems(1200. / BASE_FONT_SIZE)
 }
 
 /// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
@@ -495,6 +550,23 @@ mod tests {
     use gpui_kit::{Hsla, Rgba};
 
     use super::*;
+
+    #[test]
+    fn list_width_breakpoints_and_drag_stay_between_22_and_36_rem() {
+        let rem = px(BASE_FONT_SIZE);
+        let at = |pixels: f32| list_width_at(px(pixels), rem);
+        assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
+        assert_eq!(list_width_at(px(2. * 392.), px(2. * BASE_FONT_SIZE)), 392);
+        assert_eq!(
+            (
+                message_list_width(0),
+                message_list_width(392),
+                message_list_width(u32::MAX)
+            ),
+            (rems(22.), rems(28.), rems(36.))
+        );
+        assert_eq!(one_pane_below(), rems(1000. / BASE_FONT_SIZE));
+    }
 
     fn themes() -> (Theme, Theme, Theme) {
         themes_with(Accent::default())
@@ -931,6 +1003,14 @@ mod tests {
     fn the_pixel_widths_in_design_md_hold_at_the_base_font_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
         assert_eq!(pixels(reader_text_width()).round(), 660.);
+        let reader = [
+            reader_inset(),
+            reader_avatar_size(),
+            remote_bar_height(),
+            toolbar_labels_from(),
+        ]
+        .map(|length| pixels(length).round());
+        assert_eq!(reader, [40., 40., 28., 1200.]);
         let shell = [
             header_height(),
             control_height(),

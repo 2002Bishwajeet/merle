@@ -13,6 +13,8 @@ const LIMITS: Limits = Limits {
     time: Duration::from_secs(90),
 };
 const NEXT_SESSION: Duration = Duration::from_secs(15);
+/// The longest LOGIN-DELAY obeyed, so a server asking for more can't stop the polls.
+const MAX_LOGIN_DELAY: Duration = Duration::from_secs(60 * 60);
 const MAX_DOWNLOAD_SIZE: u64 = 64 * 1024 * 1024;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -240,7 +242,7 @@ where
         let polled = match connect().await {
             Ok(mut pop3) => {
                 pacing.signed_in();
-                login_delay = pop3.login_delay().unwrap_or_default();
+                login_delay = pop3.login_delay().unwrap_or_default().min(MAX_LOGIN_DELAY);
                 poll(
                     &mut pop3,
                     store,
@@ -823,6 +825,15 @@ mod tests {
             watched.sleeps,
             [Duration::from_secs(120), Duration::from_secs(180)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_huge_login_delay_is_clamped_to_an_hour() {
+        let log = Log::default();
+        let mut pop3 = FakePop3::new(&log, &["a"]);
+        pop3.login_delay = Some(Duration::from_secs(u64::MAX));
+        let watched = watch(vec![Ok(pop3)], true).await;
+        assert_eq!(watched.sleeps, [MAX_LOGIN_DELAY, Duration::ZERO]);
     }
 
     #[tokio::test]
