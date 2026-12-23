@@ -6,10 +6,12 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, Error, Flags, LocalDraft, MailKey, MailboxId, MailboxRole,
-    MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Error, Flags, LocalDraft, MailKey,
+    MailboxId, MailboxRole, MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid,
+    UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
@@ -19,6 +21,7 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -26,8 +29,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
+    Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Empty, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity,
     Window, actions, div, prelude::FluentBuilder as _, svg,
 };
@@ -368,7 +371,24 @@ pub struct Inbox {
     last_undo: Option<Undoable>,
     /// Ends the undo-send window of the last send.
     send_window: Option<Task<()>>,
+    /// Below the one-pane width, the reader is open over the list.
+    reading: bool,
+    /// The window is narrower than one pane's width, as of the last render.
+    one_pane: bool,
+    /// The list column's width in pixels at the base font size while its edge is dragged, until
+    /// the drop saves it.
+    dragging_list: Option<u32>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What dragging the list column's edge carries.
+#[derive(Clone)]
+struct ResizeList;
+
+impl Render for ResizeList {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 impl Inbox {
@@ -424,6 +444,9 @@ impl Inbox {
             opening: None,
             last_undo: None,
             send_window: None,
+            reading: false,
+            one_pane: false,
+            dragging_list: None,
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
@@ -456,6 +479,11 @@ impl Inbox {
     /// Row of the selected message, if any.
     pub fn selected_row(&self, cx: &App) -> Option<usize> {
         self.list.read(cx).selected_index().map(|index| index.row)
+    }
+
+    /// How far the list is scrolled, for tests of a list that is hidden and shown again.
+    pub fn list_scroll_offset(&self, cx: &App) -> Pixels {
+        self.list.read(cx).scroll_handle().base_handle().offset().y
     }
 
     /// The newest message of the thread at `row`, for the driver to drag.
@@ -845,6 +873,7 @@ impl Inbox {
 
     pub(crate) fn select(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.current = Some(place);
+        self.reading = false;
         self.show_local(None, window, cx);
     }
 
@@ -1030,6 +1059,7 @@ impl Inbox {
                 self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
+                self.open_reader(window, cx);
                 self.show_selected(cx);
                 self.mark_shown_read(window, cx);
             }
@@ -1189,6 +1219,44 @@ impl Inbox {
             }
         }
         self.refresh(window, cx);
+    }
+
+    /// Puts the reader over the list when the window has room for one pane only.
+    fn open_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.one_pane && !self.reading {
+            self.reading = true;
+            self.reader.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Esc in the reader of a one-pane window: back to the list, at the row and scroll it had.
+    fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closing = self.one_pane && self.reading;
+        if closing {
+            self.reading = false;
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
+        closing
+    }
+
+    /// The list column's width in pixels at the base font size, as dragged or saved.
+    pub fn list_width(&self, cx: &App) -> u32 {
+        self.dragging_list
+            .unwrap_or_else(|| self.mail.read(cx).settings().list_width)
+    }
+
+    /// Saves the list column's width, held between 22 and 36 rem.
+    pub fn save_list_width(&mut self, width: u32, cx: &mut Context<Self>) {
+        self.dragging_list = None;
+        let saved = self.mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.list_width = width, cx)
+        });
+        if let Err(error) = saved {
+            log::warn!("can't save the list width: {error}");
+        }
+        cx.notify();
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2349,7 +2417,7 @@ impl Inbox {
             .accessibility_label("Compose")
             .tooltip_with_action("Compose", &NewMessage, Some(WINDOW_KEY_CONTEXT))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewMessage), cx));
-        Sidebar::new("mailboxes")
+        let sidebar = Sidebar::new("mailboxes")
             .w(theme::sidebar_width())
             .border_r_0()
             .collapsed(compact)
@@ -2363,7 +2431,11 @@ impl Inbox {
                         window,
                         cx,
                     )),
-            )
+            );
+        h_flex()
+            .flex_shrink_0()
+            .when(compact, |rail| rail.w(theme::rail_width()).justify_center())
+            .child(sidebar)
     }
 
     /// While Settings is open, the sidebar lists its areas under a way back to the mail
@@ -2407,7 +2479,7 @@ impl Inbox {
             )
     }
 
-    fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
         let in_mailbox = matches!(self.listing, Listing::Place(_));
         let title = match (self.local, self.current) {
@@ -2428,13 +2500,29 @@ impl Inbox {
             (false, rows, _) => format!("{rows} messages"),
             (true, _, unread) => format!("{unread} unread"),
         };
+        let width = self.list_width(cx);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let edge = cx.entity().downgrade();
         v_flex()
-            .w(theme::message_list_width())
-            .flex_shrink_0()
-            .border_r_1()
-            .border_color(theme.border)
+            .id("list-column")
+            .test_support()
+            .when(one_pane, |column| column.flex_1().min_w_0())
+            .when(!one_pane, |column| {
+                column
+                    .w(theme::message_list_width(width))
+                    .flex_shrink_0()
+                    .relative()
+                    .child(
+                        resize_handle("list-edge", Axis::Horizontal)
+                            .inside(HandleEdge::Trailing)
+                            .on_drag(ResizeList, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            .on_double_click(move |_, _, cx| {
+                                edge.update(cx, |inbox, cx| inbox.save_list_width(DEFAULT_LIST_WIDTH, cx))
+                                    .ok();
+                            }),
+                    )
+            })
             .child(
                 v_flex()
                     .px(space.md)
@@ -2884,6 +2972,10 @@ impl Render for Inbox {
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
+        let one_pane = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        self.one_pane = one_pane;
+        let work_open =
+            self.reading || self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
         let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
@@ -2952,6 +3044,9 @@ impl Render for Inbox {
             )
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
+                if this.close_reader(window, cx) {
+                    return;
+                }
                 this.list.update(cx, |list, cx| {
                     list.delegate_mut().clear_checked();
                     list.focus(window, cx);
@@ -2984,11 +3079,26 @@ impl Render for Inbox {
                             .border_color(border)
                             .rounded(theme::sheet_radius())
                             .overflow_hidden()
+                            .on_drag_move(cx.listener(
+                                |this, event: &DragMoveEvent<ResizeList>, window, cx| {
+                                    let from_edge = event.event.position.x - event.bounds.left();
+                                    this.dragging_list =
+                                        Some(theme::list_width_at(from_edge, window.rem_size()));
+                                    cx.notify();
+                                },
+                            ))
+                            .on_drop(cx.listener(|this, _: &ResizeList, _, cx| {
+                                if let Some(width) = this.dragging_list {
+                                    this.save_list_width(width, cx);
+                                }
+                            }))
                             .map(|sheet| match &self.settings {
                                 Some(settings) => sheet.child(settings.clone()),
                                 None => sheet
-                                    .child(self.render_list_column(cx))
-                                    .child(self.render_work(cx)),
+                                    .when(!one_pane || !work_open, |sheet| {
+                                        sheet.child(self.render_list_column(one_pane, cx))
+                                    })
+                                    .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(cx))),
                             }),
                     ),
             )

@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1798004362	start	new branch from origin/main	-	-	ok
 1798004362	implement	port 16px rem plugin from 4ad3d6d; start() clears progress; recipients selected uses selected_fill	brief	crates/app	clippy ok; app tests run in CI
+2026-12-23T11:40:52+05:30	fix	merged origin/main; kept list width in 14-per-rem units, one_pane_below at 1000/REM_SIZE	#463 list width rems/14 stays 22-36 rem at 16px rem; breakpoint stays 1000px	crates/app/src/theme/mod.rs	merged
