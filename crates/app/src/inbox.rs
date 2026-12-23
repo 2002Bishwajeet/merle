@@ -3112,7 +3112,9 @@ impl Render for Inbox {
                                     .when(!one_pane || !work_open, |sheet| {
                                         sheet.child(self.render_list_column(one_pane, cx))
                                     })
-                                    .when(!one_pane || work_open, |sheet| sheet.child(self.render_work(window, cx))),
+                                    .when(!one_pane || work_open, |sheet| {
+                                        sheet.child(self.render_work(window, cx))
+                                    }),
                             }),
                     ),
             )
