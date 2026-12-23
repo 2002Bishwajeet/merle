@@ -3370,16 +3370,25 @@ mod tests {
         let (directory, _, mut store, server, message) = synced_with(&raw);
         let download = report_download(&directory, AccountId(1), message, &raw);
         let (release, blocked) = std::sync::mpsc::channel::<()>();
-        let keeping = std::thread::spawn(move || {
-            blocked.recv().ok();
-        });
+        let (started, kept_at) = std::sync::mpsc::channel::<bool>();
+        let to = download.to.clone();
+        let keeping = std::sync::Mutex::new(None);
         let result = on_server(&server, async |imap| {
-            stream_then_keep(imap, &mut store, &download, || ()).await
+            stream_then_keep(imap, &mut store, &download, || {
+                started.send(to.exists()).ok();
+                *keeping.lock().unwrap() = Some(std::thread::spawn(move || {
+                    blocked.recv().ok();
+                }));
+            })
+            .await
         });
+        let keeping = keeping.lock().unwrap().take().unwrap();
         let written = std::fs::read(&download.to).unwrap();
-        assert!(!keeping.is_finished());
         let expected = mail_mime::part_content(&raw, &download.attachment.part).unwrap();
-        assert_eq!((result, written == expected), (Ok(()), true));
+        assert_eq!(
+            (result, written == expected, kept_at.recv(), keeping.is_finished()),
+            (Ok(()), true, Ok(true), false)
+        );
         drop(release);
         keeping.join().unwrap();
     }
