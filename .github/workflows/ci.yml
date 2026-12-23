@@ -227,10 +227,23 @@ jobs:
             echo "<!-- ci-screenshots -->"
             echo "### UI screenshots at ${SHA:0:7}"
             echo
+            # A grid: one row per screen, light and dark side by side; each picture links to the full size.
+            cell() { [ -n "$1" ] && echo "<td width=\"50%\"><a href=\"${base}/$1\"><img src=\"${base}/$1\" width=\"100%\" alt=\"${1%.png}\"></a></td>" || echo "<td></td>"; }
+            declare -A seen=()
+            echo "<table>"
+            echo "<tr><th></th><th>Light</th><th>Dark</th></tr>"
             for f in "${pngs[@]}"; do
-              rel=${f#evidence/}
-              echo "<details open><summary>${rel%.png}</summary>"; echo; echo "![${rel%.png}](${base}/${rel})"; echo; echo "</details>"
+              rel=${f#evidence/}; stem=${rel%.png}; key=${stem%-light}; key=${key%-dark}
+              [ -n "${seen[$key]:-}" ] && continue; seen[$key]=1
+              light= dark= other=
+              [ -f "../evidence/$key-light.png" ] && light="$key-light.png"
+              [ -f "../evidence/$key-dark.png" ] && dark="$key-dark.png"
+              [ -z "$light$dark" ] && other="$rel"
+              echo "<tr><td><sub>${key}</sub></td>"
+              if [ -n "$other" ]; then cell "$other"; echo "<td></td>"; else cell "$light"; cell "$dark"; fi
+              echo "</tr>"
             done
+            echo "</table>"
           } > ../comment.md
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- ci-screenshots -->")) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null
