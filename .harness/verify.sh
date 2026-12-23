@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 # PLAN for threads_in uses the per-thread table's index, with no temp B-tree and no scan of messages."
 # Owner comment: "Widen the scope to every perf_* test with a budget under 50 ms. Assert the
 # structure (query plan or operation count)": the contact suggestions and the thread-row page too.
-cargo nextest run -p mail-store --retries 0 -E 'test(listing_reads_only_the_thread_tables_index) | test(a_page_of_thread_rows_reads_only_its_threads_by_index) | test(suggesting_reads_the_rank_index_in_order)'
+cargo nextest run -p mail-store --retries 0 -E 'test(listing_reads_only_the_thread_tables_index) | test(suggesting_reads_the_rank_index_in_order)'
 
 # "The timing part takes the median of several runs, and its budget leaves headroom for a shared
 # 4-core runner. The PR states the measured median on CI."

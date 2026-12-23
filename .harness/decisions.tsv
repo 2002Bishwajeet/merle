@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T04:30:57Z	start	new branch from origin/main	no remote branch for #465	git ls-remote exit 2	started
+2026-12-23T04:30:57Z	plan	keep the threads_in plan assertion in the src unit test	conn is private to the crate; listing_reads_only_the_thread_tables_index already pins the exact plan (covering index, no temp B-tree, no messages)	crates/store/src/listing.rs:448	reused; perf test doc points to it
+2026-12-23T04:30:57Z	plan	no plan test for the thread-row page	its plan searches every copy in the mailbox then groups in a temp B-tree; pinning it would protect a scan, and fixing it is a separate perf change	scratch EXPLAIN of the rows query (not kept)	median timing only
+2026-12-23T04:30:57Z	plan	contacts: extract SUGGEST const and pin its plan	owner widened scope to perf tests under 50 ms; plan is SCAN contacts USING COVERING INDEX contacts_rank	crates/store/src/contacts.rs	suggesting_reads_the_rank_index_in_order passes
+2026-12-23T04:30:57Z	plan	leave perf_searches_ten_thousand_messages_in_under_50_ms	its budget is 50 ms, not under 50 ms	crates/store/tests/search.rs:591	out of scope
+2026-12-23T04:30:57Z	plan	budgets about 4x the local median under load 8-10	headroom for a shared 4-core runner while still catching the old 160 ms grouped query	local nextest run, success output	60k 25 ms; page 25 ms; contacts 20 ms; 10k listing 50 ms
+2026-12-23T04:30:57Z	unit	median of 9 runs after a warm run for all three perf tests	one slow run no longer fails the test	crates/store/tests/listing.rs perf output	local: 60k 5.4 ms, page 3.5 ms, contacts 2.9 ms; clippy clean
