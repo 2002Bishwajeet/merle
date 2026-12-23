@@ -40,6 +40,7 @@ use image::RgbaImage;
 use mail_mime::SanitizedHtml;
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
 
+use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
 use crate::components::{BodyNotice, Density, EmptyState, MessageRow, ReaderHeader, Trust};
 use crate::mail::{Download, Transfer};
@@ -791,6 +792,37 @@ impl Reader {
             }
             body => body.notice(),
         }
+    }
+
+    /// Whether the HTML body of `message`, quoted history included, is on screen down to its end: laid
+    /// out, painted and scrolled there, or without any text.
+    pub(crate) fn shows_end(&self, message: MessageId) -> bool {
+        let Some(shown) = self.message.as_ref().filter(|shown| shown.message == message) else {
+            return false;
+        };
+        if matches!(shown.body, Body::Empty) {
+            return true;
+        }
+        if self.notice().is_some() || (shown.body.quotes() && !self.quoted) {
+            return false;
+        }
+        let (height, range) = (self.scroll.bounds().size.height, self.scroll.max_offset().y);
+        let drawn = match &self.page {
+            Some(page) if self.shows_page() => {
+                let last = page.layout.tiles().saturating_sub(1);
+                let laid_out = f32::from(range + height) + 1. >= page.layout.height;
+                laid_out
+                    && !page.layout.truncated
+                    && self.target() == Some(page.target)
+                    && page
+                        .visible
+                        .clone()
+                        .chain([last])
+                        .all(|tile| page.tiles.contains_key(&tile))
+            }
+            _ => self.markdown.is_some(),
+        };
+        drawn && height > Pixels::ZERO && seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
     }
 
     /// The HTML on screen: without its quoted history unless that is shown.

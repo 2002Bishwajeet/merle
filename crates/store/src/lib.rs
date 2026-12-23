@@ -40,6 +40,8 @@ pub use key::{
     password_login, profile_directory,
 };
 pub use listing::ThreadRow;
+#[cfg(any(test, feature = "testing"))]
+pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
@@ -109,7 +111,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0030_mailbox_threads.sql"),
     include_str!("../migrations/0031_drafts_owed.sql"),
     include_str!("../migrations/0032_agent_changes.sql"),
-    include_str!("../migrations/0033_written_html.sql"),
+    include_str!("../migrations/0033_attachment_charsets.sql"),
+    include_str!("../migrations/0034_written_html.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
