@@ -110,7 +110,7 @@ pub(crate) fn builder() -> Builder<'static> {
 
 /// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
 /// and their text kept.
-fn cut_deep_nesting(html: &str) -> String {
+pub(crate) fn cut_deep_nesting(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut kept = Vec::new();
     let mut rest = html;

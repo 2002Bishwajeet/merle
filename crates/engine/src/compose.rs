@@ -65,6 +65,9 @@ pub struct LocalDraft {
     pub quoted: String,
     /// The same as HTML, when the original had HTML: what a rich draft sends.
     pub quoted_html: String,
+    /// HTML an agent wrote, sanitised: sent in place of HTML made from `text`, which is then its
+    /// plain-text part as it stands.
+    pub written_html: String,
     /// The images the text shows.
     pub inline: Vec<InlineImage>,
     pub in_reply_to: Option<String>,
@@ -96,6 +99,7 @@ impl LocalDraft {
             plain: false,
             quoted: String::new(),
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),

@@ -1,6 +1,7 @@
 //! What agents may attach to a draft or a send (#416): at most [`ATTACHMENTS_MAX`] files and
 //! [`LARGE_ATTACHMENTS`] bytes, under names safe on every system, of the type their bytes show,
-//! and no program or script unless the user allows them.
+//! and no program or script unless the user allows them. An image with a `content_id` goes
+//! inline, shown where the body names it as `cid:` (#417), and counts toward the same limits.
 
 use base64::Engine as _;
 use engine::LARGE_ATTACHMENTS;
@@ -27,6 +28,9 @@ pub struct Given {
     pub content_type: String,
     /// Its bytes, base64-encoded (RFC 4648, with padding).
     pub data_base64: String,
+    /// Shows this image inline instead: a markdown body or html names it as cid:<content_id>.
+    /// Letters, digits and . _ @ - only.
+    pub content_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -36,6 +40,17 @@ pub struct Forwarded {
     pub from_message: u64,
     /// Which of its attachments, as read_message lists them, from 0.
     pub index: usize,
+    /// Shows this image inline instead, as for given files.
+    pub content_id: Option<String>,
+}
+
+impl Attachment {
+    pub fn content_id(&self) -> Option<&str> {
+        match self {
+            Attachment::Given(given) => given.content_id.as_deref(),
+            Attachment::Forwarded(forwarded) => forwarded.content_id.as_deref(),
+        }
+    }
 }
 
 /// Why an attachment was refused.
@@ -60,6 +75,47 @@ pub enum Refused {
     NoSuchAttachment { message: u64, index: usize },
     #[error("Message {0} is encrypted: its attachments can't be attached.")]
     Encrypted(u64),
+    #[error(
+        "{0:?} is not a content_id: use at most {CONTENT_ID_MAX} letters, digits and . _ @ - only."
+    )]
+    BadContentId(String),
+    #[error("Two inline images have the content_id {0:?}.")]
+    ContentIdTwice(String),
+    #[error(
+        "The inline image {0:?} is not shown: put <img src=\"cid:{0}\"> in html, or ![name](cid:{0}) \
+         in a body with format markdown."
+    )]
+    NotShown(String),
+    #[error("{0:?} is shown inline, so it must be a PNG, JPEG, GIF or WebP image.")]
+    NotAnImage(String),
+}
+
+const CONTENT_ID_MAX: usize = 100;
+
+/// The types an inline image may be: those every mail reader shows, and no SVG, which can carry
+/// scripts.
+pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Refuses inline images of `given` whose content_id is malformed, repeated, or not shown in
+/// `html`, the HTML the message sends; a plain-text message shows none.
+pub fn check_inline(given: &[Attachment], html: &str) -> Result<(), Refused> {
+    let mut seen = Vec::new();
+    for id in given.iter().filter_map(Attachment::content_id) {
+        let valid = !id.is_empty()
+            && id.len() <= CONTENT_ID_MAX
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b));
+        if !valid {
+            return Err(Refused::BadContentId(id.to_owned()));
+        }
+        if seen.contains(&id) {
+            return Err(Refused::ContentIdTwice(id.to_owned()));
+        }
+        if !html.contains(&format!("cid:{id}")) {
+            return Err(Refused::NotShown(id.to_owned()));
+        }
+        seen.push(id);
+    }
+    Ok(())
 }
 
 impl From<Refused> for String {
@@ -188,6 +244,44 @@ mod tests {
         let mut total = Total::default();
         let first = total.add(15_000_000);
         assert_eq!((first, total.add(5_000_001)), (Ok(()), Err(Refused::TooLarge)));
+    }
+
+    fn inline(content_id: &str) -> Attachment {
+        Attachment::Given(Given {
+            filename: "chart.png".into(),
+            content_type: "image/png".into(),
+            data_base64: String::new(),
+            content_id: Some(content_id.into()),
+        })
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_need_it_shown() {
+        assert_eq!(
+            check_inline(&[inline("chart@x")], "<p>no image</p>"),
+            Err(Refused::NotShown("chart@x".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_take_a_clean_content_id() {
+        assert_eq!(
+            check_inline(&[inline("a\"><b")], "cid:a\"><b"),
+            Err(Refused::BadContentId("a\"><b".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_catch_a_repeated_content_id() {
+        assert_eq!(
+            check_inline(&[inline("a"), inline("a")], "cid:a"),
+            Err(Refused::ContentIdTwice("a".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_leave_a_shown_inline_image_alone() {
+        assert_eq!(check_inline(&[inline("chart@x")], "<img src=\"cid:chart@x\">"), Ok(()));
     }
 
     #[test]

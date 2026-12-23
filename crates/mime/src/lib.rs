@@ -10,6 +10,7 @@ mod quote;
 mod rich;
 mod sanitize;
 mod unsubscribe;
+mod written;
 
 pub use agent::AgentText;
 pub use build::{
@@ -27,3 +28,4 @@ pub use quote::{html_quote_start, text_quote_start};
 pub use rich::{markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html};
 pub use unsubscribe::Unsubscribe;
+pub use written::sanitize_agent_html;

@@ -18,7 +18,7 @@ pub const UNDO_SEND_MIN: u32 = 5;
 pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
@@ -255,7 +255,7 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
     };
     tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
     ))?
     .execute(params![
         draft.id,
@@ -277,6 +277,7 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
         draft.sign,
         draft.plain,
         draft.quoted_html,
+        draft.written_html,
         unix_seconds(SystemTime::now()),
     ])?;
     put_images(tx, draft)?;
@@ -360,6 +361,7 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         sign: row.get(16)?,
         plain: row.get(17)?,
         quoted_html: row.get(18)?,
+        written_html: row.get(19)?,
         inline: Vec::new(),
     })
 }
@@ -454,6 +456,7 @@ pub(crate) mod tests {
             plain: false,
             quoted: "\n\nOn Monday, Bob wrote:\n> Lunch?".into(),
             quoted_html: "<p>On Monday, Bob wrote:</p><blockquote>Lunch?</blockquote>".into(),
+            written_html: "<p>Sounds <strong>good</strong>.</p>".into(),
             inline: vec![image("a@x"), image("b@x")],
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],

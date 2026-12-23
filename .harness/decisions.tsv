@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T06:29:44+05:30	start	new branch from origin/main	no remote branch for #417	53fa48b	contract committed
+2026-12-23T06:29:44+05:30	design	agent HTML kept sanitised in new LocalDraft/Draft field written_html; text holds its plain-text part	LocalDraft can only carry Markdown today; round-tripping HTML through Markdown loses tables and styles	crates/engine/src/compose.rs	planned
+2026-12-23T07:04:09+05:30	unit	mime sanitiser + Draft.written_html + MCP format/html/inline cid	core of the issue, testable locally	crates/mcp/tests/formats.rs	mail-mcp/mail-store/mail-mime 908 tests pass; clippy clean
