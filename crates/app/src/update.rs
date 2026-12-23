@@ -15,14 +15,13 @@ use cargo_packager_updater::{Config, Error, Update, UpdaterBuilder};
 use engine::Settings;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
-use gpui_kit::{Anchor, App, AsyncApp, Entity, Global, WeakEntity};
+use gpui_kit::{Anchor, App, AsyncApp, Context, Entity, Global, WeakEntity};
 use tempfile::NamedTempFile;
 
 use crate::mail::Mail;
-use crate::settings;
+use crate::settings::{self, Field, Section, SettingsScreen};
 
 /// The manifest the release workflow attaches to every release. GitHub redirects this to the
 /// newest release that isn't a pre-release.
@@ -404,54 +403,43 @@ fn restart(cx: &mut App) {
     .detach();
 }
 
-/// The About page's updates: the daily check's switch, where the updater is, and Check now, or
+/// The About view's updates: the daily check's switch, where the updater is, and Check now, or
 /// Restart to update once an update is ready.
-pub(crate) fn about_group(mail: &Entity<Mail>, cx: &App) -> SettingGroup {
+pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
     let state = cx.try_global::<Updates>().map(|updates| &updates.state);
-    let mut status = SettingItem::new(
-        headline(state),
-        SettingField::render(|_, _, cx| {
-            let state = cx.try_global::<Updates>().map(|updates| &updates.state);
-            if matches!(state, Some(State::Ready(_))) {
-                Button::new("restart-to-update")
-                    .primary()
-                    .small()
-                    .label(RESTART)
-                    .on_click(|_, _, cx| restart(cx))
-            } else {
-                Button::new("check-now")
-                    .small()
-                    .label("Check now")
-                    .disabled(state.is_none_or(State::busy))
-                    .on_click(|_, _, cx| check_now(cx))
-            }
-        }),
-    );
+    let action = if matches!(state, Some(State::Ready(_))) {
+        Button::new("restart-to-update")
+            .primary()
+            .label(RESTART)
+            .on_click(|_, _, cx| restart(cx))
+    } else {
+        Button::new("check-now")
+            .outline()
+            .label("Check now")
+            .disabled(state.is_none_or(State::busy))
+            .on_click(|_, _, cx| check_now(cx))
+    };
+    let mut status = Field::new(headline(state)).control(action);
     if matches!(state, Some(State::Available(_))) {
         status = status.description(format!("{PACKAGE_MANAGER}."));
     }
-    let mail = mail.clone();
-    SettingGroup::new()
-        .title("Updates")
-        .item(
-            SettingItem::new(
-                "Check for updates automatically",
-                SettingField::render(move |_, _, cx| {
-                    let mail = mail.clone();
-                    Switch::new("check-updates")
-                        .checked(mail.read(cx).settings().check_updates)
-                        .on_click(move |on, _, cx| {
-                            settings::change(&mail, cx, |settings: &mut Settings| {
-                                settings.check_updates = *on;
-                            });
-                        })
-                }),
-            )
-            .description(
-                "Once a day, from GitHub. Updates download in the background and install when you restart.",
-            ),
+    let automatic = Switch::new("check-updates")
+        .small()
+        .checked(settings::checks_updates(cx))
+        .on_click(cx.listener(|screen, on: &bool, _, cx| {
+            let on = *on;
+            screen.save(|settings: &mut Settings| settings.check_updates = on, cx);
+        }));
+    Section::new("Updates")
+        .description("Merle checks GitHub for a newer version.")
+        .child(
+            Field::new("Check for updates automatically")
+                .description(
+                    "Once a day, from GitHub. Updates download in the background and install when you restart.",
+                )
+                .control(automatic),
         )
-        .item(status)
+        .child(status)
 }
 
 #[cfg(test)]
@@ -465,7 +453,7 @@ mod tests {
 
     use super::*;
     use crate::Profile;
-    use crate::settings::SettingsScreen;
+    use crate::settings::Area;
 
     /// Serves files by path over HTTP on a local port, and keeps the head of every request.
     struct Server {
@@ -793,7 +781,8 @@ mod tests {
         );
     }
 
-    /// Opens Settings on a new profile, with an updater whose requests come out of the receiver.
+    /// Opens Settings on a new profile at About, with an updater whose requests come out of the
+    /// receiver.
     async fn open_settings(
         cx: &mut TestAppContext,
     ) -> (
@@ -818,7 +807,11 @@ mod tests {
                 cx.new(|cx| SettingsScreen::new(shown, window, cx))
             })
         });
-        let (window, _) = opening.await.expect("open the settings window");
+        let (window, screen) = opening.await.expect("open the settings window");
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.show(Area::About, window, cx));
+        })
+        .unwrap();
         cx.run_until_parked();
         (directory, window, mail, received)
     }
@@ -835,7 +828,6 @@ mod tests {
     #[gpui_kit::test]
     async fn about_checks_automatically_by_default_and_offers_check_now(cx: &mut TestAppContext) {
         let (_directory, window, mail, received) = open_settings(cx).await;
-        click(cx, window, "0-6");
         let saved =
             |cx: &mut TestAppContext| cx.update(|cx| mail.read(cx).store().settings().unwrap().check_updates);
         let by_default = (saved(cx), cx.update(|cx| mail.read(cx).settings().check_updates));
