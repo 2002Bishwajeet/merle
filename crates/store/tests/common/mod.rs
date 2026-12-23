@@ -1,6 +1,7 @@
 #![allow(dead_code)] // guard: each test binary uses a different subset of these helpers
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxId, MailboxRole,
@@ -102,4 +103,19 @@ pub fn summary(stored: &StoredMessage) -> MessageSummary {
         envelope: stored.envelope.clone(),
         modseq: stored.modseq,
     }
+}
+
+/// The median of nine timed runs of `f`, after one run to warm the page cache: one slow run on a
+/// shared CI runner doesn't move it.
+pub fn median<T>(mut f: impl FnMut() -> T) -> Duration {
+    std::hint::black_box(f());
+    let mut times: Vec<Duration> = (0..9)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(f());
+            start.elapsed()
+        })
+        .collect();
+    times.sort_unstable();
+    times[times.len() / 2]
 }

@@ -159,6 +159,19 @@ pub fn public_keys(store: &dyn SecretKeyStore) -> Result<Vec<PublicKey>> {
         .collect())
 }
 
+/// Secret keys read from a store, for opening or protecting mail: nothing can be saved.
+pub struct ReadOnlyKeys(pub Vec<Vec<u8>>);
+
+impl SecretKeyStore for ReadOnlyKeys {
+    fn save_secret_key(&mut self, _: &Fingerprint, _: Vec<u8>) -> Result<()> {
+        Err(Error::Store("these keys are read-only".into()))
+    }
+
+    fn secret_keys(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(self.0.clone())
+    }
+}
+
 pub(crate) fn secret_keys(store: &dyn SecretKeyStore) -> Result<Vec<SignedSecretKey>> {
     store
         .secret_keys()?

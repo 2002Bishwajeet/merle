@@ -393,10 +393,12 @@ impl AccountSetup {
     /// The hosts found over plain HTTP or by DNS that the form still holds, which the user must
     /// trust before connecting.
     fn untrusted_hosts(&self, cx: &App) -> Vec<String> {
-        match self.untrusted(cx) {
+        let mut hosts = match self.untrusted(cx) {
             Some(_) => self.found_hosts_in_form(cx),
             None => Vec::new(),
-        }
+        };
+        hosts.dedup();
+        hosts
     }
 
     /// The untrusted hosts the form holds that the user hasn't ticked they trust.
@@ -1000,6 +1002,17 @@ mod tests {
                         .to_owned(),
                 );
             }
+            if url == format!("{ISPDB}mono.test") {
+                return Some(
+                    "<clientConfig version=\"1.1\"><emailProvider id=\"mono.test\"><incomingServer \
+                     type=\"imap\"><hostname>mail.mono.test</hostname><port>993</port><socketType>SSL\
+                     </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
+                     type=\"smtp\"><hostname>mail.mono.test</hostname><port>587</port><socketType>\
+                     STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
+                     </emailProvider></clientConfig>"
+                        .to_owned(),
+                );
+            }
             (url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
@@ -1012,7 +1025,11 @@ mod tests {
         }
 
         fn mx(&self, domain: &str) -> Option<String> {
-            (domain == "example.net").then(|| "mx.example.com".to_owned())
+            match domain {
+                "example.net" => Some("mx.example.com".to_owned()),
+                "example.edu" => Some("mx.mono.test".to_owned()),
+                _ => None,
+            }
         }
     }
 
@@ -1552,6 +1569,29 @@ mod tests {
         assert!(
             busy_width > idle_width,
             "the spinner takes room in the Sign in button: {idle_width:?} -> {busy_width:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_untrusted_server_that_serves_imap_and_smtp_is_named_once(cx: &mut TestAppContext) {
+        let (_directory, window, setup) = open_setup(cx).await;
+        enter_address(cx, window, &setup, "grace@example.edu");
+        wait_for_lookup(cx, &setup);
+        let (connected, ..) = submit(cx, window, &setup);
+        let (confirmation, error) = cx.update(|cx| {
+            let setup = setup.read(cx);
+            (
+                setup.confirmation(cx).map(String::from),
+                setup.error().map(ToString::to_string),
+            )
+        });
+        assert_eq!(
+            (connected, confirmation, error),
+            (
+                false,
+                Some("I trust mail.mono.test".to_owned()),
+                Some("Check the servers, then tick \u{201c}I trust mail.mono.test\u{201d}.".to_owned())
+            )
         );
     }
 

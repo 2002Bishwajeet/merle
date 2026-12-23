@@ -11,7 +11,7 @@ mod palette;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use engine::{Accent, Appearance, Density, Settings};
+use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
     App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
@@ -167,6 +167,10 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.chart_4 = role(roles.labels[3]);
 
     colors.danger = role(roles.error);
+    colors.button_danger = role(roles.error);
+    colors.button_danger_hover = role(roles.error);
+    colors.button_danger_active = role(roles.error);
+    colors.button_danger_foreground = role(roles.sheet);
     colors
 }
 
@@ -185,9 +189,26 @@ pub fn window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
 }
 
-/// The width of the message list column beside the reader.
-pub fn message_list_width() -> Rems {
-    rems(24.)
+/// The width of the message list column for a saved `width`, held between 22 and 36 rem.
+pub fn message_list_width(width: u32) -> Rems {
+    let width = width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
+    rems(f32::from(u16::try_from(width).unwrap_or(u16::MAX)) / BASE_FONT_SIZE)
+}
+
+/// The list column's width for a pointer `from_edge` pixels from its left edge, in the pixels
+/// `Settings::list_width` keeps, held between 22 and 36 rem.
+pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
+    let base = f32::from(from_edge) / f32::from(rem_size) * BASE_FONT_SIZE;
+    #[rustfmt::skip]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // guard: held at 0 or more, and a pixel width is far below u32::MAX
+    let width = base.round().max(0.) as u32;
+    width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+}
+
+/// Below this window width, 1000 px at the base font size, one pane shows at a time: the list,
+/// or the reader over it.
+pub fn one_pane_below() -> Rems {
+    rems(1000. / BASE_FONT_SIZE)
 }
 
 /// Below this window width, 1120 px at the base font size, the sidebar shrinks to its icons,
@@ -237,6 +258,11 @@ pub fn content_centre_shift(window: &gpui_kit::Window) -> Pixels {
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
 pub fn sidebar_width() -> Pixels {
     px(232.)
+}
+
+/// The width of the icon rail the sidebar shrinks to; the sidebar itself is 48 px, centred in it.
+pub fn rail_width() -> Pixels {
+    px(56.)
 }
 
 /// The height of a sidebar row.
@@ -387,6 +413,16 @@ pub fn quote_height() -> Rems {
     rems(14.)
 }
 
+/// The width of a settings section's label column, beside its panel.
+pub fn settings_label_width() -> Pixels {
+    px(320.)
+}
+
+/// The widest a settings section's panel draws, so its controls stay next to their labels.
+pub fn settings_panel_width() -> Pixels {
+    px(640.)
+}
+
 /// The tallest Settings' list of contacts' keys grows, about six keys, before it scrolls. It
 /// lists them virtually, as Autocrypt keeps a key for every sender that offers one.
 pub fn contact_keys_height() -> Rems {
@@ -416,8 +452,12 @@ pub enum TextRole {
     List,
     /// The reader's body: 15 with a 1.7 line height, at 400.
     Reader,
-    /// Pane titles and settings section titles: 16/24 at 600.
+    /// Pane titles: 16/24 at 600.
     PaneTitle,
+    /// Settings section titles: 16/24 at 500.
+    SectionTitle,
+    /// Field labels: 14/20 at 500.
+    Label,
     /// The reader's subject: 22/28 at 600.
     Subject,
     /// Onboarding step titles and the settings view title: 24/32 at 600.
@@ -450,6 +490,8 @@ impl TextRole {
             Self::List => (14., 20., FontWeight::NORMAL),
             Self::Reader => (15., 15. * 1.7, FontWeight::NORMAL),
             Self::PaneTitle => (16., 24., FontWeight::SEMIBOLD),
+            Self::SectionTitle => (16., 24., FontWeight::MEDIUM),
+            Self::Label => (14., 20., FontWeight::MEDIUM),
             Self::Subject => (22., 28., FontWeight::SEMIBOLD),
             Self::ViewTitle => (24., 32., FontWeight::SEMIBOLD),
         }
@@ -489,6 +531,23 @@ mod tests {
     use gpui_kit::{Hsla, Rgba};
 
     use super::*;
+
+    #[test]
+    fn list_width_breakpoints_and_drag_stay_between_22_and_36_rem() {
+        let rem = px(BASE_FONT_SIZE);
+        let at = |pixels: f32| list_width_at(px(pixels), rem);
+        assert_eq!((at(-50.), at(10.), at(392.), at(5000.)), (308, 308, 392, 504));
+        assert_eq!(list_width_at(px(2. * 392.), px(2. * BASE_FONT_SIZE)), 392);
+        assert_eq!(
+            (
+                message_list_width(0),
+                message_list_width(392),
+                message_list_width(u32::MAX)
+            ),
+            (rems(22.), rems(28.), rems(36.))
+        );
+        assert_eq!(one_pane_below(), rems(1000. / BASE_FONT_SIZE));
+    }
 
     fn themes() -> (Theme, Theme, Theme) {
         themes_with(Accent::default())
@@ -664,6 +723,12 @@ mod tests {
             ("primary button", theme.primary_foreground, theme.primary, 4.5),
             ("error text", theme.danger, theme.background, 4.5),
             ("danger button", theme.danger_foreground, theme.danger, 4.5),
+            (
+                "solid danger button",
+                theme.button_danger_foreground,
+                theme.button_danger,
+                4.5,
+            ),
             ("focus ring", theme.ring, theme.background, 3.),
             ("unread dot", theme.primary, theme.background, 3.),
         ];
@@ -896,12 +961,14 @@ mod tests {
         assert!(!light.shadow && !dark.shadow && !dusk.shadow);
     }
 
-    const ROLES: [TextRole; 7] = [
+    const ROLES: [TextRole; 9] = [
         TextRole::Meta,
         TextRole::Chrome,
         TextRole::List,
+        TextRole::Label,
         TextRole::Reader,
         TextRole::PaneTitle,
+        TextRole::SectionTitle,
         TextRole::Subject,
         TextRole::ViewTitle,
     ];
@@ -928,6 +995,37 @@ mod tests {
         .map(|length| pixels(length).round());
         assert_eq!(shell, [48., 32., 40., 560., 24., 36.]);
         assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
+        assert_eq!(
+            (settings_label_width(), settings_panel_width()),
+            (px(320.), px(640.))
+        );
+    }
+
+    #[test]
+    fn a_settings_section_title_is_16_500() {
+        let title = TextRole::SectionTitle;
+        assert_eq!(
+            (pixels(title.size()), pixels(title.line_height()), title.weight()),
+            (16., 24., FontWeight::MEDIUM)
+        );
+    }
+
+    #[test]
+    fn danger_buttons_are_solid_error() {
+        let (light, dark, dusk) = themes();
+        for theme in [light, dark, dusk] {
+            let fills = [
+                theme.button_danger,
+                theme.button_danger_hover,
+                theme.button_danger_active,
+            ];
+            assert_eq!(
+                (fills, theme.button_danger_foreground),
+                ([theme.danger; 3], theme.background),
+                "{}",
+                theme.theme_name()
+            );
+        }
     }
 
     #[test]
@@ -951,8 +1049,10 @@ mod tests {
                 (12., 16., 400.),
                 (13., 18., 400.),
                 (14., 20., 400.),
+                (14., 20., 500.),
                 (15., 25.5, 400.),
                 (16., 24., 600.),
+                (16., 24., 500.),
                 (22., 28., 600.),
                 (24., 32., 600.),
             ]

@@ -1875,6 +1875,79 @@ async fn new_mail_without_qresync_skips_a_message_whose_summary_cannot_be_read()
 }
 
 #[tokio::test]
+async fn new_mail_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    let refused = sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    let failed = refused.iter().any(|e| {
+        matches!(
+            e,
+            SyncEvent::Failed {
+                error: Error::Deferred(_),
+                ..
+            }
+        )
+    });
+    assert!(failed, "{refused:?}");
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn new_mail_without_qresync_refused_once_arrives_on_the_next_sync() {
+    let server = server();
+    server.without_qresync();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=6);
+    server.refuse_summaries(true);
+    sync(&server, &mut store).await;
+    server.refuse_summaries(false);
+    sync(&server, &mut store).await;
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn history_refused_once_is_fetched_on_the_next_pass() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let mut store = open().store;
+    watch_until_idle(&server, &mut store, |event| {
+        if event == progress("INBOX", 200, 450) {
+            server.refuse_summaries(true);
+        }
+    })
+    .await;
+    let after_refusal = uids(&store, "INBOX").len();
+    server.refuse_summaries(false);
+    watch_until_idle(&server, &mut store, drop).await;
+    assert_eq!(after_refusal, 200);
+    assert_eq!(uids(&store, "INBOX"), (1..=450).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn new_mail_moves_past_a_batch_whose_every_summary_cannot_be_read() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    deliver(&server, "INBOX", 4..=5);
+    server.break_summary("INBOX", uid(4));
+    server.break_summary("INBOX", uid(5));
+    sync(&server, &mut store).await;
+    server.take_fetched();
+    sync(&server, &mut store).await;
+    assert_eq!(server.take_fetched(), []);
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
+}
+
+#[tokio::test]
 async fn watcher_resumes_history_left_by_an_earlier_connection() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
