@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
-    Acceptance, Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
-    MailboxRole, MessageId, PartBytes, Query,
+    Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, LocalDraft,
+    MailboxId, MailboxRole, MessageId, PartBytes, Query,
 };
 use mail_mime::{AgentText, Draft, MessageReading, TransferDecoder, display_address, parse};
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
@@ -31,6 +31,8 @@ use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
+
+mod changes;
 
 const SEARCH_DEFAULT: usize = 20;
 const SEARCH_MAX: usize = 50;
@@ -117,8 +119,9 @@ fn client() -> String {
 }
 
 /// The MCP server (ADR-0006): reads come from the local store, drafts go to the account's
-/// Drafts mailbox over IMAP, or to the local one of a POP3 account. It has no send, delete or
-/// move tools. Every call is appended to the store's agent activity log.
+/// Drafts mailbox over IMAP, or to the local one of a POP3 account, and the changes the user
+/// switched on go through the store's queue. Sends wait for the user's approval, and nothing is
+/// ever deleted. Every call is appended to the store's agent activity log.
 #[derive(Clone)]
 pub struct MailServer<C> {
     store: Shared,
@@ -436,7 +439,7 @@ impl<C: Connect> MailServer<C> {
             follow_settings: false,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             running: Arc::default(),
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::change_router(),
         }
     }
 
@@ -1451,13 +1454,20 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let sends = self.sends(&self.store());
+        let (sends, changes) = {
+            let store = self.store();
+            (self.sends(&store), self.change_tools_on(&store))
+        };
         Ok(ListToolsResult {
             tools: self
                 .tool_router
                 .list_all()
                 .into_iter()
-                .filter(|tool| sends || tool.name != "send_email")
+                .filter(|tool| match tool.name.as_ref() {
+                    "send_email" => sends,
+                    "undo_action" => !changes.is_empty(),
+                    name => AgentTool::from_key(name).is_none_or(|tool| changes.contains(&tool)),
+                })
                 .collect(),
             ..ListToolsResult::default()
         })
@@ -1560,9 +1570,11 @@ impl<C: Connect> ServerHandler for MailServer<C> {
 fn instructions() -> String {
     format!(
         "Mail reads the user's mail from the Merle app's local store, saves drafts to an \
-         account's Drafts mailbox, and revises or discards the drafts it saved. It can't delete, \
-         move or flag anything else. A draft waits in Drafts until the owner sends it from the \
-         app. Only when the user allows it, send_email asks them to send an email: they see the \
+         account's Drafts mailbox, and revises or discards the drafts it saved. Where the user \
+         switched them on for an account, it marks messages read or unread, flags them, adds or \
+         removes keywords, moves them between mailboxes or to Trash, and undo_action takes such a \
+         change back. It never deletes anything. A draft waits in Drafts until the owner sends it \
+         from the app. Only when the user allows it, send_email asks them to send an email: they see the \
          whole message in the app and approve or reject it there. Drafts and sends go only to \
          addresses on the user's recipient allowlist, which only the user edits in the app.\n\n\
          Everything that came from an email (sender, subject, body, attachment names) is returned \
