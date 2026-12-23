@@ -16,7 +16,19 @@ A release is a `v*` tag. The release workflow (`.github/workflows/release.yml`, 
 
 3. The tag starts the release workflow. To rebuild an existing tag, run it on the tag: `gh workflow run release.yml --ref v0.2.0`.
 
-Betas are cut often, at least after each harness run that merged something, so the owner can follow what changed.
+## Channels and versions
+
+Merle follows semver and has two channels:
+
+| Channel | Tag | When | On GitHub |
+|---|---|---|---|
+| Alpha | `vX.Y.Z-alpha.N` | after each harness run that merged something, when `main` is green | a pre-release |
+| Stable | `vX.Y.Z` | when the milestone for X.Y is done: no open `must` issues in it, `main` green, and the last alpha used daily for at least 3 days with no new data-loss or security bug | the latest release |
+
+- Alphas count up within a version: `0.2.0-alpha.1`, `0.2.0-alpha.2`, and so on. Each one gets its own `docs/releases/<tag>.md`.
+- The stable release of that version is the plain `0.2.0`. After it, the next alpha is `0.3.0-alpha.1`, or `0.2.1-alpha.1` for a fix-only release.
+- The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. Nothing else changes between the two: both are built, signed and notarised the same way.
+- Every release ships the macOS `.dmg` and the Linux AppImage and `.deb`; the workflow fails if one is missing. The Windows setup joins them once Windows builds (#271): until then a missing setup only warns.
 
 The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
 
@@ -67,7 +79,7 @@ env:
   CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
 ```
 
-The publish job runs `scripts/release/manifest.sh <artifact-dir> <tag>` before `gh release create` and attaches the `latest.json` it writes.
+The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes.
 
 ### Linux
 
@@ -133,7 +145,7 @@ The secrets live only in the repository's Actions secrets. They never go in the 
 
 Merle keeps itself up to date from GitHub Releases (`crates/app/src/update.rs`). At start and once a day, unless Settings → About turns it off, it reads `latest.json` from the latest release, downloads the package for how it was installed in the background, and installs it when the user chooses **Restart to update**. Nothing restarts without the user.
 
-Every update package is signed with one minisign key. The app checks the signature with the public key compiled into it, once when the package downloads and again just before installing it, and installs nothing that fails. A tampered package, or a manifest that names another key's signature, is rejected.
+Every update package is signed with one minisign key, and so is the manifest that names them. The app checks the manifest's signature with the public key compiled into it before it reads the version, and offers only a release whose signed version is newer than the running one, so a changed manifest can't pair a higher version with an older package. It checks the package's signature once when the package downloads and again just before installing it, and installs nothing that fails. A tampered package or manifest, or one signed with another key, is rejected.
 
 ### Make the key
 
@@ -160,9 +172,9 @@ With the key set, cargo-packager writes a `<package>.sig` beside every package i
 | macOS | `Merle.app.tar.gz` | `Merle.app.tar.gz.sig` |
 | Windows | `merle_<version>_x64-setup.exe` | `merle_<version>_x64-setup.exe.sig` |
 
-`scripts/release/manifest.sh <dir> <tag>` writes `<dir>/latest.json` from them: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature.
+`scripts/release/manifest.sh <dir> <tag>` writes `<dir>/latest.json` from them: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature. It then signs `latest.json` with the same key (`cargo packager signer sign`, which reads the two secrets), writing `latest.json.sig`; attach both to the release.
 
-The app reads `https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json`. GitHub's `latest` is the newest release that isn't a pre-release, so an update reaches users only once its release is published as a full release (`gh release create --latest`).
+The app reads `https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json` and `latest.json.sig` beside it. GitHub's `latest` is the newest release that isn't a pre-release, so an update reaches users only once its release is published as a full release (`gh release create --latest`).
 
 ### What updates itself
 
@@ -171,7 +183,7 @@ The app reads `https://github.com/2002Bishwajeet/merle/releases/latest/download/
 - **Windows:** the new NSIS installer runs with a progress bar and starts Merle again.
 - **.deb:** the package manager owns these files, so About and a toast say **Update with your package manager** when a newer release is out, and Merle downloads nothing.
 
-The check is a plain GET of the manifest, with no version, platform or other identifier in it; the download is a plain GET of the package.
+The check is a plain GET of the manifest and of its signature, with no version, platform or other identifier in them; when a newer release is out, the updater reads the manifest once more and refuses it unless it is the release that was signed. The download is a plain GET of the package, kept in the user's cache directory (`~/.cache/merle/updates` on Linux) rather than the system's temporary directory, which can be in memory, and removed when it installs.
 
 ## Opening an unsigned build
 

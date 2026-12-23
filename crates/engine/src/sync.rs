@@ -9,7 +9,7 @@ use crate::bodies::Isolating;
 use crate::{
     AccountId, Action, Check, Error, FlagUpdate, IdleEvent, ImapSession, Mailbox, MailboxId, MailboxRole,
     MessageId, MessageSummary, Pacing, Queued, Result, SavedDraft, SyncState, Uid, UidRange, UidValidity,
-    WantedBody, replay,
+    WantedBody, cancel_draft, replay,
 };
 
 #[cfg(any(test, feature = "testing"))]
@@ -397,7 +397,7 @@ async fn update(
 
     let mut done = 0;
     for range in new {
-        let mut batch = summaries(imap, range).await?;
+        let mut batch = summaries(imap, range, local.last().copied()).await?;
         batch.retain(|summary| local.binary_search(&summary.uid).is_err());
         store.add_messages(id, &batch)?;
         done += batch.len();
@@ -448,7 +448,7 @@ impl History {
             self.newest_first.clear();
             return Ok(());
         }
-        let batch = summaries(imap, range).await?;
+        let batch = summaries(imap, range, Some(below)).await?;
         store.add_messages(self.id, &batch)?;
         let below = match store.history_below(self.id)? {
             Some(below) if !self.newest_first.is_empty() => Some(below.min(range.first())),
@@ -467,21 +467,39 @@ impl History {
 
 /// The summaries of the messages in `range`. When the answer can't be read, those of the UIDs the
 /// server lists in `range` are fetched through [`Isolating`], which leaves out each message whose
-/// own answer can't be read.
-async fn summaries(imap: &mut impl ImapSession, range: UidRange) -> Result<Vec<MessageSummary>> {
-    match imap.fetch_summaries(range).await {
-        Err(Error::Protocol(_)) => {}
+/// own answer can't be read. When none of those fetches is answered and neither is one of
+/// `known`, a message stored before, the server is refusing them all for now: an
+/// [`Error::Deferred`], so that the caller keeps its cursors and fetches the batch again later.
+async fn summaries(
+    imap: &mut impl ImapSession,
+    range: UidRange,
+    known: Option<Uid>,
+) -> Result<Vec<MessageSummary>> {
+    let refusal = match imap.fetch_summaries(range).await {
+        Err(Error::Protocol(error)) => error,
         fetched => return fetched,
-    }
+    };
     let mut uids = imap.list_uids().await?;
     uids.retain(|&uid| range.contains(uid));
     let mut isolating = Isolating::new(&uids);
     let mut summaries = Vec::new();
+    let mut answered = uids.is_empty();
     while let Some(part) = isolating.next_batch() {
         let fetched = imap.fetch_summaries_of(part).await;
+        answered |= fetched.is_ok();
         summaries.extend(isolating.found(part, fetched)?);
     }
-    Ok(summaries)
+    if answered {
+        return Ok(summaries);
+    }
+    match known {
+        Some(uid) => match imap.fetch_summaries_of(&[uid]).await {
+            Ok(_) => Ok(summaries),
+            Err(Error::Protocol(_)) => Err(Error::Deferred(refusal)),
+            Err(error) => Err(error),
+        },
+        None => Err(Error::Deferred(refusal)),
+    }
 }
 
 async fn plan_history(
@@ -840,10 +858,14 @@ async fn replay_reporting(
             summary,
         });
     }
-    match replayed.stopped {
-        Some(error) => Err(error),
-        None => Ok((replayed.retry_at, replayed.relist)),
+    if let Some(error) = replayed.stopped {
+        return Err(error);
     }
+    for draft in replayed.undeleted {
+        let retried = cancel_draft(imap, store, account, draft).await;
+        report_failure(retried, "Drafts".to_owned(), on_event)?;
+    }
+    Ok((replayed.retry_at, replayed.relist))
 }
 
 pub(crate) async fn first_of<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {

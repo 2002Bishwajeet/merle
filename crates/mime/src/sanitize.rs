@@ -779,6 +779,7 @@ mod tests {
         Attachment {
             name: None,
             content_type: "image/png".into(),
+            charset: None,
             size: 1,
             content_id: Some(content_id.into()),
             part: vec![1],

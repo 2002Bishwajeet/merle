@@ -11,7 +11,7 @@ use mail_builder::{IoWriter, MessageBuilder};
 use crate::parse::rfc822_date;
 use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
 use crate::sanitize::{builder, shallow};
-use crate::{MAX_HTML_BYTES, ParsedMessage};
+use crate::{MAX_HTML_BYTES, ParsedMessage, Pgp};
 
 /// An outgoing message, plain text or rich. Bcc recipients are not part of the message; the SMTP
 /// envelope carries them.
@@ -290,6 +290,65 @@ impl Draft {
             references: envelope.message_id.iter().cloned().collect(),
             ..Draft::new(identity)
         }
+    }
+
+    /// `saved`, a draft kept on the server, to be written on again: its headers and its text,
+    /// split back into the user's words, and the quote below the identity's signature when it
+    /// holds it. It is sent as the identity it was written as, or the default. Refused when it
+    /// is encrypted, formatted (HTML) or has attachments, since none is carried over and replacing it would
+    /// lose them.
+    pub fn edit(saved: &ParsedMessage, identities: &Identities) -> Result<Draft, String> {
+        if matches!(saved.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted)) {
+            return Err("An encrypted draft can't be edited here.".to_owned());
+        }
+        if !saved.attachments.is_empty() {
+            return Err("A draft with attachments can't be edited here.".to_owned());
+        }
+        if saved.html.is_some() {
+            return Err("A draft with formatting can't be edited here.".to_owned());
+        }
+        let envelope = &saved.envelope;
+        let identity = envelope
+            .from
+            .first()
+            .and_then(|from| {
+                identities
+                    .all()
+                    .iter()
+                    .find(|identity| identity.email.eq_ignore_ascii_case(&from.email))
+                    .cloned()
+            })
+            .unwrap_or_else(|| identities.default_identity());
+        let whole = saved.plain_text().replace("\r\n", "\n");
+        let signature = identity.signature.trim_end();
+        let split = (!signature.is_empty())
+            .then(|| format!("\n-- \n{signature}"))
+            .and_then(|tail| {
+                whole
+                    .split_once(&tail)
+                    .map(|(text, quoted)| (text.to_owned(), quoted.to_owned()))
+            });
+        let (text, quoted, signature) = match split {
+            Some((text, quoted)) => (text, quoted, None),
+            None if whole.starts_with("-- \n") || whole.contains("\n-- \n") => {
+                (whole, String::new(), Some(String::new()))
+            }
+            None => (whole, String::new(), None),
+        };
+        let mut draft = Draft::new(&identity);
+        if let Some(signature) = signature {
+            draft.signature = signature;
+        }
+        Ok(Draft {
+            to: envelope.to.clone(),
+            cc: envelope.cc.clone(),
+            subject: envelope.subject.clone().unwrap_or_default(),
+            text,
+            quoted,
+            in_reply_to: envelope.in_reply_to.clone(),
+            references: envelope.references.clone(),
+            ..draft
+        })
     }
 
     /// An empty draft from `identity`.
@@ -782,6 +841,94 @@ mod tests {
             text: Some("Lunch?\n\n> earlier\n".into()),
             ..ParsedMessage::default()
         }
+    }
+
+    #[test]
+    fn a_saved_draft_with_crlf_lines_is_split_at_its_signature() {
+        let identities = Identities::new(Identity {
+            signature: "Me".into(),
+            ..identity("me@example.com", "Me")
+        });
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        saved.text = Some("Hi\r\n-- \r\nMe\r\n\r\n> earlier\r\n".into());
+        let draft = Draft::edit(&saved, &identities).unwrap();
+        assert_eq!(
+            (draft.text, draft.quoted),
+            ("Hi".to_owned(), "\n\n> earlier\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_saved_draft_is_edited_with_its_headers_and_its_whole_text() {
+        let identities = Identities::new(identity("me@example.com", "Me"));
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        let draft = Draft::edit(&saved, &identities).unwrap();
+        assert_eq!(
+            (draft.from, draft.to, draft.subject, draft.text, draft.in_reply_to),
+            (
+                identities.default_identity().address(),
+                saved.envelope.to,
+                "Plans".to_owned(),
+                "Lunch?\n\n> earlier\n".to_owned(),
+                Some("m1@example.com".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn a_saved_draft_is_split_at_the_signature_so_it_is_added_once() {
+        let identities = Identities::new(identity("me@example.com", "Me"));
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        saved.text = Some("Hi\n-- \nMe\n\n> quoted\n".into());
+        let draft = Draft::edit(&saved, &identities).unwrap();
+        assert_eq!(
+            (draft.text.as_str(), draft.quoted.as_str(), draft.body()),
+            ("Hi", "\n\n> quoted\n", "Hi\n-- \nMe\n\n> quoted\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_saved_draft_with_another_signature_is_not_given_a_second_one() {
+        let identities = Identities::new(Identity {
+            signature: "New".into(),
+            ..identity("me@example.com", "Me")
+        });
+        let mut saved = original();
+        saved.envelope.from = vec![me()];
+        saved.text = Some("Hi\n-- \nOld\n".into());
+        let draft = Draft::edit(&saved, &identities).unwrap();
+        assert_eq!(draft.body(), "Hi\n-- \nOld\n");
+    }
+
+    #[test]
+    fn a_draft_with_attachments_or_encryption_is_not_edited() {
+        let identities = mine();
+        let mut with_file = Draft::new(&me_identity());
+        with_file.attachments.push(NewAttachment {
+            content_type: "application/pdf".into(),
+            name: "plan.pdf".into(),
+            data: b"%PDF".to_vec(),
+        });
+        let with_file = parse(&build_message(&with_file));
+        let mut encrypted = original();
+        encrypted.pgp = Some(Pgp::MimeEncrypted);
+        assert_eq!(
+            (
+                Draft::edit(&with_file, &identities).is_err(),
+                Draft::edit(&encrypted, &identities).is_err()
+            ),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn a_draft_with_html_is_not_edited() {
+        let mut saved = original();
+        saved.html = Some("<p>Lunch?</p>".into());
+        assert!(Draft::edit(&saved, &mine()).is_err());
     }
 
     #[test]

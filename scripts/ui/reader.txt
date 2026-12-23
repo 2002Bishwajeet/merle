@@ -1,11 +1,15 @@
 # The five corpus newsletters in the reader (#12): laid out by Blitz, then as simplified text.
-# A demo account holds just the newsletters (#13). Remote content stays blocked: nothing here
-# touches the network. The simplified text is converted off the UI thread (#88), so each one
-# waits for it.
-seed 0
+# A demo account holds the newsletters and one plain-text message under them (#13). Remote
+# content stays blocked behind the one-line bar: nothing here touches the network. The simplified
+# text is converted off the UI thread (#88), so each one waits for it. The reader's toolbar,
+# header, centred body and reply buttons (#253) show in light and dark, at 1280x800 and 900x700.
+seed 1
 wait-idle
 appearance light
 screenshot reader-01-original.png
+appearance dark
+screenshot reader-01-original-dark.png
+appearance light
 key shift-v
 wait-idle
 screenshot reader-01-simplified.png
@@ -44,3 +48,15 @@ screenshot reader-32-original-dark.png
 key k
 wait-idle
 screenshot reader-31-original-dark.png
+key j
+key j
+wait-idle
+screenshot reader-plain-dark.png
+appearance light
+screenshot reader-plain-light.png
+# Below 1200 px the toolbar keeps its icons and tooltips.
+resize 900x700
+wait-idle
+screenshot reader-900-light.png
+appearance dark
+screenshot reader-900-dark.png

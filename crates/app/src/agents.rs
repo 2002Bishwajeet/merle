@@ -66,6 +66,8 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         subject: crate::labels::subject(Some(&draft.subject)).into(),
         sender: display_address(&draft.from).into(),
         date: "Not sent yet".into(),
+        folder: "Draft".into(),
+        recipients: crate::labels::addressees(draft.to.iter().chain(&draft.cc), &draft.from.email).into(),
         body: parsed.body,
         sender_email: None,
         loads_remote_content: false,
