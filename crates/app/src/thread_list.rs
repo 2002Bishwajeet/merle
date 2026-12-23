@@ -4,25 +4,54 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
 use crate::components::{EmptyState, MessageRow};
 use crate::mail::Mail;
-use crate::{dates, labels};
+use crate::{dates, labels, theme};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
 const PAGES_KEPT: usize = 4;
+
+/// How long a row takes to collapse once its thread leaves the list (docs/DESIGN.md, "Motion").
+pub(crate) const COLLAPSE: Duration = Duration::from_millis(140);
+
+/// A row whose thread just left the list, drawn collapsing above the row that took its place.
+struct Leaving {
+    at: usize,
+    row: ThreadRow,
+    since: Instant,
+}
+
+/// How much of a leaving row's height is left, from 1 to 0, easing out; none at all with reduced
+/// motion.
+fn collapse_left(elapsed: Duration, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 0.;
+    }
+    let done = (elapsed.as_secs_f32() / COLLAPSE.as_secs_f32()).min(1.);
+    (1. - done).powi(3)
+}
+
+/// Where the one thread that is in `old` and not in `new` was, if `new` is `old` without it.
+pub(crate) fn removed_index(old: &[(MailboxId, ThreadId)], new: &[(MailboxId, ThreadId)]) -> Option<usize> {
+    if old.len() != new.len() + 1 {
+        return None;
+    }
+    let at = old.iter().zip(new).position(|(was, now)| was != now).unwrap_or(new.len());
+    old[at + 1..].iter().eq(&new[at..]).then_some(at)
+}
 
 /// Messages carried from the list to a mailbox in the sidebar.
 pub(crate) struct Dragged {
@@ -120,6 +149,7 @@ pub(crate) struct ThreadList {
     cursor: Option<usize>,
     /// The list's focus, which shows the focus ring on the cursor's row while keys move it.
     pub(crate) focus: Option<FocusHandle>,
+    leaving: Option<Leaving>,
 }
 
 impl ThreadList {
@@ -135,7 +165,26 @@ impl ThreadList {
             now: SystemTime::now(),
             cursor: None,
             focus: None,
+            leaving: None,
         }
+    }
+
+    /// The threads listed, when this is a mailbox's list.
+    pub(crate) fn threads(&self) -> &[(MailboxId, ThreadId)] {
+        match &self.rows {
+            Rows::Threads(threads) => threads,
+            _ => &[],
+        }
+    }
+
+    /// Draws `row`, which was listed at `at` until now, collapsing out of the list, or stops
+    /// drawing one.
+    pub(crate) fn set_leaving(&mut self, leaving: Option<(usize, ThreadRow)>) {
+        self.leaving = leaving.map(|(at, row)| Leaving {
+            at,
+            row,
+            since: Instant::now(),
+        });
     }
 
     pub(crate) fn set_rows(&mut self, rows: Rows) {
@@ -416,14 +465,41 @@ impl ListDelegate for ThreadList {
             }
             cx.notify();
         });
-        Some(
-            message
-                .list_item(("message", id))
-                .on_click(on_click)
-                .on_drag(dragged, move |_, _, _, cx| {
-                    cx.new(|_| DragPreview(preview.clone().into()))
-                }),
-        )
+        let item = message
+            .list_item(("message", id))
+            .on_click(on_click)
+            .on_drag(dragged, move |_, _, _, cx| {
+                cx.new(|_| DragPreview(preview.clone().into()))
+            });
+        let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
+            return Some(item);
+        };
+        let elapsed = leaving.since.elapsed();
+        if elapsed < COLLAPSE {
+            window.request_animation_frame();
+        }
+        let density = crate::settings::density(cx);
+        let height = theme::message_row_height(density).to_pixels(window.rem_size());
+        let left = height * collapse_left(elapsed, cx.reduce_motion());
+        let item = item.relative().top(left);
+        if at != leaving.at || left <= px(0.) {
+            return Some(item);
+        }
+        let date = leaving.row.date.map_or_default(|date| dates::short(date, now, &zone));
+        let ghost = div()
+            .absolute()
+            .bottom(relative(1.))
+            .left_0()
+            .w_full()
+            .h(left)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(height)
+                    .flex_shrink_0()
+                    .child(message_row(&leaving.row, date).density(density)),
+            );
+        Some(item.child(ghost))
     }
 
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) -> impl IntoElement {
@@ -454,6 +530,30 @@ mod tests {
     use engine::{Address, MessageId};
 
     use super::*;
+
+    #[test]
+    fn the_collapse_takes_140_ms_and_eases_out() {
+        assert_eq!(collapse_left(Duration::ZERO, false), 1.);
+        assert_eq!(collapse_left(Duration::from_millis(140), false), 0.);
+        assert_eq!(collapse_left(Duration::from_millis(500), false), 0.);
+        assert!(collapse_left(Duration::from_millis(70), false) < 0.5);
+    }
+
+    #[test]
+    fn reduced_motion_collapses_instantly() {
+        assert_eq!(collapse_left(Duration::ZERO, true), 0.);
+    }
+
+    #[test]
+    fn a_removed_row_is_found_by_comparing_the_lists() {
+        let thread = |n| (MailboxId(1), ThreadId(n));
+        let old = [thread(1), thread(2), thread(3)];
+        assert_eq!(removed_index(&old, &[thread(2), thread(3)]), Some(0));
+        assert_eq!(removed_index(&old, &[thread(1), thread(3)]), Some(1));
+        assert_eq!(removed_index(&old, &[thread(1), thread(2)]), Some(2));
+        assert_eq!(removed_index(&old, &[thread(1), thread(3), thread(4)]), None);
+        assert_eq!(removed_index(&old, &old), None);
+    }
 
     fn row(count: usize, from: Vec<Address>) -> ThreadRow {
         ThreadRow {
