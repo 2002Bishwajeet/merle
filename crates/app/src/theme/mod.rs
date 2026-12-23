@@ -87,6 +87,7 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
         dark
     };
     theme.list.active_highlight = false;
+    theme.notification.width = toast_width();
 }
 
 /// The opaque fill of the selected row (the cursor): the `selected` role.
@@ -273,6 +274,19 @@ pub fn search_width() -> Rems {
 /// The side of the top bar's mark.
 pub fn top_bar_mark_size() -> Rems {
     rems(24. / REM_SIZE)
+}
+
+/// The width of a toast: room for a verb, a subject, Undo and its key on one line.
+pub fn toast_width() -> Pixels {
+    px(480.)
+}
+
+/// How far right of the window's centre the middle of the content area is: half the sidebar, or
+/// half the icon rail below `compact_sidebar_below`.
+pub fn content_centre_shift(window: &gpui_kit::Window) -> Pixels {
+    let rail = px(48.);
+    let compact = window.viewport_size().width < compact_sidebar_below().to_pixels(window.rem_size());
+    (if compact { rail } else { sidebar_width() }) / 2.
 }
 
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
