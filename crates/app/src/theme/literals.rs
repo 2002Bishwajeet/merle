@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Calls that build a colour from raw numbers.
 const COLOUR_CALLS: [&str; 13] = [
@@ -113,7 +113,7 @@ fn has_hex_colour(line: &str) -> bool {
     })
 }
 
-fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
+fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(directory).expect("read the source directory") {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
@@ -124,21 +124,14 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The app's sources in the checkout the test runs in: nextest and `cargo test` start a test in its
-/// package root. A compile-time path would scan another checkout when a shared `CARGO_TARGET_DIR`
-/// reuses that checkout's binary, and pass a literal this checkout has.
-fn app_source() -> PathBuf {
-    std::env::current_dir()
-        .expect("the working directory exists")
-        .join("src")
-}
-
 #[test]
 fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
-    let source = app_source();
+    // Relative to the package root the test starts in: a shared `CARGO_TARGET_DIR` can reuse a binary
+    // built in another checkout, so a compile-time path would scan that one.
+    let source = Path::new("src");
     let theme = source.join("theme");
     let mut files = Vec::new();
-    rust_files(&source, &mut files);
+    rust_files(source, &mut files);
     let offenders: Vec<String> = files
         .iter()
         .filter(|path| !path.starts_with(&theme))
