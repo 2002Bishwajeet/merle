@@ -1001,7 +1001,12 @@ impl Inbox {
         self._subscriptions.push(cx.subscribe_in(
             &setup,
             window,
-            |this, _, event: &SetupEvent, window, cx| {
+            |this, setup, event: &SetupEvent, window, cx| {
+                // The welcome's setup is closed by `reload` once its account is in, with the
+                // first sync step focused.
+                if this.setup.as_ref() != Some(setup) {
+                    return;
+                }
                 this.setup = None;
                 if *event == SetupEvent::Added {
                     this.reload(window, cx);

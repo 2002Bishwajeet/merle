@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_fle
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div, relative, svg,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative, svg,
 };
 
 use crate::assets::MARK_WAVE_PATH;
@@ -181,14 +181,15 @@ impl FirstSync {
         let settings = self.mail.read(cx).settings();
         let chosen = settings.appearance == appearance;
         let sets = theme::swatches(appearance, settings.accent);
+        let last = sets.len().saturating_sub(1);
+        let radius = theme.radius_lg;
+        // The halves are rounded themselves and the edge drawn over them, since clipping keeps
+        // square corners.
         let preview = h_flex()
+            .relative()
             .w_full()
             .h(theme::swatch_height())
-            .rounded(theme.radius_lg)
-            .overflow_hidden()
-            .border_1()
-            .border_color(if chosen { theme.primary } else { theme.border })
-            .children(sets.into_iter().map(|set: Swatch| {
+            .children(sets.into_iter().enumerate().map(|(index, set): (usize, Swatch)| {
                 h_flex()
                     .flex_1()
                     .h_full()
@@ -196,6 +197,8 @@ impl FirstSync {
                     .gap(space.xs)
                     .p(space.sm)
                     .bg(set.frame)
+                    .when(index == 0, |half| half.rounded_l(radius))
+                    .when(index == last, |half| half.rounded_r(radius))
                     .child(div().w(relative(0.3)).h(space.sm).rounded(theme.radius).bg(set.cta))
                     .child(
                         div()
@@ -206,18 +209,29 @@ impl FirstSync {
                             .border_1()
                             .border_color(set.line),
                     )
-            }));
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .map(|edge| match chosen {
+                        true => edge.border_2().border_color(theme.primary),
+                        false => edge.border_1().border_color(theme.border),
+                    }),
+            );
         Button::new(format!("first-sync-appearance-{}", appearance.key()))
             .ghost()
             .selected(chosen)
             .accessibility_label(label)
             .flex_1()
             .h_auto()
-            .p(space.xs)
+            .p_0()
+            .bg(theme.sidebar)
             .child(
                 v_flex()
                     .w_full()
-                    .gap(space.xs)
+                    .gap(space.sm)
                     .child(preview)
                     .child(
                         div()
@@ -311,8 +325,12 @@ impl Render for FirstSync {
                         section("Density").child(
                             ButtonGroup::new("first-sync-density")
                                 .outline()
+                                .w_full()
                                 .children(densities.map(|(value, label)| {
                                     segment(format!("first-sync-density-{}", value.key()), label, value == density, cx)
+                                        .large()
+                                        .flex_1()
+                                        .h(theme::form_control_height())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.save(|settings| settings.density = value, cx);
                                         }))
