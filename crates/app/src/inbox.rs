@@ -3868,8 +3868,11 @@ mod tests {
         );
         assert!(bars >= 3, "flat field bars: {bars}");
         assert_eq!(
-            (rows[0].size.height, rows[1].top() - rows[0].top()),
-            (height, height),
+            (
+                f32::from(rows[0].size.height).round(),
+                f32::from(rows[1].top() - rows[0].top()).round()
+            ),
+            (f32::from(height).round(), f32::from(height).round()),
             "rows at their real height and pitch"
         );
         let (rows, _, _, empty) = shown(cx, SyncEvent::Watching);

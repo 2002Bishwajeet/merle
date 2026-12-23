@@ -3280,13 +3280,13 @@ mod tests {
                     .painted_quads()
                     .iter()
                     .filter(|quad| quad.background == gpui_kit::Background::from(field))
-                    .map(|quad| quad.bounds.size.height.as_f32() / window.scale_factor())
+                    .map(|quad| (quad.bounds.size.height.as_f32() / window.scale_factor()).round())
                     .collect();
                 let rem = window.rem_size();
                 let role = TextRole::Reader;
                 let sizes = (
-                    role.line_height().to_pixels(rem),
-                    f32::from(role.size().to_pixels(rem)),
+                    f32::from(role.line_height().to_pixels(rem)).round(),
+                    f32::from(role.size().to_pixels(rem)).round(),
                 );
                 (
                     label,
@@ -3304,7 +3304,7 @@ mod tests {
         assert!(
             lines
                 .windows(2)
-                .all(|pair| pair[1].top() - pair[0].top() == line_height),
+                .all(|pair| f32::from(pair[1].top() - pair[0].top()).round() == line_height),
             "a line's pitch: {lines:?}"
         );
         let filled = LOADING_LINES.iter().flatten().count();

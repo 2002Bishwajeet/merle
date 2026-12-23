@@ -4,3 +4,4 @@ ts	phase	decision	why	evidence	result
 2026-12-23T06:33:22+05:30	plan	Retry strip calls new Mail::retry_sync (wake worker, show Syncing)	manual wake skips the network backoff so it connects at once	crates/engine/src/sync.rs:785	chosen
 2026-12-23T07:06:35+05:30	implement	EmptyState variants, loading rows, sync strip, reader bars/error, driver status/body commands, states.txt	issue scope	clippy all-targets driver: /tmp/ergane-merle-260-clippy2.log	clippy pass; app tests run on CI only
 2026-12-23T07:32:27+05:30	blocker	ci-gate verify failed: slot target dir emptied mid-build by slot.sh cleanup (17 GB over cap)	sourcing slot.sh while ci-gate built	/tmp/ergane-merle-260-cigate.log	rerun ci-gate
+2026-12-23T07:58:07+05:30	fix	round layout pixels in loading tests	rem 16 in bare gpui_kit tests gives 29.14 px lines laid out at 29	/tmp/ergane-merle-260-cigate.log	verify had 1 failure
