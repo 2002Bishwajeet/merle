@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T12:12:15Z	implement	is_signed takes the platform key and compares url, signature and format; stale packages removed before the first check	fixes #495 without threading Install	crates/app/src/update.rs	clippy clean; app tests run on CI

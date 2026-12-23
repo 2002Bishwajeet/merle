@@ -58,6 +58,9 @@ jobs:
         # Windows doesn't build yet (#271): its installer is left out until it does, without failing the check.
         continue-on-error: ${{ runner.os == 'Windows' }}
         shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: scripts/release/package.sh dist
       - name: Package, sign and notarise (macOS)
         if: runner.os == 'macOS' && env.RELEASE == 'true'
@@ -68,6 +71,8 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           kc="$RUNNER_TEMP/signing.keychain-db"
@@ -115,12 +120,15 @@ jobs:
             dist/merle_*.deb
             dist/Merle_*.dmg
             dist/merle_*-setup.exe
+            dist/Merle.app.tar.gz
+            dist/*.sig
           if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
     needs: build
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
@@ -132,13 +140,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - run: cargo install cargo-packager --locked --version 0.11.8
       - name: Publish the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          src/scripts/release/manifest.sh dist "$TAG"
           cd dist
-          files=$(ls merle_* Merle_*)
+          files=$(ls merle_* Merle_* Merle.app.tar.gz*)
           sha256sum $files > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
           prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
@@ -147,5 +159,5 @@ jobs:
             echo
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
           } > notes.md
-          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+          gh release create "$TAG" $files SHA256SUMS latest.json latest.json.sig -R "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --notes-file notes.md --title "Merle ${TAG#v} (beta)"

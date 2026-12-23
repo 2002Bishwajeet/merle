@@ -133,7 +133,7 @@ fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
         .build()?
         .check()?;
     match update {
-        Some(update) if is_signed(&signed, &update) => Ok(Some(update)),
+        Some(update) if is_signed(&signed, &update, &platform_key()) => Ok(Some(update)),
         _ => Err(Error::Network(
             "the manifest changed after its signature was checked".to_owned(),
         )),
@@ -168,16 +168,24 @@ fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// Whether `update` is the release `signed` offers: its version, and a package it signs.
-fn is_signed(signed: &RemoteRelease, update: &Update) -> bool {
-    let platforms: Vec<_> = match &signed.data {
-        RemoteReleaseData::Dynamic(platform) => vec![platform],
-        RemoteReleaseData::Static { platforms } => platforms.values().collect(),
+/// The key of this platform in the manifest's `platforms`, as `scripts/release/manifest.sh` writes it.
+fn platform_key() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Whether `update` is the release `signed` offers: its version, and the package and format `signed`
+/// lists for `platform`, not another platform's or format's.
+fn is_signed(signed: &RemoteRelease, update: &Update, platform: &str) -> bool {
+    let entry = match &signed.data {
+        RemoteReleaseData::Dynamic(entry) => Some(entry),
+        RemoteReleaseData::Static { platforms } => platforms.get(platform),
     };
     update.version == signed.version.to_string()
-        && platforms
-            .iter()
-            .any(|platform| platform.url == update.download_url && platform.signature == update.signature)
+        && entry.is_some_and(|entry| {
+            entry.url == update.download_url
+                && entry.signature == update.signature
+                && entry.format.to_string() == update.format.to_string()
+        })
 }
 
 /// An update downloaded and verified, waiting for the user to restart.
@@ -192,13 +200,31 @@ fn downloads() -> Option<PathBuf> {
     dirs::cache_dir().map(|cache| cache.join("merle").join("updates"))
 }
 
+const PACKAGE_PREFIX: &str = "merle-update-";
+
+/// Removes the packages an earlier run left in `downloads` (it quit or crashed before the restart),
+/// except `keep`, the one this run has waiting for its restart.
+fn remove_stale(downloads: &Path, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(downloads) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let stale = entry.file_name().to_string_lossy().starts_with(PACKAGE_PREFIX)
+            && keep != Some(path.as_path());
+        if stale && let Err(error) = std::fs::remove_file(&path) {
+            log::warn!("can't remove the old update {}: {error}", path.display());
+        }
+    }
+}
+
 /// Downloads `update`, which the updater checks against its signature first, into a file in
 /// `downloads`, so the package doesn't stay in memory until the restart. Blocks.
 fn download(update: Update, downloads: &Path) -> Result<Ready, Error> {
     let bytes = update.download()?;
     std::fs::create_dir_all(downloads)?;
     let mut package = tempfile::Builder::new()
-        .prefix("merle-update-")
+        .prefix(PACKAGE_PREFIX)
         .tempfile_in(downloads)?;
     package.write_all(&bytes)?;
     package.flush()?;
@@ -325,6 +351,10 @@ pub fn start(mail: &Entity<Mail>, cx: &mut App) {
     schedule(requests, cx);
     let mail = mail.downgrade();
     cx.spawn(async move |cx| {
+        let stale = downloads.clone();
+        cx.background_executor()
+            .spawn(async move { remove_stale(&stale, None) })
+            .await;
         while let Ok(request) = received.recv().await {
             if cx.update(|cx| wanted(request, &mail, cx)) {
                 run(config.clone(), downloads.clone(), install, cx).await;
@@ -770,14 +800,55 @@ mod tests {
             signature: signer.sign(b"Merle 0.2.0 as an AppImage"),
             ..update.clone()
         };
+        let platform = platform_key();
         assert_eq!(
             [
-                is_signed(&signed, &update),
-                is_signed(&signed, &later),
-                is_signed(&signed, &older_package)
+                is_signed(&signed, &update, &platform),
+                is_signed(&signed, &later, &platform),
+                is_signed(&signed, &older_package, &platform)
             ],
             [true, false, false]
         );
+    }
+
+    #[test]
+    fn an_update_signed_for_another_platform_or_format_is_refused() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        let config = server.config(&signer.public_key());
+        let signed = signed_release(&config).unwrap();
+        let update = find(&version("0.1.0"), config).unwrap().expect("an update");
+        let with = |key: &str| {
+            let mut signed = signed.clone();
+            let RemoteReleaseData::Static { platforms } = &mut signed.data else {
+                panic!("a static manifest");
+            };
+            let mine = platforms.remove(&platform_key()).unwrap();
+            platforms.insert(key.to_owned(), mine);
+            signed
+        };
+        assert!(is_signed(&with(&platform_key()), &update, &platform_key()));
+        assert!(!is_signed(&with("elsewhere-x86_64"), &update, &platform_key()));
+        let other_format = Update {
+            format: cargo_packager_updater::UpdateFormat::Nsis,
+            ..update
+        };
+        assert!(!is_signed(&signed, &other_format, &platform_key()));
+    }
+
+    #[test]
+    fn packages_from_an_earlier_run_are_removed_and_the_waiting_one_is_kept() {
+        let downloads = tempfile::tempdir().unwrap();
+        let old = downloads.path().join("merle-update-old");
+        let waiting = downloads.path().join("merle-update-waiting");
+        let other = downloads.path().join("notes.txt");
+        for file in [&old, &waiting, &other] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        remove_stale(downloads.path(), Some(&waiting));
+        assert_eq!([old.exists(), waiting.exists(), other.exists()], [false, true, true]);
+        remove_stale(downloads.path(), None);
+        assert!(!waiting.exists());
     }
 
     #[test]

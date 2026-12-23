@@ -57,7 +57,7 @@ Every OS runs the same steps:
 4. Run `scripts/release/package.sh dist` in `bash`.
 5. Upload the installers below as the job's artifact.
 
-The publish job then downloads every artifact, writes `SHA256SUMS` and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
+The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
 
 Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
 
@@ -67,7 +67,7 @@ env:
   CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
 ```
 
-The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes.
+The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes. It runs in the `release` environment, which holds the secrets.
 
 ### Linux
 
