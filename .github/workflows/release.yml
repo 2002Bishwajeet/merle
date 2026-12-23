@@ -149,7 +149,12 @@ jobs:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          src/scripts/release/manifest.sh dist "$TAG"
+          # Without the update-signing secret the installers still publish, with no manifest for the updater to read.
+          manifest=()
+          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            src/scripts/release/manifest.sh dist "$TAG"
+            manifest=(latest.json latest.json.sig)
+          else echo "::warning::no update-signing key: publishing $TAG without latest.json"; fi
           cd dist
           shopt -s nullglob
           files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
@@ -166,5 +171,5 @@ jobs:
           # and becomes the latest release.
           if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
           else kind=(--latest); title="Merle ${TAG#v}"; fi
-          gh release create "$TAG" "${files[@]}" SHA256SUMS latest.json latest.json.sig -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+          gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
             --notes-file notes.md --title "$title"

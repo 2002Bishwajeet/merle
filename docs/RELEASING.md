@@ -158,7 +158,7 @@ cargo packager signer generate --path ~/merle-signing/updater.key
 It asks for a password and writes two files: `updater.key`, the private key encrypted with that password, and `updater.key.pub`, the public key.
 
 - **The public half** goes in `packaging/updater.pub`, as the one line `updater.key.pub` holds. Land it through a PR. The app compiles it in, so every build from then on checks against it. While the file is empty, Merle never checks for updates.
-- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
+- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Until they are added, the workflow publishes the installers without `latest.json`, so no copy is offered an update. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
 
 The tests sign with a key pair they make in memory and never write down, served from a local HTTP server.
 
