@@ -8,7 +8,7 @@ use mail_builder::headers::message_id::MessageId;
 use mail_builder::mime::{MimePart, make_boundary};
 use mail_builder::{IoWriter, MessageBuilder};
 
-use crate::parse::rfc822_date;
+use crate::parse::{rfc822_date, with_part_contents};
 use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
 use crate::sanitize::{builder, shallow};
 use crate::{MAX_HTML_BYTES, ParsedMessage};
@@ -37,7 +37,8 @@ pub struct Draft {
     /// The quoted original or forwarded message as HTML, when it had HTML; a rich message shows
     /// it in place of `quoted`.
     pub quoted_html: String,
-    /// The images `text` shows as `cid:` links; those it no longer shows are left out.
+    /// The images `text` and `quoted_html` show as `cid:` links; those they no longer show are
+    /// left out.
     pub inline: Vec<InlineImage>,
 }
 
@@ -288,6 +289,35 @@ impl Draft {
         }
     }
 
+    /// The draft with the images of `original` that its quoted HTML shows by `cid:` link, so
+    /// they still show in the reply or forward. `raw` is the message `original` was parsed from.
+    pub fn with_quoted_images(mut self, original: &ParsedMessage, raw: &[u8]) -> Draft {
+        let shown: Vec<_> = original
+            .attachments
+            .iter()
+            .filter(|file| {
+                file.stored
+                    && file
+                        .content_id
+                        .as_deref()
+                        .is_some_and(|id| self.quoted_html.contains(&format!("cid:{id}")))
+            })
+            .collect();
+        let paths: Vec<&[u32]> = shown.iter().map(|file| file.part.as_slice()).collect();
+        let mut files = shown.into_iter();
+        with_part_contents(raw, &paths, |content| {
+            if let (Some(file), Some(content)) = (files.next(), content) {
+                self.inline.push(InlineImage {
+                    content_id: file.content_id.clone().unwrap_or_default(),
+                    name: file.name.clone().unwrap_or_default(),
+                    content_type: file.content_type.clone(),
+                    data: content.as_ref().into(),
+                });
+            }
+        });
+        self
+    }
+
     /// An empty draft from `identity`.
     pub fn new(identity: &Identity) -> Draft {
         Draft {
@@ -356,7 +386,9 @@ impl Draft {
     }
 
     fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
-        self.inline.iter().filter(|image| image.shown_in(&self.text))
+        self.inline
+            .iter()
+            .filter(|image| image.shown_in(&self.text) || image.shown_in(&self.quoted_html))
     }
 }
 
@@ -496,7 +528,7 @@ fn content(draft: &Draft) -> MimePart<'_> {
         Some(html) => {
             let mut related = vec![MimePart::new("text/html", Cow::Owned(html))];
             related.extend(draft.shown_images().map(|image| {
-                MimePart::new(image.content_type.as_str(), image.data.as_slice())
+                MimePart::new(image.content_type.as_str(), &*image.data)
                     .inline()
                     .cid(image.content_id.as_str())
             }));
@@ -610,7 +642,7 @@ mod tests {
             content_id: "pic@x".into(),
             name: "pic.png".into(),
             content_type: "image/png".into(),
-            data: vec![1, 2],
+            data: vec![1, 2].into(),
         };
         let attachment = NewAttachment {
             name: "a.pdf".into(),
@@ -1238,7 +1270,7 @@ mod tests {
                 content_id: "map@x".into(),
                 name: "map.png".into(),
                 content_type: "image/png".into(),
-                data: b"png".to_vec(),
+                data: b"png".as_slice().into(),
             }],
             ..Draft::reply(&original, &identities, false)
         }
@@ -1316,6 +1348,61 @@ mod tests {
                 content: entity,
                 signature: b"sig".to_vec()
             })
+        );
+    }
+
+    /// A message whose HTML shows the image it carries as `cid:logo@x`.
+    fn html_with_an_image() -> Vec<u8> {
+        b"From: Ann <ann@example.com>\r\n\
+          To: ada@example.com\r\n\
+          Subject: Logo\r\n\
+          Message-ID: <logo@example.com>\r\n\
+          MIME-Version: 1.0\r\n\
+          Content-Type: multipart/related; boundary=\"b\"\r\n\
+          \r\n\
+          --b\r\n\
+          Content-Type: text/html\r\n\
+          \r\n\
+          <p>Our logo: <img src=\"cid:logo@x\"></p>\r\n\
+          --b\r\n\
+          Content-Type: image/png\r\n\
+          Content-ID: <logo@x>\r\n\
+          Content-Disposition: inline; filename=\"logo.png\"\r\n\
+          Content-Transfer-Encoding: base64\r\n\
+          \r\n\
+          cG5n\r\n\
+          --b--\r\n"
+            .to_vec()
+    }
+
+    #[test]
+    fn quoted_cid_images_go_out_with_the_reply_and_the_forward() {
+        let raw = html_with_an_image();
+        let original = parse(&raw);
+        let sent = |draft: Draft| {
+            let raw = build_message(&Draft {
+                rich: true,
+                ..draft.with_quoted_images(&original, &raw)
+            });
+            let sent = parse(&raw);
+            let image = sent.attachments.first().map(|image| {
+                (
+                    image.content_id.clone(),
+                    crate::part_content(&raw, &image.part),
+                )
+            });
+            (
+                sent.html.unwrap_or_default().contains("<img src=\"cid:logo@x\">"),
+                image,
+            )
+        };
+        let shown = (true, Some((Some("logo@x".to_owned()), Some(b"png".to_vec()))));
+        assert_eq!(
+            (
+                sent(Draft::reply(&original, &mine(), false)),
+                sent(Draft::forward(&original, &me_identity()))
+            ),
+            (shown.clone(), shown)
         );
     }
 

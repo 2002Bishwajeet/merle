@@ -211,7 +211,7 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
         content_id: mail_mime::new_content_id(),
         name,
         content_type: content_type.to_owned(),
-        data: bytes,
+        data: bytes.into(),
     })
 }
 
@@ -275,20 +275,19 @@ fn encrypt_offered(keys: &KeyStatus) -> bool {
     keys.own && !(keys.smime && !keys.missing.is_empty())
 }
 
-/// The line about encryption under the headers, and whether it stops the draft being sent.
-fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
-    let missing = keys.missing.join(", ");
+/// The lines about encryption under the headers, each with whether it stops the draft being sent.
+fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
+    let mut notes = Vec::new();
     if draft.encrypt && !keys.own {
-        return Some((
+        notes.push((
             format!(
                 "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
                 draft.from.email
             ),
             true,
         ));
-    }
-    if draft.encrypt && !keys.encrypts {
-        return Some((
+    } else if draft.encrypt && !keys.encrypts {
+        notes.push((
             format!(
                 "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
                 draft.from.email
@@ -297,11 +296,12 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         ));
     }
     if draft.encrypt && !draft.bcc.is_empty() {
-        return Some((
+        notes.push((
             "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
             true,
         ));
     }
+    let missing = keys.missing.join(", ");
     let key = if keys.smime { "certificate" } else { "key" };
     let unaccepted = keys.unaccepted.join(", ");
     let without_keys: Vec<&str> = keys
@@ -326,10 +326,10 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         } else {
             "Accept it in Settings or turn off Encrypt."
         };
-        return Some((format!("{lacking} {fix}"), true));
+        notes.push((format!("{lacking} {fix}"), true));
     }
     if !keys.pending.is_empty() {
-        return Some((
+        notes.push((
             format!(
                 "Mail from {} offered a new key. Nothing changes until you review it in Settings.",
                 keys.pending.join(", ")
@@ -338,16 +338,15 @@ fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         ));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
-    (!draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys).then(|| {
-        if unaccepted.is_empty() {
-            (
-                format!("Won't be encrypted: there's no {key} for {missing}."),
-                false,
-            )
+    if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys {
+        let note = if unaccepted.is_empty() {
+            format!("Won't be encrypted: there's no {key} for {missing}.")
         } else {
-            (format!("Won't be encrypted. {lacking}"), false)
-        }
-    })
+            format!("Won't be encrypted. {lacking}")
+        };
+        notes.push((note, false));
+    }
+    notes
 }
 
 /// A draft from what the mime crate prepared: a new message, or a reply or forward with its
@@ -573,14 +572,14 @@ impl Compose {
         compose
     }
 
-    /// The draft as its fields stand, with the images its text still shows.
+    /// The draft as its fields stand, with the images its text or quote still shows.
     pub fn draft(&self, cx: &App) -> LocalDraft {
         let text = self.body.read(cx).value().to_string();
         let inline = self
             .draft
             .inline
             .iter()
-            .filter(|image| image.shown_in(&text))
+            .filter(|image| self.shows(image, &text))
             .cloned()
             .collect();
         LocalDraft {
@@ -590,6 +589,12 @@ impl Compose {
             inline,
             ..self.headers(cx)
         }
+    }
+
+    /// Whether the draft, with `text` typed, still shows `image`: in the text, or in the quoted
+    /// original it answers or forwards.
+    fn shows(&self, image: &InlineImage, text: &str) -> bool {
+        image.shown_in(text) || image.shown_in(&self.draft.quoted_html)
     }
 
     /// The draft without its text, quote and images: cheap enough for every frame.
@@ -808,7 +813,10 @@ impl Compose {
                 return;
             }
         };
-        if let Some((problem, true)) = key_note(&draft, &self.keys) {
+        if let Some((problem, _)) = key_notes(&draft, &self.keys)
+            .into_iter()
+            .find(|(_, blocks)| *blocks)
+        {
             window.push_notification(problem, cx);
             return;
         }
@@ -1379,18 +1387,17 @@ impl Compose {
         )
     }
 
-    fn render_key_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (note, blocks) = key_note(&self.headers(cx), &self.keys)?;
+    fn render_key_notes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notes = key_notes(&self.headers(cx), &self.keys);
+        if notes.is_empty() {
+            return None;
+        }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        Some(
+        let rows = notes.into_iter().map(|(note, blocks)| {
             h_flex()
-                .id("compose-key-note")
-                .test_support()
-                .mx(space.xl)
                 .gap(space.xs)
                 .items_start()
-                .text_role(TextRole::Chrome)
                 .text_color(if blocks { theme.danger } else { theme.warning })
                 .child(
                     h_flex()
@@ -1398,7 +1405,16 @@ impl Compose {
                         .flex_none()
                         .child(Icon::new(IconName::TriangleAlert).small()),
                 )
-                .child(div().flex_1().min_w_0().child(note)),
+                .child(div().flex_1().min_w_0().child(note))
+        });
+        Some(
+            v_flex()
+                .id("compose-key-note")
+                .test_support()
+                .mx(space.xl)
+                .gap(space.xs)
+                .text_role(TextRole::Chrome)
+                .children(rows),
         )
     }
 
@@ -1429,14 +1445,15 @@ impl Compose {
         )
     }
 
-    /// The note on what the message carries, counting only the images the text still shows.
+    /// The note on what the message carries, counting only the images the text or quote still
+    /// shows.
     fn size_note(&self, cx: &App) -> (String, bool) {
         let text = self.body.read(cx).value();
         let (images, image_bytes) = self
             .draft
             .inline
             .iter()
-            .filter(|image| image.shown_in(&text))
+            .filter(|image| self.shows(image, &text))
             .fold((false, 0), |(_, total), image| {
                 (
                     true,
@@ -1556,7 +1573,7 @@ impl Render for Compose {
             )
             .child(self.render_title(cx))
             .child(self.render_headers(window, cx))
-            .children(self.render_key_note(cx))
+            .children(self.render_key_notes(cx))
             .child(
                 div()
                     .id("compose-body")
@@ -1633,12 +1650,12 @@ mod tests {
             ..grace_and_alan()
         };
         assert_eq!(
-            key_note(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
-            Some((
+            key_notes(&encrypted, &unaccepted(&["alan@example.org"], &["alan@example.org"])),
+            vec![(
                 "The key found for alan@example.org isn't accepted yet. Accept it in Settings or turn off Encrypt."
                     .into(),
                 true
-            ))
+            )]
         );
     }
 
@@ -1653,26 +1670,83 @@ mod tests {
             ..keys(true, &[])
         };
         assert_eq!(
-            key_note(&encrypted, &status),
-            Some((
+            key_notes(&encrypted, &status),
+            vec![(
                 "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
                     .into(),
                 false
-            ))
+            )]
+        );
+    }
+
+    fn grace_alan_and_barbara() -> LocalDraft {
+        let mut draft = grace_and_alan();
+        draft.cc.push(Address {
+            name: None,
+            email: "barbara@example.org".into(),
+        });
+        draft
+    }
+
+    #[test]
+    fn recipient_notes_show_at_once_on_a_draft_to_be_encrypted() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_alan_and_barbara()
+        };
+        let status = KeyStatus {
+            pending: vec!["alan@example.org".into()],
+            ..keys(true, &["barbara@example.org"])
+        };
+        assert_eq!(
+            key_notes(&encrypted, &status),
+            vec![
+                (
+                    "No key for barbara@example.org. Import it in Settings or turn off Encrypt.".into(),
+                    true
+                ),
+                (
+                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
+                        .into(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn recipient_notes_show_at_once_pending_missing_and_unencrypted() {
+        let status = KeyStatus {
+            pending: vec!["alan@example.org".into()],
+            ..keys(true, &["barbara@example.org"])
+        };
+        assert_eq!(
+            key_notes(&grace_alan_and_barbara(), &status),
+            vec![
+                (
+                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
+                        .into(),
+                    false
+                ),
+                (
+                    "Won't be encrypted: there's no key for barbara@example.org.".into(),
+                    false
+                ),
+            ]
         );
     }
 
     #[test]
     fn a_draft_with_a_key_not_yet_accepted_says_why_it_goes_out_unencrypted() {
         assert_eq!(
-            key_note(
+            key_notes(
                 &grace_and_alan(),
                 &unaccepted(&["alan@example.org"], &["alan@example.org"])
             ),
-            Some((
+            vec![(
                 "Won't be encrypted. The key found for alan@example.org isn't accepted yet.".into(),
                 false
-            ))
+            )]
         );
     }
 
@@ -1746,11 +1820,11 @@ mod tests {
     #[test]
     fn a_draft_that_some_recipients_cannot_decrypt_warns_it_goes_out_unencrypted() {
         assert_eq!(
-            key_note(&grace_and_alan(), &keys(true, &["alan@example.org"])),
-            Some((
+            key_notes(&grace_and_alan(), &keys(true, &["alan@example.org"])),
+            vec![(
                 "Won't be encrypted: there's no key for alan@example.org.".into(),
                 false
-            ))
+            )]
         );
     }
 
@@ -1761,11 +1835,11 @@ mod tests {
             ..grace_and_alan()
         };
         assert_eq!(
-            key_note(&encrypted, &keys(true, &["alan@example.org"])),
-            Some((
+            key_notes(&encrypted, &keys(true, &["alan@example.org"])),
+            vec![(
                 "No key for alan@example.org. Import it in Settings or turn off Encrypt.".into(),
                 true
-            ))
+            )]
         );
     }
 
@@ -1780,12 +1854,12 @@ mod tests {
             ..keys(true, &["alan@example.org"])
         };
         assert_eq!(
-            key_note(&encrypted, &smime),
-            Some((
+            key_notes(&encrypted, &smime),
+            vec![(
                 "No certificate for alan@example.org. Ask them to send you signed mail, or turn off Encrypt."
                     .into(),
                 true
-            ))
+            )]
         );
     }
 
@@ -1796,17 +1870,17 @@ mod tests {
             bcc: grace_and_alan().cc,
             ..draft()
         };
-        assert!(matches!(key_note(&encrypted, &keys(true, &[])), Some((_, true))));
+        assert!(key_notes(&encrypted, &keys(true, &[]))[0].1);
     }
 
     #[test]
     fn plain_mail_to_people_without_keys_or_from_a_sender_without_one_has_no_note() {
         assert_eq!(
             [
-                key_note(&draft(), &keys(true, &["grace@example.org"])),
-                key_note(&grace_and_alan(), &keys(false, &["alan@example.org"])),
+                key_notes(&draft(), &keys(true, &["grace@example.org"])),
+                key_notes(&grace_and_alan(), &keys(false, &["alan@example.org"])),
             ],
-            [None, None]
+            [Vec::new(), Vec::new()]
         );
     }
 
@@ -1817,12 +1891,12 @@ mod tests {
             ..draft()
         };
         assert_eq!(
-            key_note(&encrypted, &keys(false, &[])),
-            Some((
+            key_notes(&encrypted, &keys(false, &[])),
+            vec![(
                 "No key of yours for ada@example.org. Generate or import one in Settings, or turn off Encrypt."
                     .into(),
                 true
-            ))
+            )]
         );
     }
 
@@ -1833,12 +1907,12 @@ mod tests {
             ..draft()
         };
         assert_eq!(
-            key_note(&encrypted, &signing_only()),
-            Some((
+            key_notes(&encrypted, &signing_only()),
+            vec![(
                 "Your key for ada@example.org can't encrypt. Import one that can in Settings, or turn off Encrypt."
                     .into(),
                 true
-            ))
+            )]
         );
     }
 
@@ -2230,9 +2304,11 @@ mod tests {
         .await;
         let blocked = cx.update(|cx| {
             let compose = compose.read(cx);
-            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
+            key_notes(&compose.draft, &compose.keys)
+                .iter()
+                .any(|(_, blocks)| *blocks)
         });
-        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), true));
     }
 
     /// The draft whose save to the server is queued, if any.
@@ -2411,10 +2487,56 @@ mod tests {
         assert_eq!(
             (
                 text_shows_it,
-                pasted.inline[0].data.as_slice(),
+                &*pasted.inline[0].data,
                 deleted.inline.len()
             ),
             (true, b"png".as_slice(), 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn autosave_shares_image_bytes_rather_than_copying_them(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx);
+                compose.keep(cx);
+            });
+        })
+        .unwrap();
+        let shared = cx.update(|cx| {
+            let compose = compose.read(cx);
+            let kept = compose.draft(cx);
+            std::sync::Arc::ptr_eq(&compose.draft.inline[0].data, &kept.inline[0].data)
+        });
+        assert!(shared);
+    }
+
+    #[gpui_kit::test]
+    async fn quoted_cid_images_stay_with_a_reply_whose_text_shows_none(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            answers: Some((MessageId(1), Answer::Reply)),
+            plain: false,
+            quoted_html: "<blockquote><img src=\"cid:logo@x\"></blockquote>".into(),
+            inline: vec![InlineImage {
+                content_id: "logo@x".into(),
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }],
+            ..draft()
+        })
+        .await;
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(
+            draft
+                .inline
+                .iter()
+                .map(|image| image.content_id.as_str())
+                .collect::<Vec<_>>(),
+            ["logo@x"]
         );
     }
 

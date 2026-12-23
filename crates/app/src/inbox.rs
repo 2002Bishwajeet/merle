@@ -1797,7 +1797,7 @@ impl Inbox {
                 .open(message)?
                 .ok_or("Open the message once it has downloaded to answer it.")?;
             let encrypted = original.trust.encrypted;
-            let original = original.message;
+            let (raw, original) = (original.raw, original.message);
             let draft = match answer {
                 Answer::Reply => mail_mime::Draft::reply(&original, &identities, false),
                 Answer::ReplyAll => mail_mime::Draft::reply(&original, &identities, true),
@@ -1805,7 +1805,10 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
-            let draft = mail_mime::Draft { rich, ..draft };
+            let draft = mail_mime::Draft {
+                rich,
+                ..draft.with_quoted_images(&original, &raw)
+            };
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {

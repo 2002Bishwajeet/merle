@@ -44,7 +44,7 @@ impl Store {
                     content_id: row.get(0)?,
                     name: row.get(1)?,
                     content_type: row.get(2)?,
-                    data: row.get(3)?,
+                    data: row.get::<_, Vec<u8>>(3)?.into(),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -311,7 +311,7 @@ fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
             image.content_id,
             image.name,
             image.content_type,
-            image.data
+            &*image.data
         ])?;
     }
     Ok(())
@@ -436,7 +436,7 @@ pub(crate) mod tests {
             content_id: content_id.into(),
             name: "a.png".into(),
             content_type: "image/png".into(),
-            data: vec![0x89, b'P', b'N', b'G', 0],
+            data: vec![0x89, b'P', b'N', b'G', 0].into(),
         }
     }
 
