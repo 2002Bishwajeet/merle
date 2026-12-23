@@ -825,6 +825,12 @@ impl Reader {
         drawn && height > Pixels::ZERO && seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
     }
 
+    /// Whether the page on screen cuts part of the message off at its side, where no scrolling
+    /// brings it into view.
+    pub(crate) fn clips(&self) -> bool {
+        self.shows_page() && self.page.as_ref().is_some_and(|page| page.layout.clipped)
+    }
+
     /// The HTML on screen: without its quoted history unless that is shown.
     fn html(&self) -> Option<Arc<SanitizedHtml>> {
         match &self.message.as_ref()?.body {

@@ -112,6 +112,8 @@ actions!(
     ]
 );
 
+const CLIPPED_NOTE: &str = "Part of this email is wider than the card and cut off here. Scroll to its end, then read it \
+     under Plain text to approve it.";
 const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
@@ -2888,6 +2890,7 @@ impl Inbox {
             .agent_preview
             .as_ref()
             .filter(|preview| preview.send == send.id);
+        let clipped = preview.is_some_and(|preview| !preview.plain_text && preview.reader.read(cx).clips());
         let mut fields = agents::approval_fields(draft);
         fields.extend(self.mail.read(cx).protection_lines(draft));
         let theme = cx.theme();
@@ -2959,6 +2962,16 @@ impl Inbox {
                         .on_click(cx.listener(|this, index: &usize, _, cx| {
                             this.show_agent_plain_text(*index == 1, cx);
                         })),
+                )
+            })
+            .when(clipped, |card| {
+                card.child(
+                    div()
+                        .id("agent-send-clipped")
+                        .text_role(TextRole::Chrome)
+                        .text_color(muted)
+                        .child(CLIPPED_NOTE)
+                        .test_support(),
                 )
             })
             .child(match preview {
@@ -3134,13 +3147,17 @@ impl Inbox {
     }
 
     /// Whether the HTML of the waiting send, unless it goes as plain text, was shown to its end.
+    /// HTML wider than the card is cut off there, so its plain text must be on screen as well.
     fn agent_html_seen(&self, cx: &App) -> bool {
         let Some((send, draft)) = self.mail.read(cx).pending_agent_send() else {
             return false;
         };
         draft.plain
             || self.agent_preview.as_ref().is_some_and(|preview| {
-                preview.send == send.id && preview.reader.read(cx).shows_end(MessageId(send.id))
+                let reader = preview.reader.read(cx);
+                preview.send == send.id
+                    && reader.shows_end(MessageId(send.id))
+                    && (preview.plain_text || !reader.clips())
             })
     }
 
@@ -3159,14 +3176,12 @@ impl Inbox {
             return;
         };
         if !self.agent_body_seen(cx) {
-            let rendering = self
-                .agent_preview
-                .as_ref()
-                .is_some_and(|preview| preview.reader.read(cx).notice().is_some());
-            let why = if rendering {
-                "The email is still being rendered."
-            } else {
-                "Scroll to the end of the email before approving it."
+            let why = match self.agent_preview.as_ref() {
+                Some(preview) if preview.reader.read(cx).notice().is_some() => {
+                    "The email is still being rendered."
+                }
+                Some(preview) if !preview.plain_text && preview.reader.read(cx).clips() => CLIPPED_NOTE,
+                _ => "Scroll to the end of the email before approving it.",
             };
             window.push_notification(why, cx);
             return;
@@ -4196,7 +4211,7 @@ mod tests {
                     Some(true),
                     Some(mail_store::AgentSendState::Pending)
                 ),
-                (Some(false), Some(mail_store::AgentSendState::Approved))
+                (None, Some(mail_store::AgentSendState::Approved))
             )
         );
     }

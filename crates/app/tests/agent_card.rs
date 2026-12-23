@@ -248,6 +248,59 @@ async fn a_long_html_can_be_approved_only_once_scrolled_to_its_end(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn html_cut_off_at_the_side_is_approved_only_from_its_plain_text(cx: &mut TestAppContext) {
+    let columns = "<td>x</td>".repeat(400);
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: format!("<table><tr>{columns}</tr></table>"),
+        ..notes(account, from, "x ".repeat(400))
+    })
+    .await;
+    let told = |cx: &mut TestAppContext| {
+        cx.update_window(card.window, |_, window, _| {
+            window.try_find("agent-send-clipped").is_some()
+        })
+        .unwrap()
+    };
+    let html = (told(cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    let early = card.state(cx);
+    cx.update_window(card.window, |_, window, cx| {
+        window.within("agent-send-parts").click(1usize, cx);
+    })
+    .unwrap();
+    card.render(cx);
+    let plain_text = (told(cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    assert_eq!(
+        (html, early, plain_text, card.state(cx)),
+        (
+            (true, true),
+            Some(AgentSendState::Pending),
+            (false, false),
+            Some(AgentSendState::Approved)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_long_line_of_code_wraps_on_the_card(cx: &mut TestAppContext) {
+    let line = format!("Totals attached.{}the rest", " ".repeat(300));
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: format!("<pre>{line}</pre>"),
+        ..notes(account, from, line.clone())
+    })
+    .await;
+    let disabled = card.approve_is_disabled(cx);
+    card.press_approve(cx);
+    assert_eq!(
+        (disabled, card.state(cx)),
+        (false, Some(AgentSendState::Approved))
+    );
+}
+
+#[gpui_kit::test]
 async fn a_short_text_can_be_approved_once_the_card_is_shown(cx: &mut TestAppContext) {
     let card = open_card(cx, "Here are the notes.".into()).await;
     let disabled = card.approve_is_disabled(cx);

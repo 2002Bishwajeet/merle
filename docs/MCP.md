@@ -104,8 +104,10 @@ with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or
 it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
 files and 20 MB, and one the body doesn't show is refused. The approval card shows the HTML as
 it is sent, laid out by the reader's renderer, with the plain-text part on a second tab, and
-Approve waits until that HTML is laid out and shown to its end. The log records `html` as its
-length, as it does `body`.
+Approve waits until that HTML is laid out and shown to its end. Long lines of code wrap there.
+HTML still wider than the card, such as a table of many columns or a large image, is cut off at
+its side: the card says so, and is approved from the plain-text tab. The log records `html` as
+its length, as it does `body`.
 
 A draft written as Markdown or HTML opens in the compose pane as its plain-text part, and goes
 out with the agent's HTML and inline images as long as that text is unchanged. Changing it drops
