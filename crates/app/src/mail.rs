@@ -339,6 +339,12 @@ impl Bodies {
         })
     }
 
+    /// A store connection of its own, for work that streams to a file and must not hold the
+    /// shared one meanwhile.
+    fn own_store(&self) -> Result<Store, String> {
+        Store::open(&self.database, &self.key).map_err(|error| error.to_string())
+    }
+
     fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let store = match &mut *guard {
@@ -1418,9 +1424,11 @@ impl Mail {
                 download.transfer.wrote(content.len());
                 return Ok(());
             }
-            if bodies.with_store(|store| write_kept(store, &download).map_err(|error| error.to_string()))? {
+            let mut own = bodies.own_store()?;
+            if write_kept(&mut own, &download).map_err(|error| error.to_string())? {
                 return Ok(());
             }
+            drop(own);
             let worker = worker.ok_or("you're offline")?;
             let (done, answer) = oneshot::channel();
             worker
@@ -2295,6 +2303,17 @@ async fn stream_to_file(
     (database, key): (&Path, &Key),
     download: &Download,
 ) -> engine::Result<()> {
+    stream_then_keep(imap, store, download, || keep(database, key, download)).await
+}
+
+/// [`stream_to_file`] with the way to keep the copy given: it is started once the file is in
+/// place and not waited for, so the download is done when the file is.
+async fn stream_then_keep(
+    imap: &mut impl ImapSession,
+    store: &mut Store,
+    download: &Download,
+    keep: impl FnOnce(),
+) -> engine::Result<()> {
     let mut file = staged(&download.to)?;
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
@@ -2313,13 +2332,13 @@ async fn stream_to_file(
     .await;
     streamed?;
     put_in_place(file, &download.to)?;
-    keep(database, key, download).await;
+    keep();
     Ok(())
 }
 
-/// Keeps the attachment `download` wrote unless it is larger than the store keeps, on a thread
-/// of its own: copying hundreds of MiB into the database would hold up sync and sending.
-async fn keep(database: &Path, key: &Key, download: &Download) {
+/// Starts keeping the attachment `download` wrote unless it is larger than the store keeps, on a
+/// thread of its own: copying hundreds of MiB into the database would hold up sync and sending.
+fn keep(database: &Path, key: &Key, download: &Download) {
     if download.transfer.written() > mail_store::KEPT_PARTS_LIMIT {
         return;
     }
@@ -2329,16 +2348,13 @@ async fn keep(database: &Path, key: &Key, download: &Download) {
         download.message,
         download.attachment.part.clone(),
     );
-    let kept = tokio::task::spawn_blocking(move || {
+    drop(tokio::task::spawn_blocking(move || {
         let written = std::fs::File::open(&to).map_err(|error| error.to_string())?;
         Store::open(&database, &key)
             .and_then(|mut store| store.cache_part(message, &part, std::io::BufReader::new(written)))
             .map_err(|error| error.to_string())
-    })
-    .await;
-    if let Err(error) = kept.unwrap_or_else(|error| Err(error.to_string())) {
-        log::warn!("a downloaded attachment wasn't kept: {error}");
-    }
+            .inspect_err(|error| log::warn!("a downloaded attachment wasn't kept: {error}"))
+    }));
 }
 
 /// The inline `images` of `message`, by index, that download: until one fails or nobody waits
@@ -3195,6 +3211,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_kept_attachment_is_written_without_holding_the_body_store(cx: &mut TestAppContext) {
+        let (directory, mail) = open(cx);
+        let to = directory.path().join("agenda.csv");
+        let kept = &b"time,topic\n"[..];
+        let bodies = mail.update(cx, |mail, _| mail.bodies());
+        let (locked, held) = std::sync::mpsc::channel::<()>();
+        let (release, releasing) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            bodies
+                .with_store(|_| {
+                    locked.send(()).unwrap();
+                    releasing.recv().ok();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        held.recv().unwrap();
+        let written = download(&mail, left_on_the_server(), Some(kept), to.clone(), cx).await;
+        drop(release);
+        holder.join().unwrap();
+        written.unwrap();
+        assert_eq!(std::fs::read(to).unwrap(), kept);
+    }
+
+    #[gpui_kit::test]
     async fn an_attachment_downloaded_before_is_written_offline(cx: &mut TestAppContext) {
         let (directory, mail) = open(cx);
         let to = directory.path().join("agenda.csv");
@@ -3326,6 +3367,35 @@ mod tests {
         assert_eq!(download.transfer.written(), expected.len() as u64);
         assert!(write_kept(&mut store, &again).unwrap());
         assert!(std::fs::read(&again.to).unwrap() == expected);
+    }
+
+    #[test]
+    fn a_download_is_finished_without_waiting_for_the_kept_copy() {
+        let raw = with_large_attachment();
+        let (directory, _, mut store, server, message) = synced_with(&raw);
+        let download = report_download(&directory, AccountId(1), message, &raw);
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (started, kept_at) = std::sync::mpsc::channel::<bool>();
+        let to = download.to.clone();
+        let keeping = std::sync::Mutex::new(None);
+        let result = on_server(&server, async |imap| {
+            stream_then_keep(imap, &mut store, &download, || {
+                started.send(to.exists()).ok();
+                *keeping.lock().unwrap() = Some(std::thread::spawn(move || {
+                    blocked.recv().ok();
+                }));
+            })
+            .await
+        });
+        let keeping = keeping.lock().unwrap().take().unwrap();
+        let written = std::fs::read(&download.to).unwrap();
+        let expected = mail_mime::part_content(&raw, &download.attachment.part).unwrap();
+        assert_eq!(
+            (result, written == expected, kept_at.recv(), keeping.is_finished()),
+            (Ok(()), true, Ok(true), false)
+        );
+        drop(release);
+        keeping.join().unwrap();
     }
 
     #[test]

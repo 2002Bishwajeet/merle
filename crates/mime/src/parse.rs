@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
-use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
+use mail_parser::{AddressList, Charset, Encoding, Message, MessageParser, MessagePart, PartKind};
 
 use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
@@ -53,6 +53,9 @@ pub struct Attachment {
     pub name: Option<String>,
     /// Lower-case MIME type, e.g. `image/png`.
     pub content_type: String,
+    /// The `charset` parameter of its Content-Type, as given: what [`decode_text`] converts its
+    /// content from.
+    pub charset: Option<String>,
     /// Decoded size in bytes. For a part stored without its content, as the engine stores the
     /// attachments of a large message until asked, the RFC 2183 `size` its Content-Disposition
     /// gives.
@@ -217,6 +220,10 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
     Attachment {
         name: part.attachment_name().map(str::to_owned),
         content_type,
+        charset: part
+            .content_type()
+            .and_then(|ct| ct.attribute("charset"))
+            .map(str::to_owned),
         size: match decoded {
             0 => announced.unwrap_or(0),
             decoded => decoded,
@@ -259,6 +266,19 @@ pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
     let mut content = None;
     with_part_contents(raw, &[path], |part| content = part.map(Cow::into_owned));
     content
+}
+
+/// The text of a part's decoded `content`, converted from `charset` as mail-parser converts
+/// text parts; a byte order mark overrides the label, as WHATWG Encoding §6 decodes.
+pub fn decode_text(charset: Option<&str>, content: &[u8]) -> String {
+    let charset = match content {
+        [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => Charset::Utf16,
+        [0xEF, 0xBB, 0xBF, rest @ ..] => return String::from_utf8_lossy(rest).into_owned(),
+        _ => charset
+            .and_then(|label| Charset::from_label(label.as_bytes()))
+            .unwrap_or_default(),
+    };
+    charset.decode(content).into_owned()
 }
 
 /// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
@@ -560,6 +580,51 @@ mod tests {
     }
 
     #[test]
+    fn a_text_attachment_is_decoded_from_its_charset() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: text/csv; charset=\"windows-1252\"; name=\"invoice.csv\"",
+            "Content-Transfer-Encoding: base64",
+            "Content-Disposition: attachment",
+            "",
+            "Y2Fm6SyAMgo=",
+            "--b--",
+        ]);
+        let attachment = parse(&raw).attachments.remove(0);
+        let content = part_content(&raw, &attachment.part).unwrap();
+        assert_eq!(
+            (
+                attachment.charset.as_deref(),
+                decode_text(attachment.charset.as_deref(), &content)
+            ),
+            (Some("windows-1252"), "café,€2\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_overrides_the_charset() {
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("<s:svg>".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert_eq!(
+            [
+                decode_text(Some("iso-8859-1"), &utf16),
+                decode_text(None, b"\xEF\xBB\xBFhi"),
+                decode_text(None, b"caf\xc3\xa9"),
+                decode_text(Some("x-unknown"), b"caf\xe9"),
+            ],
+            ["<s:svg>", "hi", "café", "caf\u{FFFD}"]
+        );
+    }
+
+    #[test]
     fn attachments_report_name_type_size_and_content_id() {
         let msg = parse(&crlf(&[
             "Content-Type: multipart/mixed; boundary=b",
@@ -580,6 +645,7 @@ mod tests {
         let expected = vec![Attachment {
             name: Some("dot.png".into()),
             content_type: "image/png".into(),
+            charset: None,
             size: 6,
             content_id: Some("dot@example".into()),
             part: vec![2],
@@ -762,6 +828,7 @@ mod tests {
         let expected = vec![Attachment {
             name: Some("IMG_1234.jpg".into()),
             content_type: "image/jpeg".into(),
+            charset: None,
             size: 6,
             content_id: Some("x".into()),
             part: vec![2],
