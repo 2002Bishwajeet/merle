@@ -8,7 +8,7 @@ use engine::MessageId;
 use mail_mime::TransferEncoding;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
-use rusqlite::{MAIN_DB, OptionalExtension, params};
+use rusqlite::{MAIN_DB, OptionalExtension};
 
 use crate::messages::list_attachments;
 use crate::{Error, Result, Store};
@@ -25,6 +25,8 @@ pub struct AttachmentPlace {
     /// The IMAP section path of the part.
     pub part: Vec<u32>,
     pub encoding: TransferEncoding,
+    /// The `charset` parameter of its Content-Type, as given.
+    pub charset: Option<String>,
     /// The message is encrypted: the part is ciphertext, not the attachment the reader sees.
     pub sealed: bool,
     /// Its still transfer-encoded content in the stored body, unless stored without it.
@@ -36,13 +38,21 @@ impl Store {
     /// has no such attachment. A listing made before attachments were placed is made again
     /// from the stored body, once.
     pub fn attachment_place(&mut self, id: MessageId, index: usize) -> Result<Option<AttachmentPlace>> {
-        let Some(position) = index.checked_add(1) else {
-            return Ok(None);
-        };
-        let place = self.listed_place(id, position)?;
-        if place.as_ref().is_none_or(|(placed, _)| *placed) {
-            return Ok(place.map(|(_, place)| place));
+        Ok(self.attachment_places(id)?.into_iter().nth(index))
+    }
+
+    /// Every attachment of message `id`, in order, as [`Store::attachment_place`] gives each.
+    pub fn attachment_places(&mut self, id: MessageId) -> Result<Vec<AttachmentPlace>> {
+        let mut listed = self.listed_places(id)?;
+        if listed.iter().any(|(placed, _)| !placed) {
+            self.list_again(id)?;
+            listed = self.listed_places(id)?;
         }
+        Ok(listed.into_iter().map(|(_, place)| place).collect())
+    }
+
+    /// Lists the attachments of message `id` again from its stored body.
+    fn list_again(&mut self, id: MessageId) -> Result<()> {
         if let Some(raw) = self.body(id)? {
             let parsed = mail_mime::parse(&raw);
             drop(raw);
@@ -50,39 +60,36 @@ impl Store {
             list_attachments(&tx, id, &parsed.attachments, parsed.is_encrypted())?;
             tx.commit()?;
         }
-        Ok(self.listed_place(id, position)?.map(|(_, place)| place))
+        Ok(())
     }
 
-    /// The place listed at `position`, and whether the listing places it.
-    fn listed_place(&self, id: MessageId, position: usize) -> Result<Option<(bool, AttachmentPlace)>> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT filename, mime_type, size, section, encoding, sealed, body_start, body_end
-                 FROM attachments WHERE message_id = ?1 AND part = ?2",
-                params![id.0, position.to_string()],
-                |row| {
-                    let section: Option<String> = row.get(3)?;
-                    let encoding: Option<String> = row.get(4)?;
-                    let sealed: bool = row.get(5)?;
-                    let start: Option<u64> = row.get(6)?;
-                    let end: Option<u64> = row.get(7)?;
-                    Ok((
-                        section.is_some() || sealed,
-                        AttachmentPlace {
-                            name: row.get(0)?,
-                            content_type: row.get(1)?,
-                            size: row.get(2)?,
-                            part: section.as_deref().map_or_default(parse_section),
-                            encoding: encoding.as_deref().map_or_default(encoding_of),
-                            sealed,
-                            body: start.zip(end).map(|(start, end)| start..end),
-                        },
-                    ))
+    /// The places listed for message `id` in order, each with whether the listing places it.
+    fn listed_places(&self, id: MessageId) -> Result<Vec<(bool, AttachmentPlace)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT filename, mime_type, size, section, encoding, charset, sealed, body_start, body_end
+             FROM attachments WHERE message_id = ?1 ORDER BY CAST(part AS INTEGER)",
+        )?;
+        let rows = stmt.query_map([id.0], |row| {
+            let section: Option<String> = row.get(3)?;
+            let encoding: Option<String> = row.get(4)?;
+            let sealed: bool = row.get(6)?;
+            let start: Option<u64> = row.get(7)?;
+            let end: Option<u64> = row.get(8)?;
+            Ok((
+                section.is_some() || sealed,
+                AttachmentPlace {
+                    name: row.get(0)?,
+                    content_type: row.get(1)?,
+                    size: row.get(2)?,
+                    part: section.as_deref().map_or_default(parse_section),
+                    encoding: encoding.as_deref().map_or_default(encoding_of),
+                    charset: row.get(5)?,
+                    sealed,
+                    body: start.zip(end).map(|(start, end)| start..end),
                 },
-            )
-            .optional()?;
-        Ok(row)
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Hands `write` the bytes at `range` of message `id`'s stored body a chunk at a time,
@@ -252,6 +259,34 @@ mod tests {
             base64_lines(zip),
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn a_placed_listing_gives_each_charset_without_loading_the_body() {
+        let dir = TempDir::new().unwrap();
+        let mut store = crate::drafts::tests::store(&dir);
+        let raw = b"From: bob@example.org\r\nMIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nTwo files.\r\n\
+            --b\r\nContent-Type: text/csv; charset=windows-1252; name=\"a.csv\"\r\n\
+            Content-Disposition: attachment\r\n\r\nM\xfcller\r\n\
+            --b\r\nContent-Type: application/zip; name=\"b.zip\"\r\n\r\nzip\r\n--b--\r\n";
+        let id = stored(&mut store, raw);
+        let before = crate::bodies_loaded();
+        let places = store.attachment_places(id).unwrap();
+        assert_eq!(
+            (
+                places
+                    .iter()
+                    .map(|place| (place.name.as_deref(), place.charset.as_deref()))
+                    .collect::<Vec<_>>(),
+                crate::bodies_loaded() - before
+            ),
+            (
+                vec![(Some("a.csv"), Some("windows-1252")), (Some("b.zip"), None)],
+                0
+            )
+        );
     }
 
     #[test]

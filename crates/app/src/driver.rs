@@ -14,6 +14,7 @@
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
+//! synced              report the newest account's sync done
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
@@ -43,6 +44,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::autoconfig::{self, Net};
+use engine::oauth::Client;
 use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
@@ -114,6 +116,7 @@ enum Command {
         done: usize,
         total: usize,
     },
+    Synced,
     Key {
         key: String,
         count: usize,
@@ -191,6 +194,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             },
             _ => return Err("progress: expected a mailbox, the messages stored and their total".into()),
         },
+        "synced" => Command::Synced,
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
             "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
@@ -306,6 +310,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
+    profile.oauth = Arc::new(|_| Some(demo_client()));
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
@@ -314,8 +319,22 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     Ok((profile, scratch))
 }
 
+/// An OAuth client for scripted runs, so the screens that sign in with a provider show; its pages
+/// don't exist.
+fn demo_client() -> Client {
+    Client {
+        authorize_url: "https://oauth.invalid/authorize".into(),
+        token_url: "https://oauth.invalid/token".into(),
+        client_id: "demo".into(),
+        client_secret: None,
+        scope: String::new(),
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com, and example.net's mail goes to example.com's server.
+/// database knows example.com and gmail.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -326,7 +345,11 @@ const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="exam
 
 impl Net for DemoNet {
     fn get(&self, url: &str) -> Option<String> {
-        (url == format!("{}example.com", autoconfig::ISPDB)).then(|| DEMO_CONFIG.to_owned())
+        match url.strip_prefix(autoconfig::ISPDB)? {
+            "example.com" => Some(DEMO_CONFIG.to_owned()),
+            "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            _ => None,
+        }
     }
 
     fn mx(&self, domain: &str) -> Option<String> {
@@ -583,20 +606,12 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
-                let mail = self.mail.clone();
-                self.cx.update(|cx| {
-                    mail.update(cx, |mail, cx| {
-                        let account = mail
-                            .accounts()
-                            .last()
-                            .map(|state| state.account.id)
-                            .ok_or("progress: there is no account")?;
-                        mail.report_sync(account, SyncEvent::Progress { mailbox, done, total }, cx);
-                        Ok::<_, String>(())
-                    })
-                })?;
-                self.cx.run_until_parked();
+                self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
+            }
+            Command::Synced => {
+                self.report_sync(SyncEvent::Watching)?;
+                Ok(String::new())
             }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {
@@ -771,6 +786,24 @@ impl Driver {
         }
     }
 
+    /// Reports `event` for the newest account, as its sync does.
+    fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail
+                    .accounts()
+                    .last()
+                    .map(|state| state.account.id)
+                    .ok_or("there is no account")?;
+                mail.report_sync(account, event, cx);
+                Ok::<_, String>(())
+            })
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
     fn first_inbox_key(&mut self, uid: u32) -> Result<MailKey, String> {
         let mail = self.mail.clone();
         let account = self
@@ -933,6 +966,7 @@ mod tests {
         );
         assert!(parse("progress INBOX 3120").is_err());
         assert!(parse("progress INBOX many 5040").is_err());
+        assert_eq!(parse("synced"), Ok(Some(Command::Synced)));
     }
 
     #[test]

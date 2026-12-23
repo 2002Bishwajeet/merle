@@ -58,6 +58,9 @@ jobs:
         # Windows doesn't build yet (#271): its installer is left out until it does, without failing the check.
         continue-on-error: ${{ runner.os == 'Windows' }}
         shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: scripts/release/package.sh dist
       - name: Package, sign and notarise (macOS)
         if: runner.os == 'macOS' && env.RELEASE == 'true'
@@ -68,6 +71,8 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           kc="$RUNNER_TEMP/signing.keychain-db"
@@ -115,6 +120,8 @@ jobs:
             dist/merle_*.deb
             dist/Merle_*.dmg
             dist/*-setup.exe
+            dist/Merle.app.tar.gz
+            dist/*.sig
           # Windows doesn't build yet (#271): a missing setup only warns until it does.
           if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
@@ -122,6 +129,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
@@ -133,14 +141,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - run: cargo install cargo-packager --locked --version 0.11.8
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # Without the update-signing secret the installers still publish, with no manifest for the updater to read.
+          manifest=()
+          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            src/scripts/release/manifest.sh dist "$TAG"
+            manifest=(latest.json latest.json.sig)
+          else echo "::warning::no update-signing key: publishing $TAG without latest.json"; fi
           cd dist
           shopt -s nullglob
-          files=(merle_* Merle_* *-setup.exe)
+          files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
           [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
           sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
@@ -154,5 +171,5 @@ jobs:
           # and becomes the latest release.
           if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
           else kind=(--latest); title="Merle ${TAG#v}"; fi
-          gh release create "$TAG" "${files[@]}" SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+          gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
             --notes-file notes.md --title "$title"
