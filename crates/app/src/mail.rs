@@ -3444,49 +3444,6 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn owed_snippets_fill_in_the_background_after_the_mail_opens(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = Profile::scratch(directory.path());
-        let mut store = Store::open(&profile.database, &profile.key).unwrap();
-        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
-        store.forget_snippets().unwrap();
-        drop(store);
-        let snippets = |mail: &Mail| {
-            let store = mail.store();
-            let mailboxes = store.mailboxes(mail.accounts()[0].account.id).unwrap();
-            let (inbox, _) = mailboxes
-                .into_iter()
-                .find(|(_, mailbox)| mailbox.role == Some(engine::MailboxRole::Inbox))
-                .unwrap();
-            let threads = store.threads(inbox).unwrap();
-            let rows = store.thread_rows(inbox, &threads).unwrap();
-            rows.iter().filter(|row| !row.snippet.is_empty()).count()
-        };
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let at_open = cx.update(|cx| snippets(mail.read(cx)));
-        cx.run_until_parked();
-        let (one_batch, owing) = cx.update(|cx| {
-            (
-                snippets(mail.read(cx)),
-                mail.read(cx).store().owes_snippets().unwrap(),
-            )
-        });
-        cx.executor().advance_clock(SNIPPETS_PAUSE);
-        cx.run_until_parked();
-        let (after, still_owing) = cx.update(|cx| {
-            (
-                snippets(mail.read(cx)),
-                mail.read(cx).store().owes_snippets().unwrap(),
-            )
-        });
-        assert_eq!((at_open, owing, still_owing), (0, true, false));
-        assert!(
-            0 < one_batch && one_batch < after,
-            "{one_batch} rows after a batch, {after} after the last"
-        );
-    }
-
-    #[gpui_kit::test]
     async fn rejecting_an_agent_send_tells_the_agent(cx: &mut TestAppContext) {
         let (_directory, mail, send) = asked(cx);
         mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx))
@@ -3544,6 +3501,49 @@ pub(crate) mod tests {
         assert_eq!(
             (state, text.as_deref().map(str::trim)),
             (BodyState::Downloaded, Some(crate::demo::BODIES[0]))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn owed_snippets_fill_in_the_background_after_the_mail_opens(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
+        store.forget_snippets().unwrap();
+        drop(store);
+        let snippets = |mail: &Mail| {
+            let store = mail.store();
+            let mailboxes = store.mailboxes(mail.accounts()[0].account.id).unwrap();
+            let (inbox, _) = mailboxes
+                .into_iter()
+                .find(|(_, mailbox)| mailbox.role == Some(engine::MailboxRole::Inbox))
+                .unwrap();
+            let threads = store.threads(inbox).unwrap();
+            let rows = store.thread_rows(inbox, &threads).unwrap();
+            rows.iter().filter(|row| !row.snippet.is_empty()).count()
+        };
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let at_open = cx.update(|cx| snippets(mail.read(cx)));
+        cx.run_until_parked();
+        let (one_batch, owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        cx.executor().advance_clock(SNIPPETS_PAUSE);
+        cx.run_until_parked();
+        let (after, still_owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        assert_eq!((at_open, owing, still_owing), (0, true, false));
+        assert!(
+            0 < one_batch && one_batch < after,
+            "{one_batch} rows after a batch, {after} after the last"
         );
     }
 
