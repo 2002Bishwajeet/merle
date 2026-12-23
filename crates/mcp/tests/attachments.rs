@@ -338,6 +338,25 @@ async fn read_attachment_fetches_only_the_part_from_the_server() {
 }
 
 #[tokio::test]
+async fn a_streamed_text_attachment_is_converted_from_its_charset() {
+    let setup = setup();
+    let latin1 = b"name,amount\nM\xfcller,\x80 12\n";
+    let (whole, readable) = left_out(latin1, latin1.len());
+    let [whole, readable] = [whole, readable].map(|raw| {
+        String::from_utf8(raw)
+            .unwrap()
+            .replace("text/csv;", "text/csv; charset=windows-1252;")
+            .into_bytes()
+    });
+    let id = setup.on_server(&whole, &readable).await;
+    let result = read(setup.server(), id, &[0]).await;
+    assert_eq!(
+        listed(&result)[0]["text"].as_str(),
+        Some("name,amount\nMüller,€ 12\n")
+    );
+}
+
+#[tokio::test]
 async fn read_attachment_reads_a_cached_part_offline() {
     let setup = setup();
     let (_, readable) = left_out(CSV.as_bytes(), CSV.len());

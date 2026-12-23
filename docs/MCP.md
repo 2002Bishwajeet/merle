@@ -25,16 +25,19 @@ exits, so a stale password is tried once.
 
 `read_message` lists attachments with an `index`, name, type and size. `read_attachment` takes
 the message `id` and the `attachments` to read, by index, and returns each in the same fence as
-bodies: text files (`text/*`, CSV, calendars), PDF, DOCX and ODT as extracted plain text, and
+bodies: text files (`text/*`, CSV, calendars, converted from their charset), PDF, DOCX and ODT
+as extracted plain text, and
 PNG, JPEG, GIF and WebP images as MCP image content, decoded, downscaled to at most 1600 px on
 the long side and encoded again (PNG when the image has transparency, else JPEG). SVG is never
-returned (by its type, its `.svg` or `.svgz` name, or text holding `<svg`), nor is any other
+returned (by its type, its `.svg` or `.svgz` name, or text naming the SVG namespace, holding an
+`svg` element under any prefix, or declaring entities), nor is text holding NUL, nor any other
 type or an encrypted file (`.pgp`, `.gpg`, `.p7m`, S/MIME, a PDF with a password): each refused
 attachment comes back with a typed `refused` reason (`unsupported_type`, `encrypted`,
 `too_large`, `text_limit`, `image_limit`, `timed_out`, `unreadable`, `unavailable`,
 `no_such_attachment`) instead. Hard limits: 25 MB per attachment fetched (and per file unpacked
 from a DOCX or ODT, or in all unpacked from a PDF, counting a stream as often as its pages show
-it), 200 000 characters of text, 5 images and 60 seconds per call; an attachment over one is
+it and a font's ToUnicode CMap twice for each name a page gives it; a page names at most 256
+fonts), 200 000 characters of text, 5 images and 60 seconds per call; an attachment over one is
 refused. A call names at most 20 attachments (an index named twice counts once). An attachment
 the store holds, in the message or as a copy kept when it was last downloaded, is read offline;
 otherwise only that part is streamed from the server and kept. An OpenPGP message's attachments

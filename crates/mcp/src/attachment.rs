@@ -2,6 +2,7 @@
 //! downscaled and encoded again; never the bytes as they came.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -21,6 +22,8 @@ const IMAGE_MAX_SIDE: u32 = 1600;
 /// The most memory one decoded image may take: a 8192 × 8192 picture with alpha.
 const IMAGE_MAX_ALLOC: u64 = 256 << 20;
 const JPEG_QUALITY: u8 = 85;
+/// The most fonts one PDF page may name.
+const PAGE_FONTS_MAX: usize = 256;
 
 /// Why an attachment is not returned, as agents see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,12 +121,14 @@ pub(crate) enum Content {
 }
 
 /// What agents get of `bytes`, the decoded content of an attachment read as `kind`: text of at
-/// most `max_chars` characters, or an image at most 1600 px on its long side. A decoder that
-/// panics on a crafted file refuses it like one that fails, and a PDF still being read at
-/// `deadline` is given up. Text holding SVG markup is refused, whatever its type said.
+/// most `max_chars` characters, converted from `charset` for text and HTML, or an image at most
+/// 1600 px on its long side. A decoder that panics on a crafted file refuses it like one that
+/// fails, and a PDF still being read at `deadline` is given up. Text holding SVG markup is
+/// refused, whatever its type said, and so is text holding NUL, which is not text.
 pub(crate) fn read(
     kind: Kind,
     bytes: &[u8],
+    charset: Option<&str>,
     max_chars: usize,
     deadline: Instant,
 ) -> Result<Content, Refusal> {
@@ -134,10 +139,20 @@ pub(crate) fn read(
             Ok(Content::Text(text))
         }
     };
+    let decoded = || {
+        let decoded = mail_mime::decode_text(charset, bytes);
+        if decoded.contains('\0') {
+            Err(Refusal::Unreadable)
+        } else {
+            Ok(decoded)
+        }
+    };
     catch_unwind(AssertUnwindSafe(|| match kind {
-        Kind::Text if holds_svg(bytes) => Err(Refusal::UnsupportedType),
-        Kind::Text => text(String::from_utf8_lossy(bytes).into_owned()),
-        Kind::Html => text(mail_mime::html_to_text(&String::from_utf8_lossy(bytes))),
+        Kind::Text => match decoded()? {
+            decoded if holds_svg(&decoded) => Err(Refusal::UnsupportedType),
+            decoded => text(decoded),
+        },
+        Kind::Html => text(mail_mime::html_to_text(&decoded()?)),
         Kind::Pdf => pdf_text(bytes, max_chars, deadline).map(Content::Text),
         Kind::Docx => text(office_text(
             bytes,
@@ -158,10 +173,26 @@ pub(crate) fn read(
     .unwrap_or(Err(Refusal::Unreadable))
 }
 
-fn holds_svg(bytes: &[u8]) -> bool {
-    bytes
-        .windows(4)
-        .any(|window| window.eq_ignore_ascii_case(b"<svg"))
+/// Whether `text` could be SVG: it names the SVG namespace, has an element whose local name is
+/// `svg`, or declares entities that could expand to one.
+fn holds_svg(text: &str) -> bool {
+    const NAMESPACE: &[u8] = b"http://www.w3.org/2000/svg";
+    let bytes = text.as_bytes();
+    let holds = |needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    };
+    let svg_element = bytes.split(|&b| b == b'<').skip(1).any(|tag| {
+        let name = tag
+            .split(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.')))
+            .next()
+            .unwrap_or_default();
+        name.rsplit(|&b| b == b':')
+            .next()
+            .is_some_and(|local| local.eq_ignore_ascii_case(b"svg"))
+    });
+    svg_element || holds(NAMESPACE) || holds(b"<!ENTITY")
 }
 
 thread_local! {
@@ -219,6 +250,7 @@ fn pdf_text(bytes: &[u8], max_chars: usize, deadline: Instant) -> Result<String,
         return Err(Refusal::Encrypted);
     }
     let (mut bytes_left, mut chars_left) = (FETCH_MAX, max_chars);
+    let mut cmaps = HashMap::new();
     let mut text = String::new();
     for (number, page) in document.get_pages() {
         if Instant::now() >= deadline {
@@ -228,6 +260,7 @@ fn pdf_text(bytes: &[u8], max_chars: usize, deadline: Instant) -> Result<String,
             .get_page_content_with_limit(page, bytes_left)
             .map_err(|error| pdf_refusal(&error))?;
         bytes_left = bytes_left.checked_sub(content.len()).ok_or(Refusal::TooLarge)?;
+        charge_fonts(&document, page, &mut bytes_left, &mut cmaps)?;
         for chunk in document.extract_text_chunks_with_limit(&[number], FETCH_MAX) {
             let chunk = chunk.map_err(|error| pdf_refusal(&error))?;
             chars_left = chars_left
@@ -237,6 +270,48 @@ fn pdf_text(bytes: &[u8], max_chars: usize, deadline: Instant) -> Result<String,
         }
     }
     Ok(text)
+}
+
+/// Charges to `bytes_left` the ToUnicode CMaps of the fonts `page` names, twice for each name
+/// that names one: lopdf reads a font's CMap for each name, once more when the font's
+/// /Encoding is Identity-H or Identity-V, and holds them all while it reads the page. `cmaps`
+/// keeps what each CMap stream unpacks to, so it is unpacked here once. A CMap that cannot be
+/// unpacked refuses the PDF: lopdf would unpack it up to its failure for each name.
+fn charge_fonts(
+    document: &Document,
+    page: ObjectId,
+    bytes_left: &mut usize,
+    cmaps: &mut HashMap<ObjectId, usize>,
+) -> Result<(), Refusal> {
+    let fonts = document.get_page_fonts(page).map_err(|error| pdf_refusal(&error))?;
+    if fonts.len() > PAGE_FONTS_MAX {
+        return Err(Refusal::TooLarge);
+    }
+    for font in fonts.values() {
+        let Ok((id, Object::Stream(stream))) = font
+            .get(b"ToUnicode")
+            .and_then(|cmap| document.dereference(cmap))
+        else {
+            continue;
+        };
+        let unpacked = match id.and_then(|id| cmaps.get(&id)) {
+            Some(unpacked) => *unpacked,
+            None => {
+                let unpacked = stream
+                    .get_plain_content_with_limit(*bytes_left)
+                    .map_err(|error| pdf_refusal(&error))?
+                    .len();
+                if let Some(id) = id {
+                    cmaps.insert(id, unpacked);
+                }
+                unpacked
+            }
+        };
+        *bytes_left = bytes_left
+            .checked_sub(unpacked.saturating_mul(2))
+            .ok_or(Refusal::TooLarge)?;
+    }
+    Ok(())
 }
 
 /// Elements of WordprocessingML (ECMA-376 §17.3) that break the text, by what they stand for.
@@ -384,7 +459,7 @@ mod tests {
     }
 
     fn text_of(kind: Kind, bytes: &[u8]) -> String {
-        match read(kind, bytes, TEXT_MAX_CHARS, later()) {
+        match read(kind, bytes, None, TEXT_MAX_CHARS, later()) {
             Ok(Content::Text(text)) => text,
             other => panic!("not text: {other:?}"),
         }
@@ -518,7 +593,7 @@ mod tests {
     }
 
     fn read_image(bytes: &[u8]) -> (&'static str, u32, u32, DynamicImage) {
-        match read(Kind::Image, bytes, TEXT_MAX_CHARS, later()) {
+        match read(Kind::Image, bytes, None, TEXT_MAX_CHARS, later()) {
             Ok(Content::Image {
                 data,
                 content_type,
@@ -584,11 +659,12 @@ mod tests {
             read(
                 Kind::of(content_type, None).unwrap(),
                 svg,
+                None,
                 TEXT_MAX_CHARS,
                 later(),
             )
         });
-        let disguised = read(Kind::of("image/png", None).unwrap(), svg, TEXT_MAX_CHARS, later());
+        let disguised = read(Kind::of("image/png", None).unwrap(), svg, None, TEXT_MAX_CHARS, later());
         assert_eq!(
             (by_type, by_name, as_text, disguised),
             (
@@ -597,6 +673,69 @@ mod tests {
                 [Err(Refusal::UnsupportedType), Err(Refusal::UnsupportedType)],
                 Err(Refusal::Unreadable)
             )
+        );
+    }
+
+    fn utf16(bom: bool, text: &str) -> Vec<u8> {
+        let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+        if bom {
+            [0xFF, 0xFE].into_iter().chain(units).collect()
+        } else {
+            units.collect()
+        }
+    }
+
+    #[test]
+    fn svg_hidden_from_a_plain_sniff_is_refused() {
+        let prefixed = "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:text>Hi</s:text></s:svg>";
+        let declared = "<?xml version=\"1.0\"?><root xmlns=\"HTTP://www.W3.org/2000/svg\"/>";
+        let entity = "<!DOCTYPE x [<!ENTITY e \"&#60;s&#118;g&#62;\">]><x>&e;</x>";
+        let read_as = |bytes: &[u8], charset: Option<&str>| {
+            read(Kind::Text, bytes, charset, TEXT_MAX_CHARS, later())
+        };
+        assert_eq!(
+            [
+                read_as(prefixed.as_bytes(), None),
+                read_as(declared.as_bytes(), None),
+                read_as(entity.as_bytes(), None),
+                read_as(&utf16(true, prefixed), None),
+                read_as(&utf16(false, prefixed), Some("utf-16le")),
+                read_as(&utf16(false, prefixed), None),
+            ],
+            [
+                Err(Refusal::UnsupportedType),
+                Err(Refusal::UnsupportedType),
+                Err(Refusal::UnsupportedType),
+                Err(Refusal::UnsupportedType),
+                Err(Refusal::UnsupportedType),
+                Err(Refusal::Unreadable),
+            ]
+        );
+        assert_eq!(
+            text_of(Kind::Text, b"<svgs>are fine</svgs> <a:svgx/>"),
+            "<svgs>are fine</svgs> <a:svgx/>"
+        );
+    }
+
+    #[test]
+    fn text_is_converted_from_its_charset() {
+        let latin1 = b"name,amount\nM\xfcller,\x80 12\n";
+        let html = b"<p>Caf\xe9</p>";
+        assert_eq!(
+            [
+                read(Kind::Text, latin1, Some("windows-1252"), TEXT_MAX_CHARS, later()),
+                read(Kind::Html, html, Some("iso-8859-1"), TEXT_MAX_CHARS, later())
+                    .map(|content| match content {
+                        Content::Text(text) => Content::Text(text.trim().to_owned()),
+                        other => other,
+                    }),
+                read(Kind::Text, &utf16(true, "Grüße"), None, TEXT_MAX_CHARS, later()),
+            ],
+            [
+                Ok(Content::Text("name,amount\nMüller,€ 12\n".to_owned())),
+                Ok(Content::Text("Café".to_owned())),
+                Ok(Content::Text("Grüße".to_owned())),
+            ]
         );
     }
 
@@ -634,9 +773,9 @@ mod tests {
         let doc = docx(&format!("<w:p><w:r><w:t>{long}</w:t></w:r></w:p>"));
         assert_eq!(
             (
-                read(Kind::Text, long.as_bytes(), TEXT_MAX_CHARS, later()),
-                read(Kind::Docx, &doc, TEXT_MAX_CHARS, later()),
-                read(Kind::Text, b"four", 3, later()),
+                read(Kind::Text, long.as_bytes(), None, TEXT_MAX_CHARS, later()),
+                read(Kind::Docx, &doc, None, TEXT_MAX_CHARS, later()),
+                read(Kind::Text, b"four", None, 3, later()),
             ),
             (
                 Err(Refusal::TextLimit),
@@ -664,7 +803,7 @@ mod tests {
         let bomb = zipped(&[("word/document.xml", &xml)]);
         assert!(bomb.len() < 1 << 20, "{} bytes", bomb.len());
         let kind = Kind::of("application/octet-stream", Some("invoice.docx")).unwrap();
-        assert_eq!(read(kind, &bomb, TEXT_MAX_CHARS, later()), Err(Refusal::TooLarge));
+        assert_eq!(read(kind, &bomb, None, TEXT_MAX_CHARS, later()), Err(Refusal::TooLarge));
     }
 
     #[test]
@@ -673,7 +812,7 @@ mod tests {
         let not_a_pdf = b"%PDF-1.7\n\x00\xff<< /Length 99999999 >> stream".to_vec();
         let docx_named_pdf = docx("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>");
         let read =
-            [bomb, not_a_pdf, docx_named_pdf].map(|bytes| read(Kind::Pdf, &bytes, TEXT_MAX_CHARS, later()));
+            [bomb, not_a_pdf, docx_named_pdf].map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later()));
         assert_eq!(
             read,
             [
@@ -700,10 +839,71 @@ mod tests {
         let fits = pdf_with(page_showing(&"A".repeat(10_000), 1 << 20), true, 5);
         assert!(unpacked.len() < 1 << 20, "{} bytes", unpacked.len());
         assert_eq!(
-            [unpacked, text].map(|bytes| read(Kind::Pdf, &bytes, TEXT_MAX_CHARS, later())),
+            [unpacked, text].map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later())),
             [Err(Refusal::TooLarge), Err(Refusal::TextLimit)]
         );
         assert_eq!(text_of(Kind::Pdf, &fits).matches('A').count(), 50_000);
+    }
+
+    /// A one-page PDF whose page names one font `names` times, the font's ToUnicode CMap
+    /// unpacking to `cmap` bytes.
+    fn pdf_naming_one_font(names: usize, cmap: usize) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut unicode = b"/CIDInit /ProcSet findresource begin begincmap\n".to_vec();
+        unicode.resize(cmap, b' ');
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&unicode).unwrap();
+        let cmap_id = doc.add_object(Stream::new(
+            dictionary! { "Filter" => "FlateDecode" },
+            encoder.finish().unwrap(),
+        ));
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Courier",
+            "ToUnicode" => cmap_id,
+        });
+        let fonts: lopdf::Dictionary = (0..names)
+            .map(|n| (format!("F{n}"), Object::Reference(font_id)))
+            .collect();
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F0 12 Tf 100 600 Td (Hi) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => dictionary! { "Font" => fonts },
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn font_cmaps_count_against_the_document_budget_for_each_name() {
+        let many_names = pdf_naming_one_font(200, 1 << 20);
+        let too_many_fonts = pdf_naming_one_font(PAGE_FONTS_MAX + 1, 64);
+        let fits = pdf_naming_one_font(4, 1 << 20);
+        assert!(many_names.len() < 1 << 20, "{} bytes", many_names.len());
+        assert_eq!(
+            [many_names, too_many_fonts, fits]
+                .map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later()).map(|_| ())),
+            [Err(Refusal::TooLarge), Err(Refusal::TooLarge), Ok(())]
+        );
     }
 
     #[test]
@@ -736,7 +936,7 @@ mod tests {
         ));
         bomb.extend_from_slice(table.as_bytes());
         assert_eq!(
-            read(Kind::Pdf, &bomb, TEXT_MAX_CHARS, later()),
+            read(Kind::Pdf, &bomb, None, TEXT_MAX_CHARS, later()),
             Err(Refusal::TooLarge)
         );
     }
@@ -744,7 +944,7 @@ mod tests {
     #[test]
     fn pdf_still_being_read_at_the_deadline_is_given_up() {
         assert_eq!(
-            read(Kind::Pdf, &pdf("Hi"), TEXT_MAX_CHARS, Instant::now()),
+            read(Kind::Pdf, &pdf("Hi"), None, TEXT_MAX_CHARS, Instant::now()),
             Err(Refusal::TimedOut)
         );
     }

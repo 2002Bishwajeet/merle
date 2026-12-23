@@ -624,8 +624,15 @@ impl<C: Connect> MailServer<C> {
             return Err((Refusal::TooLarge, None));
         }
         let bytes = self.attachment_bytes(message, attachment, raw).await?;
+        let charset = attachment.charset.clone();
         let read = tokio::task::spawn_blocking(move || {
-            crate::attachment::read(kind, &bytes, chars_left, deadline.into_std())
+            crate::attachment::read(
+                kind,
+                &bytes,
+                charset.as_deref(),
+                chars_left,
+                deadline.into_std(),
+            )
         });
         read.await
             .unwrap_or(Err(Refusal::Unreadable))
