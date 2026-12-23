@@ -99,12 +99,30 @@ pub struct SyncProgress {
 impl SyncProgress {
     /// "Fetching Inbox · 3,120 of 5,040".
     pub fn line(&self) -> String {
+        format!("Fetching {}", self.counts())
+    }
+
+    /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
+    pub fn headers_line(&self) -> String {
+        format!("{} headers", self.counts())
+    }
+
+    /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
+    pub fn percent(&self) -> f32 {
+        let permille = match self.total {
+            0 => 1000,
+            total => self.done.min(total).saturating_mul(1000) / total,
+        };
+        f32::from(u16::try_from(permille).unwrap_or(1000)) / 10.
+    }
+
+    fn counts(&self) -> String {
         let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
             true => "Inbox",
             false => &self.mailbox,
         };
         format!(
-            "Fetching {mailbox} · {} of {}",
+            "{mailbox} · {} of {}",
             grouped_digits(self.done),
             grouped_digits(self.total)
         )
@@ -1950,7 +1968,7 @@ impl Mail {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "driver"))]
     pub(crate) fn report_sync(&mut self, account: AccountId, event: SyncEvent, cx: &mut Context<Self>) {
         self.receive(vec![Report::Sync(account, event)], cx);
     }
@@ -2901,6 +2919,32 @@ mod tests {
                 "Fetching Inbox · 3,120 of 5,040",
                 "Fetching Lists/Rust · 7 of 999",
                 "Fetching Archive · 0 of 1,250,000",
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_progress_reads_as_headers_with_grouped_counts() {
+        let progress = |mailbox: &str, done, total| {
+            let progress = SyncProgress {
+                mailbox: mailbox.into(),
+                done,
+                total,
+            };
+            (progress.headers_line(), progress.percent())
+        };
+        assert_eq!(
+            [
+                progress("INBOX", 3120, 5040),
+                progress("Archive", 0, 1_250_000),
+                progress("Sent", 12, 12),
+                progress("Empty", 0, 0),
+            ],
+            [
+                ("Inbox · 3,120 of 5,040 headers".to_owned(), 61.9),
+                ("Archive · 0 of 1,250,000 headers".to_owned(), 0.),
+                ("Sent · 12 of 12 headers".to_owned(), 100.),
+                ("Empty · 0 of 0 headers".to_owned(), 100.),
             ]
         );
     }

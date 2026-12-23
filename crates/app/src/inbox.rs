@@ -43,7 +43,7 @@ use crate::bulk;
 use crate::components::{Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, undo_toast};
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{BodyState, Mail, MailEvent, ServerPage, Status, SyncProgress};
-use crate::onboarding::{Welcome, WelcomeEvent};
+use crate::onboarding::{FirstSync, FirstSyncEvent, Welcome, WelcomeEvent};
 use crate::palette::{self, Entry, Run};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
@@ -355,6 +355,8 @@ pub struct Inbox {
     setup_dialog: WeakEntity<AccountSetup>,
     /// Shown while the profile has no account and the user hasn't gone on to the setup.
     welcome: Option<Entity<Welcome>>,
+    /// Shown after the welcome's account is added, until Continue.
+    first_sync: Option<Entity<FirstSync>>,
     /// Shown instead of the mail until closed; account setup shows over it.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
@@ -434,6 +436,7 @@ impl Inbox {
             setup: None,
             setup_dialog: WeakEntity::new_invalid(),
             welcome: None,
+            first_sync: None,
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
@@ -470,6 +473,10 @@ impl Inbox {
 
     pub fn welcome(&self) -> Option<&Entity<Welcome>> {
         self.welcome.as_ref()
+    }
+
+    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
+        self.first_sync.as_ref()
     }
 
     pub fn compose(&self) -> Option<&Entity<Compose>> {
@@ -559,7 +566,7 @@ impl Inbox {
             .is_some_and(|setup| !setup.read(cx).cancellable())
         {
             self.setup = None;
-            self.list.update(cx, |list, cx| list.focus(window, cx));
+            self.open_first_sync(window, cx);
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
         let several = self.mail.read(cx).accounts().len() > 1;
@@ -905,6 +912,26 @@ impl Inbox {
             },
         ));
         self.welcome = Some(welcome);
+        cx.notify();
+    }
+
+    /// Follows the sync of the account just added, the newest.
+    fn open_first_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.mail.read(cx).accounts().last().map(|state| state.account.id) else {
+            return;
+        };
+        let mail = self.mail.clone();
+        let first_sync = cx.new(|cx| FirstSync::new(mail, account, window, cx));
+        self._subscriptions.push(cx.subscribe_in(
+            &first_sync,
+            window,
+            |this, _, _: &FirstSyncEvent, window, cx| {
+                this.first_sync = None;
+                this.focus_main(window, cx);
+                cx.notify();
+            },
+        ));
+        self.first_sync = Some(first_sync);
         cx.notify();
     }
 
@@ -2957,6 +2984,11 @@ impl Render for Inbox {
             .as_ref()
             .map(|setup| setup.clone().into_any_element())
             .or_else(|| {
+                self.first_sync
+                    .as_ref()
+                    .map(|first_sync| first_sync.clone().into_any_element())
+            })
+            .or_else(|| {
                 self.welcome
                     .as_ref()
                     .filter(|_| self.settings.is_none())
@@ -3624,6 +3656,77 @@ mod tests {
         assert_eq!(
             (before, first_page, listed(cx)),
             ((1, zebra.clone()), (51, zebra.clone()), (61, zebra))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("ada", "secret"));
+        });
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let inbox = view.read(cx);
+                (inbox.welcome.is_some(), inbox.setup.is_some(), inbox.first_sync.is_some())
+            })
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "enter");
+        let setup = shown(cx);
+        let adding = mail.update(cx, |mail, cx| {
+            mail.add_account(
+                crate::mail::NewAccount {
+                    email: "ada@example.org".into(),
+                    password: "secret".into(),
+                    host: "imap.example.org".into(),
+                    port: 993,
+                    username: "ada".into(),
+                    smtp: None,
+                    oauth: None,
+                },
+                cx,
+            )
+        });
+        let added = adding.await.map_err(|error| error.message);
+        cx.run_until_parked();
+        let syncing = shown(cx);
+        press(cx, "enter");
+        let continued = shown(cx);
+        let list_focused = cx
+            .update_window(window, |_, window, cx| {
+                view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert_eq!(
+            (setup, added, syncing, continued, list_focused),
+            (
+                (false, true, false),
+                Ok(()),
+                (false, false, true),
+                (false, false, false),
+                true
+            )
         );
     }
 

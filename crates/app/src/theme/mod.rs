@@ -14,8 +14,8 @@ use std::sync::{Arc, LazyLock};
 use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, SharedString, Size, Styled,
-    Subscription, Window, px, relative, rems, size,
+    App, Context, DefiniteLength, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, SharedString, Size,
+    Styled, Subscription, Window, px, relative, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -264,6 +264,41 @@ pub fn sheet_radius() -> Pixels {
 /// The width of the welcome card.
 pub fn welcome_card_width() -> Rems {
     rems(440. / BASE_FONT_SIZE)
+}
+
+/// The height of an appearance swatch on the first sync step.
+pub fn swatch_height() -> Rems {
+    rems(56. / BASE_FONT_SIZE)
+}
+
+/// The roles an appearance swatch draws, from the set it previews.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swatch {
+    pub frame: Hsla,
+    pub sheet: Hsla,
+    pub line: Hsla,
+    pub cta: Hsla,
+}
+
+/// What `appearance` looks like with `accent`: its set, or for System light beside dark.
+pub fn swatches(appearance: Appearance, accent: Accent) -> Vec<Swatch> {
+    let palette = accented(&PALETTE, accent);
+    let swatch = |roles: &Roles| {
+        // The table's values are `#rrggbb`, which the role table tests parse.
+        let colour = |value: &str| Rgba::try_from(value).map_or_default(Hsla::from);
+        Swatch {
+            frame: colour(roles.frame),
+            sheet: colour(roles.sheet),
+            line: colour(roles.line),
+            cta: colour(roles.cta),
+        }
+    };
+    match appearance {
+        Appearance::System => vec![swatch(&palette.light), swatch(&palette.dark)],
+        Appearance::Light => vec![swatch(&palette.light)],
+        Appearance::Dark => vec![swatch(&palette.dark)],
+        Appearance::Dusk => vec![swatch(&palette.dusk)],
+    }
 }
 
 /// The side of the Merle mark on the welcome card, and its corner radius: 15 of the mark's 64.
