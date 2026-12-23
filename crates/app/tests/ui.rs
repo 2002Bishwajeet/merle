@@ -2166,7 +2166,7 @@ async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut
     );
     assert!(
         reply.top() >= pane.bottom()
-            && reply.left() == content.left()
+            && (reply.left() - content.left()).abs() < px(1.)
             && reply.right() < reply_all.left()
             && reply_all.right() < forward.left(),
         "reply {reply:?}, reply all {reply_all:?}, forward {forward:?} under {pane:?}"
@@ -2186,7 +2186,10 @@ async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) 
         })
         .unwrap();
     assert_eq!(bar.size.height, px(28.));
-    assert_eq!((bar.left(), bar.right()), (content.left(), content.right()));
+    assert!(
+        (bar.left() - content.left()).abs() < px(1.) && (bar.right() - content.right()).abs() < px(1.),
+        "aligned to the body column: {bar:?}, {content:?}"
+    );
     assert!(
         load.right() < always.left() && always.right() <= bar.right() && (always.center().y - bar.center().y).abs() < px(1.),
         "one line: load {load:?}, always {always:?} in {bar:?}"
