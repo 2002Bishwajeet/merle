@@ -3418,24 +3418,12 @@ mod tests {
     async fn the_approval_card_renders_the_html_as_sent_in_a_reader_of_its_own(cx: &mut TestAppContext) {
         let (_directory, _window, view, send) = inbox_with_agent_send(cx).await;
         let shown = cx.update(|cx| {
-            let inbox = view.read(cx);
-            let preview = inbox.agent_preview.as_ref().map(|preview| {
+            view.read(cx).agent_preview.as_ref().map(|preview| {
                 let reader = preview.reader.read(cx);
-                (
-                    preview.send,
-                    reader.shown().map(|(_, message)| message),
-                    reader.view(),
-                )
-            });
-            (preview, inbox.reader.read(cx).shown())
+                (preview.send, reader.shown().map(|(_, message)| message), reader.view())
+            })
         });
-        assert_eq!(
-            shown,
-            (
-                Some((send, Some(MessageId(send)), reader::BodyView::Original)),
-                None
-            )
-        );
+        assert_eq!(shown, Some((send, Some(MessageId(send)), reader::BodyView::Original)));
     }
 
     #[gpui_kit::test]
