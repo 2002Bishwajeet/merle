@@ -379,7 +379,7 @@ pub struct Inbox {
     reading: bool,
     /// The window is narrower than one pane's width, as of the last render.
     one_pane: bool,
-    /// The list column's width in pixels at the base font size while its edge is dragged, until
+    /// The list column's width in pixels as saved while its edge is dragged, until
     /// the drop saves it.
     dragging_list: Option<u32>,
     _subscriptions: Vec<Subscription>,
@@ -1326,13 +1326,13 @@ impl Inbox {
         closing
     }
 
-    /// The list column's width in pixels at the base font size, as dragged or saved.
+    /// The list column's width in pixels as saved, as dragged or saved.
     pub fn list_width(&self, cx: &App) -> u32 {
         self.dragging_list
             .unwrap_or_else(|| self.mail.read(cx).settings().list_width)
     }
 
-    /// Saves the list column's width, held between 22 and 36 rem.
+    /// Saves the list column's width, held between 308 and 504 px.
     pub fn save_list_width(&mut self, width: u32, cx: &mut Context<Self>) {
         self.dragging_list = None;
         let saved = self.mail.update(cx, |mail, cx| {
