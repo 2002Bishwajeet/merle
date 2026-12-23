@@ -115,7 +115,8 @@ jobs:
             dist/merle_*.deb
             dist/Merle_*.dmg
             dist/*-setup.exe
-          if-no-files-found: error
+          # Windows doesn't build yet (#271): a missing setup only warns until it does.
+          if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
     needs: build

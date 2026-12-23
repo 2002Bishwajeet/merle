@@ -28,7 +28,7 @@ Merle follows semver and has two channels:
 - Alphas count up within a version: `0.2.0-alpha.1`, `0.2.0-alpha.2`, and so on. Each one gets its own `docs/releases/<tag>.md`.
 - The stable release of that version is the plain `0.2.0`. After it, the next alpha is `0.3.0-alpha.1`, or `0.2.1-alpha.1` for a fix-only release.
 - The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. Nothing else changes between the two: both are built, signed and notarised the same way.
-- Every release ships the macOS `.dmg`, the Linux AppImage and `.deb`, and the Windows setup. The workflow fails if any of them is missing.
+- Every release ships the macOS `.dmg` and the Linux AppImage and `.deb`; the workflow fails if one is missing. The Windows setup joins them once Windows builds (#271): until then a missing setup only warns.
 
 The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
 
