@@ -3420,10 +3420,17 @@ mod tests {
         let shown = cx.update(|cx| {
             view.read(cx).agent_preview.as_ref().map(|preview| {
                 let reader = preview.reader.read(cx);
-                (preview.send, reader.shown().map(|(_, message)| message), reader.view())
+                (
+                    preview.send,
+                    reader.shown().map(|(_, message)| message),
+                    reader.view(),
+                )
             })
         });
-        assert_eq!(shown, Some((send, Some(MessageId(send)), reader::BodyView::Original)));
+        assert_eq!(
+            shown,
+            Some((send, Some(MessageId(send)), reader::BodyView::Original))
+        );
     }
 
     #[gpui_kit::test]
