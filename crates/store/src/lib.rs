@@ -172,7 +172,10 @@ impl Store {
             contacts::backfill(&tx)?;
         }
         if applied < SNIPPETS_BACKFILLED {
-            messages::backfill_snippets(&tx)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
+                [messages::SNIPPETS_OWED],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -329,13 +332,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_body_stored_before_snippets_gets_one_on_upgrade() {
+    /// A store at the schema version before snippets, holding a body for each of `texts`.
+    fn store_from_before_snippets(dir: &TempDir, texts: &[&str]) -> std::path::PathBuf {
         let before = MIGRATIONS
             .iter()
             .position(|sql| sql.contains("ADD COLUMN snippet"))
             .unwrap();
-        let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
@@ -344,24 +346,72 @@ mod tests {
             conn.execute_batch(sql).unwrap();
         }
         conn.pragma_update(None, "user_version", before).unwrap();
-        conn.execute_batch(
-            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
-             INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');",
-        )
-        .unwrap();
-        let raw = b"Subject: Invoice\r\nContent-Type: text/plain\r\n\r\nYour invoice is ready.\r\n";
         conn.execute(
-            "INSERT INTO bodies (message_id, raw, complete) VALUES (1, ?1, 1)",
-            [miniz_oxide::deflate::compress_to_vec(raw, 6)],
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
+            [],
         )
         .unwrap();
-        drop(conn);
-        let store = Store::open(&path, &test_key()).unwrap();
-        let snippet: String = store
-            .conn
-            .query_row("SELECT snippet FROM messages WHERE id = 1", [], |row| row.get(0))
+        for (id, text) in (1..).zip(texts) {
+            conn.execute(
+                "INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (?1, 1, '', '', '', '')",
+                [id],
+            )
             .unwrap();
-        assert_eq!(snippet, "Your invoice is ready.");
+            let raw = format!("Subject: Note\r\nContent-Type: text/plain\r\n\r\n{text}\r\n");
+            conn.execute(
+                "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, 1)",
+                rusqlite::params![id, miniz_oxide::deflate::compress_to_vec(raw.as_bytes(), 6)],
+            )
+            .unwrap();
+        }
+        path
+    }
+
+    fn snippets(store: &Store) -> Vec<String> {
+        store
+            .conn
+            .prepare("SELECT snippet FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_body_stored_before_snippets_gets_one_after_open_not_during_it() {
+        let dir = TempDir::new().unwrap();
+        let path = store_from_before_snippets(&dir, &["Your invoice is ready."]);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let at_open = snippets(&store);
+        let filled = store.fill_owed_snippets(10).unwrap();
+        assert_eq!(
+            (at_open, filled, snippets(&store)),
+            (vec![String::new()], 1, vec!["Your invoice is ready.".to_owned()])
+        );
+    }
+
+    #[test]
+    fn owed_snippets_fill_a_batch_at_a_time_and_resume_after_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = store_from_before_snippets(&dir, &["One.", "Two.", "Three."]);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let first = store.fill_owed_snippets(2).unwrap();
+        drop(store);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let after_restart = snippets(&store);
+        let second = store.fill_owed_snippets(2).unwrap();
+        let third = store.fill_owed_snippets(2).unwrap();
+        assert_eq!(
+            (first, after_restart, second, third, snippets(&store)),
+            (
+                2,
+                vec!["One.".to_owned(), "Two.".to_owned(), String::new()],
+                1,
+                0,
+                vec!["One.".to_owned(), "Two.".to_owned(), "Three.".to_owned()]
+            )
+        );
     }
 
     #[test]

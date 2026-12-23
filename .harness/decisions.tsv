@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-23T17:44:03+05:30	start	new branch from origin/main; no earlier trail	branch absent on origin	git ls-remote exit 2	started
+2026-12-23T17:44:03+05:30	plan	backfill: migration marks owed snippets in settings row, Mail fills 50 per batch on the shared bodies connection off the UI thread	keeps store open fast; resumable across restarts without a new migration	crates/store/src/lib.rs migrate	planned
+2026-12-23T17:44:03+05:30	plan	Settings open: register mail action handlers only while Settings is closed; palette lists only non-mail entries then	one place covers keys, palette and toolbar paths	crates/app/src/inbox.rs render	planned
+2026-12-23T18:09:12+05:30	decision	top-bar search with Settings open: typing closes Settings so results show; Enter does nothing; Esc closes Settings	search stays useful and never touches a hidden list	crates/app/src/inbox.rs on_search_event	done
+2026-12-23T18:09:12+05:30	decision	show_local closes Settings; palette Go entries and notification clicks navigate out of Settings	all navigation routes through show_local (root cause)	crates/app/src/inbox.rs show_local	done
+2026-12-23T18:09:12+05:30	decision	list drag dropped outside the sheet saves via on_mouse_up_out on the sheet	on_drop only fires over the sheet; drag moves fire anywhere	crates/app/src/inbox.rs sheet	done
+2026-12-23T18:09:12+05:30	unit	store: owed snippets + search snippet tests	local nextest	/tmp log store1	3 passed

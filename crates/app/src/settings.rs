@@ -453,22 +453,24 @@ impl SettingsScreen {
     }
 
     fn set_acceptance(&mut self, email: &str, acceptance: Acceptance, cx: &mut Context<Self>) {
-        if let Err(error) = self
+        let decided = self
             .mail
-            .update(cx, |mail, _| mail.set_acceptance(email, acceptance))
-        {
-            self.keys_note = Some((error.into(), true));
-        }
-        self.reload_keys(cx);
-        cx.notify();
+            .update(cx, |mail, _| mail.set_acceptance(email, acceptance));
+        self.decided_key(decided, cx);
     }
 
     fn decide_pending_key(&mut self, email: &str, use_it: bool, cx: &mut Context<Self>) {
-        if let Err(error) = self
+        let decided = self
             .mail
-            .update(cx, |mail, _| mail.decide_pending_key(email, use_it))
-        {
-            self.keys_note = Some((error.into(), true));
+            .update(cx, |mail, _| mail.decide_pending_key(email, use_it));
+        self.decided_key(decided, cx);
+    }
+
+    /// Stamps a decision on a contact's key "Saved", or says why it wasn't.
+    fn decided_key(&mut self, decided: Result<(), String>, cx: &mut Context<Self>) {
+        match decided {
+            Ok(()) => self.stamp(cx),
+            Err(error) => self.keys_note = Some((error.into(), true)),
         }
         self.reload_keys(cx);
         cx.notify();
@@ -2053,7 +2055,50 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{TestAppContext, WindowOptions};
+
     use super::*;
+
+    #[gpui_kit::test]
+    async fn deciding_on_a_contacts_key_shows_saved(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (_, screen) = opening.await.expect("open the settings window");
+        let saved_after =
+            |cx: &mut TestAppContext, decide: &dyn Fn(&mut SettingsScreen, &mut Context<SettingsScreen>)| {
+                cx.executor().advance_clock(SAVED_FOR * 2);
+                cx.run_until_parked();
+                let before = cx.update(|cx| screen.read(cx).saved.is_some());
+                screen.update(cx, |screen, cx| decide(screen, cx));
+                (before, cx.update(|cx| screen.read(cx).saved.is_some()))
+            };
+        let accepted = saved_after(cx, &|screen, cx| {
+            screen.set_acceptance("bob@example.org", Acceptance::Accepted, cx);
+        });
+        let used = saved_after(cx, &|screen, cx| {
+            screen.decide_pending_key("bob@example.org", true, cx)
+        });
+        let kept = saved_after(cx, &|screen, cx| {
+            screen.decide_pending_key("bob@example.org", false, cx)
+        });
+        assert_eq!(
+            (accepted, used, kept),
+            ((false, true), (false, true), (false, true))
+        );
+    }
 
     #[test]
     fn settings_text_names_merle_and_its_mcp_binary() {
