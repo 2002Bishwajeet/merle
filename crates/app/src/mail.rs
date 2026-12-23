@@ -267,6 +267,8 @@ pub enum MailEvent {
     Problem(String),
     /// The SMTP server accepted a message.
     Sent,
+    /// A message can't go now: it waits for the server to be back.
+    Queued,
 }
 
 /// A message body, or why it isn't here yet.
@@ -965,6 +967,12 @@ impl Mail {
         Ok(undo)
     }
 
+    /// Whether a worker has `draft` and will report on it with [`MailEvent::Sent`], `Queued` or
+    /// `Problem`; without one it just waits in the store.
+    pub fn is_sending(&self, draft: u64) -> bool {
+        self.sending.contains(&draft)
+    }
+
     /// Takes back a change made with [`Mail::queue`], on the server too if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
         self.store.undo(undo).map_err(|error| error.to_string())?;
@@ -1139,17 +1147,9 @@ impl Mail {
         self.store
             .hand_over(draft.id, Some(SystemTime::now() + hold))
             .map_err(|error| error.to_string())?;
-        match self.worker(draft.account) {
-            Some(worker) => {
-                worker.send.notify_one();
-                self.sending.insert(draft.id);
-            }
-            None => {
-                let email = self.email(draft.account).unwrap_or_default();
-                cx.emit(MailEvent::Problem(format!(
-                    "The message will be sent once {email} syncs."
-                )));
-            }
+        if let Some(worker) = self.worker(draft.account) {
+            worker.send.notify_one();
+            self.sending.insert(draft.id);
         }
         cx.notify();
         Ok(hold)
@@ -2010,10 +2010,7 @@ impl Mail {
             }
             Sending::Waiting => {
                 if self.announced_waiting.insert(draft) {
-                    let email = self.email(account).unwrap_or_default();
-                    cx.emit(MailEvent::Problem(format!(
-                        "Can't send from {email} now. The message will go when the server is back."
-                    )));
+                    cx.emit(MailEvent::Queued);
                 }
             }
             Sending::Failed(problem) => {
@@ -5077,10 +5074,7 @@ pub(crate) mod tests {
             (waiting.len(), mail.draft_for(account, None), mail.busy())
         });
         assert_eq!(waiting, (1, None, false));
-        assert_eq!(
-            heard.take(),
-            ["The message will be sent once demo1@example.org syncs."]
-        );
+        assert!(heard.take().is_empty());
     }
 
     #[gpui_kit::test]

@@ -231,8 +231,8 @@ pub struct Replay {
     pub moved_to: Vec<String>,
     /// A mailbox was created, renamed or deleted: the server's list of mailboxes has changed.
     pub relist: bool,
-    /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded:
-    /// call [`cancel_draft`] with each to retry.
+    /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded
+    /// ([`LocalStore::cancelled_drafts`]): call [`cancel_draft`] with each to retry.
     pub undeleted: Vec<u64>,
     /// The error that stopped the replay, leaving the action it hit and the later ones queued.
     pub stopped: Option<Error>,
