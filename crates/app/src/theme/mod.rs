@@ -12,11 +12,11 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use engine::{Accent, Appearance, Density, Settings};
-use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Render,
-    Rems, SharedString, Size, Stateful, Styled, Subscription, Window, px, relative, rems, size,
+    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Rems,
+    Render, SharedString, Size, Stateful, Styled, Subscription, Window, px, relative, rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -826,7 +826,11 @@ mod tests {
 
     #[test]
     fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
-        for (name, roles) in [("light", PALETTE.light), ("dark", PALETTE.dark), ("dusk", PALETTE.dusk)] {
+        for (name, roles) in [
+            ("light", PALETTE.light),
+            ("dark", PALETTE.dark),
+            ("dusk", PALETTE.dusk),
+        ] {
             assert_ne!(roles.selected, roles.active, "{name}");
         }
     }
