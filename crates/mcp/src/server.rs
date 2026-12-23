@@ -1511,7 +1511,11 @@ enum Kept {
 
 /// The plain text, and unless it goes out as plain text the sanitised HTML, of `body` read as
 /// `format`, or of `html`.
-fn written(body: Option<&str>, format: Format, html: Option<&str>) -> Result<(String, Option<String>), String> {
+fn written(
+    body: Option<&str>,
+    format: Format,
+    html: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     match (body, html) {
         (Some(_), Some(_)) => Err("Give body or html, not both.".into()),
         (None, None) => Err("Give body or html.".into()),

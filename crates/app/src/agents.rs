@@ -335,7 +335,11 @@ mod tests {
         let send = ask_for_demo_send(&mut store).unwrap();
         let (_, draft) = store.pending_agent_send().unwrap().unwrap();
         let identities = store.accounts().unwrap()[0].identities.clone();
-        let sent = mail_mime::parse(&build_message(&Draft::from_local(&draft, &identities, Vec::new())));
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(
+            &draft,
+            &identities,
+            Vec::new(),
+        )));
         let sent_html = mail_mime::sanitize_html(sent.html.as_deref().unwrap_or_default(), &sent.attachments);
         let preview = approval_preview(send, &draft, &identities);
         let shown = match &preview.body {
@@ -346,7 +350,9 @@ mod tests {
             (
                 draft.account,
                 preview.message,
-                shown.as_deref().map(|html| html.contains("<strong>14th</strong>")),
+                shown
+                    .as_deref()
+                    .map(|html| html.contains("<strong>14th</strong>")),
                 shown,
             ),
             (account, MessageId(send), Some(true), Some(sent_html.html))
@@ -359,7 +365,11 @@ mod tests {
         ask_for_demo_send(&mut store).unwrap();
         let (_, draft) = store.pending_agent_send().unwrap().unwrap();
         let identities = store.accounts().unwrap()[0].identities.clone();
-        let sent = mail_mime::parse(&build_message(&Draft::from_local(&draft, &identities, Vec::new())));
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(
+            &draft,
+            &identities,
+            Vec::new(),
+        )));
         let sent_text = sent.text.unwrap_or_default().replace("\r\n", "\n");
         assert_eq!(
             (

@@ -2732,7 +2732,8 @@ impl Inbox {
         }
         let reader = cx.new(Reader::new);
         let shown = reader.downgrade();
-        let building = cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
+        let building =
+            cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
         let building = cx.spawn(async move |_, cx| {
             let message = building.await;
             shown.update(cx, |reader, cx| reader.show(message, cx)).ok();
@@ -3420,13 +3421,20 @@ mod tests {
             let inbox = view.read(cx);
             let preview = inbox.agent_preview.as_ref().map(|preview| {
                 let reader = preview.reader.read(cx);
-                (preview.send, reader.shown().map(|(_, message)| message), reader.view())
+                (
+                    preview.send,
+                    reader.shown().map(|(_, message)| message),
+                    reader.view(),
+                )
             });
             (preview, inbox.reader.read(cx).shown())
         });
         assert_eq!(
             shown,
-            (Some((send, Some(MessageId(send)), reader::BodyView::Original)), None)
+            (
+                Some((send, Some(MessageId(send)), reader::BodyView::Original)),
+                None
+            )
         );
     }
 
@@ -3434,7 +3442,12 @@ mod tests {
     async fn the_approval_card_shows_the_plain_text_part_one_tab_away_and_back(cx: &mut TestAppContext) {
         let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
         let plain_text = |cx: &mut TestAppContext| {
-            cx.update(|cx| view.read(cx).agent_preview.as_ref().map(|preview| preview.plain_text))
+            cx.update(|cx| {
+                view.read(cx)
+                    .agent_preview
+                    .as_ref()
+                    .map(|preview| preview.plain_text)
+            })
         };
         let first = plain_text(cx);
         cx.update_window(window, |_, _, cx| {
@@ -3446,14 +3459,19 @@ mod tests {
             view.update(cx, |inbox, cx| inbox.show_agent_plain_text(false, cx));
         })
         .unwrap();
-        assert_eq!((first, switched, plain_text(cx)), (Some(false), Some(true), Some(false)));
+        assert_eq!(
+            (first, switched, plain_text(cx)),
+            (Some(false), Some(true), Some(false))
+        );
     }
 
     #[gpui_kit::test]
     async fn the_approval_card_drops_its_preview_once_the_send_is_decided(cx: &mut TestAppContext) {
         let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
         cx.update_window(window, |_, window, cx| {
-            view.update(cx, |inbox, cx| inbox.reject_agent_send(&RejectAgentSend, window, cx));
+            view.update(cx, |inbox, cx| {
+                inbox.reject_agent_send(&RejectAgentSend, window, cx)
+            });
         })
         .unwrap();
         cx.run_until_parked();

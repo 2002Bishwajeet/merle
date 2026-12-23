@@ -11,9 +11,39 @@ use crate::rich::escape_html;
 use crate::sanitize::{cut_deep_nesting, shallow};
 
 const TAGS: &[&str] = &[
-    "h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "div", "span", "ul", "ol", "li", "table", "thead",
-    "tbody", "tfoot", "tr", "th", "td", "caption", "a", "b", "strong", "i", "em", "u", "s", "code", "pre",
-    "blockquote", "img",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "p",
+    "br",
+    "hr",
+    "div",
+    "span",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "a",
+    "b",
+    "strong",
+    "i",
+    "em",
+    "u",
+    "s",
+    "code",
+    "pre",
+    "blockquote",
+    "img",
 ];
 
 /// Elements dropped with everything in them, rather than leaving their text behind.
@@ -200,7 +230,11 @@ mod tests {
                 tags(&sanitize_agent_html(payload))
                     .into_iter()
                     .filter(|tag| {
-                        let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
+                        let name = tag
+                            .trim_start_matches('/')
+                            .split([' ', '/'])
+                            .next()
+                            .unwrap_or_default();
                         !TAGS.contains(&name)
                             || tag.contains(" on")
                             || tag.contains("javascript")

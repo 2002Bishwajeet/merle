@@ -205,13 +205,17 @@ async fn approve(setup: &Setup) -> LocalDraft {
 async fn a_markdown_draft_goes_out_as_html_with_a_plain_text_part() {
     let setup = setup();
     let raw = setup
-        .drafted(lunch(json!({"body": "Noon at **Luigi's**?\n\n- pasta\n- pizza", "format": "markdown"})))
+        .drafted(lunch(
+            json!({"body": "Noon at **Luigi's**?\n\n- pasta\n- pizza", "format": "markdown"}),
+        ))
         .await;
     let (html, plain) = parts(&raw);
     assert_eq!(
         (
             String::from_utf8_lossy(&raw).contains("multipart/alternative"),
-            html.contains("<p>Noon at <strong>Luigi's</strong>?</p>\n<ul>\n<li>pasta</li>\n<li>pizza</li>\n</ul>"),
+            html.contains(
+                "<p>Noon at <strong>Luigi's</strong>?</p>\n<ul>\n<li>pasta</li>\n<li>pizza</li>\n</ul>"
+            ),
             plain.trim_end(),
         ),
         (true, true, "Noon at Luigi's?\n\n- pasta\n- pizza")
@@ -221,7 +225,9 @@ async fn a_markdown_draft_goes_out_as_html_with_a_plain_text_part() {
 #[tokio::test]
 async fn a_text_draft_stays_plain() {
     let setup = setup();
-    let raw = setup.drafted(lunch(json!({"body": "Noon at **Luigi's**?"}))).await;
+    let raw = setup
+        .drafted(lunch(json!({"body": "Noon at **Luigi's**?"})))
+        .await;
     let (html, plain) = parts(&raw);
     assert_eq!((html, plain.trim_end()), (String::new(), "Noon at **Luigi's**?"));
 }
@@ -248,7 +254,9 @@ async fn an_html_draft_keeps_the_allowed_subset() {
 async fn an_html_draft_has_a_plain_text_part_from_the_same_html() {
     let setup = setup();
     let raw = setup
-        .drafted(lunch(json!({"html": "<h2>Plan</h2><p>Noon at <b>Luigi's</b>.</p><ul><li>pasta</li></ul>"})))
+        .drafted(lunch(
+            json!({"html": "<h2>Plan</h2><p>Noon at <b>Luigi's</b>.</p><ul><li>pasta</li></ul>"}),
+        ))
         .await;
     let (_, plain) = parts(&raw);
     assert_eq!(
@@ -274,10 +282,20 @@ async fn an_html_draft_drops_the_xss_corpus() {
     let raw = setup.drafted(lunch(json!({"html": given}))).await;
     let (html, _) = parts(&raw);
     let lower = html.to_ascii_lowercase();
-    let found: Vec<&str> = ["onclick", "<script", "alert(2)", "tracker.test", "<iframe", "<form", "<input", "javascript:", "position"]
-        .into_iter()
-        .filter(|bad| lower.contains(bad))
-        .collect();
+    let found: Vec<&str> = [
+        "onclick",
+        "<script",
+        "alert(2)",
+        "tracker.test",
+        "<iframe",
+        "<form",
+        "<input",
+        "javascript:",
+        "position",
+    ]
+    .into_iter()
+    .filter(|bad| lower.contains(bad))
+    .collect();
     assert_eq!(found, Vec::<&str>::new(), "{html}");
 }
 
@@ -285,7 +303,9 @@ async fn an_html_draft_drops_the_xss_corpus() {
 async fn a_markdown_link_shows_its_address() {
     let setup = setup();
     let raw = setup
-        .drafted(lunch(json!({"body": "See [the menu](https://luigi.test/menu).", "format": "markdown"})))
+        .drafted(lunch(
+            json!({"body": "See [the menu](https://luigi.test/menu).", "format": "markdown"}),
+        ))
         .await;
     let (html, plain) = parts(&raw);
     assert_eq!(
@@ -301,7 +321,9 @@ async fn a_markdown_link_shows_its_address() {
 async fn a_reply_quotes_the_original_in_both_parts() {
     let setup = setup();
     let raw = setup
-        .drafted(lunch(json!({"body": "Yes, **noon**.", "format": "markdown", "in_reply_to": setup.question.0})))
+        .drafted(lunch(
+            json!({"body": "Yes, **noon**.", "format": "markdown", "in_reply_to": setup.question.0}),
+        ))
         .await;
     let (html, plain) = parts(&raw);
     assert_eq!(
@@ -320,7 +342,12 @@ async fn a_reply_quotes_the_original_in_both_parts() {
 async fn body_and_html_together_are_refused() {
     let setup = setup();
     let client = connect(setup.server()).await;
-    let both = call(&client, "create_draft", lunch(json!({"body": "Hi", "html": "<p>Hi</p>"}))).await;
+    let both = call(
+        &client,
+        "create_draft",
+        lunch(json!({"body": "Hi", "html": "<p>Hi</p>"})),
+    )
+    .await;
     let neither = call(&client, "create_draft", lunch(json!({}))).await;
     assert_eq!(
         (failed(&both), text(&both), failed(&neither), text(&neither)),
@@ -397,7 +424,12 @@ async fn inline_images_count_toward_the_attachment_limits() {
     let client = connect(setup.server()).await;
     let html: String = (0..11).map(|n| format!("<img src=\"cid:c{n}\">")).collect();
     let images: Vec<Value> = (0..11).map(|n| chart(Some(&format!("c{n}")))).collect();
-    let refused = call(&client, "create_draft", lunch(json!({"html": html, "attachments": images}))).await;
+    let refused = call(
+        &client,
+        "create_draft",
+        lunch(json!({"html": html, "attachments": images})),
+    )
+    .await;
     assert_eq!(
         (failed(&refused), text(&refused)),
         (true, "Attach at most 10 files to one email.")
@@ -440,7 +472,10 @@ async fn an_inline_image_the_body_does_not_show_is_refused() {
     )
     .await;
     assert_eq!(
-        (failed(&refused), text(&refused).starts_with("The inline image \"chart\" is not shown")),
+        (
+            failed(&refused),
+            text(&refused).starts_with("The inline image \"chart\" is not shown")
+        ),
         (true, true)
     );
 }

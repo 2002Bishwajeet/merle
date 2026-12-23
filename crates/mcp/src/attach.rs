@@ -75,9 +75,7 @@ pub enum Refused {
     NoSuchAttachment { message: u64, index: usize },
     #[error("Message {0} is encrypted: its attachments can't be attached.")]
     Encrypted(u64),
-    #[error(
-        "{0:?} is not a content_id: use at most {CONTENT_ID_MAX} letters, digits and . _ @ - only."
-    )]
+    #[error("{0:?} is not a content_id: use at most {CONTENT_ID_MAX} letters, digits and . _ @ - only.")]
     BadContentId(String),
     #[error("Two inline images have the content_id {0:?}.")]
     ContentIdTwice(String),
@@ -103,7 +101,9 @@ pub fn check_inline(given: &[Attachment], html: &str) -> Result<(), Refused> {
     for id in given.iter().filter_map(Attachment::content_id) {
         let valid = !id.is_empty()
             && id.len() <= CONTENT_ID_MAX
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b));
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b));
         if !valid {
             return Err(Refused::BadContentId(id.to_owned()));
         }
@@ -281,7 +281,10 @@ mod tests {
 
     #[test]
     fn refusals_leave_a_shown_inline_image_alone() {
-        assert_eq!(check_inline(&[inline("chart@x")], "<img src=\"cid:chart@x\">"), Ok(()));
+        assert_eq!(
+            check_inline(&[inline("chart@x")], "<img src=\"cid:chart@x\">"),
+            Ok(())
+        );
     }
 
     #[test]

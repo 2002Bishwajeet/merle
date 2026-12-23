@@ -1302,10 +1302,18 @@ mod tests {
                     .text
                     .as_deref()
                     .map(|text| text.starts_with("Yes, noon.\r\n\r\n[image: map.png]\r\n-- \r\nAda")),
-                parsed.text.as_deref().map(|text| text.contains("wrote:\r\n> Lunch?")),
-                html.starts_with("<html><body><p>Yes, <b>noon</b>.</p><img src=\"cid:map@x\" alt=\"map.png\"><div>-- "),
+                parsed
+                    .text
+                    .as_deref()
+                    .map(|text| text.contains("wrote:\r\n> Lunch?")),
+                html.starts_with(
+                    "<html><body><p>Yes, <b>noon</b>.</p><img src=\"cid:map@x\" alt=\"map.png\"><div>-- "
+                ),
                 html.contains("<blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"),
-                parsed.attachments.first().and_then(|image| image.content_id.clone()),
+                parsed
+                    .attachments
+                    .first()
+                    .and_then(|image| image.content_id.clone()),
             ),
             (Some(true), Some(true), true, true, Some("map@x".to_owned()))
         );
