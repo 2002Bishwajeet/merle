@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::autoconfig::{self, Net};
+use engine::oauth::Client;
 use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
@@ -270,6 +271,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
+    profile.oauth = Arc::new(|_| Some(demo_client()));
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
@@ -278,8 +280,22 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     Ok((profile, scratch))
 }
 
+/// An OAuth client for scripted runs, so the screens that sign in with a provider show; its pages
+/// don't exist.
+fn demo_client() -> Client {
+    Client {
+        authorize_url: "https://oauth.invalid/authorize".into(),
+        token_url: "https://oauth.invalid/token".into(),
+        client_id: "demo".into(),
+        client_secret: None,
+        scope: String::new(),
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com, and example.net's mail goes to example.com's server.
+/// database knows example.com and gmail.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -290,7 +306,11 @@ const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="exam
 
 impl Net for DemoNet {
     fn get(&self, url: &str) -> Option<String> {
-        (url == format!("{}example.com", autoconfig::ISPDB)).then(|| DEMO_CONFIG.to_owned())
+        match url.strip_prefix(autoconfig::ISPDB)? {
+            "example.com" => Some(DEMO_CONFIG.to_owned()),
+            "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            _ => None,
+        }
     }
 
     fn mx(&self, domain: &str) -> Option<String> {

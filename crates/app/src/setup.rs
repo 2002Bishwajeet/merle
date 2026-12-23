@@ -754,7 +754,12 @@ impl AccountSetup {
                     h_flex()
                         .gap(theme.spacing_tokens().sm)
                         .flex_wrap()
-                        .child(div().text_color(theme.danger).child(error.message.clone()))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_color(theme.danger)
+                                .child(error.message.clone()),
+                        )
                         .when(error.detail.is_some(), |line| {
                             line.child(
                                 Button::new("setup-error-details")
