@@ -961,12 +961,14 @@ impl Onboarding {
     /// from the one before.
     fn art_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let radius = theme::sheet_radius();
         let in_panel = |picture: &&Picture| picture.plate.print != Print::PontAuChange;
         let picture = |picture: &Picture| {
             img(picture.image.clone())
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded(radius)
                 .object_fit(ObjectFit::Cover)
         };
         div()
@@ -980,7 +982,7 @@ impl Onboarding {
                 div()
                     .relative()
                     .size_full()
-                    .overflow_hidden()
+                    .rounded(radius)
                     .bg(theme.muted)
                     .children(self.art.leaving.as_ref().filter(in_panel).map(picture))
                     .children(self.art.shown.as_ref().filter(in_panel).map(|shown| {
@@ -990,16 +992,6 @@ impl Onboarding {
                             |art, delta| art.opacity(delta),
                         )
                     })),
-            )
-            // Clipping keeps the image's square corners, so a ring of the page's colour as wide
-            // as the inset rounds them.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_8()
-                    .border_color(theme.sidebar)
-                    .rounded(theme::sheet_radius() + theme.spacing_tokens().sm),
             )
     }
 
