@@ -3166,7 +3166,10 @@ async fn the_watcher_retries_deleting_the_cancelled_draft_replay_could_not_delet
     )
     .await;
     assert_eq!(
-        (drafts_on_server(&server).await, store.cancel_draft(ACCOUNT, 1).unwrap()),
+        (
+            drafts_on_server(&server).await,
+            store.cancel_draft(ACCOUNT, 1).unwrap()
+        ),
         (Vec::<Vec<u8>>::new(), Vec::new())
     );
 }

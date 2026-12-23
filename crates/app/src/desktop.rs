@@ -558,7 +558,9 @@ mod tests {
     #[test]
     fn mail_marked_read_here_closes_its_notifications() {
         let mut desktop = desktop();
-        let alerts = desktop.notifier.arrived(&[new_mail(1), new_mail(2), new_mail(3)], &[]);
+        let alerts = desktop
+            .notifier
+            .arrived(&[new_mail(1), new_mail(2), new_mail(3)], &[]);
         for (alert, id) in alerts.iter().zip([7, 8, 9]) {
             desktop.record_shown(alert.id, id);
         }
@@ -573,7 +575,10 @@ mod tests {
         let alerts = desktop.notifier.arrived(&mail, &[]);
         desktop.record_shown(alerts[0].id, 7);
         assert_eq!(
-            (desktop.withdraw(&keys(&[1, 2])), desktop.withdraw(&keys(&[3, 4, 5]))),
+            (
+                desktop.withdraw(&keys(&[1, 2])),
+                desktop.withdraw(&keys(&[3, 4, 5]))
+            ),
             (None, Some(vec![7]))
         );
     }

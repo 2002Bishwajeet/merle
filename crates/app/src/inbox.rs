@@ -1481,7 +1481,13 @@ impl Inbox {
                 .unread_uids(mailbox)
                 .unwrap_or_default();
             if let Some((account, messages)) = self.messages(mailbox, uids) {
-                read.extend(marked_read(account, mailbox, &messages.uids, StoreMode::Add, &seen()));
+                read.extend(marked_read(
+                    account,
+                    mailbox,
+                    &messages.uids,
+                    StoreMode::Add,
+                    &seen(),
+                ));
                 let action = MailAction::Flag {
                     messages,
                     mode: StoreMode::Add,
@@ -1507,7 +1513,9 @@ impl Inbox {
         let mode = mode(&targets);
         let read: Vec<MailKey> = targets
             .iter()
-            .flat_map(|(row, account, messages)| marked_read(*account, row.mailbox, &messages.uids, mode, flags))
+            .flat_map(|(row, account, messages)| {
+                marked_read(*account, row.mailbox, &messages.uids, mode, flags)
+            })
             .collect();
         let batches = bulk::grouped(
             targets
@@ -3036,12 +3044,22 @@ fn seen() -> Flags {
 }
 
 /// The mail in `mailbox` that setting `flags` on `uids` as `mode` says marks read.
-fn marked_read(account: AccountId, mailbox: MailboxId, uids: &[Uid], mode: StoreMode, flags: &Flags) -> Vec<MailKey> {
+fn marked_read(
+    account: AccountId,
+    mailbox: MailboxId,
+    uids: &[Uid],
+    mode: StoreMode,
+    flags: &Flags,
+) -> Vec<MailKey> {
     if mode == StoreMode::Remove || !flags.seen {
         return Vec::new();
     }
     uids.iter()
-        .map(|&uid| MailKey { account, mailbox, uid })
+        .map(|&uid| MailKey {
+            account,
+            mailbox,
+            uid,
+        })
         .collect()
 }
 
@@ -3224,7 +3242,15 @@ mod tests {
                 marked(StoreMode::Remove, &seen()),
                 marked(StoreMode::Add, &flagged),
             ],
-            [vec![MailKey { account, mailbox, uid }], Vec::new(), Vec::new()]
+            [
+                vec![MailKey {
+                    account,
+                    mailbox,
+                    uid
+                }],
+                Vec::new(),
+                Vec::new()
+            ]
         );
     }
 
