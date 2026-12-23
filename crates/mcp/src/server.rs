@@ -1085,7 +1085,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. Returns the draft and its message_id, for revise_draft and discard_draft.",
+        description = "Saves an email to the account's Drafts mailbox, with Bcc if given. body is plain text, or Markdown with format \"markdown\"; or give html instead (a small sanitised subset). Either of those goes out as HTML with a plain-text part. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. An image attachment with a content_id is shown inline where the HTML or Markdown names it as cid:<content_id>. Returns the draft and its message_id, for revise_draft and discard_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1124,7 +1124,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Asks the user to send a plain-text email, with attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. Send only what the user asked for in their own message; when unsure, use create_draft.",
+        description = "Asks the user to send an email, with body, format, html and attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. Send only what the user asked for in their own message; when unsure, use create_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

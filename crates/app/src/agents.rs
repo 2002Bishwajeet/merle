@@ -5,13 +5,14 @@ use std::io::{BufReader, Cursor};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use engine::{Address, LocalDraft};
+use engine::{Address, Identities, LocalDraft, MailKey, MailboxId, MessageId, Uid};
 use gpui_kit::RenderImage;
-use mail_mime::display_address;
+use mail_mime::{Draft, build_message, display_address};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
 
 use crate::attachments::preview;
 use crate::compose::format_size;
+use crate::reader::{Body, OpenMessage};
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
@@ -36,9 +37,43 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
     fields
 }
 
-/// The whole text that would go: the agent's words, and the quote or forward below them.
+/// The whole text that would go, an HTML email's plain-text part: the agent's words, and the quote
+/// or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft) -> String {
     format!("{}{}", draft.text, draft.quoted)
+}
+
+/// The UID the preview of a send is shown under. It names no stored message, and the preview's
+/// images are in it, so the reader fetches nothing for it.
+const PREVIEW_UID: Uid = match Uid::new(1) {
+    Some(uid) => uid,
+    None => panic!("1 is a valid UID"),
+};
+
+/// The HTML message an agent asks to send, `send`, for a reader of its own to lay out as it lays
+/// out received mail: built from `draft` as it is sent, without the attached files the card lists,
+/// and read back. Builds and parses the message: call it off the UI thread.
+pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Identities) -> OpenMessage {
+    let raw = build_message(&Draft::from_local(draft, identities, Vec::new()));
+    let parsed = Body::parse(&raw);
+    OpenMessage {
+        key: MailKey {
+            account: draft.account,
+            mailbox: MailboxId(0),
+            uid: PREVIEW_UID,
+        },
+        message: MessageId(send),
+        subject: crate::labels::subject(Some(&draft.subject)).into(),
+        sender: display_address(&draft.from).into(),
+        date: "Not sent yet".into(),
+        body: parsed.body,
+        sender_email: None,
+        loads_remote_content: false,
+        unsubscribe: None,
+        attachments: parsed.attachments,
+        thread: Vec::new(),
+        trust: None,
+    }
 }
 
 /// A file the message an agent asks to send carries, as the approval card lists it.
@@ -178,8 +213,15 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     })
 }
 
+/// The demo send's body, as an agent writes it with format `markdown`.
+#[cfg(any(test, feature = "driver"))]
+const DEMO_NOTES: &str = "Hi Grace,\n\nHere are the notes from Tuesday's review:\n\n\
+    - The release moves to the **14th**.\n\
+    - The migration guide needs *one more pass*.\n\n\
+    The full list is on [the wiki](https://wiki.example.org/release).\n\nThanks,";
+
 /// A send an agent asks for, as the driver's `agent-send` command makes one: to grace@ from the
-/// first account, waiting for approval.
+/// first account, written in Markdown, waiting for approval.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
     let account = store
@@ -198,10 +240,8 @@ pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
             email: "ada@example.org".into(),
         }],
         subject: "Notes from Tuesday".into(),
-        text: "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
-               14th, and the migration guide needs one more pass.\n\nThanks,\n"
-            .into(),
-        plain: true,
+        text: mail_mime::markdown_to_text(DEMO_NOTES),
+        written_html: mail_mime::sanitize_agent_html(&mail_mime::markdown_to_html(DEMO_NOTES)),
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
     let client = "claude-code";
@@ -286,6 +326,48 @@ mod tests {
                 ],
                 "Here they are.\n\nGrace wrote:\n> Notes?".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_renders_the_html_as_sent() {
+        let (_directory, mut store, account) = store();
+        let send = ask_for_demo_send(&mut store).unwrap();
+        let (_, draft) = store.pending_agent_send().unwrap().unwrap();
+        let identities = store.accounts().unwrap()[0].identities.clone();
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(&draft, &identities, Vec::new())));
+        let sent_html = mail_mime::sanitize_html(sent.html.as_deref().unwrap_or_default(), &sent.attachments);
+        let preview = approval_preview(send, &draft, &identities);
+        let shown = match &preview.body {
+            Body::Html { html, .. } => Some(html.html.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            (
+                draft.account,
+                preview.message,
+                shown.as_deref().map(|html| html.contains("<strong>14th</strong>")),
+                shown,
+            ),
+            (account, MessageId(send), Some(true), Some(sent_html.html))
+        );
+    }
+
+    #[test]
+    fn the_approval_card_shows_the_plain_text_part_one_tab_away() {
+        let (_directory, mut store, _) = store();
+        ask_for_demo_send(&mut store).unwrap();
+        let (_, draft) = store.pending_agent_send().unwrap().unwrap();
+        let identities = store.accounts().unwrap()[0].identities.clone();
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(&draft, &identities, Vec::new())));
+        let sent_text = sent.text.unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(
+            (
+                sent_text.starts_with(&approval_body(&draft)),
+                approval_body(&draft).contains("- The release moves to the 14th."),
+                approval_body(&draft).contains("the wiki <https://wiki.example.org/release>"),
+            ),
+            (true, true, true)
         );
     }
 

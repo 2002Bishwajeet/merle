@@ -20,6 +20,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _, h_flex,
@@ -368,7 +369,19 @@ pub struct Inbox {
     last_undo: Option<Undoable>,
     /// Ends the undo-send window of the last send.
     send_window: Option<Task<()>>,
+    /// The HTML email an agent asks to send, for the approval card.
+    agent_preview: Option<AgentPreview>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The HTML email of the send that waits for approval, laid out by a reader of its own as the
+/// reader lays out received mail.
+struct AgentPreview {
+    send: u64,
+    reader: Entity<Reader>,
+    /// Its plain-text part is shown instead.
+    plain_text: bool,
+    _building: Task<()>,
 }
 
 impl Inbox {
@@ -424,9 +437,11 @@ impl Inbox {
             opening: None,
             last_undo: None,
             send_window: None,
+            agent_preview: None,
             _subscriptions: subscriptions,
         };
         inbox.reload(window, cx);
+        inbox.preview_agent_send(cx);
         if inbox.setup.is_none() && inbox.welcome.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
@@ -997,7 +1012,10 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            MailEvent::Changed => self.reload(window, cx),
+            MailEvent::Changed => {
+                self.reload(window, cx);
+                self.preview_agent_send(cx);
+            }
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::Sent => {
@@ -2569,17 +2587,35 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let files = self.mail.read(cx).pending_agent_files().to_vec();
+        let preview = self
+            .agent_preview
+            .as_ref()
+            .filter(|preview| preview.send == send.id);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let muted = theme.muted_foreground;
         let background = theme.background;
-        v_flex()
-            .id("agent-send")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        let body = match preview {
+            Some(preview) if !preview.plain_text => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(preview.reader.clone())
+                .into_any_element(),
+            _ => div()
+                .id("agent-send-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(space.xl)
+                .pb(space.lg)
+                .text_role(TextRole::Reader)
+                .child(agents::approval_body(draft))
+                .into_any_element(),
+        };
+        let card = v_flex()
             .px(space.xl)
-            .py(space.lg)
+            .pt(space.lg)
             .gap(space.md)
             .child(
                 div()
@@ -2647,13 +2683,76 @@ impl Inbox {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .id("agent-send-body")
-                    .text_role(TextRole::Reader)
-                    .child(agents::approval_body(draft)),
-            )
+            .when_some(preview, |card, preview| {
+                card.child(
+                    TabBar::new("agent-send-parts")
+                        .segmented()
+                        .selected_index(usize::from(preview.plain_text))
+                        .child(Tab::new().label("HTML"))
+                        .child(Tab::new().label("Plain text"))
+                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                            this.show_agent_plain_text(*index == 1, cx);
+                        })),
+                )
+            });
+        v_flex()
+            .id("agent-send")
+            .flex_1()
+            .min_h_0()
+            .gap(space.md)
+            .child(card)
+            .child(body)
             .test_support()
+    }
+
+    /// Builds the HTML email of the send that waits for approval off the UI thread, and gives it
+    /// a reader of its own for the approval card. A plain-text one needs none.
+    fn preview_agent_send(&mut self, cx: &mut Context<Self>) {
+        let mail = self.mail.read(cx);
+        let waiting = mail
+            .pending_agent_send()
+            .filter(|(_, draft)| !draft.plain)
+            .and_then(|(send, draft)| {
+                let account = mail
+                    .accounts()
+                    .iter()
+                    .find(|state| state.account.id == draft.account)?;
+                Some((send.id, draft.clone(), account.account.identities.clone()))
+            });
+        let Some((send, draft, identities)) = waiting else {
+            self.agent_preview = None;
+            return;
+        };
+        if self
+            .agent_preview
+            .as_ref()
+            .is_some_and(|preview| preview.send == send)
+        {
+            return;
+        }
+        let reader = cx.new(Reader::new);
+        let shown = reader.downgrade();
+        let building = cx.background_spawn(async move { agents::approval_preview(send, &draft, &identities) });
+        let building = cx.spawn(async move |_, cx| {
+            let message = building.await;
+            shown.update(cx, |reader, cx| reader.show(message, cx)).ok();
+        });
+        self.agent_preview = Some(AgentPreview {
+            send,
+            reader,
+            plain_text: false,
+            _building: building,
+        });
+        cx.notify();
+    }
+
+    /// Shows the plain-text part of the waiting send in place of its HTML, or with `plain_text`
+    /// false the HTML again.
+    fn show_agent_plain_text(&mut self, plain_text: bool, cx: &mut Context<Self>) {
+        if let Some(preview) = &mut self.agent_preview {
+            preview.plain_text = plain_text;
+            cx.notify();
+        }
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
@@ -2681,6 +2780,7 @@ impl Inbox {
             ),
             Err(error) => window.push_notification(format!("That didn't work: {error}."), cx),
         }
+        self.preview_agent_send(cx);
         cx.notify();
     }
 
@@ -2692,6 +2792,7 @@ impl Inbox {
             Ok(()) => "Rejected. The agent is told it wasn't sent.".to_owned(),
             Err(error) => format!("That didn't work: {error}."),
         };
+        self.preview_agent_send(cx);
         window.push_notification(note, cx);
         cx.notify();
     }
@@ -3285,6 +3386,78 @@ mod tests {
             (inbox.setup.is_some(), list.searching(), list.len())
         });
         assert_eq!(shown, (false, false, 0));
+    }
+
+    /// An inbox window on a demo account with the demo send waiting for approval.
+    async fn inbox_with_agent_send(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, gpui_kit::AnyWindowHandle, Entity<Inbox>, u64) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        let send = crate::agents::ask_for_demo_send(&mut store).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.run_until_parked();
+        (directory, window, view, send)
+    }
+
+    #[gpui_kit::test]
+    async fn the_approval_card_renders_the_html_as_sent_in_a_reader_of_its_own(cx: &mut TestAppContext) {
+        let (_directory, _window, view, send) = inbox_with_agent_send(cx).await;
+        let shown = cx.update(|cx| {
+            let inbox = view.read(cx);
+            let preview = inbox.agent_preview.as_ref().map(|preview| {
+                let reader = preview.reader.read(cx);
+                (preview.send, reader.shown().map(|(_, message)| message), reader.view())
+            });
+            (preview, inbox.reader.read(cx).shown())
+        });
+        assert_eq!(
+            shown,
+            (Some((send, Some(MessageId(send)), reader::BodyView::Original)), None)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_approval_card_shows_the_plain_text_part_one_tab_away_and_back(cx: &mut TestAppContext) {
+        let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
+        let plain_text = |cx: &mut TestAppContext| {
+            cx.update(|cx| view.read(cx).agent_preview.as_ref().map(|preview| preview.plain_text))
+        };
+        let first = plain_text(cx);
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |inbox, cx| inbox.show_agent_plain_text(true, cx));
+        })
+        .unwrap();
+        let switched = plain_text(cx);
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |inbox, cx| inbox.show_agent_plain_text(false, cx));
+        })
+        .unwrap();
+        assert_eq!((first, switched, plain_text(cx)), (Some(false), Some(true), Some(false)));
+    }
+
+    #[gpui_kit::test]
+    async fn the_approval_card_drops_its_preview_once_the_send_is_decided(cx: &mut TestAppContext) {
+        let (_directory, window, view, _) = inbox_with_agent_send(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.reject_agent_send(&RejectAgentSend, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| view.read(cx).agent_preview.is_none()));
     }
 
     #[gpui_kit::test]
