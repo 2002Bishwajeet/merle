@@ -1,0 +1,780 @@
+//! The tools agents change mail with, against a temporary store and a fake IMAP server.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{call, connect, failed, text};
+use engine::testing::{FakeServer, FakeSession};
+use engine::{
+    Account, AccountId, AgentTool, Agents, Connect, Flags, Identities, Identity, ImapSession, MailboxRole,
+    MessageSummary, Protocol, TlsMode,
+};
+use mail_mcp::MailServer;
+use mail_store::{AGENT_CHANGES_PER_MINUTE, Key, Store};
+use rmcp::model::CallToolResult;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const ADA: AccountId = AccountId(1);
+const POP: AccountId = AccountId(2);
+const KEY: [u8; 32] = [0x42; 32];
+
+#[derive(Clone)]
+struct Fake(FakeServer);
+
+impl Connect for Fake {
+    type Session = FakeSession;
+
+    async fn connect(&self, _: &Account) -> engine::Result<FakeSession> {
+        let mut session = self.0.session();
+        session.login("ada", "secret").await?;
+        Ok(session)
+    }
+}
+
+/// A mail server that can't be reached.
+#[derive(Clone)]
+struct Offline;
+
+impl Connect for Offline {
+    type Session = FakeSession;
+
+    async fn connect(&self, _: &Account) -> engine::Result<FakeSession> {
+        Err(engine::Error::Network("offline".into()))
+    }
+}
+
+fn account(id: AccountId, protocol: Protocol) -> Account {
+    Account {
+        id,
+        name: None,
+        protocol,
+        host: "imap.example.com".into(),
+        port: 993,
+        tls: TlsMode::Implicit,
+        username: "ada".into(),
+        smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
+        identities: Identities::new(Identity {
+            name: Some("Ada".into()),
+            email: "ada@example.com".into(),
+            reply_to: None,
+            signature: String::new(),
+        }),
+        oauth: None,
+    }
+}
+
+fn raw(subject: &str, message_id: Option<&str>) -> Vec<u8> {
+    let id = message_id.map_or_else(String::new, |id| format!("Message-ID: <{id}>\r\n"));
+    format!("From: bob@example.com\r\nTo: ada@example.com\r\nSubject: {subject}\r\n{id}\r\nHello.\r\n")
+        .into_bytes()
+}
+
+struct Setup {
+    _dir: TempDir,
+    path: PathBuf,
+    imap: FakeServer,
+}
+
+/// Ada's IMAP account, synced: three messages in INBOX, and an Archive, Projects, Private, Junk
+/// and Trash mailbox.
+async fn setup() -> Setup {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("mail.db");
+    let imap = FakeServer::new("ada", "secret");
+    for (name, role) in [
+        ("Archived", Some(MailboxRole::Archive)),
+        ("Projects", None),
+        ("Private", None),
+        ("Junk", Some(MailboxRole::Junk)),
+        ("Trash", Some(MailboxRole::Trash)),
+    ] {
+        imap.add_mailbox(name, role);
+    }
+    for n in 1..=3 {
+        imap.deliver(
+            "INBOX",
+            &raw(&format!("Message {n}"), Some(&format!("m{n}@example.com"))),
+        )
+        .unwrap();
+    }
+    let setup = Setup {
+        _dir: dir,
+        path,
+        imap,
+    };
+    setup.store().save_account(&account(ADA, Protocol::Imap)).unwrap();
+    setup.sync().await;
+    setup
+}
+
+fn reason(result: &CallToolResult) -> String {
+    assert!(failed(result), "{}", text(result));
+    let refused: Value = serde_json::from_str(text(result)).unwrap();
+    refused["refused"].as_str().unwrap().to_owned()
+}
+
+fn change(result: &CallToolResult) -> u64 {
+    assert!(!failed(result), "{}", text(result));
+    serde_json::from_str::<Value>(text(result)).unwrap()["change"]
+        .as_u64()
+        .unwrap()
+}
+
+impl Setup {
+    fn store(&self) -> Store {
+        Store::open(&self.path, &Key::from_bytes(KEY)).unwrap()
+    }
+
+    async fn session(&self) -> FakeSession {
+        Fake(self.imap.clone())
+            .connect(&account(ADA, Protocol::Imap))
+            .await
+            .unwrap()
+    }
+
+    async fn sync(&self) {
+        let mut session = self.session().await;
+        engine::sync_account(&mut session, &mut self.store(), ADA, |_| {})
+            .await
+            .unwrap();
+    }
+
+    /// A server following the settings, with agents on and `change` made to what they may do.
+    fn server_with(&self, change: impl FnOnce(&mut Agents)) -> MailServer<Fake> {
+        let mut store = self.store();
+        let mut settings = store.settings().unwrap();
+        settings.agents.enabled = true;
+        change(&mut settings.agents);
+        store.save_settings(&settings).unwrap();
+        MailServer::new(self.store(), Fake(self.imap.clone())).following_agent_settings()
+    }
+
+    /// A server that lets agents use `tools` on Ada's account.
+    fn allowing(&self, tools: &[AgentTool]) -> MailServer<Fake> {
+        self.server_with(|agents| {
+            for &tool in tools {
+                agents.allow_tool(ADA, tool, true);
+            }
+        })
+    }
+
+    /// Makes the queued actions on the server, as the app's worker does.
+    async fn replay(&self) {
+        let mut session = self.session().await;
+        let replay = engine::replay(&mut session, &mut self.store(), ADA).await;
+        assert!(
+            replay.refused.is_empty() && replay.stopped.is_none(),
+            "{replay:?}"
+        );
+    }
+
+    /// The stored ids of the messages in `mailbox` of `account`, by UID.
+    fn ids_in(&self, account: AccountId, mailbox: &str) -> Vec<u64> {
+        let store = self.store();
+        let (id, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, m)| m.name == mailbox)
+            .unwrap();
+        store
+            .uids(id)
+            .unwrap()
+            .into_iter()
+            .map(|uid| store.message_at(id, uid).unwrap().unwrap().id.0)
+            .collect()
+    }
+
+    fn ids(&self) -> Vec<u64> {
+        self.ids_in(ADA, "INBOX")
+    }
+
+    /// The mailbox message `id` is in, as the store shows it.
+    fn mailbox_of(&self, id: u64) -> String {
+        let store = self.store();
+        let message = store.message(engine::MessageId(id)).unwrap().unwrap();
+        store
+            .mailboxes(ADA)
+            .unwrap()
+            .into_iter()
+            .find(|(mailbox, _)| *mailbox == message.mailbox)
+            .unwrap()
+            .1
+            .name
+    }
+
+    fn flags_of(&self, id: u64) -> Flags {
+        self.store()
+            .message(engine::MessageId(id))
+            .unwrap()
+            .unwrap()
+            .flags
+    }
+
+    /// What `mailbox` holds on the server.
+    async fn on_server(&self, mailbox: &str) -> Vec<MessageSummary> {
+        let mut session = self.session().await;
+        session.select(mailbox).await.unwrap();
+        let uids = session.list_uids().await.unwrap();
+        if uids.is_empty() {
+            return Vec::new();
+        }
+        session.fetch_summaries_of(&uids).await.unwrap()
+    }
+
+    async fn subjects_on_server(&self, mailbox: &str) -> Vec<String> {
+        self.on_server(mailbox)
+            .await
+            .into_iter()
+            .map(|m| m.envelope.subject.unwrap_or_default())
+            .collect()
+    }
+
+    fn queued(&self) -> bool {
+        self.store().next_action(ADA).unwrap().is_some()
+    }
+}
+
+#[tokio::test]
+async fn mark_read_and_mark_unread_reach_the_server_on_replay() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::MarkRead, AgentTool::MarkUnread])).await;
+    let ids = setup.ids();
+    change(&call(&client, "mark_read", json!({"ids": [ids[0], ids[1]]})).await);
+    setup.replay().await;
+    let read: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.seen)
+        .collect();
+    change(&call(&client, "mark_unread", json!({"ids": [ids[0]]})).await);
+    setup.replay().await;
+    let unread: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.seen)
+        .collect();
+    assert_eq!(
+        (read, unread),
+        (vec![true, true, false], vec![false, true, false])
+    );
+}
+
+#[tokio::test]
+async fn flag_and_unflag_reach_the_server_on_replay() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Flag, AgentTool::Unflag])).await;
+    let ids = setup.ids();
+    change(&call(&client, "flag", json!({"ids": [ids[1], ids[2]]})).await);
+    setup.replay().await;
+    let flagged: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.flagged)
+        .collect();
+    change(&call(&client, "unflag", json!({"ids": [ids[2]]})).await);
+    setup.replay().await;
+    let unflagged: Vec<bool> = setup
+        .on_server("INBOX")
+        .await
+        .iter()
+        .map(|m| m.flags.flagged)
+        .collect();
+    assert_eq!(
+        (flagged, unflagged),
+        (vec![false, true, true], vec![false, true, false])
+    );
+}
+
+#[tokio::test]
+async fn add_and_remove_keyword_reach_the_server_on_replay() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::RemoveKeyword])).await;
+    let ids = setup.ids();
+    let tag = |ids: Vec<u64>| json!({"ids": ids, "keyword": "Receipts"});
+    change(&call(&client, "add_keyword", tag(vec![ids[0], ids[1]])).await);
+    setup.replay().await;
+    let added: Vec<Vec<String>> = setup
+        .on_server("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.flags.keywords)
+        .collect();
+    change(&call(&client, "remove_keyword", tag(vec![ids[0]])).await);
+    setup.replay().await;
+    let removed: Vec<Vec<String>> = setup
+        .on_server("INBOX")
+        .await
+        .into_iter()
+        .map(|m| m.flags.keywords)
+        .collect();
+    let receipts = || vec!["Receipts".to_owned()];
+    assert_eq!(
+        (added, removed),
+        (
+            vec![receipts(), receipts(), Vec::new()],
+            vec![Vec::new(), receipts(), Vec::new()]
+        )
+    );
+}
+
+#[tokio::test]
+async fn move_files_messages_in_another_mailbox_on_the_server() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Move])).await;
+    let ids = setup.ids();
+    change(&call(&client, "move", json!({"ids": [ids[0]], "to": "Projects"})).await);
+    setup.replay().await;
+    assert_eq!(
+        (
+            setup.subjects_on_server("Projects").await,
+            setup.subjects_on_server("INBOX").await
+        ),
+        (
+            vec!["Message 1".to_owned()],
+            vec!["Message 2".to_owned(), "Message 3".to_owned()]
+        )
+    );
+}
+
+#[tokio::test]
+async fn move_to_archive_files_messages_in_the_accounts_archive_mailbox() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Move])).await;
+    let ids = setup.ids();
+    change(&call(&client, "move", json!({"ids": [ids[1], ids[2]], "to": "archive"})).await);
+    setup.replay().await;
+    assert_eq!(
+        setup.subjects_on_server("Archived").await,
+        ["Message 2", "Message 3"]
+    );
+}
+
+#[tokio::test]
+async fn more_than_50_ids_are_refused() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::MarkRead])).await;
+    let mut ids: Vec<u64> = (1000..1050).collect();
+    ids.push(setup.ids()[0]);
+    let refused = call(&client, "mark_read", json!({ "ids": ids })).await;
+    assert_eq!(
+        (reason(&refused), setup.queued()),
+        ("too_many_messages".to_owned(), false)
+    );
+}
+
+#[tokio::test]
+async fn changes_are_queued_and_shown_locally_while_offline() {
+    let setup = setup().await;
+    setup.allowing(&[AgentTool::MarkRead, AgentTool::Move]);
+    let client = connect(MailServer::new(setup.store(), Offline).following_agent_settings()).await;
+    let ids = setup.ids();
+    change(&call(&client, "mark_read", json!({"ids": [ids[0]]})).await);
+    change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
+    assert_eq!(
+        (
+            setup.flags_of(ids[0]).seen,
+            setup.mailbox_of(ids[1]),
+            setup.queued(),
+            setup.on_server("INBOX").await.iter().any(|m| m.flags.seen)
+        ),
+        (true, "Projects".to_owned(), true, false)
+    );
+}
+
+/// A POP3 account with one message in its local Inbox, and its id.
+fn pop3_message(setup: &Setup) -> u64 {
+    let mut store = setup.store();
+    store
+        .save_account(&account(
+            POP,
+            Protocol::Pop3 {
+                delete_after_days: None,
+            },
+        ))
+        .unwrap();
+    store
+        .append_local(
+            POP,
+            MailboxRole::Inbox,
+            &raw("Local", Some("l1@example.com")),
+            Flags::default(),
+        )
+        .unwrap();
+    setup.ids_in(POP, "INBOX")[0]
+}
+
+#[tokio::test]
+async fn changes_of_a_pop3_account_change_only_the_local_copy() {
+    let setup = setup().await;
+    let id = pop3_message(&setup);
+    let client = connect(setup.server_with(|agents| {
+        agents.allow_tool(POP, AgentTool::MarkRead, true);
+        agents.allow_tool(POP, AgentTool::Move, true);
+    }))
+    .await;
+    change(&call(&client, "mark_read", json!({"ids": [id]})).await);
+    change(&call(&client, "move", json!({"ids": [id], "to": "archive"})).await);
+    assert_eq!(
+        (
+            setup.flags_of(id).seen,
+            setup.ids_in(POP, "Archive"),
+            setup.store().next_action(POP).unwrap()
+        ),
+        (true, vec![id], None)
+    );
+}
+
+const CHANGE_TOOLS: [&str; 8] = [
+    "mark_read",
+    "mark_unread",
+    "flag",
+    "unflag",
+    "move",
+    "add_keyword",
+    "remove_keyword",
+    "trash",
+];
+
+#[tokio::test]
+async fn change_tools_are_off_by_default_and_refused_with_a_typed_reason() {
+    let setup = setup().await;
+    let server = setup.server_with(|_| {});
+    let client = connect(server).await;
+    let listed: Vec<String> = client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect();
+    let id = setup.ids()[0];
+    let mut reasons = Vec::new();
+    for tool in CHANGE_TOOLS {
+        let args = match tool {
+            "add_keyword" | "remove_keyword" => json!({"ids": [id], "keyword": "Receipts"}),
+            "move" => json!({"ids": [id], "to": "Projects"}),
+            _ => json!({ "ids": [id] }),
+        };
+        reasons.push(reason(&call(&client, tool, args).await));
+    }
+    assert_eq!(
+        (
+            listed
+                .iter()
+                .any(|tool| CHANGE_TOOLS.contains(&tool.as_str()) || tool == "undo_action"),
+            reasons,
+            setup.queued()
+        ),
+        (false, vec!["tool_off".to_owned(); 8], false)
+    );
+}
+
+#[tokio::test]
+async fn a_tool_switched_on_for_one_account_is_refused_for_another() {
+    let setup = setup().await;
+    let local = pop3_message(&setup);
+    let client = connect(setup.allowing(&[AgentTool::MarkRead])).await;
+    let ada = setup.ids()[0];
+    let refused = call(&client, "mark_read", json!({"ids": [ada, local]})).await;
+    let listed = client.list_all_tools().await.unwrap();
+    assert_eq!(
+        (
+            reason(&refused),
+            setup.flags_of(ada).seen,
+            setup.flags_of(local).seen,
+            listed.iter().any(|tool| tool.name == "mark_read"),
+            listed.iter().any(|tool| tool.name == "flag")
+        ),
+        ("tool_off".to_owned(), false, false, true, false)
+    );
+}
+
+#[tokio::test]
+async fn changes_over_the_per_minute_limit_are_refused_with_when_to_retry() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::MarkRead])).await;
+    let id = setup.ids()[0];
+    for _ in 0..AGENT_CHANGES_PER_MINUTE {
+        change(&call(&client, "mark_read", json!({"ids": [id]})).await);
+    }
+    let refused = call(&client, "mark_read", json!({"ids": [id]})).await;
+    let why: Value = serde_json::from_str(text(&refused)).unwrap();
+    let wait = why["retry_after_seconds"].as_u64().unwrap();
+    assert_eq!(
+        (
+            reason(&refused),
+            (1..=60).contains(&wait),
+            why["retry_at"].is_string()
+        ),
+        ("rate_limited".to_owned(), true, true)
+    );
+}
+
+#[tokio::test]
+async fn every_change_is_logged_with_its_state_before_and_after() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::Move])).await;
+    let ids = setup.ids();
+    change(
+        &call(
+            &client,
+            "add_keyword",
+            json!({"ids": [ids[0]], "keyword": "Receipts"}),
+        )
+        .await,
+    );
+    change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
+    let log = setup.store().agent_changes(10).unwrap();
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let (moved, tagged) = (&log[0], &log[1]);
+    assert_eq!(
+        (
+            tagged.tool.as_str(),
+            parse(&tagged.before)[0]["keywords"].clone(),
+            parse(&tagged.after)[0]["keywords"].clone(),
+            moved.tool.as_str(),
+            parse(&moved.before)[0]["mailbox"].clone(),
+            parse(&moved.after)[0]["mailbox"].clone()
+        ),
+        (
+            "add_keyword",
+            json!([]),
+            json!(["Receipts"]),
+            "move",
+            json!("INBOX"),
+            json!("Projects")
+        )
+    );
+}
+
+#[tokio::test]
+async fn undo_action_takes_back_flags_on_the_server() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::MarkRead])).await;
+    let ids = setup.ids();
+    let made = change(&call(&client, "mark_read", json!({"ids": [ids[0]]})).await);
+    setup.replay().await;
+    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    setup.replay().await;
+    let waiting = change(&call(&client, "mark_read", json!({"ids": [ids[1]]})).await);
+    call(&client, "undo_action", json!({ "change": waiting })).await;
+    assert_eq!(
+        (
+            failed(&undone),
+            setup.on_server("INBOX").await.iter().any(|m| m.flags.seen),
+            setup.flags_of(ids[0]).seen,
+            setup.flags_of(ids[1]).seen,
+            setup.queued()
+        ),
+        (false, false, false, false, false)
+    );
+}
+
+#[tokio::test]
+async fn undo_action_takes_back_keywords() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::AddKeyword])).await;
+    let ids = setup.ids();
+    let made = change(
+        &call(
+            &client,
+            "add_keyword",
+            json!({"ids": [ids[0]], "keyword": "Receipts"}),
+        )
+        .await,
+    );
+    setup.replay().await;
+    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    setup.replay().await;
+    assert_eq!(
+        (
+            failed(&undone),
+            setup.on_server("INBOX").await[0].flags.keywords.clone(),
+            setup.flags_of(ids[0]).keywords
+        ),
+        (false, Vec::<String>::new(), Vec::<String>::new())
+    );
+}
+
+#[tokio::test]
+async fn undo_action_moves_messages_back_after_the_server_moved_them() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Move])).await;
+    let ids = setup.ids();
+    let made = change(&call(&client, "move", json!({"ids": [ids[0]], "to": "Projects"})).await);
+    setup.replay().await;
+    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    setup.replay().await;
+    assert_eq!(
+        (
+            failed(&undone),
+            setup.subjects_on_server("INBOX").await.len(),
+            setup.subjects_on_server("Projects").await.len()
+        ),
+        (false, 3, 0)
+    );
+}
+
+#[tokio::test]
+async fn undo_action_says_when_a_move_cannot_be_undone() {
+    let setup = setup().await;
+    setup.imap.deliver("INBOX", &raw("No Message-ID", None)).unwrap();
+    setup.sync().await;
+    let client = connect(setup.allowing(&[AgentTool::Move])).await;
+    let anonymous = setup.ids()[3];
+    let made = change(&call(&client, "move", json!({"ids": [anonymous], "to": "Projects"})).await);
+    setup.replay().await;
+    let refused = call(&client, "undo_action", json!({ "change": made })).await;
+    assert_eq!(
+        (
+            reason(&refused),
+            setup.store().agent_changes(1).unwrap()[0].undone_at,
+            setup.queued()
+        ),
+        ("cannot_undo".to_owned(), None, false)
+    );
+}
+
+#[tokio::test]
+async fn undo_action_takes_back_a_change_only_once() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Flag])).await;
+    let made = change(&call(&client, "flag", json!({"ids": [setup.ids()[0]]})).await);
+    let first = call(&client, "undo_action", json!({ "change": made })).await;
+    let again = call(&client, "undo_action", json!({ "change": made })).await;
+    let unknown = call(&client, "undo_action", json!({ "change": made + 1 })).await;
+    assert_eq!(
+        (failed(&first), reason(&again), reason(&unknown)),
+        (false, "already_undone".to_owned(), "no_such_change".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn trash_moves_to_trash_and_undo_action_brings_messages_back() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Trash])).await;
+    let ids = setup.ids();
+    let made = change(&call(&client, "trash", json!({"ids": [ids[0]]})).await);
+    setup.replay().await;
+    let trashed = setup.subjects_on_server("Trash").await;
+    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    setup.replay().await;
+    assert_eq!(
+        (
+            trashed,
+            failed(&undone),
+            setup.subjects_on_server("Trash").await.len(),
+            setup.subjects_on_server("INBOX").await.len()
+        ),
+        (vec!["Message 1".to_owned()], false, 0, 3)
+    );
+}
+
+#[tokio::test]
+async fn trash_never_deletes_a_message_already_in_trash() {
+    let setup = setup().await;
+    setup
+        .imap
+        .deliver("Trash", &raw("Old", Some("t1@example.com")))
+        .unwrap();
+    setup.sync().await;
+    let client = connect(setup.server_with(|agents| {
+        agents.show_mailbox(ADA, "Trash", true);
+        agents.allow_tool(ADA, AgentTool::Trash, true);
+    }))
+    .await;
+    let old = setup.ids_in(ADA, "Trash")[0];
+    let trashed = call(&client, "trash", json!({ "ids": [old] })).await;
+    setup.replay().await;
+    let on_server = setup.on_server("Trash").await;
+    assert_eq!(
+        (
+            failed(&trashed),
+            on_server.len(),
+            on_server.iter().any(|m| m.flags.deleted),
+            setup.ids_in(ADA, "Trash")
+        ),
+        (false, 1, false, vec![old])
+    );
+}
+
+#[tokio::test]
+async fn moves_into_junk_are_refused() {
+    let setup = setup().await;
+    let id = setup.ids()[0];
+    let to_junk = json!({"ids": [id], "to": "Junk"});
+    let hidden = call(
+        &connect(setup.allowing(&[AgentTool::Move])).await,
+        "move",
+        to_junk.clone(),
+    )
+    .await;
+    let shown = setup.server_with(|agents| {
+        agents.show_mailbox(ADA, "Junk", true);
+        agents.allow_tool(ADA, AgentTool::Move, true);
+    });
+    let visible = call(&connect(shown).await, "move", to_junk).await;
+    assert_eq!(
+        (reason(&hidden), reason(&visible), setup.queued()),
+        ("no_visible_mailbox".to_owned(), "junk".to_owned(), false)
+    );
+}
+
+#[tokio::test]
+async fn system_flags_are_refused_as_keywords() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::RemoveKeyword])).await;
+    let id = setup.ids()[0];
+    let mut reasons = Vec::new();
+    for (tool, keyword) in [
+        ("add_keyword", "\\Deleted"),
+        ("add_keyword", "\\Seen"),
+        ("remove_keyword", "\\Flagged"),
+        ("add_keyword", "$Junk"),
+        ("add_keyword", "two words"),
+    ] {
+        reasons.push(reason(
+            &call(&client, tool, json!({"ids": [id], "keyword": keyword})).await,
+        ));
+    }
+    assert_eq!(
+        (reasons, setup.queued()),
+        (
+            vec![
+                "system_flag".to_owned(),
+                "system_flag".to_owned(),
+                "system_flag".to_owned(),
+                "reserved_keyword".to_owned(),
+                "bad_keyword".to_owned()
+            ],
+            false
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_move_to_a_hidden_mailbox_is_refused() {
+    let setup = setup().await;
+    let client = connect(setup.server_with(|agents| {
+        agents.show_mailbox(ADA, "Private", false);
+        agents.allow_tool(ADA, AgentTool::Move, true);
+    }))
+    .await;
+    let id = setup.ids()[0];
+    let hidden = call(&client, "move", json!({"ids": [id], "to": "Private"})).await;
+    let missing = call(&client, "move", json!({"ids": [id], "to": "Nowhere"})).await;
+    assert_eq!(
+        (reason(&hidden), reason(&missing), setup.queued()),
+        (
+            "no_visible_mailbox".to_owned(),
+            "no_visible_mailbox".to_owned(),
+            false
+        )
+    );
+}
