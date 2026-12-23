@@ -210,8 +210,8 @@ fn remove_stale(downloads: &Path, keep: Option<&Path>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let stale = entry.file_name().to_string_lossy().starts_with(PACKAGE_PREFIX)
-            && keep != Some(path.as_path());
+        let stale =
+            entry.file_name().to_string_lossy().starts_with(PACKAGE_PREFIX) && keep != Some(path.as_path());
         if stale && let Err(error) = std::fs::remove_file(&path) {
             log::warn!("can't remove the old update {}: {error}", path.display());
         }
@@ -846,7 +846,10 @@ mod tests {
             std::fs::write(file, b"x").unwrap();
         }
         remove_stale(downloads.path(), Some(&waiting));
-        assert_eq!([old.exists(), waiting.exists(), other.exists()], [false, true, true]);
+        assert_eq!(
+            [old.exists(), waiting.exists(), other.exists()],
+            [false, true, true]
+        );
         remove_stale(downloads.path(), None);
         assert!(!waiting.exists());
     }
