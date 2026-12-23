@@ -27,7 +27,7 @@ Merle follows semver and has two channels:
 
 - Alphas count up within a version: `0.2.0-alpha.1`, `0.2.0-alpha.2`, and so on. Each one gets its own `docs/releases/<tag>.md`.
 - The stable release of that version is the plain `0.2.0`. After it, the next alpha is `0.3.0-alpha.1`, or `0.2.1-alpha.1` for a fix-only release.
-- The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. Nothing else changes between the two: both are built, signed and notarised the same way.
+- The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. The updater follows the same split (see "What the release publishes"). Both are built, signed and notarised the same way.
 - Every release ships the macOS `.dmg` and the Linux AppImage and `.deb`; the workflow fails if one is missing. The Windows setup joins them once Windows builds (#271): until then a missing setup only warns.
 
 The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
@@ -79,7 +79,7 @@ env:
   CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
 ```
 
-The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the `latest.json` and `latest.json.sig` it writes. It runs in the `release` environment, which holds the secrets.
+The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the manifest it writes for the tag's channel (`latest-alpha.json` or `latest.json`) and its `.sig`. It runs in the `release` environment, which holds the secrets.
 
 ### Linux
 
@@ -143,7 +143,7 @@ The secrets live only in the repository's Actions secrets. They never go in the 
 
 ## Signing updates
 
-Merle keeps itself up to date from GitHub Releases (`crates/app/src/update.rs`). At start and once a day, unless Settings → About turns it off, it reads `latest.json` from the latest release, downloads the package for how it was installed in the background, and installs it when the user chooses **Restart to update**. Nothing restarts without the user.
+Merle keeps itself up to date from GitHub Releases (`crates/app/src/update.rs`). At start and once a day, unless Settings → About turns it off, it reads its channel's manifest, downloads the package for how it was installed in the background, and installs it when the user chooses **Restart to update**. Nothing restarts without the user.
 
 Every update package is signed with one minisign key, and so is the manifest that names them. The app checks the manifest's signature with the public key compiled into it before it reads the version, and offers only a release whose signed version is newer than the running one, so a changed manifest can't pair a higher version with an older package. It checks the package's signature once when the package downloads and again just before installing it, and installs nothing that fails. A tampered package or manifest, or one signed with another key, is rejected.
 
@@ -158,7 +158,7 @@ cargo packager signer generate --path ~/merle-signing/updater.key
 It asks for a password and writes two files: `updater.key`, the private key encrypted with that password, and `updater.key.pub`, the public key.
 
 - **The public half** goes in `packaging/updater.pub`, as the one line `updater.key.pub` holds. Land it through a PR. The app compiles it in, so every build from then on checks against it. While the file is empty, Merle never checks for updates.
-- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Until they are added, the workflow publishes the installers without `latest.json`, so no copy is offered an update. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
+- **The private half** is a repository secret, never in the repo, a log or a test fixture. Add two Actions secrets: `CARGO_PACKAGER_SIGN_PRIVATE_KEY`, the contents of `updater.key`, and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`, its password. The release workflow passes them to `scripts/release/package.sh`, and cargo-packager reads them itself. Until they are added, the workflow publishes the installers without a manifest, so no copy is offered an update. Keep an offline backup of the key and its password: without them, installed copies can't be updated until their users reinstall.
 
 The tests sign with a key pair they make in memory and never write down, served from a local HTTP server.
 
@@ -172,9 +172,18 @@ With the key set, cargo-packager writes a `<package>.sig` beside every package i
 | macOS | `Merle.app.tar.gz` | `Merle.app.tar.gz.sig` |
 | Windows | `merle_<version>_x64-setup.exe` | `merle_<version>_x64-setup.exe.sig` |
 
-`scripts/release/manifest.sh <dir> <tag>` writes `<dir>/latest.json` from them: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature. It then signs `latest.json` with the same key (`cargo packager signer sign`, which reads the two secrets), writing `latest.json.sig`; attach both to the release.
+`scripts/release/manifest.sh <dir> <tag>` writes the channel's manifest from them, `latest-alpha.json` for a tag with a `-` part and `latest.json` for a plain one: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature. It then signs the manifest with the same key (`cargo packager signer sign`, which reads the two secrets), writing `<manifest>.sig`; attach both to the release.
 
-The app reads `https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json` and `latest.json.sig` beside it. GitHub's `latest` is the newest release that isn't a pre-release, so an update reaches users only once its release is published as a full release (`gh release create --latest`).
+The app reads the manifest of its channel, and the `.sig` beside it. A build with a pre-release version follows Alpha and a plain one Stable, unless the user chose the channel in Settings → About:
+
+| Channel | Reads |
+|---|---|
+| Stable | `releases/latest/download/latest.json`. GitHub's `latest` is the newest release that isn't a pre-release. |
+| Alpha | `releases/download/alpha/latest-alpha.json`, and the stable manifest too. It offers the newer of the two. |
+
+GitHub has no such link to the newest pre-release, so the workflow keeps one: after publishing an alpha it copies the alpha's manifest to a pre-release tagged `alpha`, which it makes the first time. Don't delete that release or turn on immutable releases for the repository, or alpha builds stop finding updates. If the copy failed, do it by hand with the two files from the alpha: `gh release upload alpha latest-alpha.json latest-alpha.json.sig --clobber`.
+
+Neither channel offers a version older than the running one, so an alpha switched to Stable waits for a newer stable release. `0.2.0-alpha.2` and earlier know nothing of channels: 0.2.0-alpha.2 reads only the stable manifest, and the earlier builds never check.
 
 ### What updates itself
 

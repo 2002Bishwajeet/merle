@@ -32,6 +32,14 @@ pub enum Accent {
     Orange,
 }
 
+/// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    /// The alphas, and a stable release once it is newer.
+    Alpha,
+}
+
 macro_rules! keyed {
     ($type:ty { $($variant:ident => $key:literal),+ $(,)? }) => {
         impl $type {
@@ -54,6 +62,7 @@ macro_rules! keyed {
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark", Dusk => "dusk" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(UpdateChannel { Stable => "stable", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
 keyed!(AgentTool {
@@ -136,6 +145,8 @@ pub struct Settings {
     pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
     pub check_updates: bool,
+    /// The channel the user chose; until they do, Merle follows the one its own version is from.
+    pub update_channel: Option<UpdateChannel>,
     /// The message list column's width, in pixels at the base font size (14 px to the rem).
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
@@ -160,6 +171,7 @@ impl Default for Settings {
             compose_plain: false,
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
+            update_channel: None,
             list_width: DEFAULT_LIST_WIDTH,
             agents: Agents::default(),
         }

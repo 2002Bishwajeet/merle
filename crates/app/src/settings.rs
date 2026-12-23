@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use engine::{
     Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, Settings,
-    is_valid_email,
+    UpdateChannel, is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -74,6 +74,12 @@ pub(crate) fn checks_updates(cx: &App) -> bool {
         || Settings::default().check_updates,
         |current| current.0.check_updates,
     )
+}
+
+/// The update channel the user chose, if they did.
+pub(crate) fn chosen_update_channel(cx: &App) -> Option<UpdateChannel> {
+    cx.try_global::<Current>()
+        .and_then(|current| current.0.update_channel)
 }
 
 pub fn density(cx: &App) -> Density {
