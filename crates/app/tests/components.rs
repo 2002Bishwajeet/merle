@@ -26,7 +26,7 @@ struct Counts {
     archived: Rc<Cell<usize>>,
     deleted: Rc<Cell<usize>>,
     checked: Rc<Cell<usize>>,
-    loaded: Rc<Cell<usize>>,
+    unsubscribed: Rc<Cell<usize>>,
 }
 
 struct Bench {
@@ -37,7 +37,7 @@ struct Bench {
 impl Render for Bench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (archived, deleted) = (self.counts.archived.clone(), self.counts.deleted.clone());
-        let (checked, loaded) = (self.counts.checked.clone(), self.counts.loaded.clone());
+        let (checked, unsubscribed) = (self.counts.checked.clone(), self.counts.unsubscribed.clone());
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -58,15 +58,14 @@ impl Render for Bench {
                 KEY_CONTEXT,
             ))
             .child(
-                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT).disabled(true),
+                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT)
+                    .disabled_because(Some("Select a message first")),
             )
             .child(
                 ReaderHeader::new("Report", "Alice", "18:00")
-                    .trust(Trust {
-                        remote_content_blocked: true,
-                        ..Trust::default()
-                    })
-                    .on_load_remote_content(move |_, _, _| loaded.set(loaded.get() + 1)),
+                    .address("alice@example.org")
+                    .trust(Trust::default())
+                    .on_unsubscribe(move |_, _, _| unsubscribed.set(unsubscribed.get() + 1)),
             )
             .child(EmptyState::empty("No messages in Inbox.").action(
                 "check-mail",
@@ -281,10 +280,46 @@ async fn the_error_state_retries(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_blocked_content_bar_loads_remote_content(cx: &mut TestAppContext) {
+async fn unsubscribe_is_a_text_button_beside_the_sender(cx: &mut TestAppContext) {
     let (window, counts) = open_bench(cx).await;
-    click(cx, window, "load-remote-content");
-    assert_eq!(counts.loaded.get(), 1);
+    let [sender, address, unsubscribe] = cx
+        .update_window(window, |_, window, _| {
+            ["reader-sender", "reader-address", "unsubscribe"].map(|id| window.find(id).bounds())
+        })
+        .unwrap();
+    click(cx, window, "unsubscribe");
+    assert!(
+        sender.right() <= address.left()
+            && address.right() <= unsubscribe.left()
+            && (unsubscribe.center().y - sender.center().y).abs() < gpui_kit::px(2.),
+        "sender {sender:?}, address {address:?}, unsubscribe {unsubscribe:?}"
+    );
+    assert_eq!(counts.unsubscribed.get(), 1);
+}
+
+#[gpui_kit::test]
+async fn plain_mail_draws_no_trust_line(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let found = cx
+        .update_window(window, |_, window, _| window.try_find("trust-line").is_some())
+        .unwrap();
+    assert!(!found);
+}
+
+#[gpui_kit::test]
+async fn a_disabled_toolbar_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
+    let (window, _) = open_bench(cx).await;
+    let (enabled, disabled) = cx
+        .update_window(window, |_, window, _| {
+            let description = |id| window.find(id).description().map(str::to_owned);
+            (description("archive"), description("delete"))
+        })
+        .unwrap();
+    assert_eq!(
+        (enabled.as_deref(), disabled.as_deref()),
+        (Some("Archive"), Some("Delete · Select a message first"))
+    );
+    tooltip_width(cx, window, "delete");
 }
 
 #[gpui_kit::test]

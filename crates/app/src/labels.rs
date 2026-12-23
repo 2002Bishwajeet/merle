@@ -22,6 +22,22 @@ pub(crate) fn recipients<'a>(to: impl IntoIterator<Item = &'a Address>, none: &s
     }
 }
 
+/// Who a message went to, as the reader says under the sender: "to me", or "to Ada, me" with the
+/// user's own address, `own`, as "me".
+pub(crate) fn addressees<'a>(to: impl IntoIterator<Item = &'a Address>, own: &str) -> String {
+    let names: Vec<String> = to
+        .into_iter()
+        .map(|address| match address.email.eq_ignore_ascii_case(own) {
+            true => "me".to_owned(),
+            false => sender(Some(address)),
+        })
+        .collect();
+    match names.is_empty() {
+        true => "to nobody".to_owned(),
+        false => format!("to {}", names.join(", ")),
+    }
+}
+
 pub(crate) fn subject(subject: Option<&str>) -> String {
     subject
         .filter(|subject| !subject.trim().is_empty())
@@ -64,6 +80,22 @@ mod tests {
                 recipients(&[], "nobody")
             ),
             ("Ada Lovelace, bob@example.org".into(), "nobody".into())
+        );
+    }
+
+    #[test]
+    fn recipients_say_to_me_for_the_users_own_address() {
+        let me = Address {
+            name: Some("Me Myself".into()),
+            email: "Me@Example.org".into(),
+        };
+        assert_eq!(
+            [
+                addressees(std::slice::from_ref(&me), "me@example.org"),
+                addressees(&[ada(Some("Ada")), me], "me@example.org"),
+                addressees(&[], "me@example.org"),
+            ],
+            ["to me", "to Ada, me", "to nobody"]
         );
     }
 
