@@ -1,8 +1,0 @@
-ts	phase	decision	why	evidence	result
-2026-12-23T09:52:03+05:30	start	new branch from origin/main	no remote branch for #438	git ls-remote exit 2	started
-2026-12-23T10:12:30+05:30	design	refused batch = no isolated summary FETCH answered and a probe FETCH of a stored UID refused too	"every single failed" alone would block sync forever on a lone unreadable message (non-QRESYNC refetches it each sync); the probe tells refusal from unreadable	crates/engine/src/sync.rs summaries	Deferred keeps uid_next and history_below
-2026-12-23T10:12:30+05:30	design	fetch_whole fails on a short last chunk using the existing cut_short rule (empty or under half RFC822.SIZE)	RFC822.SIZE may count line ends differently; matches background fetch precedent and its tests	crates/engine/src/bodies.rs short_of	shared helper
-2026-12-23T10:12:30+05:30	design	fetch_part bound = part's BODYSTRUCTURE size, else whole RFC822.SIZE for multipart/unlisted parts; unreadable structure fails	decoded and encoded part bytes never exceed the encoded size; parts streamed this way came from a readable structure	crates/engine/src/bodies.rs part_size	one extra FETCH per download
-2026-12-23T10:12:30+05:30	test	mock: refuse_summaries toggle, cut_body also cuts fetch_body_chunk, keep_sending_parts	needed to model refusal, truncated whole fetch, endless part	crates/engine/src/testing.rs	-
-2026-12-23T10:12:30+05:30	unit	engine bodies + mail-store sync/bodies tests	all criteria tests green locally	local nextest log	209 passed; engine bodies 41 passed
-2026-12-23T10:21:40+05:30	verify	full engine/mail-store/mail-mcp suites and clippy -D warnings	regression check after summaries and fetch_part changes	847caa0	1035 passed; clippy clean
