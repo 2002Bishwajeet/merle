@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+1798003502	start	new branch from origin/main	fresh	-	ok
+1798003502	implement	keep copy spawned not awaited; write_kept on own store connection; attachment: urls skip request cap	issue 442 criteria	crates/app/src/mail.rs crates/render/src/net.rs	clippy clean; tests left to CI (GUI crates)
