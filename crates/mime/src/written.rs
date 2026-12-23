@@ -147,7 +147,7 @@ fn show_link_addresses(html: &str) -> String {
         out.push_str(&rest[..end]);
         let tag = &rest[start..end];
         if tag == "<a>" || tag.starts_with("<a ") {
-            open.push((href(tag).map(unescape), text.len()));
+            open.push((attribute(tag, "href").map(unescape), text.len()));
         } else if tag == "</a>"
             && let Some((Some(href), from)) = open.pop()
         {
@@ -163,16 +163,16 @@ fn show_link_addresses(html: &str) -> String {
     out
 }
 
-/// The escaped `href` of an opening tag as ammonia writes it, wherever it stands among the
-/// attributes: their values escape `"`, so ` href="` is only ever the attribute itself.
-fn href(tag: &str) -> Option<&str> {
-    const HREF: &str = " href=\"";
-    let value = &tag[tag.find(HREF)? + HREF.len()..];
+/// The escaped value of attribute `name` of an opening tag as ammonia writes it, wherever it
+/// stands: values escape `"`, so ` name="` is only ever the attribute itself.
+pub(crate) fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
+    let opening = format!(" {name}=\"");
+    let value = &tag[tag.find(&opening)? + opening.len()..];
     value.find('"').map(|end| &value[..end])
 }
 
 /// Text or an attribute value as html5ever escapes them, back as it reads.
-fn unescape(escaped: &str) -> String {
+pub(crate) fn unescape(escaped: &str) -> String {
     escaped
         .replace("&lt;", "<")
         .replace("&gt;", ">")

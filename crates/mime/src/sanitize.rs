@@ -13,9 +13,11 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
+use crate::unpainted::{lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
-/// `<style>` blocks, and nothing that loads from the network.
+/// `<style>` blocks, and nothing that loads from the network. Captions stand above their tables,
+/// and an image the message doesn't hold is its `alt` text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SanitizedHtml {
     /// Remote URLs are replaced by `remote:N`, an index into `remote_resources`, and `cid:`
@@ -67,7 +69,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
-    let html = cut_deep_nesting(&html);
+    let html = show_missing_images(&lift_captions(&cut_deep_nesting(&html)));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
@@ -460,14 +462,14 @@ fn raw_text_len(html: &str, name: &str) -> usize {
     html.len()
 }
 
-fn tag_name(tag: &str) -> &str {
+pub(crate) fn tag_name(tag: &str) -> &str {
     tag.split(['\t', '\n', '\x0c', '\r', ' ', '/', '>'])
         .next()
         .unwrap_or_default()
 }
 
 /// Bytes of the tag `html` starts with, `>` included. Quotes count only around attribute values.
-fn tag_len(html: &str) -> usize {
+pub(crate) fn tag_len(html: &str) -> usize {
     let bytes = html.as_bytes();
     let mut i = 1;
     while i < bytes.len() {
@@ -505,7 +507,7 @@ fn to_text(html: &str) -> String {
         .use_doc_css()
         .raw_mode(true)
         .allow_width_overflow()
-        .string_from_read(html.as_bytes(), 80)
+        .string_from_read(lift_captions(html).as_bytes(), 80)
         .unwrap_or_default();
     text.lines()
         .map(|line| format!("{}\n", line.trim_end()))
