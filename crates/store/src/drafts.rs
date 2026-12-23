@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId};
+use engine::{AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId, Uid, UidValidity};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::messages::{FIELD, RECORD, decode_addresses, encode_addresses, unix_seconds};
@@ -23,12 +23,54 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
     /// agent's draft is no longer the agent's to change.
+    /// The draft is owed to the server until a save of this version is queued.
     pub fn put_draft(&mut self, draft: &LocalDraft) -> Result<()> {
         let tx = self.write()?;
         write_draft(&tx, draft)?;
         tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
+        tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft.id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// A save of `draft` to the server is queued: it is no longer owed, unless it was kept again
+    /// since it was built.
+    pub fn draft_queued_for_server(&mut self, draft: &LocalDraft) -> Result<()> {
+        if self.draft(draft.id)?.as_ref() == Some(draft) {
+            self.conn
+                .execute("UPDATE drafts SET owed = 0 WHERE id = ?1", [draft.id])?;
+        }
+        Ok(())
+    }
+
+    /// The drafts being written whose latest version no save to the server was queued for, and
+    /// that may go there: not those to be encrypted.
+    pub fn drafts_owed(&self) -> Result<Vec<LocalDraft>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed = 1 AND sending = 0 AND encrypt = 0 ORDER BY id"
+        ))?;
+        let drafts = stmt.query_map([], draft)?;
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
+    }
+
+    /// The draft being written that is saved on the server as message `uid` of the mailbox with
+    /// `uid_validity`.
+    pub fn draft_saved_as(
+        &self,
+        account: AccountId,
+        uid_validity: UidValidity,
+        uid: Uid,
+    ) -> Result<Option<LocalDraft>> {
+        let sql = format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0 AND id IN
+             (SELECT draft FROM draft_versions WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3)"
+        );
+        let found = self
+            .conn
+            .query_row(&sql, params![account.0, uid_validity.get(), uid.get()], draft)
+            .optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
 
     /// `draft` with its images, which its row doesn't hold.
@@ -524,6 +566,72 @@ pub(crate) mod tests {
             ],
             [Some(1), None, Some(4)]
         );
+    }
+
+    #[test]
+    fn a_draft_kept_since_it_was_queued_for_the_server_is_owed_to_it() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let first = LocalDraft {
+            encrypt: false,
+            ..draft(1, None)
+        };
+        let owed = |store: &Store| -> Vec<u64> {
+            store
+                .drafts_owed()
+                .unwrap()
+                .into_iter()
+                .map(|draft| draft.id)
+                .collect()
+        };
+        store.put_draft(&first).unwrap();
+        let kept = owed(&store);
+        store.draft_queued_for_server(&first).unwrap();
+        let queued = owed(&store);
+        store
+            .put_draft(&LocalDraft {
+                subject: "Edited".into(),
+                ..first.clone()
+            })
+            .unwrap();
+        store.draft_queued_for_server(&first).unwrap();
+        assert_eq!((kept, queued, owed(&store)), (vec![1], vec![], vec![1]));
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_or_being_sent_is_not_owed_to_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store
+            .put_draft(&LocalDraft {
+                encrypt: false,
+                sending: true,
+                ..draft(2, None)
+            })
+            .unwrap();
+        assert_eq!(store.drafts_owed().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_draft_is_found_by_the_message_that_holds_its_save_on_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store.put_draft(&draft(2, None)).unwrap();
+        let saved = |uid| engine::SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(uid).unwrap(),
+        };
+        store.draft_saved(AccountId(1), 0, 1, &[saved(5)]).unwrap();
+        store.draft_saved(AccountId(1), 0, 2, &[saved(6)]).unwrap();
+        let found = |uid| {
+            store
+                .draft_saved_as(AccountId(1), UidValidity::new(7).unwrap(), Uid::new(uid).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        };
+        assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
     }
 
     #[test]
