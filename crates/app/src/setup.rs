@@ -821,21 +821,28 @@ impl AccountSetup {
         };
         let [host_error, port_error, security_error] =
             errors.map(|field| field.and_then(|field| self.error_under(field, cx)));
+        // The first launch sets them two to a row, so both servers and the password fit the step.
+        let compact = self.stage.is_some();
+        let span = |columns: u16| if compact { columns } else { 1 };
         v_form()
+            .columns(if compact { 5 } else { 1 })
             .child(
                 field()
+                    .col_span(span(3))
                     .label(format!("{protocol} server"))
                     .child(named(host_id, input(host, checking)))
                     .children(host_error),
             )
             .child(
                 field()
+                    .col_span(span(2))
                     .label("Port")
                     .child(named(port_id, input(port, checking)))
                     .children(port_error),
             )
             .child(
                 field()
+                    .col_span(span(2))
                     .label("Security")
                     .child(
                         div().id(security_id).test_support().child(
@@ -844,11 +851,13 @@ impl AccountSetup {
                                 .disabled(checking)
                                 .child(
                                     Button::new(SharedString::from(format!("{security_id}-tls")))
+                                        .h(theme::form_control_height())
                                         .label("TLS")
                                         .selected(!starttls),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("{security_id}-starttls")))
+                                        .h(theme::form_control_height())
                                         .label("STARTTLS")
                                         .selected(starttls),
                                 )
@@ -866,6 +875,7 @@ impl AccountSetup {
             )
             .child(
                 field()
+                    .col_span(span(3))
                     .label("Username")
                     .child(named(username_id, input(username, checking))),
             )
@@ -1010,7 +1020,7 @@ impl AccountSetup {
             (true, true) => "Gmail and Outlook open their own sign-in page. Others use an app password.",
             (true, false) => "Gmail opens its own sign-in page. Others use an app password.",
             (false, true) => "Outlook opens its own sign-in page. Others use an app password.",
-            (false, false) => "You sign in with an app password from your provider's security settings.",
+            (false, false) => "You sign in with an app password from your provider.",
         }
     }
 
@@ -1059,6 +1069,7 @@ impl AccountSetup {
             .child(
                 Button::new("setup-edit-servers")
                     .ghost()
+                    .self_center()
                     .label("Change")
                     .disabled(self.checking.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {

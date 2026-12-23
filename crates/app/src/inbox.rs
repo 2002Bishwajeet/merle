@@ -3481,7 +3481,7 @@ mod tests {
 
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
-    use crate::onboarding::Step;
+    use crate::onboarding::Step as OnboardingStep;
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
@@ -4002,7 +4002,7 @@ mod tests {
         (directory, window, view)
     }
 
-    fn onboarding_step(cx: &mut TestAppContext, view: &Entity<Inbox>) -> Option<Step> {
+    fn onboarding_step(cx: &mut TestAppContext, view: &Entity<Inbox>) -> Option<OnboardingStep> {
         cx.update(|cx| Some(view.read(cx).onboarding()?.read(cx).step(cx)))
     }
 
@@ -4059,7 +4059,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             (address, added, done, list_focused),
-            (Some(Step::Address), Some(Step::Seal), None, true)
+            (
+                Some(OnboardingStep::Address),
+                Some(OnboardingStep::Seal),
+                None,
+                true
+            )
         );
     }
 
@@ -4088,7 +4093,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             (address, added, onboarding_step(cx, &view)),
-            (Some(Step::Address), Ok(()), None)
+            (Some(OnboardingStep::Address), Ok(()), None)
         );
     }
 

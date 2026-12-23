@@ -346,14 +346,20 @@ pub fn wordmark_aspect() -> f32 {
 }
 
 /// Where the welcome's etching is anchored when it is cropped to cover the window: 60% across,
-/// at the bottom, so the bridge stays in view and the sky takes the text.
-pub fn welcome_art_anchor() -> (f32, f32) {
-    (0.6, 1.)
+/// at the bottom, so the bridge stays in view and the sky takes the text. A `narrow` window, below
+/// [`step_art_below`], shows it from halfway, which keeps the towers clear of the text.
+pub fn welcome_art_anchor(narrow: bool) -> (f32, f32) {
+    (if narrow { 0.5 } else { 0.6 }, 1.)
 }
 
 /// The height of onboarding's one primary button, a pill.
 pub fn onboarding_button_height() -> Pixels {
     px(48.)
+}
+
+/// The room beside the label in onboarding's pill button.
+pub fn onboarding_button_padding() -> Rems {
+    rems(24. / REM_SIZE)
 }
 
 /// The height of onboarding's address and password fields.

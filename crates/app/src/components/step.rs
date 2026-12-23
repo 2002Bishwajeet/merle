@@ -37,7 +37,9 @@ pub fn step_button(id: &'static str, label: impl Into<SharedString>) -> Button {
     Button::new(id)
         .primary()
         .large()
+        .self_start()
         .h(height)
+        .px(theme::onboarding_button_padding())
         .rounded(height / 2.)
         .label(label.into())
 }

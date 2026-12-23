@@ -213,7 +213,7 @@ impl Onboarding {
         let welcome = cx.focus_handle().tab_stop(true);
         welcome.focus(window, cx);
         let subscriptions = vec![
-            cx.observe_global::<Theme>(|this, cx| this.sync_art(cx)),
+            cx.observe_global::<Theme>(Self::sync_art),
             cx.on_release(|this, cx| this.art.drop_images(cx)),
         ];
         let mut onboarding = Self {
@@ -568,6 +568,11 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// The address of the account just added.
+    fn owner_email(&self) -> String {
+        self.owner.as_ref().map_or_default(|owner| owner.email.clone())
+    }
+
     fn key_imported(
         &mut self,
         imported: Result<String, String>,
@@ -581,11 +586,7 @@ impl Onboarding {
             }
             return cx.notify();
         }
-        let email = self
-            .owner
-            .as_ref()
-            .map(|owner| owner.email.clone())
-            .unwrap_or_default();
+        let email = self.owner_email();
         let keys = self
             .mail
             .update(cx, |mail, _| mail.public_keys())
@@ -634,6 +635,11 @@ fn image_size(image: &RenderImage) -> Size<f32> {
     }
 }
 
+/// Whether the window is wide enough for the art panel beside a step.
+fn has_room_for_art(window: &Window) -> bool {
+    window.viewport_size().width >= theme::step_art_below().to_pixels(window.rem_size())
+}
+
 /// "this Mac" on macOS, "this computer" elsewhere.
 fn this_computer() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -665,7 +671,11 @@ impl Onboarding {
             .bg(theme.sidebar)
             .text_color(theme.foreground)
             .children(self.art.shown.as_ref().map(|picture| {
-                let bounds = cover(viewport, image_size(&picture.image), theme::welcome_art_anchor());
+                let bounds = cover(
+                    viewport,
+                    image_size(&picture.image),
+                    theme::welcome_art_anchor(!has_room_for_art(window)),
+                );
                 img(picture.image.clone())
                     .id("welcome-art")
                     .absolute()
@@ -677,7 +687,7 @@ impl Onboarding {
                     .with_animation(
                         ("welcome-art", self.art.fades),
                         Animation::new(theme::art_fade()).with_easing(ease_out_quint()),
-                        |art, delta| art.opacity(delta),
+                        gpui_kit::Styled::opacity,
                     )
             }))
             .child(
@@ -763,7 +773,12 @@ impl Onboarding {
                     .test_support()
                     .absolute()
                     .left(left)
+                    .ml(-space.sm)
                     .bottom(space.xl)
+                    .px(space.sm)
+                    .py(space.xs)
+                    .rounded(theme.radius)
+                    .bg(theme.sidebar)
                     .text_role(TextRole::Meta)
                     .text_color(theme.muted_foreground)
                     .child("Charles Meryon, Le Pont-au-Change, Paris, 1854. The Metropolitan Museum of Art."),
@@ -798,11 +813,7 @@ impl Onboarding {
     fn render_seal(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let email = self
-            .owner
-            .as_ref()
-            .map(|owner| owner.email.clone())
-            .unwrap_or_default();
+        let email = self.owner_email();
         let error = self.seal.error.clone().map(|error| {
             div()
                 .id("seal-error")
@@ -989,7 +1000,7 @@ impl Onboarding {
                         picture(shown).with_animation(
                             ("onboarding-art", self.art.fades),
                             Animation::new(theme::art_fade()).with_easing(ease_out_quint()),
-                            |art, delta| art.opacity(delta),
+                            gpui_kit::Styled::opacity,
                         )
                     })),
             )
@@ -999,7 +1010,7 @@ impl Onboarding {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let (top, left, right) = theme::step_column_padding();
-        let with_art = window.viewport_size().width >= theme::step_art_below().to_pixels(window.rem_size());
+        let with_art = has_room_for_art(window);
         let content = match step {
             Step::Address | Step::SignIn => self.setup.as_ref().map_or_else(
                 || div().into_any_element(),
@@ -1038,6 +1049,7 @@ impl Onboarding {
                             .child(
                                 Button::new("onboarding-back")
                                     .ghost()
+                                    .ml(-space.md)
                                     .icon(IconName::ChevronLeft)
                                     .label("Back")
                                     .when(!self.can_go_back(cx), |back| back.invisible().disabled(true))
@@ -1370,7 +1382,7 @@ mod tests {
         profile.oauth = Arc::new(move |_| oauth.clone());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         mail.update(cx, |mail, _| {
-            mail.fake_imap = Some(FakeServer::new("ada", "secret"))
+            mail.fake_imap = Some(FakeServer::new("ada", "secret"));
         });
         let shared = mail.clone();
         let opening = cx.update(|cx| {

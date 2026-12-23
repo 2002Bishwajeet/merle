@@ -43,10 +43,15 @@ progress INBOX 3120 5040
 # The bar eases to the new ratio.
 wait 500
 screenshot first-sync-mid-light.png
+# An account that syncs is never idle, so its sync is done again before the dark print decodes.
+synced
 appearance dark
 wait-idle
 wait 600
+progress INBOX 3120 5040
+wait 500
 screenshot first-sync-mid-dark.png
+synced
 click first-sync-appearance-light
 click first-sync-density-compact
 wait-idle
@@ -56,6 +61,7 @@ click first-sync-appearance-dark
 wait-idle
 wait 600
 screenshot first-sync-chosen-dark.png
+progress INBOX 3120 5040
 click first-sync-continue
 wait 500
 screenshot first-sync-inbox-dark.png
