@@ -3666,6 +3666,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn signing_in_from_the_welcome_opens_the_first_sync_step(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -3703,13 +3704,16 @@ mod tests {
         };
         press(cx, "enter");
         let setup = shown(cx);
+        // The sync connects to a server that never answers, so it stays at its start.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
         let adding = mail.update(cx, |mail, cx| {
             mail.add_account(
                 crate::mail::NewAccount {
                     email: "ada@example.org".into(),
                     password: "secret".into(),
-                    host: "imap.example.org".into(),
-                    port: 993,
+                    host: "127.0.0.1".into(),
+                    port,
                     username: "ada".into(),
                     smtp: None,
                     oauth: None,
@@ -3727,6 +3731,7 @@ mod tests {
                 view.read(cx).list.read(cx).focus_handle(cx).is_focused(window)
             })
             .unwrap();
+        drop(server);
         assert_eq!(
             (setup, added, syncing, continued, list_focused),
             (

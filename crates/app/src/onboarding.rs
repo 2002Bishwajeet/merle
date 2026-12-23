@@ -308,6 +308,7 @@ impl Render for FirstSync {
                                 div()
                                     .id("first-sync-line")
                                     .test_support()
+                                    .aria_label(line.clone())
                                     .text_role(TextRole::Chrome)
                                     .tabular_figures()
                                     .text_color(theme.muted_foreground)
