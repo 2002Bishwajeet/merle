@@ -283,14 +283,15 @@ fn charge_fonts(
     bytes_left: &mut usize,
     cmaps: &mut HashMap<ObjectId, usize>,
 ) -> Result<(), Refusal> {
-    let fonts = document.get_page_fonts(page).map_err(|error| pdf_refusal(&error))?;
+    let fonts = document
+        .get_page_fonts(page)
+        .map_err(|error| pdf_refusal(&error))?;
     if fonts.len() > PAGE_FONTS_MAX {
         return Err(Refusal::TooLarge);
     }
     for font in fonts.values() {
-        let Ok((id, Object::Stream(stream))) = font
-            .get(b"ToUnicode")
-            .and_then(|cmap| document.dereference(cmap))
+        let Ok((id, Object::Stream(stream))) =
+            font.get(b"ToUnicode").and_then(|cmap| document.dereference(cmap))
         else {
             continue;
         };
@@ -664,7 +665,13 @@ mod tests {
                 later(),
             )
         });
-        let disguised = read(Kind::of("image/png", None).unwrap(), svg, None, TEXT_MAX_CHARS, later());
+        let disguised = read(
+            Kind::of("image/png", None).unwrap(),
+            svg,
+            None,
+            TEXT_MAX_CHARS,
+            later(),
+        );
         assert_eq!(
             (by_type, by_name, as_text, disguised),
             (
@@ -690,9 +697,8 @@ mod tests {
         let prefixed = "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:text>Hi</s:text></s:svg>";
         let declared = "<?xml version=\"1.0\"?><root xmlns=\"HTTP://www.W3.org/2000/svg\"/>";
         let entity = "<!DOCTYPE x [<!ENTITY e \"&#60;s&#118;g&#62;\">]><x>&e;</x>";
-        let read_as = |bytes: &[u8], charset: Option<&str>| {
-            read(Kind::Text, bytes, charset, TEXT_MAX_CHARS, later())
-        };
+        let read_as =
+            |bytes: &[u8], charset: Option<&str>| read(Kind::Text, bytes, charset, TEXT_MAX_CHARS, later());
         assert_eq!(
             [
                 read_as(prefixed.as_bytes(), None),
@@ -724,11 +730,12 @@ mod tests {
         assert_eq!(
             [
                 read(Kind::Text, latin1, Some("windows-1252"), TEXT_MAX_CHARS, later()),
-                read(Kind::Html, html, Some("iso-8859-1"), TEXT_MAX_CHARS, later())
-                    .map(|content| match content {
+                read(Kind::Html, html, Some("iso-8859-1"), TEXT_MAX_CHARS, later()).map(|content| {
+                    match content {
                         Content::Text(text) => Content::Text(text.trim().to_owned()),
                         other => other,
-                    }),
+                    }
+                }),
                 read(Kind::Text, &utf16(true, "Grüße"), None, TEXT_MAX_CHARS, later()),
             ],
             [
@@ -803,7 +810,10 @@ mod tests {
         let bomb = zipped(&[("word/document.xml", &xml)]);
         assert!(bomb.len() < 1 << 20, "{} bytes", bomb.len());
         let kind = Kind::of("application/octet-stream", Some("invoice.docx")).unwrap();
-        assert_eq!(read(kind, &bomb, None, TEXT_MAX_CHARS, later()), Err(Refusal::TooLarge));
+        assert_eq!(
+            read(kind, &bomb, None, TEXT_MAX_CHARS, later()),
+            Err(Refusal::TooLarge)
+        );
     }
 
     #[test]
@@ -811,8 +821,8 @@ mod tests {
         let bomb = pdf_with(flate_bomb(FETCH_MAX + 1), true, 1);
         let not_a_pdf = b"%PDF-1.7\n\x00\xff<< /Length 99999999 >> stream".to_vec();
         let docx_named_pdf = docx("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>");
-        let read =
-            [bomb, not_a_pdf, docx_named_pdf].map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later()));
+        let read = [bomb, not_a_pdf, docx_named_pdf]
+            .map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later()));
         assert_eq!(
             read,
             [
@@ -900,8 +910,14 @@ mod tests {
         let fits = pdf_naming_one_font(4, 1 << 20);
         assert!(many_names.len() < 1 << 20, "{} bytes", many_names.len());
         assert_eq!(
-            [many_names, too_many_fonts, fits]
-                .map(|bytes| read(Kind::Pdf, &bytes, None, TEXT_MAX_CHARS, later()).map(|_| ())),
+            [many_names, too_many_fonts, fits].map(|bytes| read(
+                Kind::Pdf,
+                &bytes,
+                None,
+                TEXT_MAX_CHARS,
+                later()
+            )
+            .map(|_| ())),
             [Err(Refusal::TooLarge), Err(Refusal::TooLarge), Ok(())]
         );
     }
