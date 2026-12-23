@@ -2475,7 +2475,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_pasted_image_goes_into_the_text_and_out_with_it_and_autosave_shares_its_bytes(
+    async fn a_pasted_image_goes_into_the_text_and_out_with_it_and_autosave_shares_image_bytes(
         cx: &mut TestAppContext,
     ) {
         let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
