@@ -1015,9 +1015,10 @@ impl Inbox {
 
     /// Focuses the settings when they are open, else the message list.
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.settings {
-            Some(settings) => settings.read(cx).focus_handle(cx).focus(window, cx),
-            None => self.list.update(cx, |list, cx| list.focus(window, cx)),
+        match (&self.settings, &self.onboarding) {
+            (Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
+            (None, Some(onboarding)) => onboarding.focus_handle(cx).focus(window, cx),
+            (None, None) => self.list.update(cx, |list, cx| list.focus(window, cx)),
         }
     }
 

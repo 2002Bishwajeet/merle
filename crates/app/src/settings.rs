@@ -1562,7 +1562,7 @@ fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// A fingerprint in monospace, grouped in fours, five groups to a line as OpenPGP tools show one.
-fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
     let spaced = spaced(fingerprint);
     let groups: Vec<&str> = spaced.split(' ').collect();
     v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))

@@ -27,7 +27,7 @@ use gpui_kit::{
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
 use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{Mail, Status};
-use crate::settings::segment;
+use crate::settings::{fingerprint, segment};
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, Swatch, TextRole};
 
@@ -83,7 +83,7 @@ enum Stage {
 
 /// What "Seal your letters" does with its primary button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SealChoice {
+enum SealChoice {
     Create,
     Import,
     Skip,
@@ -92,7 +92,7 @@ pub enum SealChoice {
 impl SealChoice {
     const ALL: [Self; 3] = [Self::Create, Self::Import, Self::Skip];
 
-    pub fn button_label(self) -> &'static str {
+    fn button_label(self) -> &'static str {
         match self {
             Self::Create => "Create my key",
             Self::Import => "Choose key file…",
@@ -144,9 +144,9 @@ struct Seal {
 
 /// One etching in one light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Plate {
-    pub print: Print,
-    pub night: bool,
+struct Plate {
+    print: Print,
+    night: bool,
 }
 
 struct Picture {
@@ -190,8 +190,20 @@ pub struct Onboarding {
 impl EventEmitter<OnboardingEvent> for Onboarding {}
 
 impl Focusable for Onboarding {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.welcome.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.stage {
+            Stage::Welcome => self.welcome.clone(),
+            Stage::Account => self
+                .setup
+                .as_ref()
+                .map_or_else(|| self.welcome.clone(), |setup| setup.focus_handle(cx)),
+            Stage::Seal if self.seal.ready.is_some() => self.button.clone(),
+            Stage::Seal => self.seal.choices.clone(),
+            Stage::Sync => self
+                .first_sync
+                .as_ref()
+                .map_or_else(|| self.button.clone(), |first_sync| first_sync.focus_handle(cx)),
+        }
     }
 }
 
@@ -238,36 +250,6 @@ impl Onboarding {
         }
     }
 
-    pub fn setup(&self) -> Option<&Entity<AccountSetup>> {
-        self.setup.as_ref()
-    }
-
-    pub fn first_sync(&self) -> Option<&Entity<FirstSync>> {
-        self.first_sync.as_ref()
-    }
-
-    pub fn seal_choice(&self) -> SealChoice {
-        self.seal.choice
-    }
-
-    /// The fingerprint of the key the seal step made or imported.
-    pub fn ready_fingerprint(&self) -> Option<&str> {
-        self.seal.ready.as_ref().map(|ready| ready.fingerprint.as_str())
-    }
-
-    /// The print decoded and on screen.
-    pub fn shown_plate(&self) -> Option<Plate> {
-        self.art.shown.as_ref().map(|picture| picture.plate)
-    }
-
-    /// The prints decoded now, the shown one and one fading out.
-    pub fn decoded_prints(&self) -> usize {
-        [&self.art.shown, &self.art.leaving]
-            .into_iter()
-            .filter(|picture| picture.is_some())
-            .count()
-    }
-
     /// Whether nothing is being decoded, looked up, checked or imported.
     pub fn settled(&self, cx: &App) -> bool {
         self.art.loading.is_none()
@@ -293,32 +275,25 @@ impl Onboarding {
     }
 
     fn get_started(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage = Stage::Account;
-        match &self.setup {
-            Some(setup) => setup.update(cx, |setup, cx| {
-                setup.focus_handle(cx).focus(window, cx);
-            }),
-            None => {
-                let mail = self.mail.clone();
-                let setup = cx.new(|cx| AccountSetup::first_run(mail, window, cx));
-                self._subscriptions.push(cx.observe(&setup, |this, _, cx| {
-                    this.sync_art(cx);
-                    cx.notify();
-                }));
-                self._subscriptions.push(cx.subscribe_in(
-                    &setup,
-                    window,
-                    |this, _, event: &SetupEvent, window, cx| {
-                        if *event == SetupEvent::Added {
-                            this.added(window, cx);
-                        }
-                    },
-                ));
-                self.setup = Some(setup);
-            }
+        if self.setup.is_none() {
+            let mail = self.mail.clone();
+            let setup = cx.new(|cx| AccountSetup::first_run(mail, window, cx));
+            self._subscriptions.push(cx.observe(&setup, |this, _, cx| {
+                this.sync_art(cx);
+                cx.notify();
+            }));
+            self._subscriptions.push(cx.subscribe_in(
+                &setup,
+                window,
+                |this, _, event: &SetupEvent, window, cx| {
+                    if *event == SetupEvent::Added {
+                        this.added(window, cx);
+                    }
+                },
+            ));
+            self.setup = Some(setup);
         }
-        self.sync_art(cx);
-        cx.notify();
+        self.enter(Stage::Account, window, cx);
     }
 
     /// The account is in: on to sealing letters, for its address.
@@ -334,18 +309,10 @@ impl Onboarding {
 
     fn enter(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
-        match stage {
-            Stage::Welcome => self.welcome.focus(window, cx),
-            Stage::Account => {}
-            Stage::Seal => match self.seal.ready {
-                Some(_) => self.button.focus(window, cx),
-                None => self.seal.choices.focus(window, cx),
-            },
-            Stage::Sync => match &self.first_sync {
-                Some(first_sync) => first_sync.read(cx).focus_handle(cx).focus(window, cx),
-                None => self.open_first_sync(window, cx),
-            },
+        if stage == Stage::Sync && self.first_sync.is_none() {
+            self.open_first_sync(window, cx);
         }
+        self.focus_handle(cx).focus(window, cx);
         self.sync_art(cx);
         cx.notify();
     }
@@ -642,7 +609,7 @@ fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 /// Where an image of `image` pixels draws to cover `container`, cropped around `anchor`: 0 is the
 /// left or top edge, 1 the right or bottom.
-pub fn cover(container: Size<Pixels>, image: Size<f32>, anchor: (f32, f32)) -> Bounds<Pixels> {
+fn cover(container: Size<Pixels>, image: Size<f32>, anchor: (f32, f32)) -> Bounds<Pixels> {
     let (width, height) = (f32::from(container.width), f32::from(container.height));
     let scale = (width / image.width.max(1.)).max(height / image.height.max(1.));
     let (drawn_width, drawn_height) = (image.width * scale, image.height * scale);
@@ -845,13 +812,6 @@ impl Onboarding {
                 .child(error)
         });
         if let Some(ready) = &self.seal.ready {
-            let groups: Vec<&str> = ready
-                .fingerprint
-                .as_bytes()
-                .chunks(4)
-                .filter_map(|chunk| std::str::from_utf8(chunk).ok())
-                .collect();
-            let half = groups.len().div_ceil(2);
             return v_flex()
                 .id("seal-ready")
                 .test_support()
@@ -865,10 +825,7 @@ impl Onboarding {
                         .p(space.lg)
                         .rounded(theme.radius_lg)
                         .bg(theme.muted)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_role(TextRole::List)
-                        .child(groups[..half].join(" "))
-                        .child(groups[half..].join(" ")),
+                        .child(fingerprint(&ready.fingerprint, cx)),
                 )
                 .child(
                     v_flex()
@@ -1592,7 +1549,7 @@ mod tests {
         opened.click(cx, "add-account");
         let refused = (
             opened.shows(cx, "setup-error-trust"),
-            cx.update(|cx| opened.view.read(cx).setup().unwrap().read(cx).signing_in()),
+            cx.update(|cx| opened.view.read(cx).setup.as_ref().unwrap().read(cx).signing_in()),
         );
         assert_eq!(
             (label, shown, refused),
@@ -1652,7 +1609,10 @@ mod tests {
             .filter(|key| key.has_email("ada@example.org"))
             .map(|key| key.fingerprint().0)
             .collect();
-        let shown = cx.update(|cx| opened.view.read(cx).ready_fingerprint().map(str::to_owned));
+        let shown = cx.update(|cx| {
+            let ready = opened.view.read(cx).seal.ready.as_ref()?;
+            Some(ready.fingerprint.clone())
+        });
         let label = opened.with_window(cx, |window, _| {
             window.find("seal-fingerprint").label().map(str::to_owned)
         });
@@ -1664,8 +1624,14 @@ mod tests {
     #[gpui_kit::test]
     async fn each_step_shows_its_own_print_in_the_themes_light_and_no_more(cx: &mut TestAppContext) {
         let opened = open(cx, None).await;
-        let plate = |cx: &mut TestAppContext| cx.update(|cx| opened.view.read(cx).shown_plate());
-        let decoded = |cx: &mut TestAppContext| cx.update(|cx| opened.view.read(cx).decoded_prints());
+        let plate =
+            |cx: &mut TestAppContext| cx.update(|cx| Some(opened.view.read(cx).art.shown.as_ref()?.plate));
+        let decoded = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let art = &opened.view.read(cx).art;
+                usize::from(art.shown.is_some()) + usize::from(art.leaving.is_some())
+            })
+        };
         cx.update(|cx| crate::theme::show_appearance(Appearance::Light, None, cx));
         opened.settle(cx);
         let welcome = plate(cx);

@@ -216,7 +216,11 @@ impl EventEmitter<SetupEvent> for AccountSetup {}
 
 impl Focusable for AccountSetup {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.email.read(cx).focus_handle(cx)
+        match (self.stage, self.oauth(cx)) {
+            (Some(SetupStage::SignIn), Some(_)) => self.commit.clone(),
+            (Some(SetupStage::SignIn), None) => self.password.read(cx).focus_handle(cx),
+            _ => self.email.read(cx).focus_handle(cx),
+        }
     }
 }
 
@@ -314,7 +318,7 @@ impl AccountSetup {
         }
         self.stage = Some(SetupStage::Address);
         self.error = None;
-        self.email.update(cx, |email, cx| email.focus(window, cx));
+        self.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -349,12 +353,7 @@ impl AccountSetup {
     fn enter_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.advancing = false;
         self.stage = Some(SetupStage::SignIn);
-        match self.oauth(cx) {
-            Some(_) => self.commit.focus(window, cx),
-            None => self
-                .password
-                .update(cx, |password, cx| password.focus(window, cx)),
-        }
+        self.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
