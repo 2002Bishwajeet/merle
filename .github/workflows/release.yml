@@ -114,7 +114,8 @@ jobs:
             dist/merle_*.AppImage
             dist/merle_*.deb
             dist/Merle_*.dmg
-            dist/merle_*-setup.exe
+            dist/*-setup.exe
+          # Windows doesn't build yet (#271): a missing setup only warns until it does.
           if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
 
   publish:
@@ -132,13 +133,13 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publish the pre-release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd dist
-          files=$(ls merle_* Merle_*)
+          files=$(ls merle_* Merle_* *-setup.exe 2>/dev/null | sort -u)
           sha256sum $files > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
           prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
@@ -147,5 +148,9 @@ jobs:
             echo
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
           } > notes.md
-          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --notes-file notes.md --title "Merle ${TAG#v} (beta)"
+          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
+          # and becomes the latest release.
+          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
+          else kind=(--latest); title="Merle ${TAG#v}"; fi
+          gh release create "$TAG" $files SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+            --notes-file notes.md --title "$title"
