@@ -159,8 +159,9 @@ fn select_sql(
                 .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
         );
         conditions.push(format!(
-                "NOT EXISTS (SELECT 1 FROM mailbox_messages x WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
-            ));
+            "NOT EXISTS (SELECT 1 FROM mailbox_messages x \
+                 WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
+        ));
     }
     conditions.push("1".to_owned());
     let sort = match (order, ranked.is_empty()) {
