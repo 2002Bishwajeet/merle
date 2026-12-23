@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH,
-    MailboxAccess, Settings,
+    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, KeyOrigin, MAX_LIST_WIDTH,
+    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
 };
 use rusqlite::{OptionalExtension as _, params};
 
@@ -100,6 +100,15 @@ impl Store {
         agents.recipients = recipients
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut tools = self
+            .conn
+            .prepare("SELECT account_id, tool FROM agent_tools ORDER BY account_id, tool")?;
+        for row in tools.query_map([], |row| Ok((AccountId(row.get(0)?), row.get::<_, String>(1)?)))? {
+            let (account, tool) = row?;
+            agents
+                .tools
+                .extend(AgentTool::from_key(&tool).map(|tool| ToolAccess { account, tool }));
+        }
         Ok(Settings {
             appearance: value(APPEARANCE)
                 .and_then(Appearance::from_key)
@@ -184,6 +193,13 @@ impl Store {
             tx.execute(
                 "INSERT OR IGNORE INTO agent_recipients (address) VALUES (?1)",
                 [address],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_tools", [])?;
+        for access in &agents.tools {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_tools (account_id, tool) VALUES (?1, ?2)",
+                params![access.account.0, access.tool.key()],
             )?;
         }
         tx.commit()?;

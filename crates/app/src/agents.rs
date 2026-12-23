@@ -97,9 +97,24 @@ impl ApprovalFile {
 }
 
 /// Every file `draft` carries, read one at a time from the store or the disk, with a thumbnail
-/// of each image; a file that can't be read is listed as missing. Reads and decodes: call it off
-/// the UI thread.
+/// of each image, and then every image its text shows inline, however small the text draws it; a
+/// file that can't be read is listed as missing. Reads and decodes: call it off the UI thread.
 pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
+    let shown = if draft.written_html.is_empty() {
+        &draft.text
+    } else {
+        &draft.written_html
+    };
+    let inline = draft
+        .inline
+        .iter()
+        .filter(|image| image.shown_in(shown))
+        .map(|image| ApprovalFile {
+            name: image.name.clone(),
+            content_type: image.content_type.clone(),
+            size: u64::try_from(image.data.len()).unwrap_or(u64::MAX),
+            preview: preview(Cursor::new(&image.data)),
+        });
     draft
         .attachments
         .iter()
@@ -136,6 +151,7 @@ pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalF
                 preview,
             }
         })
+        .chain(inline)
         .collect()
 }
 
@@ -425,6 +441,40 @@ mod tests {
                 ),
                 ("notes.pdf".into(), "application/pdf".into(), 8, false),
             ]
+        );
+    }
+
+    #[test]
+    fn the_approval_card_lists_an_inline_image_the_html_draws_at_no_size() {
+        use base64::Engine as _;
+        let (_directory, store, account) = store();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let image = |content_id: &str, name: &str| engine::InlineImage {
+            content_id: content_id.into(),
+            name: name.into(),
+            content_type: "image/png".into(),
+            data: png.clone(),
+        };
+        let draft = LocalDraft {
+            text: "Hi".into(),
+            written_html: r#"<p>Hi</p><img src="cid:x" width="0" height="0">"#.into(),
+            inline: vec![image("x", "hidden.png"), image("y", "unused.png")],
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
+            .into_iter()
+            .map(|file| (file.name, file.content_type, file.size, file.preview.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            [(
+                "hidden.png".into(),
+                "image/png".into(),
+                u64::try_from(png.len()).unwrap(),
+                true
+            )]
         );
     }
 

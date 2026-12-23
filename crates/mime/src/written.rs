@@ -77,7 +77,7 @@ pub fn sanitize_agent_html(html: &str) -> String {
         .generic_attributes(attributes(&["style"]))
         .tag_attributes(HashMap::from([
             ("a", attributes(&["href"])),
-            ("img", attributes(&["src", "alt", "width", "height"])),
+            ("img", attributes(&["src", "alt"])),
             ("ol", attributes(&["start"])),
             ("td", attributes(&["colspan", "rowspan"])),
             ("th", attributes(&["colspan", "rowspan"])),
@@ -350,6 +350,14 @@ mod tests {
             .filter(|html| html != "<p>secret</p>")
             .collect();
         assert_eq!(kept, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agent_html_draws_an_image_at_its_own_size() {
+        assert_eq!(
+            sanitize_agent_html("<img src=\"cid:x\" width=\"0\" height=\"1\" alt=\"chart\">"),
+            "<img src=\"cid:x\" alt=\"chart\">"
+        );
     }
 
     #[test]

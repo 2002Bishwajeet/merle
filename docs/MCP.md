@@ -10,9 +10,9 @@ that access is off. Settings also hide accounts and mailboxes from agents (Junk 
 hidden by default); the server reads them on every call.
 
 Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment`,
-`create_draft`, `revise_draft`, `discard_draft`, and `send_email` while Settings lets agents ask
-to send. Everything that
-came from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
+`create_draft`, `revise_draft`, `discard_draft`, `send_email` while Settings lets agents ask to
+send, and the change tools the user switched on (Changing mail, below). Everything that came
+from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
 (subjects, names, mailbox and attachment names) come back as one line, without control or
 format characters. A message is shown only when every mailbox it is in is allowed. A message whose body
 is not downloaded yet is fetched on demand, with attachments left out when it has text parts. One
@@ -126,6 +126,40 @@ Message-ID and send it wrote; Settings, Agents shows the log, with each draft an
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
 on agent access and that account's decryption switch in the app's Settings; the server
 follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
+
+## Changing mail
+
+`mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move` and `trash`
+change messages by the ids `search` returned, at most 50 a call. Each is off until the user
+switches it on for an account in Settings, Agents, or with `merle-mcp tools on <account>
+<tool>...` (`merle-mcp tools` lists each account's id, address and the tools on; `off` switches
+them off). A tool is listed only while it is on for an account agents see, and a call that names a
+message of an account where it is off is refused, changing nothing.
+
+They go through the same queue as the app's own actions: the store shows the change at once, and
+the app makes it on the IMAP server once it is online. A POP3 account's mailboxes are local, so
+only the local copy changes. `move` takes a mailbox of each message's own account by name, as
+`list_mailboxes` shows it, or `archive` for the account's Archive mailbox; it moves only to
+mailboxes agents see, and never into Junk or Trash. `trash` moves messages to the account's
+Trash, and a message already there stays. Agents never delete: no tool expunges or sets
+`\Deleted`. Only `\Seen`, `\Flagged` and user keywords change; a keyword is an IMAP atom of at most
+64 characters, and system flags, junk keywords (`$Junk`, `$NotJunk`, `Junk`, `NonJunk`,
+`NotJunk`, `$Phishing`) and `$Snoozed` are refused.
+
+Each agent (by the client's name) may make 20 changes a minute and 500 a day, apart from the
+draft and send limits. Every change is kept in the action log with each message's mailbox, read
+and flagged state and keywords before and after, and returns its `change` id. `undo_action`
+takes that id and takes the change back: before the app has made it, by dropping it from the
+queue; after, by queuing the opposite flag change or moving the messages back, found by their
+Message-ID. When a moved message has none, or its mailbox was rebuilt on the server, it says the
+change can't be undone and changes nothing. An agent undoes only its own changes, each once, and
+`undo_action` is not limited, so a mistake can always be taken back.
+
+A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`,
+`too_many_messages`, `no_such_message`, `not_synced`, `no_visible_mailbox`, `junk`, `use_trash`,
+`system_flag`, `bad_keyword`, `reserved_keyword`, `rate_limited`, `no_such_change`,
+`already_undone` or `cannot_undo`, and `message` says why. Over a limit it also has `retry_at`
+and `retry_after_seconds`.
 
 ## Claude Code
 

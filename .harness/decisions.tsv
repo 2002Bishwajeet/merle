@@ -7,3 +7,6 @@ ts	phase	decision	why	evidence	result
 2026-12-23T07:26:19+05:30	unit	approval card HTML preview + plain-text tab, docs/MCP.md, tool descriptions	criteria 4 and docs scope	crates/app/src/inbox.rs	clippy -p app -p mail-mcp clean; app tests run on CI only
 2026-12-23T07:28:13+05:30	fix	drop the main-reader assertion from the inbox preview test	demo seed opens a message in the main reader; the card hides it, it is not empty	/tmp log ci-gate verify	re-run gate
 2026-12-23T19:08:10+05:30	start	picked up at 67c5104 (wip + untrack commits); merged origin/main twice	branch existed on origin; untrack commit had dropped the contract and log, restored from 16d14fd	crates/store/migrations/0032_written_html.sql	non-GUI clippy clean after merge
+2026-12-23T20:17:45+05:30	fix	merge origin/main; renumber written_html migration to 0033	main took 0032 for agent_changes	crates/store/src/lib.rs	migration tests pass
+2026-12-23T20:17:45+05:30	fix	approval_files lists every inline image the draft shows	inline images live in draft.inline and could be hidden from the approval card	crates/app/src/agents.rs	test added; app tests run on CI
+2026-12-23T20:17:45+05:30	fix	drop width/height from agent img allowlist	a 0x0 image could hide from the owner; same reason kept_style refuses lengths	crates/mime/src/written.rs	agent_html tests pass
