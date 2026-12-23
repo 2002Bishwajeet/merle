@@ -7,3 +7,8 @@ fixture = { max-threads = 1 }
 filter = "binary(/^fixture_/)"
 test-group = "fixture"
 success-output = "immediate"
+
+# perf_* tests print their medians; show them on passing runs too, so CI's log tells how much headroom a budget has.
+[[profile.default.overrides]]
+filter = "test(/(^|::)perf_/)"
+success-output = "final"

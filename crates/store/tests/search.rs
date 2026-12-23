@@ -2,7 +2,7 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, address, mailbox, median, message, open, search};
+use common::{Fixture, address, mailbox, median_under, message, open, search};
 use engine::{
     AccountId, Day, Flags, MessageId, MessageSummary, Query, ServerHit, SyncState, Uid, UidValidity,
 };
@@ -617,20 +617,13 @@ fn perf_searches_ten_thousand_messages_in_under_50_ms() {
         "from:sender42 (w2a OR w3) -is:starred",
         "w10ord w20ord w30ord",
     ];
-    let slowest = queries
-        .iter()
-        .map(|query| {
-            assert!(!search(&fixture.store, query, 50).is_empty(), "{query}");
-            let typical = median(|| search(&fixture.store, query, 50));
-            eprintln!("median search {query:?}: {typical:?}");
-            typical
-        })
-        .max()
-        .unwrap();
-    assert!(
-        slowest < Duration::from_millis(150),
-        "slowest median search took {slowest:?}"
-    );
+    for query in queries {
+        assert!(!search(&fixture.store, query, 50).is_empty(), "{query}");
+        let typical = median_under(query, Duration::from_millis(150), || {
+            search(&fixture.store, query, 50)
+        });
+        eprintln!("median search {query:?}: {typical:?}");
+    }
 }
 
 #[test]

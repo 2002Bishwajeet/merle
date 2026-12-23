@@ -130,45 +130,44 @@ fn select_sql(
     only: Option<MessageId>,
     hidden: &[MailboxId],
 ) -> (String, Vec<Value>) {
-        let parts = match query {
-            Query::And(parts) => parts.as_slice(),
-            query => std::slice::from_ref(query),
-        };
-        let (ranked, filters): (Vec<&Query>, Vec<&Query>) =
-            parts.iter().partition(|part| fts(part).is_some());
-        let mut params = Vec::new();
-        let mut conditions = Vec::new();
-        let source = match ranked.is_empty() {
-            true => "messages m",
-            false => {
-                let expressions: Vec<String> = ranked.iter().filter_map(|part| fts(part)).collect();
-                params.push(Value::Text(expressions.join(" AND ")));
-                conditions.push("search MATCH ?".to_owned());
-                "search JOIN messages m ON m.id = search.rowid"
-            }
-        };
-        conditions.extend(filters.iter().map(|filter| condition(filter, &mut params)));
-        if let Some(id) = only {
-            params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
-            conditions.push("m.id = ?".to_owned());
+    let parts = match query {
+        Query::And(parts) => parts.as_slice(),
+        query => std::slice::from_ref(query),
+    };
+    let (ranked, filters): (Vec<&Query>, Vec<&Query>) = parts.iter().partition(|part| fts(part).is_some());
+    let mut params = Vec::new();
+    let mut conditions = Vec::new();
+    let source = match ranked.is_empty() {
+        true => "messages m",
+        false => {
+            let expressions: Vec<String> = ranked.iter().filter_map(|part| fts(part)).collect();
+            params.push(Value::Text(expressions.join(" AND ")));
+            conditions.push("search MATCH ?".to_owned());
+            "search JOIN messages m ON m.id = search.rowid"
         }
-        if !hidden.is_empty() {
-            let marks = vec!["?"; hidden.len()].join(", ");
-            params.extend(
-                hidden
-                    .iter()
-                    .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
-            );
-            conditions.push(format!(
+    };
+    conditions.extend(filters.iter().map(|filter| condition(filter, &mut params)));
+    if let Some(id) = only {
+        params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
+        conditions.push("m.id = ?".to_owned());
+    }
+    if !hidden.is_empty() {
+        let marks = vec!["?"; hidden.len()].join(", ");
+        params.extend(
+            hidden
+                .iter()
+                .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
+        );
+        conditions.push(format!(
                 "NOT EXISTS (SELECT 1 FROM mailbox_messages x WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
             ));
-        }
-        conditions.push("1".to_owned());
-        let sort = match (order, ranked.is_empty()) {
-            (Order::Relevance, false) => "search.rank",
-            _ => "m.date DESC, m.id DESC",
-        };
-        params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+    }
+    conditions.push("1".to_owned());
+    let sort = match (order, ranked.is_empty()) {
+        (Order::Relevance, false) => "search.rank",
+        _ => "m.date DESC, m.id DESC",
+    };
+    params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
         conditions.join(" AND ")
@@ -282,36 +281,62 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
-        let mut stmt = store
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .unwrap();
+        let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         stmt.query_map(params_from_iter(params), |row| row.get(3))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
     }
 
+    /// What follows the driving table: each hit's message and its first copy, by key.
+    const EACH_HIT: [&str; 3] = [
+        "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH mailbox_messages USING COVERING INDEX mailbox_messages_by_message (message_id=?)",
+    ];
+    const SORT: &str = "USE TEMP B-TREE FOR ORDER BY";
+
     #[test]
     fn searching_reads_the_search_index_without_scanning_messages() {
-        for query in ["w1ord", "from:sender42 (w2a OR w3) -is:starred", "w10ord w20ord"] {
-            for order in [Order::Relevance, Order::Newest] {
-                let plan = plan(query, order);
-                assert!(
-                    plan[0].starts_with("SCAN search VIRTUAL TABLE INDEX"),
-                    "{query} {order:?}: {plan:#?}"
-                );
-                assert!(
-                    plan.iter().all(|step| !step.starts_with("SCAN m") && !step.starts_with("SCAN c")),
-                    "{query} {order:?}: {plan:#?}"
-                );
-                if order == Order::Relevance {
-                    assert!(
-                        plan.iter().all(|step| !step.contains("TEMP B-TREE")),
-                        "{query}: {plan:#?}"
-                    );
-                }
+        for query in [
+            "w1ord",
+            "sender42",
+            "w10ord w20ord w30ord",
+            "from:sender42 (w2a OR w3) -is:starred",
+        ] {
+            // FTS5 hands hits out by rank itself (plan 32); by date they are sorted.
+            for (order, index, sort) in [
+                (Order::Relevance, "32:M4", None),
+                (Order::Newest, "0:M4", Some(SORT)),
+            ] {
+                let mut expected = vec![
+                    format!("SCAN search VIRTUAL TABLE INDEX {index}"),
+                    "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
+                ];
+                expected.extend(EACH_HIT.into_iter().chain(sort).map(str::to_owned));
+                assert_eq!(plan(query, order), expected, "{query} {order:?}");
             }
+        }
+    }
+
+    /// Without a word that must match there is nothing to look up: these walk every message.
+    #[test]
+    fn a_search_of_filters_alone_walks_messages_once() {
+        for (query, negated) in [
+            ("is:unread", &[][..]),
+            (
+                "-w1ord",
+                &[
+                    "LIST SUBQUERY 2",
+                    "SCAN search VIRTUAL TABLE INDEX 0:M4",
+                    "CREATE BLOOM FILTER",
+                ][..],
+            ),
+        ] {
+            let mut expected = vec!["SCAN m USING INDEX messages_by_thread"];
+            expected.extend(negated.iter().chain(&EACH_HIT));
+            expected.push(SORT);
+            assert_eq!(plan(query, Order::Relevance), expected, "{query}");
         }
     }
 }

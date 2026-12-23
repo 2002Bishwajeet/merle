@@ -480,10 +480,16 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        eprintln!("{plan:#?}");
-        assert!(
-            plan.iter().all(|step| !step.starts_with("SCAN m") && !step.starts_with("SCAN c")),
-            "{plan:#?}"
+        // The temp B-tree groups the mailbox's copies by thread: no index is in that order.
+        assert_eq!(
+            plan,
+            [
+                "SEARCH c USING INDEX sqlite_autoindex_mailbox_messages_1 (mailbox_id=?)",
+                "CORRELATED SCALAR SUBQUERY 1",
+                "SEARCH s USING PRIMARY KEY (message_id=? AND mailbox_id=?)",
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+                "USE TEMP B-TREE FOR GROUP BY",
+            ]
         );
     }
 
