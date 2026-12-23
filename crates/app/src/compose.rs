@@ -1647,7 +1647,11 @@ mod tests {
     fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
         let notes = key_notes(draft, keys);
         let blocks = notes.iter().any(|(_, blocks)| *blocks);
-        let text = notes.into_iter().map(|(note, _)| note).collect::<Vec<_>>().join("\n");
+        let text = notes
+            .into_iter()
+            .map(|(note, _)| note)
+            .collect::<Vec<_>>()
+            .join("\n");
         (!text.is_empty()).then_some((text, blocks))
     }
 
