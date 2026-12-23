@@ -6089,6 +6089,7 @@ dependencies = [
 name = "mail-mcp"
 version = "0.1.1"
 dependencies = [
+ "base64 0.22.1",
  "engine",
  "fixture",
  "getrandom 0.4.4",
@@ -6105,6 +6106,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "unicode-normalization",
  "unicode-properties",
@@ -6239,6 +6241,7 @@ dependencies = [
  "mail-mime",
  "mail-pop3",
  "miniz_oxide 0.9.1",
+ "proptest",
  "rusqlite",
  "sha2 0.10.9",
  "tempfile",

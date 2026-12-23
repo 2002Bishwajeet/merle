@@ -12,10 +12,13 @@ appearance dark
 screenshot settings-fixture-01-tested-dark.png
 click account-menu-2
 click edit-account-2
+# The dialog fades in.
+wait 500
 screenshot settings-fixture-02-edit-dark.png
 appearance light
 screenshot settings-fixture-02-edit-light.png
-click add-account
+click setup-password
+key enter
 wait-idle 60000
 screenshot settings-fixture-03-saved-light.png
 appearance dark

@@ -1426,16 +1426,107 @@ async fn enter_on_the_welcome_opens_the_account_setup(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_add_account_skips_the_welcome(cx: &mut TestAppContext) {
+async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "settings-add-account");
+    let (welcome, screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (
+            inbox.welcome().is_some(),
+            inbox.setup().is_some(),
+            inbox.settings().is_some(),
+        )
+    });
+    let (dialog, form, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("setup-form").is_some(),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "cancel-setup");
+    let closed = cx
+        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
+        .unwrap();
     assert_eq!(
-        cx.update(|cx| {
-            let inbox = inbox.read(cx);
-            (inbox.welcome().is_some(), inbox.setup().is_some())
-        }),
-        (false, true)
+        (welcome, screen, settings, dialog, form, save, closed),
+        (false, false, true, true, true, Some("Sign in".to_owned()), false)
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        let id = app::demo::seed(store, GENERATED).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = port;
+        store.save_account(&account).unwrap();
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    let id = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].account.id);
+    for item in ["account-menu", "edit-account"] {
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::Name(format!("{item}-{}", id.0).into()), cx);
+        })
+        .unwrap();
+        settle(cx, *window);
+    }
+    let (screen, settings) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        (inbox.setup().is_some(), inbox.settings().is_some())
+    });
+    let (dialog, closable, imap, smtp, save) = cx
+        .update_window(*window, |_, window, cx| {
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.try_find("setup-host").is_some(),
+                window.try_find("setup-smtp-host").is_some(),
+                window
+                    .try_find("add-account")
+                    .and_then(|button| button.label().map(str::to_owned)),
+            )
+        })
+        .unwrap();
+    click(cx, *window, "setup-password");
+    type_text(cx, *window, "app-password");
+    click(cx, *window, "add-account");
+    press(cx, *window, "escape");
+    let (open_while_saving, closable_while_saving, saving) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.has_active_dialog(cx),
+                window.try_find("close").is_some(),
+                window.find("add-account").disabled(),
+            )
+        })
+        .unwrap();
+    drop(silent);
+    assert_eq!(
+        (screen, settings, dialog, closable, imap, smtp, save),
+        (false, true, true, true, true, true, Some("Save".to_owned()))
+    );
+    assert_eq!(
+        (open_while_saving, closable_while_saving, saving),
+        (true, false, Some(true)),
+        "a dialog closed mid-check would drop it between keeping the password and saving"
     );
 }
 
@@ -1862,12 +1953,16 @@ async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) 
     type_in_focus(cx, *window, "Work");
     click(cx, *window, "ok");
     let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
+    press(cx, *window, "escape");
+    let open = cx.update(|cx| inbox.read(cx).settings().is_some());
     assert_eq!(
-        (asked, label),
+        (asked, label, open),
         (
             (Some("Rename account".to_owned()), Some("Save".to_owned())),
-            "Work".to_owned()
-        )
+            "Work".to_owned(),
+            false
+        ),
+        "Esc after the dialog closes returns to the mail"
     );
 }
 

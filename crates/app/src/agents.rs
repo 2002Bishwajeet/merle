@@ -1,11 +1,17 @@
 //! What agents do over MCP, as the app shows it (ADR-0006, SPEC §3.7): the approval card of a
 //! send an agent asked for, and the activity log with each call's draft or send.
 
+use std::io::{BufReader, Cursor};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::{Address, LocalDraft};
+use gpui_kit::RenderImage;
 use mail_mime::display_address;
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
+
+use crate::attachments::preview;
+use crate::compose::format_size;
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
@@ -33,6 +39,67 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
 /// The whole text that would go: the agent's words, and the quote or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft) -> String {
     format!("{}{}", draft.text, draft.quoted)
+}
+
+/// A file the message an agent asks to send carries, as the approval card lists it.
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovalFile {
+    pub name: String,
+    pub content_type: String,
+    /// The bytes that would go, read from where they are kept.
+    pub size: u64,
+    /// A thumbnail of an image.
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+impl ApprovalFile {
+    /// Its type and size, e.g. "image/png · 2 KB".
+    pub fn description(&self) -> String {
+        format!("{} \u{b7} {}", self.content_type, format_size(self.size))
+    }
+}
+
+/// Every file `draft` carries, read one at a time from the store or the disk, with a thumbnail
+/// of each image; a file that can't be read is listed as missing. Reads and decodes: call it off
+/// the UI thread.
+pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
+    draft
+        .attachments
+        .iter()
+        .map(|file| {
+            let (content_type, size, preview) = match file.kept {
+                Some(id) => match store.kept_file(id).ok().flatten() {
+                    Some((content_type, data)) => {
+                        let shown = content_type
+                            .starts_with("image/")
+                            .then(|| preview(Cursor::new(&data)));
+                        (
+                            content_type,
+                            u64::try_from(data.len()).unwrap_or(u64::MAX),
+                            shown.flatten(),
+                        )
+                    }
+                    None => ("missing".to_owned(), 0, None),
+                },
+                None => {
+                    let content_type = mail_mime::content_type(&file.name).to_owned();
+                    let shown = content_type.starts_with("image/").then(|| {
+                        std::fs::File::open(&file.path)
+                            .ok()
+                            .and_then(|opened| preview(BufReader::new(opened)))
+                    });
+                    let size = std::fs::metadata(&file.path).map_or(0, |metadata| metadata.len());
+                    (content_type, size, shown.flatten())
+                }
+            };
+            ApprovalFile {
+                name: file.name.clone(),
+                content_type,
+                size,
+                preview,
+            }
+        })
+        .collect()
 }
 
 /// Who asks, for the card's title.
@@ -219,6 +286,44 @@ mod tests {
                 ],
                 "Here they are.\n\nGrace wrote:\n> Notes?".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_lists_every_attachment() {
+        use base64::Engine as _;
+        let (_directory, mut store, account) = store();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let kept = |store: &mut Store, name: &str, content_type: &str, data: &[u8]| engine::AttachedFile {
+            path: String::new(),
+            name: name.into(),
+            size: 1,
+            kept: Some(store.keep_file(content_type, data).unwrap()),
+        };
+        let draft = LocalDraft {
+            attachments: vec![
+                kept(&mut store, "dot.png", "image/png", &png),
+                kept(&mut store, "notes.pdf", "application/pdf", b"%PDF-1.7"),
+            ],
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
+            .into_iter()
+            .map(|file| (file.name, file.content_type, file.size, file.preview.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "dot.png".into(),
+                    "image/png".into(),
+                    u64::try_from(png.len()).unwrap(),
+                    true
+                ),
+                ("notes.pdf".into(), "application/pdf".into(), 8, false),
+            ]
         );
     }
 

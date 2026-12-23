@@ -841,12 +841,12 @@ impl SettingsScreen {
                     })),
                 )
                 .separator()
-                .item(
-                    item("remove", "Remove account\u{2026}")
-                        .on_click(on_screen(&this, move |this, window, cx| {
-                            this.confirm_remove(id, label.clone(), window, cx)
-                        })),
-                )
+                .item(item("remove", "Remove account\u{2026}").on_click(on_screen(
+                    &this,
+                    move |this, window, cx| {
+                        this.confirm_remove(id, label.clone(), window, cx);
+                    },
+                )))
             })
             .into_any_element()
     }
@@ -1107,6 +1107,19 @@ impl SettingsScreen {
                         agents.send_with_approval,
                         agents.enabled,
                         |settings, on| settings.agents.send_with_approval = on,
+                        cx,
+                    )),
+            )
+            .child(
+                Field::new("Agents may attach programs and scripts")
+                    .description(
+                        "Files such as .exe, .js or .sh, which run when opened. Off, agents can't attach them.",
+                    )
+                    .control(self.toggle(
+                        "agents-executables",
+                        agents.executable_attachments,
+                        agents.enabled,
+                        |settings, on| settings.agents.executable_attachments = on,
                         cx,
                     )),
             );
@@ -1490,14 +1503,19 @@ fn menu_item(id: SharedString, label: &'static str, destroys: bool) -> PopupMenu
     .accessibility_label(label)
 }
 
-/// A click handler that runs `action` on the settings view while it is open.
+/// A menu item's click handler that runs `action` on the settings view while it is open, with the
+/// focus back in the view first, so a dialog `action` opens returns it there and Esc still leaves.
 fn on_screen(
     this: &WeakEntity<SettingsScreen>,
     action: impl Fn(&mut SettingsScreen, &mut Window, &mut Context<SettingsScreen>) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let this = this.clone();
     move |_, window, cx| {
-        this.update(cx, |this, cx| action(this, window, cx)).ok();
+        this.update(cx, |this, cx| {
+            this.focus.focus(window, cx);
+            action(this, window, cx);
+        })
+        .ok();
     }
 }
 

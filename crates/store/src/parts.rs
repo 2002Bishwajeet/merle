@@ -105,7 +105,7 @@ impl Store {
     }
 }
 
-fn section(part: &[u32]) -> String {
+pub(crate) fn section(part: &[u32]) -> String {
     part.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 

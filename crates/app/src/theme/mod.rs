@@ -239,11 +239,6 @@ pub fn sheet_radius() -> Pixels {
     px(16.)
 }
 
-/// The width of the account setup form.
-pub fn setup_form_width() -> Rems {
-    rems(28.)
-}
-
 /// The width of the welcome card.
 pub fn welcome_card_width() -> Rems {
     rems(440. / BASE_FONT_SIZE)
