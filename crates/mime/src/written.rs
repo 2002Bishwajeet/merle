@@ -110,7 +110,10 @@ fn allowed<'v>(element: &str, attribute: &str, value: &'v str) -> Option<Cow<'v,
 /// number but a font weight, or `None` if none are left or it tries to load or escape anything.
 fn kept_style(style: &str) -> Option<String> {
     let lower = style.to_ascii_lowercase();
-    if ["url(", "expression", "/*", "\\"].iter().any(|bad| lower.contains(bad)) {
+    if ["url(", "expression", "/*", "\\"]
+        .iter()
+        .any(|bad| lower.contains(bad))
+    {
         return None;
     }
     let kept: Vec<String> = lower
