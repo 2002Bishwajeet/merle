@@ -22,8 +22,10 @@ grep -q 'allow_tool' crates/app/src/settings.rs
 # docs/MCP.md. Over the limit the call is refused with when to retry (test)."
 cargo nextest run -p mail-store --test agents -E 'test(agent_changes_over_the_daily_limit_are_refused_with_when_to_retry) | test(agent_change_limits_count_each_agent_apart)'
 cargo nextest run -p mail-mcp --test changes -E 'test(changes_over_the_per_minute_limit_are_refused_with_when_to_retry)'
-grep -q 'a minute' docs/MCP.md
-grep -q 'a day' docs/MCP.md
+per_minute=$(sed -n 's/^pub const AGENT_CHANGES_PER_MINUTE: usize = \([0-9]*\);$/\1/p' crates/store/src/agent_changes.rs)
+per_day=$(sed -n 's/^pub const AGENT_CHANGES_PER_DAY: usize = \([0-9]*\);$/\1/p' crates/store/src/agent_changes.rs)
+[ -n "$per_minute" ] && [ -n "$per_day" ]
+grep -q "may make $per_minute changes a minute and $per_day a day, apart from the" docs/MCP.md
 
 # "Every change is in the action log with the state before and after. `undo_action` reverses a
 # logged change where IMAP allows it (flags, keywords, moves with a known destination UID) and
