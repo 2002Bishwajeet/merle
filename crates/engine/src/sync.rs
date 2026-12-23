@@ -465,7 +465,8 @@ impl History {
             self.newest_first.clear();
             return Ok(());
         }
-        let batch = summaries(imap, range, || Ok(store.known_uids(self.id)?.last().copied())).await?;
+        let (id, probe) = (self.id, &mut *store);
+        let batch = summaries(imap, range, move || Ok(probe.known_uids(id)?.last().copied())).await?;
         store.add_messages(self.id, &batch)?;
         let below = match store.history_below(self.id)? {
             Some(below) if !self.newest_first.is_empty() => Some(below.min(range.first())),

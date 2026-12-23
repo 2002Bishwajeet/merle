@@ -274,6 +274,18 @@ async fn first_sync_stores_the_newest_messages_first() {
 }
 
 #[tokio::test]
+async fn sync_of_a_store_not_shared_between_threads_runs_on_a_spawned_task() {
+    let server = server();
+    deliver(&server, "INBOX", 1..=450);
+    let store = open().store;
+    let synced = tokio::spawn(async move {
+        let mut inbox = InboxChanges::new(store, drop);
+        sync_account(&mut session(&server).await, &mut inbox, ACCOUNT, drop).await
+    });
+    assert_eq!(synced.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
 async fn interrupted_first_sync_resumes_without_duplicates() {
     let server = server();
     deliver(&server, "INBOX", 1..=450);
