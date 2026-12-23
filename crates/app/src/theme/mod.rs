@@ -15,8 +15,9 @@ use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settin
 use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use gpui_kit::{
-    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Rems,
-    Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, px, relative, rems, size,
+    App, Context, DefiniteLength, Div, Empty, FontFeatures, FontWeight, Hsla, IntoElement, Pixels, Point,
+    Rems, Render, Rgba, SharedString, Size, Stateful, Styled, Subscription, Window, point, px, relative,
+    rems, size,
 };
 
 use palette::{PALETTE, Palette, Roles};
@@ -242,6 +243,17 @@ pub fn compact_sidebar_below() -> Rems {
 /// The height of the top bar and of every pane header, so their titles share a baseline.
 pub fn header_height() -> Rems {
     rems(48. / REM_SIZE)
+}
+
+/// Where macOS draws the traffic lights over the transparent title bar: 16 px in, and centred in
+/// the 48 px top bar, as AppKit's buttons are 16 px tall.
+pub fn traffic_lights() -> Point<Pixels> {
+    point(px(16.), px(16.))
+}
+
+/// The room the top bar leaves on its left for the macOS traffic lights.
+pub fn traffic_lights_inset() -> Rems {
+    rems(80. / REM_SIZE)
 }
 
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
