@@ -1643,11 +1643,12 @@ mod tests {
         }
     }
 
-    /// The one note `key_notes` gives, if any.
+    /// Every note `key_notes` gives, joined by newlines, and whether any blocks sending.
     fn key_note(draft: &LocalDraft, keys: &KeyStatus) -> Option<(String, bool)> {
-        let mut notes = key_notes(draft, keys);
-        assert!(notes.len() <= 1, "more than one note: {notes:?}");
-        notes.pop()
+        let notes = key_notes(draft, keys);
+        let blocks = notes.iter().any(|(_, blocks)| *blocks);
+        let text = notes.into_iter().map(|(note, _)| note).collect::<Vec<_>>().join("\n");
+        (!text.is_empty()).then_some((text, blocks))
     }
 
     fn grace_alan_and_barbara() -> LocalDraft {
@@ -2311,11 +2312,9 @@ mod tests {
         .await;
         let blocked = cx.update(|cx| {
             let compose = compose.read(cx);
-            key_notes(&compose.draft, &compose.keys)
-                .iter()
-                .any(|(_, blocks)| *blocks)
+            key_note(&compose.draft, &compose.keys).map(|(_, blocks)| blocks)
         });
-        assert_eq!((protection(&compose, cx), blocked), ((true, false), true));
+        assert_eq!((protection(&compose, cx), blocked), ((true, false), Some(true)));
     }
 
     /// The draft whose save to the server is queued, if any.
