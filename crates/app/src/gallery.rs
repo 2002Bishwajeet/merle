@@ -190,16 +190,22 @@ impl Gallery {
                 ..Trust::default()
             },
             Trust {
-                remote_content_blocked: true,
+                encrypted: false,
+                signature: Signature::Accepted("Alice".into()),
                 ..Trust::default()
             },
+            Trust::default(),
         ];
         v_flex()
             .gap(cx.theme().spacing_tokens().xl)
             .children(states.into_iter().map(|trust| {
                 ReaderHeader::new("Quarterly report", "Alice Example", "Dec 9, 18:00")
+                    .address("alice@example.org")
+                    .folder("Inbox")
+                    .recipients("to me")
                     .trust(trust)
-                    .on_load_remote_content(|_, _, _| {})
+                    .on_unsubscribe(|_, _, _| {})
+                    .on_review_key(|_, _, _| {})
             }))
     }
 
@@ -235,9 +241,10 @@ impl Gallery {
                 &Archive,
                 KEY_CONTEXT,
             ))
-            .child(ToolbarButton::new("reply", IconName::Reply, "Reply", &Reply, KEY_CONTEXT).icon_only())
+            .child(ToolbarButton::new("reply", IconName::Reply, "Reply", &Reply, KEY_CONTEXT).icon_only(true))
             .child(
-                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT).disabled(true),
+                ToolbarButton::new("delete", IconName::Trash, "Delete", &Delete, KEY_CONTEXT)
+                    .disabled_because(Some("Select a message first")),
             )
     }
 

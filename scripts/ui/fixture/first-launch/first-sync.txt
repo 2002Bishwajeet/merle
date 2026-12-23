@@ -1,0 +1,36 @@
+# The first launch against the local mail fixture (scripts/fixture/, seeded), in a profile of its
+# own, since the shared fixture profile already holds accounts: Enter on the welcome, alice's
+# address, app password and the fixture's server, then Sign in. The first sync step (#258) follows
+# her sync to the end; `progress` then reports it 3,120 of 5,040 headers into her Inbox, as it
+# reads mid-sync, in light and dark. The light swatch and compact rows apply live, then the dark
+# swatch, and Continue opens her Inbox, still syncing.
+key enter
+wait-idle
+click setup-email
+type alice@rust-mail.test
+click setup-password
+type alice-fixture-pw
+wait-idle
+click setup-host
+type 127.0.0.1
+click setup-port
+key backspace 3
+type 31993
+key enter
+wait-idle 60000
+appearance light
+screenshot first-sync-done-light.png
+progress INBOX 3120 5040
+# The bar eases to the new ratio.
+wait 500
+screenshot first-sync-mid-light.png
+appearance dark
+screenshot first-sync-mid-dark.png
+click first-sync-appearance-light
+click first-sync-density-compact
+screenshot first-sync-chosen-light.png
+click first-sync-appearance-dark
+screenshot first-sync-chosen-dark.png
+click first-sync-continue
+wait 500
+screenshot first-sync-inbox-dark.png

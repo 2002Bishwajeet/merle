@@ -2,7 +2,8 @@
 # The UI checks CI's `ui` job runs (ADR-0007). Builds the app (release on CI, the faster `ui` profile locally) with its headless driver,
 # plays every scripts/ui/*.txt flow through it under xvfb-run, writing screenshots into
 # $EVIDENCE_DIR, then the scripts/ui/fixture/*.txt flows against the local mail fixture when podman
-# is installed (a fixture that doesn't start fails the check). Those share one profile, which holds
+# is installed (a fixture that doesn't start fails the check), after the first-launch/ ones, which
+# each start from an empty profile. The others share one profile, which holds
 # a demo account of 10,000 messages next to the fixture's (a profile of just the demo account
 # without podman). Last it measures the idle RSS of the real window under Xvfb with that profile:
 # the 10,000-message Inbox open, and alice's account synced and in IDLE, since driver builds know
@@ -53,6 +54,8 @@ else
   else echo "FAIL the mail fixture didn't start or seed"; fail=1; fi
 fi
 if [ $fixture = 1 ]; then
+  # A first launch needs a profile without accounts: each of these gets a temporary one.
+  for flow in "$PWD"/scripts/ui/fixture/first-launch/*.txt; do play "$flow"; done
   for flow in "$PWD"/scripts/ui/fixture/*.txt; do RUST_MAIL_HOME=$profile play "$flow"; done
 else
   echo "seed 10000" | RUST_MAIL_HOME=$profile GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" >/dev/null ||

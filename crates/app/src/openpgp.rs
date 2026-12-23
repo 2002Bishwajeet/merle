@@ -8,7 +8,8 @@ use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
-    Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, SecretKeyStore, SignatureStatus,
+    Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
+    SignatureStatus,
 };
 use mail_store::Store;
 
@@ -179,15 +180,9 @@ struct Contact {
 }
 
 impl Contact {
-    /// Whether mail is encrypted to it: not when the user rejected it, nor when it was found
-    /// online and the user hasn't accepted it yet. A key mail offered in its Autocrypt header is
-    /// used until the user rejects it.
+    /// Whether mail is encrypted to it, as [`Acceptance::encrypts`] decides.
     fn encrypts(&self) -> bool {
-        match self.acceptance {
-            Acceptance::Rejected => false,
-            Acceptance::Undecided => !found_online(self.origin),
-            Acceptance::Accepted | Acceptance::Verified => true,
-        }
+        self.acceptance.encrypts(self.origin)
     }
 }
 
@@ -432,6 +427,45 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
     Ok([format!("Autocrypt: {header}\r\n").into_bytes(), message].concat())
 }
 
+/// How `draft`, which an agent asks to send, would be protected, and with which keys, for the
+/// approval card: one line for signing and one for encrypting, each naming fingerprints.
+pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
+    if !draft.sign && !draft.encrypt {
+        return vec![("Protection", "Not signed, not encrypted".to_owned())];
+    }
+    let own = store
+        .secret_keys()
+        .map_err(|error| error.to_string())
+        .and_then(|keys| mail_pgp::public_keys(&ReadOnlyKeys(keys)).map_err(|error| error.to_string()))
+        .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+        .unwrap_or_default();
+    let fingerprint =
+        |key: Option<&PublicKey>| key.map_or_else(|| "no key".to_owned(), |key| key.fingerprint().0);
+    let mut lines = Vec::new();
+    if draft.sign {
+        let key = own.iter().find(|key| key.has_email(&draft.from.email));
+        lines.push(("Signed with", fingerprint(key)));
+    }
+    if draft.encrypt {
+        let to = own
+            .iter()
+            .find(|key| key.has_email(&draft.from.email))
+            .map(|key| (draft.from.email.clone(), key.clone()))
+            .into_iter()
+            .chain(draft.to.iter().chain(&draft.cc).filter_map(|address| {
+                Some((address.email.clone(), recipient_key(store, &own, &address.email)?))
+            }));
+        let mut seen = Vec::new();
+        for (email, key) in to {
+            if !seen.contains(&email) {
+                lines.push(("Encrypted to", format!("{email}: {}", fingerprint(Some(&key)))));
+                seen.push(email);
+            }
+        }
+    }
+    lines
+}
+
 fn unprotected(error: &Error) -> String {
     match error {
         Error::NoPublicKey(email) => format!("there's no key to encrypt to {email}"),
@@ -530,6 +564,57 @@ mod tests {
         let (built, local) = draft(ann(), bob(), encrypt, sign);
         let raw = outgoing(&mut ann_store, &built, &local).unwrap();
         (raw, bob_store, ann_key, [ann_dir, bob_dir])
+    }
+
+    #[test]
+    fn the_approval_card_shows_protection_and_fingerprints() {
+        let (_ann_dir, mut ann_store, ann_key) = with_key(&ann());
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        ann_store
+            .import_public_key("bob@example.org", &bob_key.to_bytes().unwrap())
+            .unwrap();
+        let (_, protected) = draft(ann(), bob(), true, true);
+        let (_, plain) = draft(ann(), bob(), false, false);
+        assert_eq!(
+            (
+                protection_lines(&ann_store, &protected),
+                protection_lines(&ann_store, &plain)
+            ),
+            (
+                vec![
+                    ("Signed with", ann_key.fingerprint().0),
+                    (
+                        "Encrypted to",
+                        format!("ann@example.org: {}", ann_key.fingerprint().0)
+                    ),
+                    (
+                        "Encrypted to",
+                        format!("bob@example.org: {}", bob_key.fingerprint().0)
+                    ),
+                ],
+                vec![("Protection", "Not signed, not encrypted".to_owned())]
+            )
+        );
+    }
+
+    #[test]
+    fn an_agents_protected_send_verifies_and_decrypts() {
+        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
+        bob_store
+            .import_public_key("ann@example.org", &ann_key.to_bytes().unwrap())
+            .unwrap();
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        assert_eq!(
+            (
+                read.trust.encrypted,
+                matches!(read.trust.signature, Signature::Verified(_)),
+                read.message
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Meet at noon."))
+            ),
+            (true, true, true)
+        );
     }
 
     /// Keeps in `store` a certificate `ca` issued for `owner`, with its key, and returns it.
@@ -653,6 +738,22 @@ mod tests {
         assert_eq!(
             read.trust.signature,
             Signature::OtherSigner("ann@example.org".into())
+        );
+    }
+
+    #[test]
+    fn an_encrypted_draft_read_back_from_drafts_is_not_edited() {
+        let (raw, mut bob_store, _, _dirs) = ann_to_bob(true, false);
+        let read = read(raw, Some(&ann()), None, &mut bob_store);
+        let identities = engine::Identities::new(engine::Identity {
+            name: ann().name,
+            email: ann().email,
+            reply_to: None,
+            signature: String::new(),
+        });
+        assert_eq!(
+            crate::inbox::editable(&read, &identities).err().as_deref(),
+            Some("An encrypted draft can't be edited here.")
         );
     }
 
