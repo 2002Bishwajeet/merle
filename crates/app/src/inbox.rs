@@ -1125,12 +1125,10 @@ impl Inbox {
             MailEvent::Body(_) => self.show_selected(cx),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::Queued => {
-                let toast = status_toast(window, "Queued, will send when online");
-                window.push_notification(toast, cx);
+                push_status(window, QUEUED, cx);
             }
             MailEvent::Sent => {
-                let toast = status_toast(window, "Sent");
-                window.push_notification(toast, cx);
+                push_status(window, "Sent", cx);
                 if self.listing == Listing::Scheduled {
                     self.refresh(window, cx);
                 }
@@ -1560,12 +1558,8 @@ impl Inbox {
                 this.send_window = None;
                 if matches!(this.last_undo, Some(Undoable::Send(draft)) if draft == sent.draft) {
                     this.last_undo = None;
-                    let toast = if this.mail.read(cx).is_sending(sent.draft) {
-                        status_toast(window, "Sending")
-                    } else {
-                        status_toast(window, "Queued, will send when online")
-                    };
-                    window.push_notification(toast, cx);
+                    let sending = this.mail.read(cx).is_sending(sent.draft);
+                    push_status(window, if sending { "Sending" } else { QUEUED }, cx);
                 }
             })
             .ok();
@@ -1809,8 +1803,7 @@ impl Inbox {
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
             // Undo would wake a thread snoozed again rather than give it its former time.
             Ok(()) if snoozed_again => {
-                let toast = status_toast(window, done);
-                window.push_notification(toast, cx);
+                push_status(window, done, cx);
             }
             Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
         }
@@ -3358,6 +3351,13 @@ fn subject_of(targets: &[Target]) -> Option<String> {
         [(row, ..)] => Some(labels::subject(row.subject.as_deref())),
         _ => None,
     }
+}
+
+const QUEUED: &str = "Queued, will send when online";
+
+fn push_status(window: &mut Window, message: impl Into<SharedString>, cx: &mut App) {
+    let toast = status_toast(window, message);
+    window.push_notification(toast, cx);
 }
 
 fn sending_in(seconds: u64) -> String {
