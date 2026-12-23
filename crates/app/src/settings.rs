@@ -21,8 +21,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
     ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
     uniform_list,
@@ -69,8 +69,10 @@ pub fn appearance(cx: &App) -> Appearance {
 }
 
 pub(crate) fn checks_updates(cx: &App) -> bool {
-    cx.try_global::<Current>()
-        .map_or_else(|| Settings::default().check_updates, |current| current.0.check_updates)
+    cx.try_global::<Current>().map_or_else(
+        || Settings::default().check_updates,
+        |current| current.0.check_updates,
+    )
 }
 
 pub fn density(cx: &App) -> Density {
@@ -233,6 +235,7 @@ impl SettingsScreen {
     /// Shows `area`'s view, with the focus in it so Esc returns to the mail.
     pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.area = area;
+        self.saved = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -732,7 +735,13 @@ impl SettingsScreen {
             .description("A larger message waits in the reader until you download it.")
             .child(labelled(
                 "Download messages up to",
-                self.segmented("max-body", |settings| settings.max_body, sizes, |settings, bytes| settings.max_body = bytes, cx),
+                self.segmented(
+                    "max-body",
+                    |settings| settings.max_body,
+                    sizes,
+                    |settings, bytes| settings.max_body = bytes,
+                    cx,
+                ),
                 cx,
             ));
         vec![accounts, downloads]
@@ -821,17 +830,23 @@ impl SettingsScreen {
                         .disabled(testing)
                         .on_click(on_screen(&this, move |this, _, cx| this.check(id, cx))),
                 )
-                .item(item("edit", "Edit servers\u{2026}").on_click(on_screen(&this, move |_, _, cx| {
-                    cx.emit(SettingsEvent::EditAccount(id));
-                })))
-                .item(item("rename", "Rename\u{2026}").on_click(on_screen(&this, move |this, window, cx| {
-                    this.ask_name(id, named.clone(), window, cx);
-                })))
+                .item(
+                    item("edit", "Edit servers\u{2026}").on_click(on_screen(&this, move |_, _, cx| {
+                        cx.emit(SettingsEvent::EditAccount(id));
+                    })),
+                )
+                .item(
+                    item("rename", "Rename\u{2026}").on_click(on_screen(&this, move |this, window, cx| {
+                        this.ask_name(id, named.clone(), window, cx);
+                    })),
+                )
                 .separator()
-                .item(item("remove", "Remove account\u{2026}").on_click(on_screen(
-                    &this,
-                    move |this, window, cx| this.confirm_remove(id, label.clone(), window, cx),
-                )))
+                .item(
+                    item("remove", "Remove account\u{2026}")
+                        .on_click(on_screen(&this, move |this, window, cx| {
+                            this.confirm_remove(id, label.clone(), window, cx)
+                        })),
+                )
             })
             .into_any_element()
     }
@@ -844,8 +859,11 @@ impl SettingsScreen {
             (Appearance::Dusk, "Dusk"),
         ]
         .map(|(value, label)| (value, label, format!("appearance-{}", value.key())));
-        let densities = [(Density::Comfortable, "Comfortable"), (Density::Compact, "Compact")]
-            .map(|(value, label)| (value, label, format!("density-{}", value.key())));
+        let densities = [
+            (Density::Comfortable, "Comfortable"),
+            (Density::Compact, "Compact"),
+        ]
+        .map(|(value, label)| (value, label, format!("density-{}", value.key())));
         let accents = [
             (Accent::Blue, "Blue"),
             (Accent::Green, "Green"),
@@ -919,13 +937,21 @@ impl SettingsScreen {
     fn compose(&self, cx: &Context<Self>) -> Vec<Section> {
         let plain = self.mail.read(cx).settings().compose_plain;
         vec![
-            Section::new("New messages").description("How a message starts.").child(
-                Field::new("Plain text")
-                    .description("Write new messages without formatting. Each message can still switch.")
-                    .control(self.toggle("plain-text-default", plain, true, |settings, on| {
-                        settings.compose_plain = on;
-                    }, cx)),
-            ),
+            Section::new("New messages")
+                .description("How a message starts.")
+                .child(
+                    Field::new("Plain text")
+                        .description("Write new messages without formatting. Each message can still switch.")
+                        .control(self.toggle(
+                            "plain-text-default",
+                            plain,
+                            true,
+                            |settings, on| {
+                                settings.compose_plain = on;
+                            },
+                            cx,
+                        )),
+                ),
         ]
     }
 
@@ -945,7 +971,13 @@ impl SettingsScreen {
                 .keys
                 .iter()
                 .find(|key| key.emails().contains(&owner.email.to_lowercase()));
-            keys = keys.child(key_field(owner.email.clone(), key.cloned(), Some(owner.clone()), &this, cx));
+            keys = keys.child(key_field(
+                owner.email.clone(),
+                key.cloned(),
+                Some(owner.clone()),
+                &this,
+                cx,
+            ));
         }
         for key in &self.keys {
             let owned = owners
@@ -1022,7 +1054,11 @@ impl SettingsScreen {
             own = own.child(
                 Field::new(cert.emails().join(", "))
                     .description(certificate_description(cert))
-                    .control(remove_certificate_button(cert, Removed::Own(cert.fingerprint()), this.clone())),
+                    .control(remove_certificate_button(
+                        cert,
+                        Removed::Own(cert.fingerprint()),
+                        this.clone(),
+                    )),
             );
         }
         own = own.child(match &self.pkcs12 {
@@ -1241,11 +1277,13 @@ impl SettingsScreen {
                 .description("Merle is free software.")
                 .child(Field::new("Version").control(value(env!("CARGO_PKG_VERSION"))))
                 .child(Field::new("Licence").control(value("AGPL-3.0-or-later")))
-                .child(Field::new("Mail store").description(
-                    v_flex()
-                        .child(div().text_color(cx.theme().foreground).child(database))
-                        .child("Encrypted with SQLCipher. Its key is in the system keyring."),
-                )),
+                .child(
+                    Field::new("Mail store").description(
+                        v_flex()
+                            .child(div().text_color(cx.theme().foreground).child(database))
+                            .child("Encrypted with SQLCipher. Its key is in the system keyring."),
+                    ),
+                ),
             update::about_section(cx),
         ]
     }
@@ -1264,10 +1302,9 @@ impl SettingsScreen {
         ButtonGroup::new(group)
             .outline()
             .children(options.into_iter().map(|(value, label, id)| {
-                Button::new(SharedString::from(id))
-                    .label(label)
-                    .selected(value == chosen)
-                    .on_click(cx.listener(move |this, _, _, cx| this.save(|settings| set(settings, value), cx)))
+                segment(id, label, value == chosen, cx).on_click(
+                    cx.listener(move |this, _, _, cx| this.save(|settings| set(settings, value), cx)),
+                )
             }))
     }
 
@@ -1425,6 +1462,22 @@ impl RenderOnce for Field {
     }
 }
 
+/// One option of a segmented control: the chosen one on `selected` in `ink`, the others on
+/// `sheet` in `mute`, so the choice reads on a panel's `field` in light and dark.
+fn segment(id: impl Into<SharedString>, label: &'static str, chosen: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let (fill, text) = if chosen {
+        (theme::selected_fill(theme), theme.foreground)
+    } else {
+        (theme.background, theme.muted_foreground)
+    };
+    Button::new(id.into())
+        .label(label)
+        .selected(chosen)
+        .bg(fill)
+        .text_color(text)
+}
+
 /// A menu item drawn as its label and found by `id`, in `error` when it destroys something.
 fn menu_item(id: SharedString, label: &'static str, destroys: bool) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
@@ -1457,11 +1510,18 @@ fn labelled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App)
         .child(control)
 }
 
-/// A fingerprint or key in monospace, grouped in fours.
-fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+/// `text`, a fingerprint or key, in monospace.
+fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(cx.theme().mono_font_family.clone())
-        .child(spaced(fingerprint))
+        .child(text.into())
+}
+
+/// A fingerprint in monospace, grouped in fours, five groups to a line as OpenPGP tools show one.
+fn fingerprint(fingerprint: &str, cx: &App) -> Div {
+    let spaced = spaced(fingerprint);
+    let groups: Vec<&str> = spaced.split(' ').collect();
+    v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))
 }
 
 /// An address's key, to export or copy, with a way to generate one when there is none.
@@ -1535,12 +1595,13 @@ fn contact_list(
             let (decided, on_decide) = (email.clone(), this.clone());
             let description = h_flex()
                 .min_w_0()
+                .overflow_hidden()
                 .gap(space.xs)
-                .child(fingerprint(&key.fingerprint.0, cx))
+                .child(mono(spaced(&key.fingerprint.0), cx))
                 .child(format!("\u{b7} {}", origin_label(key.origin)))
                 .when_some(key.pending.as_ref(), |line, pending| {
                     line.child("\u{b7} Mail offered a new key:")
-                        .child(fingerprint(&pending.0, cx))
+                        .child(mono(spaced(&pending.0), cx))
                 });
             let pending = key.pending.is_some().then(|| {
                 let decide = |use_it: bool, label: &'static str| {
@@ -1562,14 +1623,17 @@ fn contact_list(
                 .small()
                 .children(Acceptance::ALL.iter().map(|acceptance| {
                     let (acceptance, decided, on_decide) = (*acceptance, decided.clone(), on_decide.clone());
-                    Button::new(SharedString::from(format!("{}-{email}", acceptance.key())))
-                        .label(acceptance_label(acceptance))
-                        .selected(acceptance == key.acceptance)
-                        .on_click(move |_, _, cx| {
-                            on_decide
-                                .update(cx, |this, cx| this.set_acceptance(&decided, acceptance, cx))
-                                .ok();
-                        })
+                    segment(
+                        format!("{}-{email}", acceptance.key()),
+                        acceptance_label(acceptance),
+                        acceptance == key.acceptance,
+                        cx,
+                    )
+                    .on_click(move |_, _, cx| {
+                        on_decide
+                            .update(cx, |this, cx| this.set_acceptance(&decided, acceptance, cx))
+                            .ok();
+                    })
                 }));
             (
                 key.email.clone(),
@@ -1622,25 +1686,32 @@ fn contacts_list<T: 'static>(
             .iter()
             .map(|item| {
                 let (email, description, trailing) = row(item, cx);
-                h_flex()
+                v_flex()
                     .w_full()
-                    .justify_between()
-                    .gap(space.sm)
                     .py(space.xs)
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(div().text_role(TextRole::Label).truncate().child(email))
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .gap(space.sm)
                             .child(
                                 div()
-                                    .text_role(TextRole::Meta)
-                                    .text_color(theme.muted_foreground)
-                                    .child(description),
-                            ),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_role(TextRole::Label)
+                                    .truncate()
+                                    .child(email),
+                            )
+                            .child(trailing),
                     )
-                    .child(trailing)
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_role(TextRole::Meta)
+                            .text_color(theme.muted_foreground)
+                            .child(description),
+                    )
             })
             .collect()
     })
@@ -1729,11 +1800,11 @@ fn import_form(import: &Import, cx: &Context<SettingsScreen>) -> Div {
         ))
         .child(labelled(
             "Passphrase",
-            div()
-                .id("import-key-passphrase")
-                .test_support()
-                .w_full()
-                .child(Input::new(&import.passphrase).mask_toggle().min_h(theme::form_control_height())),
+            div().id("import-key-passphrase").test_support().w_full().child(
+                Input::new(&import.passphrase)
+                    .mask_toggle()
+                    .min_h(theme::form_control_height()),
+            ),
             cx,
         ))
         .child(form_buttons(
@@ -1770,11 +1841,11 @@ fn export_form(export: &Export, cx: &Context<SettingsScreen>) -> Div {
         )
         .child(labelled(
             "Passphrase",
-            div()
-                .id("export-key-passphrase")
-                .test_support()
-                .w_full()
-                .child(Input::new(&export.passphrase).mask_toggle().min_h(theme::form_control_height())),
+            div().id("export-key-passphrase").test_support().w_full().child(
+                Input::new(&export.passphrase)
+                    .mask_toggle()
+                    .min_h(theme::form_control_height()),
+            ),
             cx,
         ))
         .child(form_buttons(
@@ -1866,11 +1937,11 @@ fn pkcs12_form(import: &Pkcs12Import, cx: &Context<SettingsScreen>) -> Div {
         .gap(cx.theme().spacing_tokens().lg)
         .child(labelled(
             format!("Password of {file}"),
-            div()
-                .id("pkcs12-password")
-                .test_support()
-                .w_full()
-                .child(Input::new(&import.password).mask_toggle().min_h(theme::form_control_height())),
+            div().id("pkcs12-password").test_support().w_full().child(
+                Input::new(&import.password)
+                    .mask_toggle()
+                    .min_h(theme::form_control_height()),
+            ),
             cx,
         ))
         .child(form_buttons(
@@ -1952,7 +2023,9 @@ impl Render for SettingsScreen {
                     .children(sections.into_iter().enumerate().map(|(index, section)| {
                         div()
                             .w_full()
-                            .when(index > 0, |row| row.border_t_1().border_color(theme.border).pt(space.xxl))
+                            .when(index > 0, |row| {
+                                row.border_t_1().border_color(theme.border).pt(space.xxl)
+                            })
                             .when(index < last, |row| row.pb(space.xxl))
                             .child(section)
                     })),
@@ -1991,7 +2064,8 @@ mod tests {
         let missing: Vec<String> = Area::ALL
             .iter()
             .flat_map(|area| {
-                ["light", "dark"].map(|appearance| format!("-{}-{appearance}.png", area.label().to_lowercase()))
+                ["light", "dark"]
+                    .map(|appearance| format!("-{}-{appearance}.png", area.label().to_lowercase()))
             })
             .filter(|suffix| !shots.iter().any(|shot| shot.ends_with(suffix.as_str())))
             .collect();
