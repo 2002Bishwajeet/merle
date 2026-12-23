@@ -147,6 +147,16 @@ impl Card {
         }
     }
 
+    /// Runs the callbacks queued for the next frame, as the platform does, then draws it.
+    fn next_frame(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
     fn dispatch(&self, action: impl Action, cx: &mut TestAppContext) {
         let action: Box<dyn Action> = Box::new(action);
         cx.update_window(self.window, |_, window, cx| window.dispatch_action(action, cx))
@@ -243,18 +253,14 @@ async fn a_send_that_arrives_behind_settings_asks_for_no_frames(cx: &mut TestApp
         .unwrap();
     cx.executor().advance_clock(Duration::from_secs(2));
     card.render(cx);
+    card.next_frame(cx);
     let notified = Rc::new(Cell::new(0));
     let _watch = cx.update(|cx| {
         let notified = notified.clone();
         cx.observe(&card.view, move |_, _| notified.set(notified.get() + 1))
     });
-    cx.update_window(card.window, |_, window, cx| {
-        for _ in 0..3 {
-            window.simulate_next_frame(cx);
-            window.render_frame(cx);
-        }
-    })
-    .unwrap();
-    cx.run_until_parked();
+    for _ in 0..3 {
+        card.next_frame(cx);
+    }
     assert_eq!(notified.get(), 0);
 }
