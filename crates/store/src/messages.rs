@@ -514,7 +514,6 @@ impl Store {
     pub fn forget_snippets(&mut self) -> Result<()> {
         self.conn.execute("UPDATE messages SET snippet = ''", [])?;
         mark_snippets_owed(&self.conn)
-
     }
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.

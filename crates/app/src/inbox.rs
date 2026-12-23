@@ -1439,11 +1439,14 @@ impl Inbox {
                 Err(problem) => problems.push(problem),
             }
         }
+        let moving = !moves.is_empty();
         self.queue_all(moves, &done, window, cx);
         for problem in problems {
             window.push_notification(problem, cx);
         }
-        self.close_reader(window, cx);
+        if moving {
+            self.close_reader(window, cx);
+        }
     }
 
     fn offer_undo(
