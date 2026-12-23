@@ -22,8 +22,14 @@ pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 pub fn profile_directory() -> Option<PathBuf> {
     match std::env::var_os(HOME_VARIABLE) {
         Some(directory) => Some(PathBuf::from(directory)),
-        None => dirs::data_dir().map(|data| data.join("rust-mail")),
+        None => default_profile_directory(),
     }
+}
+
+/// `rust-mail` in `~/Library/Application Support` on macOS, in `$XDG_DATA_HOME` (by default
+/// `~/.local/share`) on Linux.
+fn default_profile_directory() -> Option<PathBuf> {
+    dirs::data_dir().map(|data| data.join("rust-mail"))
 }
 
 /// The name of an account's password in the keyring: its login. Every profile shares the OS
@@ -164,6 +170,34 @@ impl KeySource for TestKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_default_profile_directory_on_macos_is_in_application_support() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(
+            default_profile_directory(),
+            Some(home.join("Library/Application Support/rust-mail"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_default_profile_directory_on_linux_is_in_the_xdg_data_directory() {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| std::env::home_dir().unwrap().join(".local/share"));
+        assert_eq!(default_profile_directory(), Some(data.join("rust-mail")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keyring_on_macos_is_the_keychain() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(store.vendor().starts_with("macOS Keychain"), "{}", store.vendor());
+    }
 
     #[test]
     fn stored_names_are_unchanged() {

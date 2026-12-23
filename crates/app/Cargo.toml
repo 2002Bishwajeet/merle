@@ -65,9 +65,12 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # `async-io`, not ksni's default `tokio`: that would switch zbus to tokio for GPUI's accesskit and
 # notify-rust too, which then panic on threads without a tokio runtime (Aviary, Cargo.toml).
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
-# The version GPUI already builds; its zbus 6 also closes a notification by id.
-notify-rust = "4.19"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# D-Bus on Linux, whose zbus 6 (the version GPUI already builds) also closes a notification by id;
+# the notification centre on macOS.
+notify-rust = "4.19"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
