@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Calls that build a colour from raw numbers.
 const COLOUR_CALLS: [&str; 13] = [
@@ -113,7 +113,7 @@ fn has_hex_colour(line: &str) -> bool {
     })
 }
 
-fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
+fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).expect("read the source directory") {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
@@ -124,9 +124,18 @@ fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The app's sources in the checkout the test runs in: nextest and `cargo test` start a test in its
+/// package root. A compile-time path would scan another checkout when a shared `CARGO_TARGET_DIR`
+/// reuses that checkout's binary, and pass a literal this checkout has.
+fn app_source() -> PathBuf {
+    std::env::current_dir()
+        .expect("the working directory exists")
+        .join("src")
+}
+
 #[test]
 fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source = app_source();
     let theme = source.join("theme");
     let mut files = Vec::new();
     rust_files(&source, &mut files);
@@ -144,6 +153,30 @@ fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
         offenders.is_empty(),
         "move these into crates/app/src/theme:\n{}",
         offenders.join("\n")
+    );
+}
+
+#[test]
+fn the_scan_reads_the_checkout_the_test_runs_in() {
+    let checkout = tempfile::tempdir().unwrap();
+    std::fs::create_dir(checkout.path().join("src")).unwrap();
+    std::fs::write(checkout.path().join("src/row.rs"), "div().gap(px(12.))\n").unwrap();
+    let scan = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals",
+        ])
+        .current_dir(checkout.path())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&scan.stdout),
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    assert!(
+        !scan.status.success() && said.contains("row.rs:1: div().gap(px(12.))"),
+        "{said}"
     );
 }
 
