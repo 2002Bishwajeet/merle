@@ -53,39 +53,7 @@ impl Store {
     /// draft save, or a trash or archive that found no mailbox to file the messages in.
     pub fn undo(&mut self, undo: &Undo) -> Result<()> {
         let tx = self.write()?;
-        let unclaimed = tx
-            .query_row(
-                &format!("SELECT {ACTION_COLUMNS}, o.moved FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"),
-                [undo.queued],
-                |row| {
-                    Ok((
-                        queued(row)?,
-                        row.get::<_, Option<String>>(8)?,
-                        row.get::<_, Option<String>>(12)?,
-                    ))
-                },
-            )
-            .optional()?;
-        match (unclaimed, &undo.reverse) {
-            (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
-                return Err(Error::Irreversible);
-            }
-            (Some((action, target, changed)), _) => {
-                tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
-                revert(
-                    &tx,
-                    undo.account,
-                    &action,
-                    target.as_deref(),
-                    &pairs(changed.as_deref()),
-                )?;
-            }
-            (None, Reverse::Queue(reverse)) => {
-                queue_in(&tx, undo.account, reverse)?;
-            }
-            (None, Reverse::Nothing) => {}
-            (None, Reverse::Impossible) => return Err(Error::Irreversible),
-        }
+        undo_in(&tx, undo)?;
         tx.commit()?;
         Ok(())
     }
@@ -342,6 +310,44 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// [`Store::undo`] in `tx`.
+pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
+    let unclaimed = tx
+        .query_row(
+            &format!("SELECT {ACTION_COLUMNS}, o.moved FROM outbox o WHERE o.id = ?1 AND o.claimed = 0"),
+            [undo.queued],
+            |row| {
+                Ok((
+                    queued(row)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(12)?,
+                ))
+            },
+        )
+        .optional()?;
+    match (unclaimed, &undo.reverse) {
+        (Some((action, target, _)), _) if !reverts_locally(&action, target.as_deref()) => {
+            return Err(Error::Irreversible);
+        }
+        (Some((action, target, changed)), _) => {
+            tx.execute("DELETE FROM outbox WHERE id = ?1", [undo.queued])?;
+            revert(
+                tx,
+                undo.account,
+                &action,
+                target.as_deref(),
+                &pairs(changed.as_deref()),
+            )?;
+        }
+        (None, Reverse::Queue(reverse)) => {
+            queue_in(tx, undo.account, reverse)?;
+        }
+        (None, Reverse::Nothing) => {}
+        (None, Reverse::Impossible) => return Err(Error::Irreversible),
+    }
+    Ok(())
 }
 
 /// The first draft id above every one tracked in `[from, below)`: the app's ids lie under
@@ -846,13 +852,22 @@ fn put_back(
     Ok(())
 }
 
-fn insert(
-    tx: &Transaction,
-    account: AccountId,
-    action: &Action,
-    filed_under: Option<&str>,
-    changed: &[Changed],
-) -> Result<u64> {
+/// An action in the outbox's columns, as [`queued`] reads them back.
+pub(crate) struct ActionColumns<'a> {
+    pub kind: &'static str,
+    pub mailbox: Option<&'a str>,
+    pub uid_validity: Option<u32>,
+    pub uids: Option<String>,
+    pub mode: Option<&'static str>,
+    pub flags: Option<u8>,
+    pub keywords: Option<String>,
+    pub target: Option<&'a str>,
+    pub draft: Option<u64>,
+    pub message: Option<&'a [u8]>,
+    pub message_ids: Option<String>,
+}
+
+pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> ActionColumns<'a> {
     let (kind, messages, mode, flags, target, draft, message) = match action {
         Action::CreateMailbox { name } => ("create", None, None, None, Some(name.as_str()), None, None),
         Action::RenameMailbox { to, .. } => ("rename", None, None, None, Some(to.as_str()), None, None),
@@ -867,21 +882,49 @@ fn insert(
         Action::Delete { messages } => ("delete", Some(messages), None, None, None, None, None),
         Action::Trash { messages } => ("trash", Some(messages), None, None, filed_under, None, None),
         Action::Archive { messages } => ("archive", Some(messages), None, None, filed_under, None, None),
-        Action::AppendDraft { draft, message, .. } => {
-            ("draft", None, None, None, None, Some(draft), Some(message))
-        }
+        Action::AppendDraft { draft, message, .. } => (
+            "draft",
+            None,
+            None,
+            None,
+            None,
+            Some(*draft),
+            Some(message.as_slice()),
+        ),
     };
     let (mailbox, message_ids) = match action {
         Action::MoveBack {
             from, message_ids, ..
-        } => (Some(from), Some(message_ids.join(" "))),
-        Action::RenameMailbox { from, .. } => (Some(from), None),
-        _ => (messages.map(|m| &m.mailbox), None),
+        } => (Some(from.as_str()), Some(message_ids.join(" "))),
+        Action::RenameMailbox { from, .. } => (Some(from.as_str()), None),
+        _ => (messages.map(|m| m.mailbox.as_str()), None),
     };
-    let uids = messages.map(|m| {
-        let uids: Vec<String> = m.uids.iter().map(|uid| uid.get().to_string()).collect();
-        uids.join(" ")
-    });
+    ActionColumns {
+        kind,
+        mailbox,
+        uid_validity: messages.map(|m| m.uid_validity.get()),
+        uids: messages.map(|m| {
+            let uids: Vec<String> = m.uids.iter().map(|uid| uid.get().to_string()).collect();
+            uids.join(" ")
+        }),
+        mode: mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
+        flags: flags.map(flag_bits),
+        keywords: flags.map(|f| f.keywords.join(" ")),
+        target,
+        draft,
+        message,
+        message_ids,
+    }
+}
+
+fn insert(
+    tx: &Transaction,
+    account: AccountId,
+    action: &Action,
+    filed_under: Option<&str>,
+    changed: &[Changed],
+) -> Result<u64> {
+    let columns = columns(action, filed_under);
     let changed: Vec<String> = changed
         .iter()
         .map(|(uid, message)| match uid {
@@ -895,24 +938,25 @@ fn insert(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
         params![
             account.0,
-            kind,
-            mailbox,
-            messages.map(|m| m.uid_validity.get()),
-            uids,
-            mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
-            flags.map(flag_bits),
-            flags.map(|f| f.keywords.join(" ")),
-            target,
-            draft,
-            message,
+            columns.kind,
+            columns.mailbox,
+            columns.uid_validity,
+            columns.uids,
+            columns.mode,
+            columns.flags,
+            columns.keywords,
+            columns.target,
+            columns.draft,
+            columns.message,
             (!changed.is_empty()).then(|| changed.join(" ")),
-            message_ids,
+            columns.message_ids,
         ],
         |row| row.get(0),
     )?)
 }
 
-fn queued(row: &Row) -> rusqlite::Result<Action> {
+/// The action in a row of [`ACTION_COLUMNS`], whose first is the row's id.
+pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
     let kind: String = row.get(1)?;
     match kind.as_str() {
         "draft" => {
