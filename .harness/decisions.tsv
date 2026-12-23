@@ -2,3 +2,4 @@ ts	phase	decision	why	evidence	result
 1797977309	start	new branch from origin/main	no remote branch	-	ok
 1797979674	impl	Bcc refused with encrypt; signed unencrypted mail verified only with own or accepted sender keys; Unchecked for undecrypted	protect() encrypts to sender/To/Cc only; Autocrypt keys unverified per app policy	crates/mcp/src/server.rs	mcp tests pass
 1797983431	fix	key-arg test gets a sign control call; helpers moved above first test	red-green: a_key_argument_is_refused and no_tool_reads_or_writes_the_recipient_allowlist passed on base	crates/mcp/tests/server.rs	mcp tests pass
+2026-12-23T06:04:53+05:30	fix	rebased onto origin/main, resolved conflicts with #416 attachments	main-sync failed: branch was behind main	crates/mcp/src/server.rs	clippy mcp+app clean, mcp tests 150 pass

@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
+    Acceptance, Account, AccountId, Address, Agents, Answer, AttachedFile, Connect, LocalDraft, MailboxId,
     MailboxRole, MessageId, PartBytes, Query,
 };
-use mail_mime::{AgentText, Draft, MessageReading, ParsedMessage, Pgp, TransferDecoder, build_message, display_address, parse};
-use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, SignatureStatus};
+use mail_mime::{AgentText, Draft, MessageReading, ParsedMessage, TransferDecoder, display_address, parse};
+use mail_pgp::{PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
