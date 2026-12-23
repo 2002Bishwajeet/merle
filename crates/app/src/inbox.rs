@@ -3425,7 +3425,12 @@ mod tests {
                 .map(|draft| draft.id)
         });
         assert_eq!(
-            (older, queued, adopted.is_some_and(|id| id > 42), copy_of == adopted),
+            (
+                older,
+                queued,
+                adopted.is_some_and(|id| id > 42),
+                copy_of == adopted
+            ),
             (Some(41), vec![(41, vec![saved(1)])], true, true)
         );
     }

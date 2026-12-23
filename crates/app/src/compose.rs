@@ -768,8 +768,7 @@ impl Compose {
 
     fn report(&self, problem: &str, cx: &mut App) {
         let problem = format!("The draft wasn't saved: {problem}");
-        self.mail
-            .update(cx, |_, cx| cx.emit(MailEvent::Problem(problem)));
+        self.mail.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem)));
     }
 
     fn save_to_server(&mut self, cx: &mut App) -> Task<()> {
@@ -2338,9 +2337,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn closing_the_window_before_typing_pauses_queues_the_save_to_the_server(
-        cx: &mut TestAppContext,
-    ) {
+    async fn closing_the_window_before_typing_pauses_queues_the_save_to_the_server(cx: &mut TestAppContext) {
         let (_directory, mail, account, window, compose) = typed_in(cx).await;
         drop(compose);
         cx.update_window(window, |_, window, _| window.remove_window())
