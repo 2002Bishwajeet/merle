@@ -1,6 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    App, FontWeight, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
 };
 
 use crate::theme::{self, StyledText as _, TextRole};
@@ -11,6 +11,7 @@ use crate::theme::{self, StyledText as _, TextRole};
 pub struct Avatar {
     initial: SharedString,
     tint: usize,
+    diameter: Rems,
 }
 
 impl Avatar {
@@ -19,7 +20,14 @@ impl Avatar {
         Self {
             initial: initial(name),
             tint: tint(address),
+            diameter: theme::avatar_size(),
         }
+    }
+
+    /// Draws the avatar at `diameter` rather than a list row's.
+    pub fn diameter(mut self, diameter: Rems) -> Self {
+        self.diameter = diameter;
+        self
     }
 }
 
@@ -46,7 +54,7 @@ impl RenderOnce for Avatar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         h_flex()
-            .size(theme::avatar_size())
+            .size(self.diameter)
             .flex_shrink_0()
             .justify_center()
             .rounded(theme.radius_full())
