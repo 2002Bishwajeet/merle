@@ -281,4 +281,5 @@ jobs:
       - name: Test the platform-neutral crates
         if: steps.scope.outputs.run == 'true'
         continue-on-error: ${{ matrix.os == 'windows-2025' }}
-        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp
+        # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.
+        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp -E 'not test(/(^|::)perf_/)'
