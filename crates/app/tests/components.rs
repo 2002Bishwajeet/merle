@@ -7,13 +7,15 @@ use app::components::{
     undo_toast,
 };
 use app::gallery::Gallery;
+use app::theme::TextRole;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Background, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScaledPixels,
-    SharedString, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions, actions,
+    SharedString, Styled as _, TestAppContext, TestSupportExt as _, Window, WindowBounds, WindowOptions,
+    actions,
 };
 
 actions!(bench, [Archive, Delete, Unbound]);
@@ -66,7 +68,7 @@ impl Render for Bench {
                     .trust(Trust::default())
                     .on_unsubscribe(move |_, _, _| unsubscribed.set(unsubscribed.get() + 1)),
             )
-            .child(EmptyState::new("No messages in Inbox.").action(
+            .child(EmptyState::empty("No messages in Inbox.").action(
                 "check-mail",
                 "Check for mail",
                 move |_, _, _| checked.set(checked.get() + 1),
@@ -183,6 +185,99 @@ async fn the_empty_state_runs_its_action(cx: &mut TestAppContext) {
     let (window, counts) = open_bench(cx).await;
     click(cx, window, "check-mail");
     assert_eq!(counts.checked.get(), 1);
+}
+
+const NOT_SYNCED: &str = "Inbox didn't sync. Last synced at 09:41.";
+
+/// Each empty state variant in a quarter of the window, the element `("pane", index)`.
+struct Panes {
+    retried: Rc<Cell<usize>>,
+}
+
+impl Render for Panes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let retried = self.retried.clone();
+        let states = [
+            EmptyState::quiet(app::KEY_HINT),
+            EmptyState::empty("No drafts"),
+            EmptyState::zero("Archived mail is in Archive"),
+            EmptyState::error(NOT_SYNCED, "retry", move |_, _, _| retried.set(retried.get() + 1)),
+        ];
+        h_flex()
+            .size_full()
+            .children(states.into_iter().enumerate().map(|(index, state)| {
+                v_flex()
+                    .id(("pane", index))
+                    .test_support()
+                    .flex_1()
+                    .h_full()
+                    .child(state)
+            }))
+    }
+}
+
+async fn open_panes(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<Cell<usize>>) {
+    init(cx);
+    let retried = Rc::new(Cell::new(0));
+    let shared = retried.clone();
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(options(), cx, move |_, cx| cx.new(|_| Panes { retried: shared }))
+    });
+    let (window, _) = opening.await.expect("open the panes window");
+    render(cx, window);
+    (window, retried)
+}
+
+#[gpui_kit::test]
+async fn each_empty_state_variant_is_centred_on_its_pane(cx: &mut TestAppContext) {
+    let (window, _) = open_panes(cx).await;
+    let labels = [app::KEY_HINT, "No drafts", "You're all caught up", NOT_SYNCED];
+    let off_centre: Vec<(f32, f32)> = cx
+        .update_window(window, |_, window, _| {
+            labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let pane = window.find(("pane", index)).bounds().center();
+                    let state = window
+                        .within(("pane", index))
+                        .find_by_label(label)
+                        .bounds()
+                        .center();
+                    (
+                        f32::from(state.x - pane.x).abs().round(),
+                        f32::from(state.y - pane.y).abs().round(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(off_centre, vec![(0., 0.); 4]);
+}
+
+#[gpui_kit::test]
+async fn inbox_zero_says_you_are_all_caught_up_at_16_500_over_one_mute_line(cx: &mut TestAppContext) {
+    let (window, _) = open_panes(cx).await;
+    let (height, expected) = cx
+        .update_window(window, |_, window, cx| {
+            let block = window
+                .within(("pane", 2usize))
+                .find_by_label("You're all caught up");
+            let rem = window.rem_size();
+            let expected = TextRole::PaneTitle.line_height().to_pixels(rem)
+                + cx.theme().spacing_tokens().xs
+                + TextRole::Chrome.line_height().to_pixels(rem);
+            (block.bounds().size.height, expected)
+        })
+        .unwrap();
+    assert_eq!(height, expected);
+}
+
+#[gpui_kit::test]
+async fn the_error_state_retries(cx: &mut TestAppContext) {
+    let (window, retried) = open_panes(cx).await;
+    click(cx, window, "retry");
+    assert_eq!(retried.get(), 1);
 }
 
 #[gpui_kit::test]

@@ -148,6 +148,8 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
+    /// When its sync last caught up with the server, since the app started.
+    pub synced_at: Option<SystemTime>,
     worker: Option<Worker>,
 }
 
@@ -915,6 +917,7 @@ impl Mail {
                 account,
                 status: Status::NoPassword,
                 progress: None,
+                synced_at: None,
                 worker: None,
             });
             if let Some(password) = password {
@@ -1584,6 +1587,18 @@ impl Mail {
         self.body(account, message)
     }
 
+    /// Wakes `account`'s sync to connect again now rather than after its pause, and shows it
+    /// connecting. After a network failure the worker skips the rest of the pause.
+    pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let Some(worker) = self.worker(account) else {
+            return;
+        };
+        worker.wake.notify_one();
+        self.set_status(account, Status::Syncing);
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+    }
+
     /// The next page of `search`, `account`'s "Search on server", on a connection of its own.
     pub fn search_server(&mut self, account: AccountId, search: ServerSearch, cx: &App) -> Task<ServerPage> {
         #[cfg(test)]
@@ -1936,6 +1951,7 @@ impl Mail {
                     account,
                     status: Status::NoPassword,
                     progress: None,
+                    synced_at: None,
                     worker: None,
                 });
                 self.accounts.len() - 1
@@ -1975,13 +1991,18 @@ impl Mail {
                         }
                         SyncEvent::TooLarge { .. } => continue,
                     };
-                    if status == Status::UpToDate {
+                    let caught_up = status == Status::UpToDate;
+                    if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                     }
                     self.set_status(account, status);
-                    let state = self.accounts.iter_mut().find(|state| state.account.id == account);
-                    if let (Some(progress), Some(state)) = (progress, state) {
-                        state.progress = Some(progress);
+                    if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+                        if let Some(progress) = progress {
+                            state.progress = Some(progress);
+                        }
+                        if caught_up {
+                            state.synced_at = Some(SystemTime::now());
+                        }
                     }
                 }
                 Report::Stopped(account, status) => {
@@ -4099,6 +4120,26 @@ pub(crate) mod tests {
             ((state.status.clone(), state.worker.is_some()), kept)
         });
         assert_eq!((started, kept), ((Status::Syncing, true), None));
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn retrying_sync_wakes_the_worker_and_shows_it_connecting(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let (status, woken) = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.set_status(account.id, Status::Offline);
+            mail.retry_sync(account.id, cx);
+            let wake = mail.worker(account.id).unwrap().wake.clone();
+            let mut notified = std::pin::pin!(wake.notified());
+            let mut waker = std::task::Context::from_waker(std::task::Waker::noop());
+            let woken = notified.as_mut().poll(&mut waker).is_ready();
+            (mail.accounts()[0].status.clone(), woken)
+        });
+        assert_eq!((status, woken), (Status::Syncing, true));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
