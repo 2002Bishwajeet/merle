@@ -5,6 +5,9 @@ use std::time::Duration;
 pub enum Error {
     #[error("network error: {0}")]
     Network(String),
+    /// The server's certificate didn't pass the check, so nothing was sent to it.
+    #[error("certificate refused: {0}")]
+    Certificate(String),
     #[error("authentication failed: {0}")]
     Auth(String),
     /// The server asked to be left alone for a while: for `wait` when it named how long.
@@ -56,7 +59,7 @@ impl Error {
     }
 
     pub(crate) fn ends_session(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Auth(_)) || self.is_busy()
+        matches!(self, Self::Network(_) | Self::Certificate(_) | Self::Auth(_)) || self.is_busy()
     }
 }
 

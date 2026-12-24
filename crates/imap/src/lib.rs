@@ -105,7 +105,7 @@ impl Session {
         let stream = TlsConnector::from(tls)
             .connect(server_name, tcp)
             .await
-            .map_err(network)?;
+            .map_err(handshake)?;
         Self::start(stream).await
     }
 }
@@ -1047,6 +1047,15 @@ fn error(err: ImapClientError) -> Error {
 #[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn network(err: io::Error) -> Error {
     Error::Network(err.to_string())
+}
+
+/// Tells a certificate that didn't pass the check from a connection that broke.
+fn handshake(err: io::Error) -> Error {
+    let refused = err.get_ref().and_then(|err| err.downcast_ref::<rustls::Error>());
+    match refused {
+        Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate(err.to_string()),
+        _ => network(err),
+    }
 }
 
 #[cfg(test)]

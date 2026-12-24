@@ -7,11 +7,12 @@ use engine::MailboxRole;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
-    Window, div, ease_out_quint, img,
+    Animation, AnimationExt as _, App, AppContext as _, ClickEvent, Context, DevicePixels, Hsla,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    TestSupportExt as _, Window, div, ease_out_quint, img,
 };
+use image::imageops::FilterType;
 use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::assets::Etching;
@@ -179,11 +180,11 @@ struct EtchingArt {
 
 impl RenderOnce for EtchingArt {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tint = theme::etching_tint(cx.theme());
-        let id = SharedString::from(format!("etching/{:?}", self.etching));
-        let art = window.use_keyed_state(id, cx, |_, cx| Art::new(cx));
-        art.update(cx, |art, cx| art.draw(self.etching, tint, cx));
-        let image = art.read(cx).shown.as_ref().map(|(_, image)| image.clone());
+        let print = Print {
+            tint: theme::etching_tint(cx.theme()),
+            size: None,
+        };
+        let image = printed(self.etching, print, window, cx);
         let width = theme::etching_width(self.etching) * self.layout.art_scale;
         let centre = self.layout.art;
         div().children(image.map(|image| {
@@ -209,10 +210,31 @@ impl RenderOnce for EtchingArt {
     }
 }
 
-/// The one etching on screen, decoded in its tint while it is drawn and dropped with the element.
+/// What an etching is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Print {
+    pub tint: Hsla,
+    /// How large to scale it, or as its file has it. The renderer skips lines when it shrinks one.
+    pub size: Option<Size<DevicePixels>>,
+}
+
+/// `etching` as `print`, once it is decoded; drawn anew then. It goes with the element that asks.
+pub(crate) fn printed(
+    etching: Etching,
+    print: Print,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let id = SharedString::from(format!("etching/{etching:?}"));
+    let art = window.use_keyed_state(id, cx, |_, cx| Art::new(cx));
+    art.update(cx, |art, cx| art.draw(etching, print, cx));
+    art.read(cx).shown.as_ref().map(|(_, image)| image.clone())
+}
+
+/// The one etching on screen, decoded as its print while it is drawn and dropped with the element.
 struct Art {
-    shown: Option<(Hsla, Arc<RenderImage>)>,
-    loading: Option<(Hsla, Task<()>)>,
+    shown: Option<(Print, Arc<RenderImage>)>,
+    loading: Option<(Print, Task<()>)>,
     _release: Subscription,
 }
 
@@ -229,14 +251,14 @@ impl Art {
         }
     }
 
-    /// Decodes `etching` in `tint` unless it is here or on its way. The one in the last theme's
+    /// Decodes `etching` as `print` unless it is here or on its way. The one in the last theme's
     /// tint stays up until then.
-    fn draw(&mut self, etching: Etching, tint: Hsla, cx: &mut Context<Self>) {
-        let latest = self.loading.as_ref().map(|(tint, _)| *tint);
-        if latest.or(self.shown.as_ref().map(|(tint, _)| *tint)) == Some(tint) {
+    fn draw(&mut self, etching: Etching, print: Print, cx: &mut Context<Self>) {
+        let latest = self.loading.as_ref().map(|(print, _)| *print);
+        if latest.or(self.shown.as_ref().map(|(print, _)| *print)) == Some(print) {
             return;
         }
-        let decoding = cx.background_spawn(async move { decode(etching, tint) });
+        let decoding = cx.background_spawn(async move { decode(etching, print) });
         let task = cx.spawn(async move |this, cx| {
             let image = decoding.await;
             this.update(cx, |this, cx| {
@@ -245,23 +267,26 @@ impl Art {
                     log::warn!("the etching {etching:?} doesn't decode");
                     return;
                 };
-                if let Some((_, old)) = this.shown.replace((tint, image)) {
+                if let Some((_, old)) = this.shown.replace((print, image)) {
                     cx.drop_image(old, None);
                 }
                 cx.notify();
             })
             .ok();
         });
-        self.loading = Some((tint, task));
+        self.loading = Some((print, task));
     }
 }
 
-/// `etching` in `tint`, as see-through as its paper is bare.
-fn decode(etching: Etching, tint: Hsla) -> Option<Arc<RenderImage>> {
-    let ink = image::load_from_memory_with_format(etching.webp(), ImageFormat::WebP)
-        .ok()?
-        .into_luma8();
-    let tint = gpui_kit::Rgba::from(tint);
+/// `etching` as `print`, as see-through as its paper is bare.
+fn decode(etching: Etching, print: Print) -> Option<Arc<RenderImage>> {
+    let mut ink = image::load_from_memory_with_format(etching.webp(), ImageFormat::WebP).ok()?;
+    if let Some(size) = print.size {
+        let (width, height) = (size.width.0.try_into().ok()?, size.height.0.try_into().ok()?);
+        ink = ink.resize_exact(width, height, FilterType::Lanczos3);
+    }
+    let ink = ink.into_luma8();
+    let tint = gpui_kit::Rgba::from(print.tint);
     let [red, green, blue] = [tint.r, tint.g, tint.b].map(channel);
     let tinted = RgbaImage::from_fn(ink.width(), ink.height(), |x, y| {
         let dark = ink.get_pixel(x, y).0[0];
@@ -353,6 +378,8 @@ impl RenderOnce for NoMatch {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::size;
+
     use super::*;
 
     #[test]
@@ -377,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn every_etching_decodes_in_the_tint_with_its_paper_clear() {
+    fn every_etching_decodes_in_its_tint_and_size_with_its_paper_clear() {
         let tint = Hsla::from(gpui_kit::Rgba {
             r: 1.,
             g: 0.,
@@ -392,8 +419,15 @@ mod tests {
             Etching::Towers,
             Etching::Stryge,
             Etching::Smoke,
+            Etching::Bridge,
         ] {
-            let image = decode(etching, tint).expect("a WebP");
+            let size = size(DevicePixels(340), DevicePixels(272));
+            let print = Print {
+                tint,
+                size: Some(size),
+            };
+            let image = decode(etching, print).expect("a WebP");
+            assert_eq!(image.size(0), size, "{etching:?}");
             let pixels: Vec<&[u8]> = image.as_bytes(0).expect("a frame").chunks(4).collect();
             let darkest = pixels.iter().map(|pixel| pixel[3]).max();
             assert!(

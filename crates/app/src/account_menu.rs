@@ -1,0 +1,271 @@
+//! The account button in the top bar and its menu (docs/DESIGN.md, "Shell"): who is shown, the
+//! other accounts, and the one way to add another from the mail.
+
+use engine::AccountId;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::{
+    Anchor, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, TestSupportExt as _, WeakEntity, div, prelude::FluentBuilder as _,
+};
+
+use crate::account_trouble::Trouble;
+use crate::components::{Avatar, address_line, address_lines};
+use crate::inbox::{AddAccount, Inbox};
+use crate::mail::AccountState;
+use crate::theme::{self, StyledText as _, TextRole};
+
+/// An account as the menu shows it.
+#[derive(Clone)]
+struct Card {
+    id: AccountId,
+    title: SharedString,
+    email: SharedString,
+    /// Whether the user named the account; two of them can share the name their mail goes out with.
+    named: bool,
+    trouble: Option<Trouble>,
+}
+
+impl Card {
+    fn new(state: &AccountState) -> Self {
+        Self {
+            id: state.account.id,
+            title: state.title().into(),
+            email: state.email().into(),
+            named: state.account.name.as_ref().is_some_and(|name| !name.is_empty()),
+            trouble: Trouble::of(state),
+        }
+    }
+
+    /// The address, unless it is the title already.
+    fn address(&self) -> Option<&SharedString> {
+        (self.title != self.email).then_some(&self.email)
+    }
+
+    fn spoken(&self) -> SharedString {
+        [
+            Some(&self.title),
+            self.address(),
+            self.trouble.as_ref().map(|trouble| &trouble.text),
+        ]
+        .into_iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+        .into()
+    }
+
+    /// The account the window shows, at the top of the menu.
+    fn head(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let (size, _) = theme::accounts::menu_avatars();
+        let title = div().text_role(TextRole::PaneTitle);
+        h_flex()
+            .gap(space.md)
+            .py(space.sm)
+            .child(Avatar::new(&self.title, &self.email).large(size, TextRole::ViewTitle))
+            .child(
+                v_flex()
+                    .w(theme::accounts::menu_text_width(size))
+                    .map(|words| match self.address() {
+                        Some(address) => words.child(title.truncate().child(self.title.clone())).child(
+                            address_lines(address)
+                                .text_role(TextRole::Chrome)
+                                .text_color(theme.muted_foreground),
+                        ),
+                        None => words.child(address_lines(&self.email).text_role(TextRole::PaneTitle)),
+                    })
+                    .children(self.trouble.as_ref().map(|trouble| trouble.brief_line(cx))),
+            )
+    }
+
+    /// Another account. Its trouble takes the place of its address, and the address that of a name
+    /// the user didn't give it.
+    fn row(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (_, size) = theme::accounts::menu_avatars();
+        menu_row(
+            Avatar::new(&self.title, &self.email),
+            v_flex()
+                .w(theme::accounts::menu_text_width(size))
+                .child(match self.address() {
+                    Some(_) if self.named || self.trouble.is_none() => div()
+                        .truncate()
+                        .text_role(TextRole::List)
+                        .child(self.title.clone()),
+                    _ => address_line(&self.email).text_role(TextRole::List),
+                })
+                .map(|words| match (&self.trouble, self.address()) {
+                    (Some(trouble), _) => words.child(trouble.brief_line(cx)),
+                    (None, Some(address)) => words.child(
+                        address_line(address)
+                            .text_role(TextRole::Chrome)
+                            .text_color(theme.muted_foreground),
+                    ),
+                    (None, None) => words,
+                }),
+            cx,
+        )
+    }
+}
+
+/// A 52 px row of the menu: a 32 px circle and what it stands for.
+fn menu_row(circle: impl IntoElement, words: impl IntoElement, cx: &App) -> gpui_kit::Div {
+    h_flex()
+        .min_h(theme::accounts::menu_row_height())
+        .gap(cx.theme().spacing_tokens().md)
+        .child(circle)
+        .child(words)
+}
+
+/// The avatar of `shown`, or of the first account while the window shows several, over the menu.
+/// The dot says that account needs the user.
+pub(crate) fn account_button(
+    accounts: &[AccountState],
+    shown: Option<AccountId>,
+    inbox: WeakEntity<Inbox>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let mut others: Vec<Card> = accounts.iter().map(Card::new).collect();
+    let face = others.iter().position(|card| Some(card.id) == shown).unwrap_or(0);
+    let head = (face < others.len()).then(|| others.remove(face));
+    let button = Button::new("account").ghost().accessibility_label("Accounts");
+    let button = match &head {
+        Some(card) => {
+            let urgent = card.trouble.as_ref().filter(|trouble| trouble.urgent);
+            let (size, ring) = theme::accounts::trouble_dot();
+            let inset = theme::accounts::trouble_dot_inset();
+            let tooltip = match &card.trouble {
+                Some(trouble) => format!("{}. {}", card.email, trouble.text).into(),
+                None => card.email.clone(),
+            };
+            button
+                .size(theme::accounts::button_size())
+                .p_0()
+                .rounded(theme.radius_full())
+                .tooltip(tooltip)
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Avatar::new(&card.title, &card.email).diameter(theme::accounts::button_avatar()),
+                        )
+                        .when(urgent.is_some(), |face| {
+                            face.child(
+                                div()
+                                    .id("account-trouble")
+                                    .test_support()
+                                    .absolute()
+                                    .top(inset)
+                                    .right(inset)
+                                    .size(size)
+                                    .p(ring)
+                                    .rounded(theme.radius_full())
+                                    .bg(theme.sidebar)
+                                    .child(div().size_full().rounded(theme.radius_full()).bg(theme.danger)),
+                            )
+                        }),
+                )
+        }
+        None => button.icon(Icon::new(IconName::CircleUser)).tooltip("Accounts"),
+    };
+    button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        let show = |card: &Card| {
+            let (inbox, id) = (inbox.clone(), card.id);
+            move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, cx: &mut App| {
+                inbox
+                    .update(cx, |inbox, cx| inbox.show_inbox_of(id, window, cx))
+                    .ok();
+            }
+        };
+        let menu = menu
+            .min_w(theme::accounts::menu_width())
+            .max_w(theme::accounts::menu_width())
+            .max_h(theme::accounts::menu_max_height())
+            .scrollable(true);
+        let menu = match head.clone() {
+            Some(card) => {
+                let (spoken, on_click) = (card.spoken(), show(&card));
+                let (id, trouble) = (card.id, card.trouble.clone());
+                let menu = menu.item(
+                    PopupMenuItem::element(move |_, cx| card.head(cx))
+                        .accessibility_label(spoken)
+                        .on_click(on_click),
+                );
+                match trouble {
+                    Some(trouble) => menu.item(fix_item(id, &trouble, &inbox)),
+                    None => menu,
+                }
+                .separator()
+            }
+            None => menu,
+        };
+        others
+            .iter()
+            .fold(menu, |menu, card| {
+                let (spoken, on_click, card) = (card.spoken(), show(card), card.clone());
+                menu.item(
+                    PopupMenuItem::element(move |_, cx| card.row(cx))
+                        .accessibility_label(spoken)
+                        .on_click(on_click),
+                )
+            })
+            .item(add_item())
+    })
+}
+
+/// What ends the shown account's trouble, drawn as a button under its address.
+fn fix_item(account: AccountId, trouble: &Trouble, inbox: &WeakEntity<Inbox>) -> PopupMenuItem {
+    let (fix, inbox) = (trouble.fix, inbox.clone());
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let (avatar, _) = theme::accounts::menu_avatars();
+        h_flex().py(space.xs).pl(avatar).child(
+            h_flex()
+                .ml(space.md)
+                .h(theme::control_height())
+                .px(space.md)
+                .rounded(theme::accounts::small_radius())
+                .border_1()
+                .border_color(theme::accounts::button_edge(theme))
+                .text_role(TextRole::Label)
+                .font_weight(FontWeight::MEDIUM)
+                .child(fix.label()),
+        )
+    })
+    .accessibility_label(fix.label())
+    .on_click(move |_, window, cx| {
+        inbox
+            .update(cx, |inbox, cx| inbox.fix_account(account, fix, window, cx))
+            .ok();
+    })
+}
+
+fn add_item() -> PopupMenuItem {
+    PopupMenuItem::element(|_, cx| {
+        let theme = cx.theme();
+        let (_, size) = theme::accounts::menu_avatars();
+        let plus = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .rounded(theme.radius_full())
+            .bg(theme.muted)
+            .child(Icon::new(IconName::Plus));
+        menu_row(plus, div().text_role(TextRole::List).child("Add account"), cx)
+    })
+    .accessibility_label("Add account")
+    .action(Box::new(AddAccount))
+}

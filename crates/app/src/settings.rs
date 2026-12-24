@@ -1,7 +1,10 @@
 //! Settings (#26, #263): one view per area, shown in the sheet while the sidebar lists the
 //! areas. Each section is a label column beside a panel of controls (docs/DESIGN.md, "Settings").
-//! Every control saves itself and says so; account edits go through a dialog with one Save. The
+//! Every control saves itself and says so; `accounts` lists the accounts, whose edits get a page of
+//! their own. The
 //! notification switches are the tray menu's, kept with the notification queue (#22).
+
+mod accounts;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,20 +12,19 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, Category, DEFAULT_MAX_BODY, Density,
-    LEARN_FROM, Protocol, Settings, UpdateChannel, is_valid_email,
+    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, Category, Density, Settings,
+    UpdateChannel, is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
     ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
@@ -31,11 +33,11 @@ use gpui_kit::{
 use mail_pgp::{Fingerprint, PublicKey, own_encryption_key, own_signing_key};
 use mail_smime::Certificate;
 
+use crate::account_trouble::Fix;
 use crate::agents;
 use crate::attachments::download_dir;
-use crate::components::Avatar;
 use crate::desktop;
-use crate::mail::{AccountState, Mail};
+use crate::mail::Mail;
 use crate::openpgp::{ContactKey, origin_label, usable};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::update;
@@ -92,6 +94,8 @@ pub enum SettingsEvent {
     Close,
     AddAccount,
     EditAccount(AccountId),
+    /// Do what ends the account's trouble.
+    FixAccount(AccountId, Fix),
 }
 
 /// A settings area: one view each, listed in the sidebar while Settings is open.
@@ -178,6 +182,7 @@ pub struct SettingsScreen {
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
     checks: HashMap<AccountId, Check>,
+    renaming: Option<accounts::Renaming>,
     keys: Vec<PublicKey>,
     /// The user's own S/MIME certificates.
     certificates: Vec<Certificate>,
@@ -236,6 +241,7 @@ impl SettingsScreen {
             area: Area::default(),
             saved: None,
             checks: HashMap::new(),
+            renaming: None,
             keys: Vec::new(),
             certificates: Vec::new(),
             contact_certificates: Rc::from([]),
@@ -262,6 +268,7 @@ impl SettingsScreen {
     pub fn show(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.area = area;
         self.saved = None;
+        self.renaming = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -366,7 +373,7 @@ impl SettingsScreen {
             let this = this.clone();
             alert
                 .title(format!("Remove \u{201c}{label}\u{201d}?"))
-                .description("Its mail is deleted from this computer and its password from the keyring. Mail on the server stays.")
+                .description("Its mail is deleted from this computer and its password from the keychain. The mail on the server stays.")
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
@@ -376,39 +383,6 @@ impl SettingsScreen {
                     true
                 })
         });
-    }
-
-    /// Asks what to call `account` in a dialog, with `name` filled in, and renames it.
-    fn ask_name(
-        &mut self,
-        account: AccountId,
-        (name, email): (SharedString, SharedString),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name).placeholder(email));
-        let (this, field) = (cx.entity().downgrade(), input.clone());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, input) = (this.clone(), field.clone());
-            alert
-                .title("Rename account")
-                .description(Input::new(&field).aria_label("Account name"))
-                .ok_text("Save")
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().to_string();
-                    let renamed = this.update(cx, |this, cx| {
-                        this.mail
-                            .update(cx, |mail, cx| mail.rename_account(account, &name, cx))
-                    });
-                    if let Ok(Err(problem)) = renamed {
-                        window.push_notification(problem, cx);
-                    }
-                    true
-                })
-        });
-        input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn remove(&mut self, account: AccountId, cx: &mut Context<Self>) {
@@ -730,247 +704,6 @@ impl SettingsScreen {
         });
         self.reload_keys(cx);
         cx.notify();
-    }
-
-    fn accounts(&self, cx: &Context<Self>) -> Vec<Section> {
-        let rows: Vec<AnyElement> = self
-            .mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|state| self.account_row(state, cx))
-            .collect();
-        let accounts = Section::new("Accounts")
-            .description("The accounts Merle syncs. Passwords stay in the system keyring.")
-            .children(rows)
-            .child(
-                h_flex().child(
-                    Button::new("settings-add-account")
-                        .outline()
-                        .icon(Icon::new(IconName::Plus))
-                        .label("Add account")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::AddAccount))),
-                ),
-            );
-        let sizes = [
-            (10 * MIB, "10 MB"),
-            (DEFAULT_MAX_BODY, "50 MB"),
-            (200 * MIB, "200 MB"),
-            (u64::MAX, "Any size"),
-        ]
-        .map(|(bytes, label)| (bytes, label, format!("max-body-{bytes}")));
-        let downloads = Section::new("Downloads")
-            .description("A larger message waits in the reader until you download it.")
-            .child(labelled(
-                "Download messages up to",
-                self.segmented(
-                    "max-body",
-                    |settings| settings.max_body,
-                    sizes,
-                    |settings, bytes| settings.max_body = bytes,
-                    cx,
-                ),
-                cx,
-            ));
-        let mut sections = vec![accounts, downloads, self.categories(cx)];
-        sections.extend(self.junk(cx));
-        sections
-    }
-
-    /// The categories of Inbox mail: what each is called and whether it has a tab.
-    fn categories(&self, cx: &Context<Self>) -> Section {
-        let categories = &self.mail.read(cx).settings().categories;
-        let fields = self.category_names.iter().map(|&(category, ref name)| {
-            let key = category.key();
-            let input = div()
-                .id(SharedString::from(format!("category-name-{key}")))
-                .test_support()
-                .w(theme::category_name_width())
-                .child(
-                    Input::new(name)
-                        .aria_label(format!("Name of {}", category.label()))
-                        .min_h(theme::form_control_height()),
-                );
-            let shown = self.toggle(
-                format!("category-on-{key}"),
-                categories.is_on(category),
-                category != Category::Primary,
-                move |settings, on| settings.categories.turn_on(category, on),
-                cx,
-            );
-            Field::new(category.label()).control(
-                h_flex()
-                    .gap(cx.theme().spacing_tokens().md)
-                    .child(input)
-                    .child(shown),
-            )
-        });
-        Section::new("Inbox categories")
-            .description("Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category you turn off is listed in Primary.")
-            .children(fields)
-            .child(
-                Field::new("Write categories to the server")
-                    .description("Adds a keyword such as $RM-Promotions to mail it sorts from now on, for your other mail apps.")
-                    .control(self.toggle(
-                        "categories-on-server",
-                        categories.on_server,
-                        true,
-                        |settings, on| settings.categories.on_server = on,
-                        cx,
-                    )),
-            )
-    }
-
-    /// How each account tells junk from good mail. A POP3 account has no junk filter.
-    fn junk(&self, cx: &Context<Self>) -> Option<Section> {
-        let mail = self.mail.read(cx);
-        let junk = &mail.settings().junk;
-        let filtered: Vec<_> = mail
-            .accounts()
-            .iter()
-            .filter(|state| matches!(state.account.protocol, Protocol::Imap))
-            .collect();
-        if filtered.is_empty() {
-            return None;
-        }
-        let several = mail.accounts().len() > 1;
-        let fields = filtered.into_iter().flat_map(|state| {
-            let id = state.account.id;
-            let title = |what: &str| match several {
-                true => format!("{what} for {}", state.label()),
-                false => what.to_owned(),
-            };
-            [
-                Field::new(title("Move junk out of the Inbox"))
-                    .description("Merle judges new mail by what you marked as junk and as not junk.")
-                    .control(self.toggle(
-                        SharedString::from(format!("junk-filter-{}", id.0)),
-                        junk.filters(id),
-                        true,
-                        move |settings, on| settings.junk.set_filter(id, on),
-                        cx,
-                    )),
-                Field::new(title("Trust the server's verdict"))
-                    .description("Goes by the X-Spam headers your mail server adds. Leave this off if it adds none: a sender can write them too.")
-                    .control(self.toggle(
-                        SharedString::from(format!("junk-trust-{}", id.0)),
-                        junk.trusts_server(id),
-                        true,
-                        move |settings, on| settings.junk.trust_server(id, on),
-                        cx,
-                    )),
-            ]
-        });
-        let section = Section::new("Junk mail")
-            .description(format!(
-                "Merle learns on this computer, once you have marked {LEARN_FROM} messages as junk and {LEARN_FROM} as not junk. Mail from people you wrote to never moves.",
-            ))
-            .children(fields);
-        Some(section)
-    }
-
-    /// An account as a row: its avatar, name, address and sync status, and a menu of what can be
-    /// done to it, with Remove last.
-    fn account_row(&self, state: &AccountState, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let id = state.account.id;
-        let (label, email) = (state.label(), state.email());
-        let status = state.status_line().unwrap_or_else(|| "Up to date".to_owned());
-        let line = match state.account.name {
-            Some(_) => format!("{email} \u{b7} {status}"),
-            None => status,
-        };
-        let check: Option<(SharedString, bool)> = match self.checks.get(&id) {
-            Some(Check::Running) => Some(("Connecting\u{2026}".into(), false)),
-            Some(Check::Passed) => Some(("Connected. The server accepted the login.".into(), false)),
-            Some(Check::Failed(error)) => Some((error.clone(), true)),
-            None => None,
-        };
-        let menu = self.account_menu(state, cx);
-        h_flex()
-            .id(SharedString::from(format!("account-{}", id.0)))
-            .test_support()
-            .w_full()
-            .items_start()
-            .gap(space.md)
-            .child(Avatar::new(&label, &email))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_role(TextRole::Label).truncate().child(label))
-                    .child(
-                        div()
-                            .text_role(TextRole::Chrome)
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(line),
-                    )
-                    .when_some(check, |column, (line, failed)| {
-                        column.child(
-                            div()
-                                .id(SharedString::from(format!("account-check-{}", id.0)))
-                                .test_support()
-                                .text_role(TextRole::Chrome)
-                                .text_color(if failed {
-                                    theme.danger
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .child(line),
-                        )
-                    }),
-            )
-            .child(menu)
-            .into_any_element()
-    }
-
-    /// The account's `⋯` menu: test the connection, edit its servers, rename it, and last, apart
-    /// and in `error`, remove it.
-    fn account_menu(&self, state: &AccountState, cx: &Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let id = state.account.id;
-        let label: SharedString = state.label().into();
-        let named: (SharedString, SharedString) = (
-            state.account.name.clone().unwrap_or_default().into(),
-            state.email().into(),
-        );
-        let testing = matches!(self.checks.get(&id), Some(Check::Running));
-        Button::new(SharedString::from(format!("account-menu-{}", id.0)))
-            .ghost()
-            .icon(Icon::new(IconName::Ellipsis))
-            .accessibility_label(format!("{label} actions"))
-            .tooltip("Account actions")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (label, named) = (label.clone(), named.clone());
-                let item = |name: &str, text: &'static str| {
-                    menu_item(format!("{name}-account-{}", id.0).into(), text, name == "remove")
-                };
-                menu.item(
-                    item("test", "Test connection")
-                        .disabled(testing)
-                        .on_click(on_screen(&this, move |this, _, cx| this.check(id, cx))),
-                )
-                .item(
-                    item("edit", "Edit servers\u{2026}").on_click(on_screen(&this, move |_, _, cx| {
-                        cx.emit(SettingsEvent::EditAccount(id));
-                    })),
-                )
-                .item(
-                    item("rename", "Rename\u{2026}").on_click(on_screen(&this, move |this, window, cx| {
-                        this.ask_name(id, named.clone(), window, cx);
-                    })),
-                )
-                .separator()
-                .item(item("remove", "Remove account\u{2026}").on_click(on_screen(
-                    &this,
-                    move |this, window, cx| {
-                        this.confirm_remove(id, label.clone(), window, cx);
-                    },
-                )))
-            })
-            .into_any_element()
     }
 
     fn appearance(&self, cx: &Context<Self>) -> Vec<Section> {
@@ -1531,12 +1264,6 @@ impl Section {
         self.children.push(child.into_any_element());
         self
     }
-
-    pub(crate) fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.children
-            .extend(children.into_iter().map(IntoElement::into_any_element));
-        self
-    }
 }
 
 impl RenderOnce for Section {
@@ -1657,18 +1384,6 @@ pub(crate) fn segment(id: impl Into<SharedString>, label: &'static str, chosen: 
         .selected(chosen)
         .bg(fill)
         .text_color(text)
-}
-
-/// A menu item drawn as its label and found by `id`, in `error` when it destroys something.
-fn menu_item(id: SharedString, label: &'static str, destroys: bool) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, cx| {
-        div()
-            .id(id.clone())
-            .test_support()
-            .when(destroys, |item| item.text_color(cx.theme().danger))
-            .child(label)
-    })
-    .accessibility_label(label)
 }
 
 /// A menu item's click handler that runs `action` on the settings view while it is open, with the
@@ -2180,9 +1895,10 @@ fn spaced(fingerprint: &str) -> String {
 }
 
 impl Render for SettingsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accounts = (self.area == Area::Accounts).then(|| self.accounts(window, cx));
         let sections = match self.area {
-            Area::Accounts => self.accounts(cx),
+            Area::Accounts => Vec::new(),
             Area::Appearance => self.appearance(cx),
             Area::Notifications => self.notifications(cx),
             Area::Compose => self.compose(cx),
@@ -2202,17 +1918,27 @@ impl Render for SettingsScreen {
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
             .size_full()
             .overflow_y_scroll()
-            .p(space.xl)
+            .map(|view| match self.area {
+                Area::Accounts => {
+                    let (side, top) = theme::accounts::settings_inset();
+                    view.px(side).pt(top).pb(side)
+                }
+                _ => view.p(space.xl),
+            })
             .text_color(theme.foreground)
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(theme::settings_label_width() + space.xl + theme::settings_panel_width())
+                    .map(|content| match self.area {
+                        Area::Accounts => content.max_w(theme::accounts::settings_width()),
+                        _ => content
+                            .max_w(theme::settings_label_width() + space.xl + theme::settings_panel_width()),
+                    })
                     .child(
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .pb(space.xl)
+                            .pb(if accounts.is_some() { space.sm } else { space.xl })
                             .child(
                                 div()
                                     .id("settings-title")
@@ -2233,6 +1959,7 @@ impl Render for SettingsScreen {
                                 )
                             }),
                     )
+                    .children(accounts)
                     .children(sections.into_iter().enumerate().map(|(index, section)| {
                         div()
                             .w_full()

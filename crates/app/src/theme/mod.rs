@@ -4,6 +4,7 @@
 //! it (#18). Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`,
 //! `cx.theme().radius`.
 
+pub mod accounts;
 #[cfg(test)]
 mod literals;
 mod palette;
@@ -467,7 +468,7 @@ pub(crate) fn quiet_line_width() -> Pixels {
 /// How wide an etching draws. Its file has twice as many pixels, or all its scan has.
 pub(crate) fn etching_width(etching: Etching) -> Pixels {
     px(match etching {
-        Etching::Birds | Etching::Smoke => 340.,
+        Etching::Birds | Etching::Smoke | Etching::Bridge => 340.,
         Etching::ClockTower => 140.,
         Etching::Arch | Etching::Tracery => 316.,
         Etching::Towers | Etching::Stryge => 262.,

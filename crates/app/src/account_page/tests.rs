@@ -1,0 +1,509 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use engine::Error;
+use engine::autoconfig::{ISPDB, Net};
+use engine::oauth::Client;
+use engine::testing::{FakeServer, TokenEndpoint, test_client};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowOptions,
+};
+
+use crate::inbox::{AddAccount, Inbox, Place};
+use crate::mail::{Mail, Status};
+
+const BEA: &str = "bea@example.net";
+const DEMO: &str = "demo1@example.org";
+
+/// The provider database knows gmail.com and example.net, whose server is `127.0.0.1`.
+struct TwoProviders;
+
+impl Net for TwoProviders {
+    fn get(&self, url: &str) -> Option<String> {
+        let host = match url.strip_prefix(ISPDB)? {
+            "gmail.com" => "imap.gmail.com",
+            "example.net" => "127.0.0.1",
+            _ => return None,
+        };
+        Some(format!(
+            "<clientConfig version=\"1.1\"><emailProvider id=\"p\"><incomingServer type=\"imap\">\
+             <hostname>{host}</hostname><port>993</port><socketType>SSL</socketType>\
+             <username>%EMAILADDRESS%</username></incomingServer></emailProvider></clientConfig>"
+        ))
+    }
+
+    fn mx(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The main window over one demo account that has no password, with a server that knows one login.
+struct Opened {
+    _directory: tempfile::TempDir,
+    mail: Entity<Mail>,
+    server: FakeServer,
+    window: AnyWindowHandle,
+    inbox: Entity<Inbox>,
+}
+
+async fn open(cx: &mut TestAppContext, login: &str, oauth: Option<Client>) -> Opened {
+    open_with(cx, login, oauth, |_, _| {}).await
+}
+
+/// [`open`] on a store and passwords that `prepare` changed.
+async fn open_with(
+    cx: &mut TestAppContext,
+    login: &str,
+    oauth: Option<Client>,
+    prepare: impl FnOnce(&mut mail_store::Store, &crate::Profile),
+) -> Opened {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::init(cx);
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let mut profile = crate::Profile::scratch(directory.path());
+    profile.autoconfig = Arc::new(TwoProviders);
+    profile.oauth = Arc::new(move |_| oauth.clone());
+    let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+    crate::demo::seed(&mut store, 1).unwrap();
+    prepare(&mut store, &profile);
+    drop(store);
+    let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+    let server = FakeServer::new(login, "secret");
+    mail.update(cx, |mail, _| mail.fake_imap = Some(server.clone()));
+    let shared = mail.clone();
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Inbox::new(shared, window, cx))
+        })
+    });
+    let (window, inbox) = opening.await.expect("open the inbox window");
+    cx.simulate_window_resize(window, crate::theme::window_size());
+    Opened {
+        _directory: directory,
+        mail,
+        server,
+        window,
+        inbox,
+    }
+}
+
+impl Opened {
+    fn with_window<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .unwrap()
+    }
+
+    /// Waits until the page neither looks up nor checks, unless it waits for the browser.
+    fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            let settled = cx.update(|cx| {
+                let page = self.inbox.read(cx).setup();
+                page.is_none_or(|page| {
+                    let page = page.read(cx);
+                    page.settled(cx) || page.setup().read(cx).signing_in()
+                })
+            });
+            if settled {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the page never settled");
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.with_window(cx, |window, cx| window.press(key, cx));
+        self.settle(cx);
+    }
+
+    fn click(&self, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+        self.with_window(cx, |window, cx| window.click(id, cx));
+        self.settle(cx);
+    }
+
+    /// Types `text` over what the field in use holds, then presses Return.
+    fn answer(&self, cx: &mut TestAppContext, text: &str) {
+        self.with_window(cx, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
+        });
+        self.press(cx, "enter");
+    }
+
+    fn add_account(&self, cx: &mut TestAppContext) {
+        self.with_window(cx, |window, cx| window.dispatch_action(Box::new(AddAccount), cx));
+        cx.run_until_parked();
+    }
+
+    /// The page's title, or `None` once it is closed.
+    fn title(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.label(cx, "page-title")
+    }
+
+    fn label(&self, cx: &mut TestAppContext, id: &'static str) -> Option<String> {
+        self.with_window(cx, |window, _| window.try_find(id)?.label().map(str::to_owned))
+    }
+
+    fn shows(&self, cx: &mut TestAppContext, id: &'static str) -> bool {
+        self.with_window(cx, |window, _| window.try_find(id).is_some())
+    }
+
+    /// The error the page shows, and the password typed in it.
+    fn refusal(&self, cx: &mut TestAppContext) -> (Option<String>, String) {
+        cx.update(|cx| {
+            let page = self.inbox.read(cx).setup().expect("the page is open").read(cx);
+            let setup = page.setup().read(cx);
+            (
+                setup.error().map(|error| error.message.clone()),
+                setup.form(cx).password,
+            )
+        })
+    }
+
+    fn accounts(&self, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let accounts = self.mail.read(cx).accounts();
+            accounts.iter().map(crate::mail::AccountState::email).collect()
+        })
+    }
+
+    fn in_settings(&self, cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| self.inbox.read(cx).settings().is_some())
+    }
+}
+
+#[gpui_kit::test]
+async fn adding_asks_for_the_address_then_the_password_and_ends_in_the_new_inbox(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    let mut titles = vec![opened.title(cx)];
+    opened.answer(cx, BEA);
+    titles.push(opened.title(cx));
+    opened.press(cx, "escape");
+    titles.push(opened.title(cx));
+    opened.press(cx, "enter");
+    opened.answer(cx, "secret");
+    titles.push(opened.title(cx));
+    opened.press(cx, "enter");
+    titles.push(opened.title(cx));
+    // The server lists the Inbox after the page asked for it.
+    let inbox = opened.mail.update(cx, |mail, cx| {
+        let account = mail.accounts().last().unwrap().account.id;
+        let inbox = engine::Mailbox {
+            name: "INBOX".into(),
+            delimiter: None,
+            role: Some(engine::MailboxRole::Inbox),
+            sync: None,
+        };
+        let inbox = mail.store_mut().save_mailbox(account, &inbox).unwrap();
+        mail.reload(cx);
+        inbox
+    });
+    cx.run_until_parked();
+    let shown = cx.update(|cx| opened.inbox.read(cx).current_mailbox());
+    assert_eq!(
+        (titles, opened.accounts(cx), shown),
+        (
+            vec![
+                Some("Which address?".to_owned()),
+                Some("Sign in to example.net".to_owned()),
+                Some("Which address?".to_owned()),
+                Some(format!("{BEA} is in Merle")),
+                None
+            ],
+            vec![DEMO.to_owned(), BEA.to_owned()],
+            Some(inbox)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_refused_password_keeps_what_was_typed_and_takes_another(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.answer(cx, "wrong");
+    let refusal = opened.refusal(cx);
+    let (kept, servers) = (opened.accounts(cx), opened.shows(cx, "setup-host"));
+    opened.answer(cx, "secret");
+    assert_eq!(
+        (refusal, kept, servers, opened.title(cx)),
+        (
+            (
+                Some(
+                    "127.0.0.1 refused this password. Make a new app password and enter it here.".to_owned()
+                ),
+                "wrong".to_owned()
+            ),
+            vec![DEMO.to_owned()],
+            false,
+            Some(format!("{BEA} is in Merle"))
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_server_that_cant_be_used_offers_to_try_again_and_to_change_it(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.with_window(cx, |window, cx| window.input("secret", cx));
+    let mut seen = Vec::new();
+    for (error, card) in [
+        (
+            Error::Network("connection refused".into()),
+            "setup-error-imap-host",
+        ),
+        (Error::Certificate("expired".into()), "setup-error-certificate"),
+    ] {
+        opened.server.fail_next("login", error);
+        opened.press(cx, "enter");
+        // Try again is in use, and mail shortcuts must not reach past the page.
+        opened.press(cx, "c");
+        let button = opened.label(cx, "add-account");
+        seen.push((opened.shows(cx, card), button, opened.shows(cx, "setup-host")));
+    }
+    opened.click(cx, "setup-error-details");
+    let details = opened.shows(cx, "setup-error-detail");
+    opened.click(cx, "setup-edit-servers");
+    let changing = opened.shows(cx, "setup-host");
+    opened.click(cx, "add-account");
+    let again = Some("Try again".to_owned());
+    assert_eq!(
+        (seen, details, changing, opened.title(cx)),
+        (
+            vec![(true, again.clone(), false), (true, again, false)],
+            true,
+            true,
+            Some(format!("{BEA} is in Merle"))
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn an_address_nobody_knows_asks_for_its_servers(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, "bea");
+    let (incomplete, _) = opened.refusal(cx);
+    let still_there = opened.title(cx);
+    opened.answer(cx, "bea@post.example");
+    let host = opened.with_window(cx, |window, _| window.try_find("setup-host").is_some());
+    assert_eq!(
+        (incomplete, still_there, opened.title(cx), host),
+        (
+            Some("Enter the whole address, like ada@example.org.".to_owned()),
+            Some("Which address?".to_owned()),
+            Some("Sign in to post.example".to_owned()),
+            true
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn leaving_a_browser_sign_in_that_waits_frees_its_port(cx: &mut TestAppContext) {
+    let endpoint = TokenEndpoint::start(Vec::new());
+    let opened = open(cx, BEA, Some(test_client(&endpoint))).await;
+    opened.add_account(cx);
+    opened.answer(cx, "ada@gmail.com");
+    let title = opened.title(cx);
+    opened.click(cx, "add-account");
+    let url = cx.opened_url().unwrap_or_default();
+    let port: u16 = url
+        .split("127.0.0.1%3A")
+        .nth(1)
+        .and_then(|rest| rest.split("%2F").next())
+        .and_then(|port| port.parse().ok())
+        .expect("the redirect names a loopback port");
+    let free = || std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
+    let (offered, held) = (opened.shows(cx, "setup-cancel"), !free());
+    opened.press(cx, "escape");
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if free() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        (title, offered, held, free(), opened.title(cx)),
+        (
+            Some("Sign in with Google".to_owned()),
+            true,
+            true,
+            true,
+            Some("Which address?".to_owned())
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_trouble_rows_fix_asks_for_the_password_and_a_new_one_ends_it(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let demo = cx.update(|cx| opened.mail.read(cx).accounts()[0].account.id);
+    opened.mail.update(cx, |mail, cx| {
+        mail.set_status(demo, Status::LoginRefused);
+        cx.notify();
+    });
+    opened.press(cx, "ctrl-,");
+    opened.click(cx, "fix-account-1");
+    let page = (
+        opened.title(cx),
+        opened.shows(cx, "setup-host"),
+        opened.label(cx, "page-back"),
+    );
+    opened.press(cx, "enter");
+    let (empty, _) = opened.refusal(cx);
+    opened.answer(cx, "secret");
+    let status = cx.update(|cx| opened.mail.read(cx).accounts()[0].status.clone());
+    assert_eq!(
+        (page, empty, opened.title(cx), opened.in_settings(cx)),
+        (
+            (
+                Some("Update the password".to_owned()),
+                false,
+                Some("Accounts".to_owned())
+            ),
+            Some("Enter the app password.".to_owned()),
+            None,
+            true
+        )
+    );
+    assert_ne!(status, Status::LoginRefused);
+}
+
+#[gpui_kit::test]
+async fn the_account_button_marks_only_trouble_that_needs_the_user(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let demo = cx.update(|cx| opened.mail.read(cx).accounts()[0].account.id);
+    let marked = [
+        Status::UpToDate,
+        Status::Offline,
+        Status::LoginRefused,
+        Status::Untrusted,
+    ]
+    .map(|status| {
+        opened.mail.update(cx, |mail, cx| {
+            mail.set_status(demo, status);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+        opened.shows(cx, "account-trouble")
+    });
+    assert_eq!(marked, [false, false, true, true]);
+}
+
+#[gpui_kit::test]
+async fn a_page_opened_from_an_empty_folder_leads_back_to_it_and_its_keys(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let drafts = cx.update(|cx| {
+        let store = opened.mail.read(cx).store();
+        let demo = store.accounts().unwrap()[0].id;
+        let mailboxes = store.mailboxes(demo).unwrap();
+        let drafts = mailboxes.iter().find(|(_, mailbox)| mailbox.name == "Drafts");
+        drafts.expect("the demo account has Drafts").0
+    });
+    opened.with_window(cx, |window, cx| {
+        opened
+            .inbox
+            .update(cx, |inbox, cx| inbox.select(Place::Mailbox(drafts), window, cx));
+    });
+    let folder = opened.label(cx, "quiet");
+    opened.add_account(cx);
+    let page = (opened.title(cx), opened.shows(cx, "quiet"));
+    opened.press(cx, "escape");
+    let back = (opened.title(cx), opened.label(cx, "quiet"));
+    opened.press(cx, "c");
+    let empty = Some("Nothing half-written.".to_owned());
+    assert_eq!(
+        (&folder, page, back, opened.shows(cx, "compose")),
+        (
+            &empty,
+            (Some("Which address?".to_owned()), false),
+            (None, empty.clone()),
+            true
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn the_last_letter_leaving_under_a_page_leaves_the_field_in_use(cx: &mut TestAppContext) {
+    let opened = open(cx, DEMO, None).await;
+    let mut narrow = crate::theme::window_size();
+    narrow.width *= 0.7;
+    cx.simulate_window_resize(opened.window, narrow);
+    opened.press(cx, "enter");
+    let reading = !opened.shows(cx, "list-column");
+    opened.add_account(cx);
+    while let Some(message) = opened.inbox.update(cx, |inbox, cx| inbox.message_at_row(0, cx)) {
+        opened.mail.update(cx, |mail, cx| {
+            mail.store_mut().remove_message(message).unwrap();
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+    opened.with_window(cx, |window, cx| window.input(BEA, cx));
+    let typed = cx.update(|cx| {
+        let page = opened.inbox.read(cx).setup().expect("the page is open").read(cx);
+        page.setup().read(cx).form(cx).email
+    });
+    assert_eq!((reading, typed.as_str()), (true, BEA));
+}
+
+#[gpui_kit::test]
+async fn a_refused_certificate_keeps_its_own_words_while_it_is_tried_again(cx: &mut TestAppContext) {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let opened = open_with(cx, DEMO, None, |store, profile| {
+        let mut demo = store.accounts().unwrap()[0].clone();
+        demo.host = "127.0.0.1".into();
+        demo.port = port;
+        store.save_account(&demo).unwrap();
+        profile
+            .passwords
+            .set(&demo.host, &demo.username, "secret")
+            .unwrap();
+    })
+    .await;
+    opened.mail.update(cx, |mail, cx| {
+        let demo = mail.accounts()[0].account.id;
+        mail.set_status(demo, Status::Untrusted);
+        mail.reload(cx);
+    });
+    cx.run_until_parked();
+    let words = |cx: &mut TestAppContext| ["sync-strip", "retry-sync"].map(|id| opened.label(cx, id));
+    let before = words(cx);
+    opened.click(cx, "retry-sync");
+    let trying = words(cx);
+    drop(silent);
+    let strip = Some("127.0.0.1 can't prove who it is".to_owned());
+    assert_eq!(
+        (before, trying),
+        (
+            [strip.clone(), Some("Retry".to_owned())],
+            [strip, Some("Trying\u{2026}".to_owned())]
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn an_added_account_can_make_its_encryption_key(cx: &mut TestAppContext) {
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.answer(cx, "secret");
+    let before = opened.shows(cx, "added-key");
+    opened.click(cx, "create-key");
+    let made = opened.mail.update(cx, |mail, _| mail.public_keys().unwrap());
+    let fingerprint = made.first().map(|key| key.fingerprint().0);
+    assert!(!before && fingerprint.is_some());
+    assert_eq!(opened.label(cx, "added-key"), fingerprint);
+}

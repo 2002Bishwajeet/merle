@@ -6,7 +6,7 @@
 //! hears about changes as [`MailEvent`]s.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Seek as _, Write as _};
+use std::io::{Seek as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -93,6 +93,8 @@ pub enum Status {
     UpToDate,
     /// The server can't be reached; sync tries again by itself.
     Offline,
+    /// The server's certificate didn't pass the check; sync tries again by itself.
+    Untrusted,
     /// The server refused the password; sync stopped so as not to lock the account.
     LoginRefused,
     /// Sync stopped for another reason, such as the database failing.
@@ -127,6 +129,16 @@ impl SyncProgress {
         format!("{} headers", self.counts())
     }
 
+    /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
+    pub fn arrived_line(&self) -> String {
+        format!(
+            "{} of {} messages in {} are here",
+            grouped_digits(self.done),
+            grouped_digits(self.total),
+            self.mailbox_name()
+        )
+    }
+
     /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
     pub fn percent(&self) -> f32 {
         let permille = match self.total {
@@ -138,15 +150,19 @@ impl SyncProgress {
 
     /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
     pub fn counts(&self) -> String {
-        let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
-            true => "Inbox",
-            false => &self.mailbox,
-        };
         format!(
-            "{mailbox} · {} of {}",
+            "{} · {} of {}",
+            self.mailbox_name(),
             grouped_digits(self.done),
             grouped_digits(self.total)
         )
+    }
+
+    fn mailbox_name(&self) -> &str {
+        match self.mailbox.eq_ignore_ascii_case("INBOX") {
+            true => "Inbox",
+            false => &self.mailbox,
+        }
     }
 }
 
@@ -184,6 +200,15 @@ impl AccountState {
         self.account.name.clone().unwrap_or_else(|| self.email())
     }
 
+    /// Who the account is: the name the user gave it, else the one its mail goes out with, else its
+    /// address.
+    pub fn title(&self) -> String {
+        let sender = self.account.identities.default_identity().name;
+        let name = self.account.name.clone().or(sender);
+        name.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.email())
+    }
+
     /// A short sentence on the sync, or `None` when it is up to date.
     pub fn status_line(&self) -> Option<String> {
         match &self.status {
@@ -192,17 +217,24 @@ impl AccountState {
                 || format!("Connecting to {}…", self.account.host),
                 SyncProgress::line,
             )),
-            Status::NoPassword => Some("No password saved. Edit the account in Settings to sync it.".into()),
+            Status::NoPassword => Some(match self.account.oauth {
+                Some(provider) => format!("Not signed in at {}, so nothing syncs.", provider.name()),
+                None => "No password saved, so nothing syncs.".into(),
+            }),
             Status::Offline => Some(format!(
                 "Can't reach {}. Working offline; changes will sync when it's back.",
                 self.account.host
             )),
+            Status::Untrusted => Some(format!(
+                "Can't verify the certificate of {}, so nothing syncs.",
+                self.account.host
+            )),
             Status::LoginRefused => Some(match self.account.oauth {
                 Some(provider) => format!(
-                    "{} refused the sign-in. Edit the account in Settings to sign in again.",
+                    "{} refused the sign-in. Sign in again to go on syncing.",
                     provider.name()
                 ),
-                None => "The server refused the password. Edit the account in Settings.".into(),
+                None => "The server refused the password. Enter a new one to go on syncing.".into(),
             }),
             Status::Stopped(error) => Some(format!("Sync stopped: {error}")),
         }
@@ -431,6 +463,8 @@ pub enum AccountField {
     ImapHost,
     ImapPort,
     ImapSecurity,
+    /// The IMAP server, whose certificate didn't pass the check.
+    Certificate,
     SmtpPort,
     /// The confirmation that untrusted servers were checked.
     Trust,
@@ -1718,8 +1752,24 @@ impl Mail {
     }
 
     /// Wakes `account`'s sync to connect again now rather than after its pause, and shows it
-    /// connecting. After a network failure the worker skips the rest of the pause.
+    /// connecting. After a network failure the worker skips the rest of the pause. A sync that
+    /// stopped starts afresh with the saved password.
     pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let stopped = self
+            .accounts
+            .iter()
+            .position(|state| state.account.id == account && matches!(state.status, Status::Stopped(_)));
+        if let Some(index) = stopped {
+            let account = &self.accounts[index].account;
+            match self.profile.passwords.get(&account.host, &account.username) {
+                Ok(Some(password)) => self.start(index, password),
+                Ok(None) => self.accounts[index].status = Status::NoPassword,
+                Err(error) => self.accounts[index].status = Status::Stopped(error.to_string()),
+            }
+            cx.emit(MailEvent::Changed);
+            cx.notify();
+            return;
+        }
         let Some(worker) = self.worker(account) else {
             return;
         };
@@ -2120,6 +2170,10 @@ impl Mail {
                             Status::Syncing
                         }
                         SyncEvent::Watching => Status::UpToDate,
+                        SyncEvent::Retrying {
+                            error: Error::Certificate(_),
+                            ..
+                        } => Status::Untrusted,
                         SyncEvent::Retrying { .. } => Status::Offline,
                         SyncEvent::Refused { action, error, .. } => {
                             cx.emit(MailEvent::Problem(refusal(&action, &error)));
@@ -2315,6 +2369,15 @@ fn explain(error: &Error, account: &Account) -> AccountError {
             format!(
                 "Can't reach {}:{}. Check the server and port.",
                 account.host, account.port
+            ),
+            Some(detail.clone()),
+        ),
+        (Error::Certificate(detail), _) => (
+            AccountField::Certificate,
+            format!(
+                "{} can't prove who it is: its certificate didn't pass the check, so Merle stopped before \
+                 signing in.",
+                account.host
             ),
             Some(detail.clone()),
         ),
@@ -2701,6 +2764,26 @@ async fn stream_to_file(
     .await
 }
 
+/// Writes `bytes` to `file`. When that fails, as on a full disk, drops the `spare` copy, whose
+/// space that frees, and carries on from where it stopped.
+fn write_over_spare<T>(
+    file: &mut impl Write,
+    mut bytes: &[u8],
+    spare: &mut Option<T>,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match file.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                spare.take().ok_or(error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// [`stream_to_file`] with the way to keep the copy given: once the file is in place it gets
 /// the bytes streamed, from an unnamed file of their own beside it, unless they are more than
 /// the store keeps. The saved file is never read back: the user may change it at once.
@@ -2714,7 +2797,7 @@ async fn stream_then_keep(
     let mut copy = tempfile::tempfile_in(folder_of(&download.to)).ok();
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
-        file.write_all(decoded).map_err(unwritten)?;
+        write_over_spare(&mut file, decoded, &mut copy).map_err(unwritten)?;
         transfer.wrote(decoded.len());
         if transfer.written() > mail_store::KEPT_PARTS_LIMIT
             || copy.as_mut().is_some_and(|copy| copy.write_all(decoded).is_err())
@@ -3290,6 +3373,33 @@ pub(crate) mod tests {
             flags: engine::Flags::default(),
             envelope,
             modseq: None,
+        }
+    }
+
+    /// A file on a disk with room for `room` bytes, and for as many again once `spare` is dropped.
+    struct FullDisk {
+        written: Vec<u8>,
+        room: usize,
+        spare: std::rc::Weak<()>,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let room = if self.spare.strong_count() == 0 {
+                2 * self.room
+            } else {
+                self.room
+            };
+            let fits = bytes.len().min(room - self.written.len());
+            if fits == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.written.extend_from_slice(&bytes[..fits]);
+            Ok(fits)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
@@ -4140,6 +4250,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_full_disk_gives_up_the_kept_copy_before_the_download() {
+        let written_with_room_for = |room| {
+            let mut spare = Some(std::rc::Rc::new(()));
+            let mut disk = FullDisk {
+                written: Vec::new(),
+                room,
+                spare: spare.as_ref().map(std::rc::Rc::downgrade).unwrap(),
+            };
+            let result = write_over_spare(&mut disk, b"report", &mut spare);
+            (
+                result.map_err(|error| error.kind()),
+                disk.written,
+                spare.is_some(),
+            )
+        };
+        assert_eq!(
+            [6, 4, 2].map(written_with_room_for),
+            [
+                (Ok(()), b"report".to_vec(), true),
+                (Ok(()), b"report".to_vec(), false),
+                (Err(std::io::ErrorKind::StorageFull), b"repo".to_vec(), false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_download_stopped_mid_stream_leaves_the_chosen_file_as_it_was_and_nothing_kept() {
         let raw = with_large_attachment();
         let (directory, profile, mut store, server, message) = synced_with(&raw);
@@ -4768,7 +4904,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_revoked_oauth_grant_stops_the_sync_worker_and_asks_to_sign_in_again(cx: &mut TestAppContext) {
+    async fn a_revoked_oauth_grant_stops_syncing_until_the_user_signs_in_again(cx: &mut TestAppContext) {
         if !fixture::start() {
             return;
         }
@@ -4821,7 +4957,7 @@ pub(crate) mod tests {
             (
                 Err("Google refused the sign-in. Sign in again.".to_owned()),
                 Some(Status::LoginRefused),
-                Some("Google refused the sign-in. Edit the account in Settings to sign in again.".to_owned()),
+                Some("Google refused the sign-in. Sign in again to go on syncing.".to_owned()),
                 true
             )
         );
