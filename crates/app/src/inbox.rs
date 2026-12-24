@@ -1882,18 +1882,25 @@ impl Inbox {
         let single = actions.len() == 1;
         for (account, action) in actions {
             let undo = self.queue(account, &action, window, cx);
-            if let (true, Some(undo)) = (single, undo) {
+            let (true, Some(undo)) = (single, undo) else {
+                continue;
+            };
+            // The store can't take these back while their folder is still to be made.
+            if matches!(action, MailAction::Archive { .. } | MailAction::Trash { .. }) {
+                self.last_undo = None;
+                push_status(window, done.to_owned(), cx);
+            } else {
                 self.offer_undo(Undoable::Change(undo), done.to_owned(), window, cx);
             }
         }
     }
 
-    /// Queues a move of each batch of `targets` to the mailbox `destination` names for its
-    /// account, or says why it can't be made.
+    /// Queues the action `filing` files each batch of `targets` with, or says why it can't be
+    /// made.
     fn move_targets(
         &mut self,
         targets: Vec<Target>,
-        destination: impl Fn(&Self, AccountId) -> Result<String, String>,
+        filing: impl Fn(&Self, AccountId, Messages) -> Result<MailAction, String>,
         verb: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1908,9 +1915,9 @@ impl Inbox {
         let mut moves = Vec::new();
         let mut already = None;
         for (account, messages) in batches {
-            match destination(self, account) {
-                Ok(to) if to == messages.mailbox => already = Some(to),
-                Ok(to) => moves.push((account, MailAction::Move { messages, to })),
+            match filing(self, account, messages) {
+                Ok(MailAction::Move { messages, to }) if to == messages.mailbox => already = Some(to),
+                Ok(action) => moves.push((account, action)),
                 Err(problem) if problems.contains(&problem) => {}
                 Err(problem) => problems.push(problem),
             }
@@ -2054,19 +2061,27 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let destination = |this: &Self, account| {
-            this.mailboxes
+        let filing = |this: &Self, account, messages| {
+            let found = this
+                .mailboxes
                 .iter()
-                .find(|mailbox| mailbox.account == account && mailbox.role == Some(role))
-                .map(|mailbox| mailbox.name.clone())
-                .ok_or_else(|| format!("This account has no {} mailbox.", role_name(role)))
+                .find(|mailbox| mailbox.account == account && mailbox.role == Some(role));
+            match (found, role) {
+                (Some(mailbox), _) => Ok(MailAction::Move {
+                    messages,
+                    to: mailbox.name.clone(),
+                }),
+                (None, MailboxRole::Archive) => Ok(MailAction::Archive { messages }),
+                (None, MailboxRole::Trash) => Ok(MailAction::Trash { messages }),
+                (None, _) => Err(format!("This account has no {} mailbox.", role_name(role))),
+            }
         };
         let done = match role {
             MailboxRole::Archive => "Archived",
             MailboxRole::Inbox => "Moved to Inbox",
             _ => "Moved to Trash",
         };
-        self.move_targets(targets, destination, done, window, cx);
+        self.move_targets(targets, filing, done, window, cx);
     }
 
     /// Moves the marked threads, or the selected one, to `to`.
@@ -2096,11 +2111,14 @@ impl Inbox {
         let Some(to) = self.account_of(to).cloned() else {
             return;
         };
-        let destination = |_: &Self, account| match account == to.account {
-            true => Ok(to.name.clone()),
+        let filing = |_: &Self, account, messages| match account == to.account {
+            true => Ok(MailAction::Move {
+                messages,
+                to: to.name.clone(),
+            }),
             false => Err("Mail can't move to another account.".to_owned()),
         };
-        self.move_targets(targets, destination, "Moved", window, cx);
+        self.move_targets(targets, filing, "Moved", window, cx);
     }
 
     fn open_move_picker(&mut self, _: &MoveTo, window: &mut Window, cx: &mut Context<Self>) {
@@ -6628,6 +6646,41 @@ mod tests {
             (marked, demo.held(cx, INBOX_AND_JUNK)),
             ([before[0] - 1, before[1] + 1], before)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn archive_and_delete_without_their_folders_queue_actions_that_make_them(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let roles = [MailboxRole::Archive, MailboxRole::Trash];
+        let folders = roles.map(|role| demo.mailbox(cx, role));
+        demo.mail.update(cx, |mail, cx| {
+            for folder in folders {
+                mail.store_mut().remove_mailbox(folder).unwrap();
+            }
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        let take_queued = |cx: &mut TestAppContext| {
+            demo.mail.update(cx, |mail, _| {
+                let account = mail.accounts()[0].account.id;
+                let queued = mail.store().next_action(account).unwrap()?;
+                mail.store_mut().dequeue(queued.id).unwrap();
+                Some(queued.action)
+            })
+        };
+        let listed = demo.run(cx, &select_first);
+        demo.press(cx, "e");
+        let archived = take_queued(cx);
+        demo.run(cx, &select_first);
+        demo.press(cx, "#");
+        let deleted = take_queued(cx);
+        let undo = cx.update(|cx| demo.inbox.read(cx).last_undo.is_some());
+        assert!(
+            matches!(archived, Some(MailAction::Archive { .. })),
+            "{archived:?}"
+        );
+        assert!(matches!(deleted, Some(MailAction::Trash { .. })), "{deleted:?}");
+        assert_eq!((demo.run(cx, &|_, _, _| {}), undo), (listed - 2, false));
     }
 
     #[gpui_kit::test]

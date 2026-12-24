@@ -565,6 +565,7 @@ async fn file_under(
                 Some(existing) => existing.name.clone(),
                 None => {
                     imap.create_mailbox(name).await?;
+                    done.relist = true;
                     name.to_owned()
                 }
             }

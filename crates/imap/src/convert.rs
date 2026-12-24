@@ -27,8 +27,67 @@ pub(crate) fn mailbox_name(mailbox: &ImapMailbox<'_>) -> String {
     }
 }
 
-/// A LIST row. The role comes from the RFC 6154 special-use attributes.
-pub(crate) fn mailbox(
+/// A LIST row: name, delimiter and attributes.
+type Row<'a> = (ImapMailbox<'a>, Option<QuotedChar>, Vec<FlagNameAttribute<'a>>);
+
+/// The names servers without special-use attributes give a role's folder, the likeliest first.
+const USUAL_NAMES: [(MailboxRole, &[&str]); 5] = [
+    (MailboxRole::Archive, &["Archive", "Archives"]),
+    (
+        MailboxRole::Trash,
+        &["Trash", "Deleted Items", "Deleted Messages", "Deleted", "Bin"],
+    ),
+    (MailboxRole::Drafts, &["Drafts", "Draft", "Draft Messages"]),
+    (
+        MailboxRole::Sent,
+        &["Sent", "Sent Items", "Sent Messages", "Sent Mail", "Sent-Mail"],
+    ),
+    (
+        MailboxRole::Junk,
+        &[
+            "Junk",
+            "Spam",
+            "Junk Mail",
+            "Junk E-mail",
+            "Junk Email",
+            "Bulk Mail",
+        ],
+    ),
+];
+
+/// The mailboxes of a whole LIST response. A role goes to the first mailbox with its special-use
+/// attribute; without one, to a selectable top-level mailbox with a usual name.
+pub(crate) fn mailboxes(rows: &[Row<'_>]) -> Vec<Mailbox> {
+    let mut mailboxes: Vec<Mailbox> = Vec::with_capacity(rows.len());
+    for (name, delimiter, attributes) in rows {
+        let mut mailbox = mailbox(name, delimiter.as_ref(), attributes);
+        if mailboxes.iter().any(|m| m.role == mailbox.role) {
+            mailbox.role = None;
+        }
+        mailboxes.push(mailbox);
+    }
+    for (role, names) in USUAL_NAMES {
+        if mailboxes.iter().any(|m| m.role == Some(role)) {
+            continue;
+        }
+        let named = names.iter().find_map(|name| {
+            rows.iter()
+                .zip(&mailboxes)
+                .position(|((_, _, attributes), mailbox)| {
+                    mailbox.role.is_none()
+                        && mailbox.name.eq_ignore_ascii_case(name)
+                        && !attributes.contains(&FlagNameAttribute::Noselect)
+                })
+        });
+        if let Some(named) = named {
+            mailboxes[named].role = Some(role);
+        }
+    }
+    mailboxes
+}
+
+/// A LIST row, with the role its RFC 6154 special-use attributes give it.
+fn mailbox(
     name: &ImapMailbox<'_>,
     delimiter: Option<&QuotedChar>,
     attributes: &[FlagNameAttribute<'_>],
@@ -448,15 +507,27 @@ mod tests {
         }
     }
 
-    fn listed(line: &str) -> Mailbox {
+    fn row(line: &str) -> Row<'static> {
         match data(line) {
             Data::List {
                 items,
                 delimiter,
                 mailbox: name,
-            } => mailbox(&name, delimiter.as_ref(), &items),
+            } => (name, delimiter, items),
             other => panic!("not LIST: {other:?}"),
         }
+    }
+
+    fn listed(line: &str) -> Mailbox {
+        mailboxes(&[row(line)]).remove(0)
+    }
+
+    fn roles(lines: &[&str]) -> Vec<Option<MailboxRole>> {
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|line| row(&format!("* LIST {line}\r\n")))
+            .collect();
+        mailboxes(&rows).into_iter().map(|m| m.role).collect()
     }
 
     fn fetch_items(line: &str) -> Vec<MessageDataItem<'static>> {
@@ -533,6 +604,72 @@ mod tests {
     #[test]
     fn mailbox_without_special_use_has_no_role() {
         assert_eq!(listed("* LIST (\\HasChildren) \".\" \"Projects\"\r\n").role, None);
+    }
+
+    #[test]
+    fn usual_names_give_roles_without_attributes() {
+        assert_eq!(
+            roles(&[
+                r#"() "/" "Bin""#,
+                r#"() "/" "SENT""#,
+                r#"() "/" "archive""#,
+                r#"() "/" "Drafts""#,
+                r#"() "/" "Spam""#,
+                r#"() "/" "Projects""#,
+            ]),
+            [
+                Some(MailboxRole::Trash),
+                Some(MailboxRole::Sent),
+                Some(MailboxRole::Archive),
+                Some(MailboxRole::Drafts),
+                Some(MailboxRole::Junk),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn usual_name_gives_no_role_to_a_nested_or_unselectable_mailbox() {
+        assert_eq!(
+            roles(&[
+                r#"() "/" "Projects/Archive""#,
+                r#"(\Noselect) "/" "Archive""#,
+                r#"() "/" "Archives""#,
+            ]),
+            [None, None, Some(MailboxRole::Archive)]
+        );
+    }
+
+    #[test]
+    fn attribute_wins_over_a_usual_name_listed_before_it() {
+        assert_eq!(
+            roles(&[r#"() "/" "Trash""#, r#"(\Trash) "/" "Papierkorb""#]),
+            [None, Some(MailboxRole::Trash)]
+        );
+    }
+
+    #[test]
+    fn attribute_wins_over_the_name_of_its_own_mailbox() {
+        assert_eq!(
+            roles(&[r#"(\Archive) "/" "Trash""#]),
+            [Some(MailboxRole::Archive)]
+        );
+    }
+
+    #[test]
+    fn two_folders_with_usual_names_share_no_role_and_the_likelier_name_gets_it() {
+        assert_eq!(
+            roles(&[r#"() "/" "Deleted Items""#, r#"() "/" "Trash""#]),
+            [None, Some(MailboxRole::Trash)]
+        );
+    }
+
+    #[test]
+    fn two_folders_with_one_attribute_share_no_role() {
+        assert_eq!(
+            roles(&[r#"(\Sent) "/" "Outgoing""#, r#"(\Sent) "/" "Sent""#]),
+            [Some(MailboxRole::Sent), None]
+        );
     }
 
     #[test]

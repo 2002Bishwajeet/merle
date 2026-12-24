@@ -468,10 +468,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession for Session<S> {
         let reference = ImapMailbox::try_from("").map_err(invalid)?;
         let pattern = "*".try_into().map_err(invalid)?;
         let listing = self.conn.list(reference, pattern).await.map_err(error)?.data;
-        Ok(listing
-            .iter()
-            .map(|(name, delimiter, attributes)| convert::mailbox(name, delimiter.as_ref(), attributes))
-            .collect())
+        Ok(convert::mailboxes(&listing))
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<SyncState> {
