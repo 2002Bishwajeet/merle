@@ -38,7 +38,10 @@ pub(crate) const LINK: &str = command!("k");
 pub(crate) const BULLETS: &str = command!("shift-8");
 pub(crate) const NUMBERS: &str = command!("shift-7");
 
-/// The macOS app menu's own keys, bound on macOS only.
+/// The macOS menu bar's own keys, bound on macOS only.
+pub(crate) const NEW_MESSAGE: &str = "cmd-n";
+pub(crate) const CLOSE_WINDOW: &str = "cmd-w";
+pub(crate) const MINIMIZE: &str = "cmd-m";
 pub(crate) const HIDE: &str = "cmd-h";
 pub(crate) const QUIT: &str = "cmd-q";
 

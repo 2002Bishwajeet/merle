@@ -42,6 +42,7 @@ mod unsubscribe;
 pub mod update;
 
 use engine::MailKey;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
@@ -120,6 +121,8 @@ enum Show {
     Message(MailKey),
     /// What a check for updates finds.
     Updates,
+    /// A message to write.
+    Compose,
 }
 
 impl Show {
@@ -127,6 +130,9 @@ impl Show {
         match self {
             Self::Message(key) => inbox.update(cx, |inbox, cx| inbox.open_message(key, window, cx)),
             Self::Updates => update::check_and_tell(window, cx),
+            // Compose would open behind the dialog.
+            Self::Compose if window.has_active_dialog(cx) => {}
+            Self::Compose => inbox.update(cx, |inbox, cx| inbox.new_message(&NewMessage, window, cx)),
         }
     }
 }
@@ -151,6 +157,11 @@ pub fn open_inbox(message: Option<MailKey>, cx: &mut App) {
 /// Brings the Inbox window up as [`open_inbox`] does, checks for updates and says there what it found.
 pub(crate) fn check_for_updates(cx: &mut App) {
     bring_up(Some(Show::Updates), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with a message to write.
+pub(crate) fn compose_message(cx: &mut App) {
+    bring_up(Some(Show::Compose), cx);
 }
 
 fn bring_up(show: Option<Show>, cx: &mut App) {

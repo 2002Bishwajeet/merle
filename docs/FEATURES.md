@@ -101,7 +101,8 @@ Format: **Feature** — what it does — key files and types — main tests — 
 ## Notifications & desktop
 
 - **New-mail notifications** — per message or a summary, silent for automated mail, withdrawn once read — `crates/engine/src/notifications.rs` `Notifier` `Alert` `NewMail`, `crates/app/src/desktop.rs` — `notifications.rs` and `desktop.rs` tests, `ui.rs` `a_notification_click_*` — `notifications.txt`
-- **Tray icon and keep running** — unread count in the tray, app keeps running when the window closes — `crates/app/src/desktop.rs` `set_unread` `set_keep_running`, `crates/app/src/desktop/linux.rs` — `desktop.rs` `keep_running_*`, `linux.rs` tests
+- **Tray icon and keep running** — unread count in the tray, on the Dock icon on macOS, app keeps running when the window closes — `crates/app/src/desktop.rs` `set_unread` `set_keep_running` `dock_badge`, `crates/app/src/desktop/linux.rs`, `crates/app/src/desktop/macos.rs` — `desktop.rs` `keep_running_*` `the_dock_badge_*`, `linux.rs` tests
+- **macOS menu bar** — the app menu, File (New Message ⌘N, Close Window ⌘W) and Window (Minimize ⌘M, Zoom); ⌘N also works while typing, in Settings and with the window closed — `crates/app/src/menu.rs`, `crates/app/src/keys.rs` — `menu.rs` tests
 
 ## Settings & appearance
 

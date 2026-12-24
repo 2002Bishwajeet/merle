@@ -1,9 +1,9 @@
 //! The menu bar, which GPUI shows on macOS only: the app menu with About, Check for
-//! Updates, Settings, Hide and Quit.
+//! Updates, Settings, Hide and Quit, then File and Window.
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::inbox::OpenSettings;
+use crate::inbox::{NewMessage, OpenSettings};
 use crate::keys;
 
 actions!(
@@ -14,11 +14,14 @@ actions!(
         /// Checks for updates and says what it found, also before an account is added.
         CheckForUpdates,
         Hide,
-        Quit
+        Quit,
+        CloseWindow,
+        Minimize,
+        Zoom
     ]
 );
 
-/// Handles the app menu's actions and sets the menu bar; binds Cmd-H and Cmd-Q on macOS.
+/// Handles the menu bar's actions and sets it; binds its keys on macOS.
 pub(crate) fn init(cx: &mut App) {
     // From a task of its own: AppKit tells GPUI's window at once that it is no longer the key window.
     #[cfg(target_os = "macos")]
@@ -30,13 +33,60 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &CheckForUpdates, cx| cx.defer(crate::check_for_updates));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Quit, cx| cx.quit());
+    // The Inbox window takes this first, unless it is closed or shows Settings or a dialog.
+    cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
+    cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
+    cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
+    cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
     if cfg!(target_os = "macos") {
-        cx.bind_keys([
-            KeyBinding::new(keys::HIDE, Hide, None),
-            KeyBinding::new(keys::QUIT, Quit, None),
-        ]);
+        cx.bind_keys(bindings());
     }
-    cx.set_menus([app_menu()]);
+    cx.set_menus(menus());
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WindowCommand {
+    Close,
+    Minimize,
+    Zoom,
+}
+
+/// Runs `command` on the window with the keys. That can be a panel of AppKit's own, such as About,
+/// while GPUI's active window is still the one behind it. From a task of its own, as [`About`] is.
+fn on_key_window(command: WindowCommand, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        #[cfg(target_os = "macos")]
+        if crate::desktop::panel_takes(command) {
+            return;
+        }
+        cx.update(|cx| {
+            if let Some(window) = cx.active_window()
+                && let Err(error) = window.update(cx, |_, window, _| match command {
+                    WindowCommand::Close => window.remove_window(),
+                    WindowCommand::Minimize => window.minimize_window(),
+                    WindowCommand::Zoom => window.zoom_window(),
+                })
+            {
+                log::warn!("the window closed before its menu command ran: {error:#}");
+            }
+        });
+    })
+    .detach();
+}
+
+/// In no key context, so they also work while typing.
+fn bindings() -> [KeyBinding; 5] {
+    [
+        KeyBinding::new(keys::NEW_MESSAGE, NewMessage, None),
+        KeyBinding::new(keys::CLOSE_WINDOW, CloseWindow, None),
+        KeyBinding::new(keys::MINIMIZE, Minimize, None),
+        KeyBinding::new(keys::HIDE, Hide, None),
+        KeyBinding::new(keys::QUIT, Quit, None),
+    ]
+}
+
+fn menus() -> [Menu; 3] {
+    [app_menu(), file_menu(), window_menu()]
 }
 
 /// macOS names the first menu after the app, whatever its name here.
@@ -52,17 +102,49 @@ fn app_menu() -> Menu {
     ])
 }
 
+fn file_menu() -> Menu {
+    Menu::new("File").items([
+        MenuItem::action("New Message", NewMessage),
+        MenuItem::action("Close Window", CloseWindow),
+    ])
+}
+
+/// macOS adds its own window commands and the open windows to the menu of this name.
+fn window_menu() -> Menu {
+    Menu::new("Window").items([
+        MenuItem::action("Minimize", Minimize),
+        MenuItem::action("Zoom", Zoom),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Keystroke, TestAppContext};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, Keystroke, TestAppContext};
 
     use super::*;
     use crate::settings::Area;
-    use crate::{Mail, MainWindow, Profile};
+    use crate::{Inbox, Mail, MainWindow, Profile};
 
     /// Starts the app on a new profile, with the Inbox window open when `open` says so.
     fn start(cx: &mut TestAppContext, open: bool) -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
+        start_in(&directory, cx, open);
+        directory
+    }
+
+    /// Starts the app as [`start`] does, on a profile with the demo account.
+    fn start_with_account(cx: &mut TestAppContext, open: bool) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        start_in(&directory, cx, open);
+        directory
+    }
+
+    fn start_in(directory: &tempfile::TempDir, cx: &mut TestAppContext, open: bool) {
         let profile = Profile::scratch(directory.path());
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -73,16 +155,44 @@ mod tests {
             }
         });
         cx.run_until_parked();
-        directory
+    }
+
+    fn inbox(cx: &App) -> Option<Entity<Inbox>> {
+        match cx.try_global::<MainWindow>() {
+            Some(MainWindow::Open { inbox, .. }) => inbox.upgrade(),
+            _ => None,
+        }
+    }
+
+    /// Picks `action` in the menu bar while the Inbox window, if open, is the active one.
+    fn pick(action: &dyn gpui_kit::Action, cx: &mut TestAppContext) {
+        if let Some(window) = cx.windows().first().copied() {
+            cx.update_window(window, |_, window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update(|cx| cx.dispatch_action(action));
+        cx.run_until_parked();
+    }
+
+    /// The windows, and whether the Inbox window shows a message to write with nothing over it.
+    fn composing(cx: &mut TestAppContext) -> (usize, bool) {
+        let composing = cx.update(|cx| {
+            inbox(cx).is_some_and(|inbox| {
+                let inbox = inbox.read(cx);
+                inbox.compose().is_some() && inbox.settings().is_none() && inbox.onboarding().is_none()
+            })
+        });
+        (cx.windows().len(), composing)
     }
 
     /// The windows, and the area Settings shows in the Inbox window, if they are open.
     fn shown(cx: &mut TestAppContext) -> (usize, Option<Area>) {
-        let area = cx.update(|cx| match cx.try_global::<MainWindow>() {
-            Some(MainWindow::Open { inbox, .. }) => inbox
-                .upgrade()
-                .and_then(|inbox| inbox.read(cx).settings().map(|settings| settings.read(cx).area())),
-            _ => None,
+        let area = cx.update(|cx| {
+            inbox(cx).and_then(|inbox| inbox.read(cx).settings().map(|settings| settings.read(cx).area()))
         });
         (cx.windows().len(), area)
     }
@@ -120,12 +230,75 @@ mod tests {
 
     /// Whether the Inbox window shows the first launch.
     fn first_launch(cx: &mut TestAppContext) -> bool {
-        cx.update(|cx| match cx.try_global::<MainWindow>() {
-            Some(MainWindow::Open { inbox, .. }) => inbox
-                .upgrade()
-                .is_some_and(|inbox| inbox.read(cx).onboarding().is_some()),
-            _ => false,
+        cx.update(|cx| inbox(cx).is_some_and(|inbox| inbox.read(cx).onboarding().is_some()))
+    }
+
+    #[gpui_kit::test]
+    fn new_message_leaves_the_first_launch_on_screen(cx: &mut TestAppContext) {
+        let _directory = start(cx, true);
+        pick(&NewMessage, cx);
+        assert_eq!((composing(cx), first_launch(cx)), ((1, false), true));
+    }
+
+    #[gpui_kit::test]
+    fn new_message_opens_a_closed_window_to_compose_in(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, false);
+        pick(&NewMessage, cx);
+        assert_eq!(composing(cx), (1, true));
+    }
+
+    #[gpui_kit::test]
+    fn new_message_leaves_settings_to_compose(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, true);
+        pick(&OpenSettings, cx);
+        let settings = shown(cx).1.is_some();
+        pick(&NewMessage, cx);
+        assert_eq!((settings, composing(cx)), (true, (1, true)));
+    }
+
+    #[gpui_kit::test]
+    fn new_message_leaves_the_account_page_to_compose(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, true);
+        pick(&crate::AddAccount, cx);
+        let page = |cx: &mut TestAppContext| {
+            cx.update(|cx| inbox(cx).is_some_and(|inbox| inbox.read(cx).setup().is_some()))
+        };
+        let before = page(cx);
+        pick(&NewMessage, cx);
+        assert_eq!((before, page(cx), composing(cx)), (true, false, (1, true)));
+    }
+
+    #[gpui_kit::test]
+    fn new_message_opens_nothing_behind_a_dialog(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, true);
+        pick(&crate::OpenPalette, cx);
+        pick(&NewMessage, cx);
+        assert_eq!(composing(cx), (1, false));
+    }
+
+    #[gpui_kit::test]
+    fn cmd_n_opens_compose_while_typing_in_the_search(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, true);
+        cx.update(|cx| cx.bind_keys(bindings()));
+        pick(&crate::FocusSearch, cx);
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(keys::NEW_MESSAGE, cx);
         })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(composing(cx), (1, true));
+    }
+
+    #[gpui_kit::test]
+    fn close_window_closes_it_and_leaves_the_mail_open(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, true);
+        pick(&CloseWindow, cx);
+        let closed = cx.windows().len();
+        cx.update(|cx| crate::open_inbox(None, cx));
+        cx.run_until_parked();
+        assert_eq!((closed, cx.windows().len()), (0, 1));
     }
 
     fn names(menu: &Menu) -> Vec<String> {
@@ -139,34 +312,39 @@ mod tests {
     }
 
     #[test]
-    fn the_app_menu_has_about_updates_settings_hide_and_quit() {
+    fn the_menu_bar_has_the_app_file_and_window_menus() {
+        let bar = menus().map(|menu| (menu.name.to_string(), names(&menu)));
         assert_eq!(
-            names(&app_menu()),
+            bar.each_ref()
+                .map(|(name, items)| (name.as_str(), items.join(", "))),
             [
-                "About Merle",
-                "Check for Updates…",
-                "Settings…",
-                "Hide Merle",
-                "Quit Merle"
+                (
+                    "Merle",
+                    "About Merle, Check for Updates…, Settings…, Hide Merle, Quit Merle".to_owned()
+                ),
+                ("File", "New Message, Close Window".to_owned()),
+                ("Window", "Minimize, Zoom".to_owned()),
             ]
         );
     }
 
     #[gpui_kit::test]
-    fn the_app_menu_shows_keys_for_settings_hide_and_quit_only(cx: &mut TestAppContext) {
+    fn the_menus_show_the_usual_macos_keys(cx: &mut TestAppContext) {
         let shown = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
+            cx.bind_keys(bindings());
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
-            app_menu()
-                .items
+            menus()
                 .iter()
+                .flat_map(|menu| &menu.items)
                 .filter_map(|item| match item {
+                    // As GPUI picks the key it shows: the first in no context, else the first.
                     MenuItem::Action { action, .. } => Some(
                         keymap
                             .bindings_for_action(action.as_ref())
-                            .next()
+                            .min_by_key(|binding| binding.predicate().is_some())
                             .map(|binding| binding.keystrokes()[0].inner().clone()),
                     ),
                     _ => None,
@@ -174,21 +352,18 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         let key = |chord| Some(Keystroke::parse(chord).unwrap());
-        let macos = |chord| {
-            if cfg!(target_os = "macos") {
-                key(chord)
-            } else {
-                None
-            }
-        };
         assert_eq!(
             shown,
             [
                 None,
                 None,
                 key(keys::SETTINGS),
-                macos(keys::HIDE),
-                macos(keys::QUIT)
+                key("cmd-h"),
+                key("cmd-q"),
+                key("cmd-n"),
+                key("cmd-w"),
+                key("cmd-m"),
+                None,
             ]
         );
     }
