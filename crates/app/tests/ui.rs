@@ -2855,7 +2855,7 @@ async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_setting
 
 #[gpui_kit::test]
 async fn sent_lists_who_each_message_went_to(cx: &mut TestAppContext) {
-    let opened = &open_inbox(cx).await;
+    let opened = &open_two_accounts(cx).await;
     let Opened { window, inbox, .. } = opened;
     let sent = mailbox(cx, inbox, MailboxRole::Sent);
     let mut note = envelope("Lunch", SystemTime::now());
