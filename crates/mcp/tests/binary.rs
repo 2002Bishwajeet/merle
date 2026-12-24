@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::Stdio;
 
 use engine::{
-    Account, AccountId, Address, AgentTool, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole,
-    MessageSummary, TlsMode, Uid,
+    Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageSummary,
+    TlsMode, Uid,
 };
 use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
@@ -214,32 +214,24 @@ async fn merle_mcp(data_home: &Path, args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn agent_tools_are_switched_per_account_from_the_command_line() {
+async fn the_binary_agents_run_switches_no_tool() {
     let data_home = TempDir::new().unwrap();
     store_with_encrypted_message(data_home.path(), false);
-    let on = merle_mcp(data_home.path(), &["tools", "on", "1", "mark_read", "move"]).await;
-    let off = merle_mcp(data_home.path(), &["tools", "off", "1", "move"]).await;
-    let unknown = merle_mcp(data_home.path(), &["tools", "on", "1", "delete"]).await;
+    let output = merle_mcp(data_home.path(), &["tools", "on", "1", "mark_read"]).await;
     let agents = Store::open(&data_home.path().join("mail.db"), &TestKey.key().unwrap())
         .unwrap()
         .settings()
         .unwrap()
         .agents;
+    let why = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         (
-            String::from_utf8_lossy(&on.stdout).into_owned(),
-            String::from_utf8_lossy(&off.stdout).into_owned(),
-            unknown.status.success(),
-            agents.allows_tool(AccountId(1), AgentTool::MarkRead),
-            agents.allows_tool(AccountId(1), AgentTool::Move)
+            output.status.success(),
+            why.contains("takes no arguments"),
+            agents.tools
         ),
-        (
-            "1\tada@example.com\tmark_read move\n".to_owned(),
-            "1\tada@example.com\tmark_read\n".to_owned(),
-            false,
-            true,
-            false
-        )
+        (false, true, Vec::new()),
+        "{why}"
     );
 }
 

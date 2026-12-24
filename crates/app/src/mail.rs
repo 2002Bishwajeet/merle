@@ -579,7 +579,7 @@ impl Mail {
     }
 
     /// Changes the settings, keeps them in the store and applies them at once. The change is
-    /// made to the settings as the store holds them, which `merle-mcp tools` also writes.
+    /// made to the settings as the store holds them, so it keeps what another process saved there.
     pub fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -4882,7 +4882,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_settings_change_keeps_agent_tools_switched_from_the_command_line(cx: &mut TestAppContext) {
+    async fn a_settings_change_keeps_agent_tools_another_process_switched(cx: &mut TestAppContext) {
         use engine::AgentTool::{Flag, Trash};
         let (_directory, mail) = open(cx);
         let tools = mail.update(cx, |mail, cx| {
@@ -4895,14 +4895,14 @@ pub(crate) mod tests {
                 cx,
             )
             .unwrap();
-            let mut cli = Store::open(&mail.profile.database, &mail.profile.key).unwrap();
-            let mut switched = cli.settings().unwrap();
+            let mut other = Store::open(&mail.profile.database, &mail.profile.key).unwrap();
+            let mut switched = other.settings().unwrap();
             switched.agents.allow_tool(account, Trash, false);
             switched.agents.allow_tool(account, Flag, true);
-            cli.save_settings(&switched).unwrap();
+            other.save_settings(&switched).unwrap();
             mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
                 .unwrap();
-            let stored = cli.settings().unwrap().agents;
+            let stored = other.settings().unwrap().agents;
             [
                 stored.allows_tool(account, Trash),
                 stored.allows_tool(account, Flag),

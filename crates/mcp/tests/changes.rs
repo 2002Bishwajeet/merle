@@ -141,13 +141,19 @@ impl Setup {
             .unwrap();
     }
 
+    /// Makes `change` to what agents may do, as the app's Settings do while a server runs.
+    fn change_agents(&self, change: impl FnOnce(&mut Agents)) {
+        self.store()
+            .change_settings(|settings| change(&mut settings.agents))
+            .unwrap();
+    }
+
     /// A server following the settings, with agents on and `change` made to what they may do.
     fn server_with(&self, change: impl FnOnce(&mut Agents)) -> MailServer<Fake> {
-        let mut store = self.store();
-        let mut settings = store.settings().unwrap();
-        settings.agents.enabled = true;
-        change(&mut settings.agents);
-        store.save_settings(&settings).unwrap();
+        self.change_agents(|agents| {
+            agents.enabled = true;
+            change(agents);
+        });
         MailServer::new(self.store(), Fake(self.imap.clone())).following_agent_settings()
     }
 
@@ -638,6 +644,65 @@ async fn undo_action_says_when_a_move_cannot_be_undone() {
             setup.queued()
         ),
         ("cannot_undo".to_owned(), None, false)
+    );
+}
+
+#[tokio::test]
+async fn undo_action_is_refused_once_the_user_switched_the_tool_off_or_hid_the_mail() {
+    let revoked: [fn(&mut Agents); 5] = [
+        |agents| agents.allow_tool(ADA, AgentTool::Move, false),
+        |agents| agents.enabled = false,
+        |agents| agents.show_account(ADA, false),
+        |agents| agents.show_mailbox(ADA, "INBOX", false),
+        |agents| agents.show_mailbox(ADA, "Projects", false),
+    ];
+    let mut refusals = Vec::new();
+    for revoke in revoked {
+        let setup = setup().await;
+        let client = connect(setup.allowing(&[AgentTool::Move])).await;
+        let made = change(
+            &call(
+                &client,
+                "move",
+                json!({"ids": [setup.ids()[0]], "to": "Projects"}),
+            )
+            .await,
+        );
+        setup.replay().await;
+        setup.change_agents(revoke);
+        let undone = call(&client, "undo_action", json!({ "change": made })).await;
+        refusals.push((
+            reason(&undone),
+            setup.store().agent_changes(1).unwrap()[0].undone_at,
+            setup.queued(),
+        ));
+    }
+    let refused = |reason: &str| (reason.to_owned(), None, false);
+    assert_eq!(
+        refusals,
+        [
+            refused("tool_off"),
+            refused("agents_off"),
+            refused("tool_off"),
+            refused("tool_off"),
+            refused("tool_off")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn undo_action_needs_only_the_tool_that_made_the_change() {
+    let setup = setup().await;
+    let client = connect(setup.allowing(&[AgentTool::Flag, AgentTool::Move])).await;
+    let made = change(&call(&client, "flag", json!({"ids": [setup.ids()[0]]})).await);
+    setup.change_agents(|agents| {
+        agents.allow_tool(ADA, AgentTool::Move, false);
+        agents.show_mailbox(ADA, "Projects", false);
+    });
+    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    assert_eq!(
+        (failed(&undone), setup.flags_of(setup.ids()[0]).flagged),
+        (false, false)
     );
 }
 

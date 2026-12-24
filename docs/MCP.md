@@ -95,21 +95,24 @@ as plain text, and `markdown` sends it as HTML with a plain-text part made from 
 Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
 tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
 alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
-approval card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event
-handlers, remote images (so tracking pixels), other styles and links that are not web or mail
-addresses are removed, and a link whose text isn't its address is followed by the address. The
-HTML goes out as multipart/alternative with a plain-text part made from it, and a reply quotes
-the original below in both, cleaned and with its inline images as the app's own replies quote
-it. `revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment
-with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names
-it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
-files and 20 MB, and one the body doesn't show is refused. The approval card shows the HTML as
+approval card. A `style`, a list's `start` and a cell's `colspan` and `rowspan` keep only known
+keywords and small numbers, never text the card would not show. Both are sanitised with an
+allowlist (ammonia): scripts, forms, frames, event handlers, remote images (so tracking pixels),
+other styles and links that are not web or mail addresses are removed, and a link whose text
+isn't its address is followed by the address. The HTML goes out as multipart/alternative with a
+plain-text part made from it, and a reply quotes the original below in both, cleaned and with
+its inline images as the app's own replies quote it. `revise_draft` reads a new `body` as its
+`format` says (`text` when left out). An attachment with a `content_id` (a PNG, JPEG, GIF or
+WebP) is shown inline where the HTML or Markdown names it as `cid:<content_id>`; it goes through
+the attachment checks above and counts toward the 10 files and 20 MB, and one the body doesn't
+show is refused, as is a body that shows a `cid:` the message doesn't hold. An image left
+without a source, such as a remote one, is its `alt` text. The approval card shows the HTML as
 it is sent, laid out by the reader's renderer, with the plain-text part on a second tab. An
-image's `alt` text is listed at the top of the card, and shown in place of an image the message
-doesn't hold. Approve waits until that HTML is laid out and shown to its end. Long lines of code
-wrap there. HTML still wider than the card, such as a table of many columns or a large image, is
-cut off at its side: the card says so, and is approved from the plain-text tab. The log records
-`html` as its length, as it does `body`.
+image's `alt` text is listed at the top of the card. Approve waits until that HTML is laid out
+and shown to its end. Long lines of code wrap there. HTML still wider than the card, such as a
+table of many columns or a large image, is cut off at its side, and HTML too long to lay out is
+cut off at its end: the card says so, and is approved from the plain-text tab, once the HTML is
+shown to where it is cut off. The log records `html` as its length, as it does `body`.
 
 A draft written as Markdown or HTML opens in the compose pane as its plain-text part, and goes
 out with the agent's HTML and inline images as long as that text is unchanged. Changing it drops
@@ -141,10 +144,10 @@ follows the change on the next call, with no restart. It also needs the account'
 
 `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move` and `trash`
 change messages by the ids `search` returned, at most 50 a call. Each is off until the user
-switches it on for an account in Settings, Agents, or with `merle-mcp tools on <account>
-<tool>...` (`merle-mcp tools` lists each account's id, address and the tools on; `off` switches
-them off). A tool is listed only while it is on for an account agents see, and a call that names a
-message of an account where it is off is refused, changing nothing.
+switches it on for an account in the app's Settings, Agents. `merle-mcp` has no such switch and
+takes no arguments: an agent with a shell can run it, and must not grant itself a tool. A tool is
+listed only while it is on for an account agents see, and a call that names a message of an account
+where it is off is refused, changing nothing.
 
 They go through the same queue as the app's own actions: the store shows the change at once, and
 the app makes it on the IMAP server once it is online. A POP3 account's mailboxes are local, so
@@ -163,7 +166,9 @@ takes that id and takes the change back: before the app has made it, by dropping
 queue; after, by queuing the opposite flag change or moving the messages back, found by their
 Message-ID. When a moved message has none, or its mailbox was rebuilt on the server, it says the
 change can't be undone and changes nothing. An agent undoes only its own changes, each once, and
-`undo_action` is not limited, so a mistake can always be taken back.
+`undo_action` is not limited. It follows the same switches as the change: once the user switched the
+tool off for the account, or hid the account or a mailbox the messages came from or were moved to,
+it is refused (`tool_off`) and changes nothing.
 
 A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`,
 `too_many_messages`, `no_such_message`, `not_synced`, `no_visible_mailbox`, `junk`, `use_trash`,
