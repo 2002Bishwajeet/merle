@@ -1,0 +1,340 @@
+use std::collections::VecDeque;
+use std::time::SystemTime;
+
+use engine::{Error, Transport};
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::{Notify, oneshot};
+use tokio::time::Instant;
+
+use super::*;
+use crate::outbox::{SEND_TRIES, Sender, not_sent, send_drafts};
+use crate::{Sending, wait_for_rounds};
+
+/// Answers each message with the next of its answers, then takes them all, keeping the
+/// messages it was given.
+#[derive(Default)]
+struct FakeSmtp {
+    answers: VecDeque<engine::Result<()>>,
+    given: Vec<Vec<u8>>,
+}
+
+impl Transport for FakeSmtp {
+    async fn send(
+        &mut self,
+        message: &engine::Outgoing,
+        point_of_no_return: &mut (dyn FnMut() + Send),
+    ) -> engine::Result<()> {
+        self.given.push(message.message.clone());
+        let answer = self.answers.pop_front().unwrap_or(Ok(()));
+        if matches!(answer, Ok(()) | Err(Error::Uncertain(_))) {
+            point_of_no_return();
+        }
+        answer
+    }
+}
+
+/// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
+/// server, the store afterwards, and the Message-IDs the server was given.
+fn delivered(answers: Vec<engine::Result<()>>) -> (TempDir, Store, Vec<Sending>, Vec<String>) {
+    let (directory, _profile, store, submission) = handed_over();
+    let (directory, store, outcomes, given) = delivered_by(directory, store, &submission, answers);
+    let ids = given
+        .iter()
+        .map(|message| engine::message_id(message).unwrap_or_default())
+        .collect();
+    (directory, store, outcomes, ids)
+}
+
+/// [`delivered`], submitting as `submission` says, with the messages the server was given.
+fn delivered_by(
+    directory: TempDir,
+    mut store: Store,
+    submission: &Submission,
+    answers: Vec<engine::Result<()>>,
+) -> (TempDir, Store, Vec<Sending>, Vec<Vec<u8>>) {
+    let server = FakeServer::new("demo1@example.org", "secret");
+    server.add_mailbox("Sent", Some(MailboxRole::Sent));
+    let rounds = answers.len();
+    let mut smtp = FakeSmtp {
+        answers: answers.into(),
+        ..FakeSmtp::default()
+    };
+    let mut sender = Sender::default();
+    let outcomes = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut imap = server.session();
+            imap.login("demo1@example.org", "secret").await.unwrap();
+            let mut outcomes = Vec::new();
+            for _ in 0..rounds {
+                let drafts = store.drafts_to_send(submission.account.id).unwrap();
+                let round = sender
+                    .deliver(&mut store, submission, &mut imap, &mut smtp, drafts)
+                    .await;
+                outcomes.extend(round.into_iter().map(|(_, outcome)| outcome));
+            }
+            outcomes
+        });
+    (directory, store, outcomes, smtp.given)
+}
+
+#[test]
+fn an_agent_kept_attachment_is_sent_byte_for_byte() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let data: Vec<u8> = b"%PDF-1.7\n"
+        .iter()
+        .copied()
+        .chain((0..=255).cycle().take(3 << 20))
+        .collect();
+    let mut draft = store.draft(41).unwrap().unwrap();
+    draft.attachments = vec![engine::AttachedFile {
+        path: String::new(),
+        name: "q1.pdf".into(),
+        size: data.len() as u64,
+        kept: Some(store.keep_file("application/pdf", data.as_slice()).unwrap()),
+    }];
+    store.put_draft(&draft).unwrap();
+    let (_directory, _store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    let sent = mail_mime::parse(&given[0]);
+    let files: Vec<_> = sent
+        .attachments
+        .iter()
+        .map(|file| {
+            (
+                file.name.clone(),
+                mail_mime::part_content(&given[0], &file.part) == Some(data.clone()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (outcomes, files),
+        (vec![Sending::Sent], vec![(Some("q1.pdf".to_owned()), true)])
+    );
+}
+
+#[test]
+fn a_send_that_fails_is_given_back() {
+    let (_directory, _profile, mut store, submission) = handed_over();
+    let mut draft = LocalDraft {
+        to: vec![person("grace@example.org")],
+        ..LocalDraft::new(0, submission.account.id, person("demo1@example.org"))
+    };
+    let send = store
+        .ask_to_send(&mut draft, "claude-code", SystemTime::now())
+        .unwrap()
+        .unwrap();
+    store.decide_agent_send(send, true).unwrap();
+    let draft = store.draft(draft.id).unwrap().unwrap();
+    not_sent(&mut store, draft, "the server said no");
+    assert_eq!(
+        store.agent_send(send).unwrap().map(|send| send.state),
+        Some(mail_store::AgentSendState::Returned)
+    );
+}
+
+/// Whether the draft is still in the store and handed over, and who is suggested.
+fn afterwards(store: &Store) -> (Option<bool>, Vec<String>) {
+    let draft = store.draft(41).unwrap().map(|draft| draft.sending);
+    let suggested = ["tess", "bea"]
+        .into_iter()
+        .flat_map(|prefix| store.suggest(prefix, 1).unwrap())
+        .map(|address| address.email)
+        .collect();
+    (draft, suggested)
+}
+
+#[test]
+fn sent_mail_leaves_the_drafts_and_its_recipients_bcc_included_are_suggested() {
+    let (_directory, store, outcomes, _) = delivered(vec![Ok(())]);
+    assert_eq!(
+        (outcomes, afterwards(&store)),
+        (
+            vec![Sending::Sent],
+            (None, vec!["tess@example.net".into(), "bea@example.net".into()])
+        )
+    );
+}
+
+#[test]
+fn refused_mail_goes_back_to_the_drafts_and_suggests_nobody() {
+    let refused = Err(Error::Rejected("550 no such user".into()));
+    let (_directory, store, outcomes, _) = delivered(vec![refused]);
+    assert_eq!(
+        (outcomes, afterwards(&store)),
+        (
+            vec![Sending::Failed(
+                "Couldn't send \u{201c}Notes\u{201d}: rejected: 550 no such user. It's in your drafts."
+                    .into()
+            )],
+            (Some(false), Vec::new())
+        )
+    );
+}
+
+const MAYBE_SENT: &str = "\u{201c}Notes\u{201d} may have gone out: the server didn't confirm it. \
+    Check Sent before sending it again; it's in your drafts.";
+
+#[test]
+fn mail_whose_answer_was_lost_goes_back_to_the_drafts_and_is_not_sent_again() {
+    let lost = Err(Error::Uncertain("connection reset".into()));
+    let (_directory, store, outcomes, given) = delivered(vec![lost, Ok(())]);
+    assert_eq!(
+        (outcomes, given.len(), afterwards(&store).0),
+        (vec![Sending::Failed(MAYBE_SENT.into())], 1, Some(false))
+    );
+}
+
+#[test]
+fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_again() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    store
+        .take_drafts_due(submission.account.id, SystemTime::now())
+        .unwrap();
+    store.set_uncertain(41, true).unwrap();
+    let login = login(&submission.account, &profile);
+    let outcomes = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(Sender::default().round(&mut store, &login, &submission));
+    assert_eq!(
+        (outcomes, afterwards(&store).0),
+        (vec![(41, Sending::Failed(MAYBE_SENT.into()))], Some(false))
+    );
+}
+
+#[test]
+fn quitting_stops_waiting_once_a_worker_without_a_store_ends_its_round_or_a_worker_is_gone() {
+    let (directory, profile, _store, submission) = handed_over();
+    let login = login(&submission.account, &profile);
+    let wake = Notify::new();
+    let (reports, _heard) = unbounded_channel();
+    let (rounds, asked) = unbounded_channel();
+    let (done, round) = oneshot::channel();
+    rounds.send(done).unwrap();
+    let (gone, never) = oneshot::channel();
+    drop(gone);
+    let no_store = directory.path().join("missing").join("mail.db");
+    let waited = runtime().block_on(async {
+        let started = Instant::now();
+        tokio::select! {
+            () = send_drafts(&login, &submission, &no_store, &profile.key, (&wake, asked), &reports) => {
+                unreachable!("the sender runs until dropped")
+            }
+            () = wait_for_rounds(vec![round, never], Duration::from_secs(30)) => started.elapsed(),
+        }
+    });
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+}
+
+#[test]
+fn mail_goes_to_the_accounts_stored_smtp_server() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let account = Account {
+        smtp: SmtpServer {
+            host: "outgoing.example.net".into(),
+            port: 2525,
+            tls: TlsMode::StartTls,
+            username: "demo1".into(),
+        },
+        ..submission.account
+    };
+    store.save_account(&account).unwrap();
+    let account = store
+        .accounts()
+        .unwrap()
+        .into_iter()
+        .find(|found| found.id == account.id);
+    let submission = Submission {
+        account: account.unwrap(),
+        ..submission
+    };
+    let deferred = Err(Error::Deferred("452 too many recipients".into()));
+    let (_directory, _store, outcomes, _) =
+        delivered_by(directory, store, &submission, vec![deferred; SEND_TRIES as usize]);
+    assert_eq!(
+        outcomes.last(),
+        Some(&Sending::Failed(
+            "Couldn't send \u{201c}Notes\u{201d}: outgoing.example.net:2525 didn't take it after 5 \
+             tries. It's in your drafts."
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn mail_the_smtp_server_keeps_not_taking_waits_counted_then_goes_back_to_the_drafts() {
+    let deferred = Err(Error::Deferred("452 too many recipients".into()));
+    let (_directory, store, outcomes, _) = delivered(vec![deferred; SEND_TRIES as usize]);
+    let mut expected = vec![Sending::Waiting; SEND_TRIES as usize - 1];
+    expected.push(Sending::Failed(
+        "Couldn't send \u{201c}Notes\u{201d}: smtp.example.org:465 didn't take it after 5 tries. \
+         It's in your drafts."
+            .into(),
+    ));
+    assert_eq!(
+        (outcomes, afterwards(&store)),
+        (
+            expected,
+            (
+                Some(false),
+                vec!["tess@example.net".into(), "bea@example.net".into()]
+            )
+        )
+    );
+}
+
+#[test]
+fn mail_sent_after_waiting_goes_out_as_the_message_whose_recipients_were_counted() {
+    let deferred = Err(Error::Deferred("451 try again later".into()));
+    let (_directory, mut store, outcomes, given) = delivered(vec![deferred, Ok(())]);
+    let counted_again = store.record_sent(&given[1], &[person("late@example.net")], SystemTime::now());
+    assert_eq!(
+        (
+            outcomes,
+            given[0] == given[1],
+            counted_again.is_ok(),
+            store.suggest("late", 1).unwrap()
+        ),
+        (vec![Sending::Waiting, Sending::Sent], true, true, Vec::new())
+    );
+}
+
+#[test]
+fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggested() {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let login = login(&out_of_reach(submission.account.clone()), &profile);
+    let mut sender = Sender::default();
+    let outcomes = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(sender.round(&mut store, &login, &submission));
+    assert_eq!(
+        (outcomes, afterwards(&store)),
+        (
+            vec![(41, Sending::Waiting)],
+            (
+                Some(true),
+                vec!["tess@example.net".into(), "bea@example.net".into()]
+            )
+        )
+    );
+}
+
+#[test]
+fn mail_that_cannot_be_encrypted_goes_back_to_the_drafts_and_nothing_is_sent() {
+    let (directory, _profile, mut store, submission) = handed_over();
+    let mut draft = store.draft(41).unwrap().unwrap();
+    draft.encrypt = true;
+    store.put_draft(&draft).unwrap();
+    let (_directory, store, outcomes, given) = delivered_by(directory, store, &submission, vec![Ok(())]);
+    let [Sending::Failed(why)] = outcomes.as_slice() else {
+        panic!("{outcomes:?}");
+    };
+    assert!(
+        why.contains("there's no key of yours for demo1@example.org"),
+        "{why}"
+    );
+    assert_eq!((given.len(), afterwards(&store)), (0, (Some(false), vec![])));
+}

@@ -1,0 +1,188 @@
+use engine::{Category, Error, InboxChange, InboxChanges};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::unbounded_channel;
+
+use super::*;
+use crate::Report;
+use crate::inbox::{file_due, filter_inbox};
+
+/// What [`filter_inbox`] reports of a good message and one the trusted server calls junk that
+/// arrive after the first sync: the subjects announced, how often it reported mail filtered, and
+/// whether it woke the replay, with what Junk then holds.
+fn filtered(online: bool) -> (Vec<String>, usize, bool, usize) {
+    let (_directory, profile, mut store, submission) = handed_over();
+    let account = submission.account.id;
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(account, true);
+    store.save_settings(&settings).unwrap();
+    let server = FakeServer::new("demo1@example.org", "secret");
+    server.add_mailbox("Junk", Some(MailboxRole::Junk));
+    let connect = async || -> engine::Result<FakeSession> {
+        let mut imap = server.session();
+        imap.login("demo1@example.org", "secret").await?;
+        Ok(imap)
+    };
+    let (changes, changed) = unbounded_channel();
+    let (reports, mut reported) = unbounded_channel();
+    let wake = Notify::new();
+    let woken = runtime().block_on(async {
+        let mut imap = connect().await.unwrap();
+        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
+        engine::sync_account(&mut imap, &mut store, account, |_| {})
+            .await
+            .unwrap();
+        for (subject, spam) in [("Lunch", "NO"), ("Won", "YES")] {
+            let raw = format!(
+                "X-Spam-Flag: {spam}\r\nFrom: <erin@example.net>\r\nSubject: {subject}\r\n\
+                 Message-ID: <{subject}@example.net>\r\n\r\nHello\r\n"
+            );
+            server.deliver("INBOX", raw.as_bytes()).unwrap();
+        }
+        engine::sync_account(&mut imap, &mut store, account, |_| {})
+            .await
+            .unwrap();
+        drop(store);
+        drop(changes);
+        filter_inbox(
+            account,
+            async || match online {
+                true => connect().await,
+                false => Err(Error::Network("offline".into())),
+            },
+            (&profile.database, &profile.key),
+            changed,
+            &wake,
+            &reports,
+        )
+        .await;
+        tokio::time::timeout(Duration::ZERO, wake.notified())
+            .await
+            .is_ok()
+    });
+    drop(reports);
+    let (mut announced, mut filtered) = (Vec::new(), 0);
+    while let Some(report) = reported.blocking_recv() {
+        match report {
+            Report::Inbox(InboxChange::Arrived(mail)) => {
+                announced.extend(mail.into_iter().filter_map(|mail| mail.subject));
+            }
+            Report::Filtered => filtered += 1,
+            _ => {}
+        }
+    }
+    let store = Store::open(&profile.database, &profile.key).unwrap();
+    let junk = store
+        .mailboxes(account)
+        .unwrap()
+        .into_iter()
+        .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Junk))
+        .map(|(id, _)| store.threads(id).unwrap().len());
+    (announced, filtered, woken, junk.unwrap())
+}
+
+#[test]
+fn filter_inbox_moves_junk_wakes_the_replay_and_reports_only_good_mail() {
+    assert_eq!(filtered(true), (vec!["Lunch".to_owned()], 1, true, 1));
+}
+
+#[test]
+fn filter_inbox_passes_mail_on_when_it_cannot_connect() {
+    assert_eq!(
+        filtered(false),
+        (vec!["Lunch".to_owned(), "Won".to_owned()], 0, false, 0)
+    );
+}
+
+#[test]
+fn new_mail_is_filed_in_the_background_and_reported() {
+    let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
+    let (_directory, profile, mut store, _server, message) = synced_with(list);
+    let account = store.accounts().unwrap().remove(0);
+    let login = login(&account, &profile);
+    let (reports, mut reported) = unbounded_channel();
+    runtime()
+        .block_on(file_due(account.id, &login, &mut store, &Notify::new(), &reports))
+        .unwrap();
+    assert_eq!(
+        (
+            store.category(message).unwrap(),
+            matches!(reported.try_recv(), Ok(Report::Filtered))
+        ),
+        (Some(Category::Forums), true)
+    );
+}
+
+#[test]
+fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
+    let (_directory, mut store, message, login) = offline_with_one_message_to_fetch();
+    let round = filing_round(&mut store, &login);
+    assert_eq!(
+        (round, store.category(message).unwrap()),
+        (
+            Round {
+                failed: true,
+                reported: true,
+                woken: true
+            },
+            Some(Category::Forums)
+        )
+    );
+}
+
+#[test]
+fn a_round_that_files_nothing_wakes_no_sync_though_an_action_is_queued() {
+    let (_directory, mut store, _, login) = offline_with_one_message_to_fetch();
+    filing_round(&mut store, &login);
+    let account = store.accounts().unwrap().remove(0).id;
+    assert!(store.next_action(account).unwrap().is_some());
+    assert_eq!(
+        filing_round(&mut store, &login),
+        Round {
+            failed: true,
+            reported: false,
+            woken: false
+        }
+    );
+}
+
+#[derive(Debug, PartialEq)]
+struct Round {
+    failed: bool,
+    reported: bool,
+    woken: bool,
+}
+
+fn filing_round(store: &mut Store, login: &Login) -> Round {
+    let account = store.accounts().unwrap().remove(0).id;
+    let (reports, mut reported) = unbounded_channel();
+    let wake = Notify::new();
+    runtime().block_on(async {
+        Round {
+            failed: file_due(account, login, store, &wake, &reports).await.is_err(),
+            reported: matches!(reported.try_recv(), Ok(Report::Filtered)),
+            woken: tokio::time::timeout(Duration::ZERO, wake.notified())
+                .await
+                .is_ok(),
+        }
+    })
+}
+
+/// A store that writes categories to the server, whose Inbox holds the returned message, ready
+/// to file, and one that needs its body fetched first, with a login no server answers.
+fn offline_with_one_message_to_fetch() -> (TempDir, Store, MessageId, Login) {
+    let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
+    let (directory, profile, mut store, server, message) = synced_with(list);
+    let mut settings = store.settings().unwrap();
+    settings.categories.on_server = true;
+    store.save_settings(&settings).unwrap();
+    let account = store.accounts().unwrap().remove(0);
+    server
+        .deliver(
+            "INBOX",
+            b"From: <bob@example.org>\r\nSubject: Lunch\r\n\r\nLunch?",
+        )
+        .unwrap();
+    first_synced(&server, &mut store, account.id);
+    let login = login(&out_of_reach(account), &profile);
+    (directory, store, message, login)
+}
