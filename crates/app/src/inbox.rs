@@ -45,7 +45,7 @@ use mail_store::{AgentSend, FormerCategory, Order, Store, StoredMessage, ThreadR
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
-use crate::account_trouble::Fix;
+use crate::account_trouble::{Fix, Trouble};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
@@ -1016,19 +1016,22 @@ impl Inbox {
         let accounts = self.mail.read(cx).accounts();
         let state = accounts.iter().find(|state| state.account.id == account);
         self.retrying = state
-            .filter(|state| matches!(state.status, Status::Offline | Status::Untrusted))
+            .filter(|state| {
+                matches!(
+                    state.status,
+                    Status::Offline | Status::Untrusted | Status::Stopped(_)
+                )
+            })
             .map(|state| (account, state.status.clone()));
         self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
     }
 
-    /// The first account listed whose sync is offline, or trying again after it was, whose
-    /// server can't prove who it is, or whose password the server refused.
+    /// The first account listed whose mail isn't coming, or that connects again because the user
+    /// asked.
     fn troubled_account<'a>(&self, cx: &'a App) -> Option<&'a AccountState> {
         self.mail.read(cx).accounts().iter().find(|state| {
-            (matches!(
-                state.status,
-                Status::Offline | Status::Untrusted | Status::LoginRefused
-            ) || self.tries_again(state.account.id))
+            (!matches!(state.status, Status::Syncing | Status::UpToDate)
+                || self.tries_again(state.account.id))
                 && self.lists_account(&self.listing, state.account.id)
         })
     }
@@ -4045,13 +4048,16 @@ impl Inbox {
         )
     }
 
-    /// The strip while an account listed is offline, with Retry, or its password was refused, with a
-    /// button to the page for a new one (docs/DESIGN.md, "States"). It names the account or its server
-    /// when the list holds others' mail too.
+    /// The strip while the mail of an account listed isn't coming: offline or stopped, with Retry,
+    /// or short of a password, with a button to the page that gives it one (docs/DESIGN.md,
+    /// "States"). It names the account or its server when the list holds others' mail too.
     fn render_sync_strip(&self, cx: &mut Context<Self>) -> Option<SyncStrip> {
         let state = self.troubled_account(cx)?;
-        let (account, refused) = (state.account.id, state.status == Status::LoginRefused);
-        let detail = state.status_line();
+        let account = state.account.id;
+        let detail = match state.status {
+            Status::Stopped(_) => Trouble::of(state).map(|trouble| trouble.text.to_string()),
+            _ => state.status_line(),
+        };
         let several = self
             .mail
             .read(cx)
@@ -4060,7 +4066,14 @@ impl Inbox {
             .filter(|state| self.lists_account(&self.listing, state.account.id))
             .count()
             > 1;
-        if refused {
+        let open_page = |id: &'static str, label: &'static str, purpose: Purpose| {
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_account_page(purpose, window, cx);
+                }))
+        };
+        if state.status == Status::LoginRefused {
             let (sentence, label) = match (state.account.oauth, several) {
                 (Some(provider), _) => (
                     format!("{} refused the sign-in", provider.name()),
@@ -4072,26 +4085,39 @@ impl Inbox {
                 ),
                 (None, false) => ("The server refused the password".to_owned(), "Update password"),
             };
-            let button = Button::new("update-password").label(label).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.open_account_page(Purpose::Renew(account), window, cx);
-                },
-            ));
+            let button = open_page("update-password", label, Purpose::Renew(account));
+            return Some(SyncStrip::refused(sentence, button).detail(detail));
+        }
+        if state.status == Status::NoPassword {
+            let sentence = match (state.account.oauth, several) {
+                (Some(provider), true) => {
+                    format!("{} is not signed in at {}", state.label(), provider.name())
+                }
+                (None, true) => format!("No password saved for {}", state.label()),
+                (_, false) => state.status_line()?,
+            };
+            let button = open_page("edit-account", "Edit account", Purpose::Edit(account));
             return Some(SyncStrip::refused(sentence, button).detail(detail));
         }
         let trying = state.status == Status::Syncing;
         let status = self.retrying.as_ref().filter(|_| trying);
         let status = status.map_or(&state.status, |(_, status)| status);
-        let sentence = match (status, several) {
-            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
-            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
-            (_, false) => "Offline. Your changes are kept.".to_owned(),
-        };
         let button = Button::new("retry-sync")
             .label(if trying { "Trying\u{2026}" } else { "Retry" })
             .disabled(trying)
             .on_click(cx.listener(move |this, _, _, cx| this.retry(account, cx)));
-        Some(SyncStrip::offline(sentence, button).detail(detail))
+        let sentence = match (status, several) {
+            (Status::Stopped(error), false) => format!("Sync stopped: {error}"),
+            (Status::Stopped(error), true) => format!("{} stopped syncing: {error}", state.label()),
+            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
+            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
+            (_, false) => "Offline. Your changes are kept.".to_owned(),
+        };
+        let strip = match status {
+            Status::Stopped(_) => SyncStrip::stopped(sentence, button),
+            _ => SyncStrip::offline(sentence, button),
+        };
+        Some(strip.detail(detail))
     }
 
     /// Where "Search on server" stands for the search typed, unless it hasn't been asked for.
@@ -6396,6 +6422,13 @@ mod tests {
                 })
             });
             let (window, inbox) = opening.await.expect("open the inbox window");
+            // The demo account has no password; most tests want one at rest, without a strip.
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.id;
+                mail.set_status(account, Status::UpToDate);
+                mail.reload(cx);
+            });
+            cx.run_until_parked();
             Demo {
                 _directory: directory,
                 mail,
@@ -6886,9 +6919,15 @@ mod tests {
         assert_eq!(shown, (false, false));
     }
 
-    #[gpui_kit::test]
-    async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
+    /// An inbox on a demo account whose server accepts connections and never answers.
+    async fn inbox_on_a_silent_server(
         cx: &mut TestAppContext,
+    ) -> (
+        std::net::TcpListener,
+        tempfile::TempDir,
+        Entity<Mail>,
+        gpui_kit::AnyWindowHandle,
+        AccountId,
     ) {
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -6922,6 +6961,14 @@ mod tests {
             })
         });
         let (window, _) = opening.await.expect("open the inbox window");
+        (silent, directory, mail, window, id)
+    }
+
+    #[gpui_kit::test]
+    async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
+        cx: &mut TestAppContext,
+    ) {
+        let (silent, _directory, mail, window, id) = inbox_on_a_silent_server(cx).await;
         let offline = SyncEvent::Retrying {
             after: Duration::from_secs(60),
             error: Error::Network("connection refused".into()),
@@ -6989,6 +7036,113 @@ mod tests {
             (
                 Some("The server refused the password"),
                 Some("Update the password")
+            )
+        );
+    }
+
+    fn set_status(demo: &Demo, cx: &mut TestAppContext, status: Status) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.set_status(account, status);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The labels of the strip and of its button `button`, if the strip shows.
+    fn strip_and_button(
+        window: gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+        button: &'static str,
+    ) -> Option<(String, String)> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let strip = window.try_find("sync-strip")?;
+            let label = |found: gpui_kit::test::ElementSnapshot| found.label().map(str::to_owned);
+            Some((label(strip)?, label(window.try_find(button)?)?))
+        })
+        .unwrap()
+    }
+
+    fn labels(strip: &str, button: &str) -> (String, String) {
+        (strip.to_owned(), button.to_owned())
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_without_a_password_has_a_strip_whose_button_edits_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::NoPassword);
+        let shown = strip_and_button(demo.window, cx, "edit-account");
+        cx.update_window(demo.window, |_, window, cx| window.click("edit-account", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let title = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("page-title")
+            })
+            .unwrap();
+        let title = title.expect("the account's page");
+        assert_eq!(
+            (shown, title.label()),
+            (
+                Some(labels("No password saved, so nothing syncs.", "Edit account")),
+                Some("Edit account")
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_stopped_sync_has_a_strip_that_says_what_failed_with_retry(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        let shown = strip_and_button(demo.window, cx, "retry-sync");
+        cx.update_window(demo.window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        // There is no password to start again with, which Retry finds out.
+        let retried = strip_and_button(demo.window, cx, "edit-account");
+        assert_eq!(
+            (shown, retried),
+            (
+                Some(labels("Sync stopped: disk full", "Retry")),
+                Some(labels("No password saved, so nothing syncs.", "Edit account"))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_strip_of_a_stopped_or_passwordless_account_leaves_once_it_syncs(cx: &mut TestAppContext) {
+        let (silent, _directory, mail, window, id) = inbox_on_a_silent_server(cx).await;
+        let report = |cx: &mut TestAppContext, status| {
+            mail.update(cx, |mail, cx| {
+                mail.set_status(id, status);
+                mail.reload(cx);
+            });
+            cx.run_until_parked();
+        };
+        let synced = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, cx| mail.report_sync(id, SyncEvent::Watching, cx));
+            cx.run_until_parked();
+            strip_and_button(window, cx, "retry-sync")
+        };
+        report(cx, Status::NoPassword);
+        let passwordless = strip_and_button(window, cx, "edit-account").is_some();
+        let after_password = synced(cx);
+        report(cx, Status::Stopped("disk full".into()));
+        cx.update_window(window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let trying = strip_and_button(window, cx, "retry-sync");
+        let after_retry = synced(cx);
+        drop(silent);
+        assert_eq!(
+            (passwordless, after_password, trying, after_retry),
+            (
+                true,
+                None,
+                Some(labels("Sync stopped: disk full", "Trying\u{2026}")),
+                None
             )
         );
     }
