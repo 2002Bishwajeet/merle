@@ -23,7 +23,9 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::components::{BrowserSignIn, muted_line, provider_button, step_button, step_heading};
+use crate::components::{
+    BrowserSignIn, muted_line, provider_button, small_button, step_button, step_heading,
+};
 use crate::mail::{AccountError, AccountField, Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -116,6 +118,7 @@ impl AccountForm {
             username: username.to_owned(),
             smtp,
             oauth: self.oauth,
+            smtp_anyway: false,
         })
     }
 }
@@ -165,6 +168,8 @@ pub struct AccountSetup {
     servers_shown: bool,
     error: Option<AccountError>,
     details_shown: bool,
+    /// The account whose SMTP server was just out of reach, and the form it came from.
+    out_of_reach: Option<(AccountForm, NewAccount)>,
     checking: Option<Task<()>>,
     /// The provider whose sign-in page is open in the browser, until it comes back.
     signing_in: Option<Provider>,
@@ -295,6 +300,7 @@ impl AccountSetup {
             servers_shown: false,
             error: None,
             details_shown: false,
+            out_of_reach: None,
             checking: None,
             signing_in: None,
             looked_up: None,
@@ -756,9 +762,16 @@ impl AccountSetup {
                 return self.focus_error(window, cx);
             }
         };
+        self.check(account, window, cx);
+    }
+
+    /// Checks `account` and saves it, signing in at its provider in the browser first unless
+    /// that was just done.
+    fn check(&mut self, account: NewAccount, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        self.signing_in = account.oauth;
-        let signing_in = account.oauth.map(|provider| {
+        self.out_of_reach = None;
+        self.signing_in = account.oauth.filter(|_| !account.smtp_anyway);
+        let signing_in = self.signing_in.map(|provider| {
             self.mail
                 .read(cx)
                 .sign_in_with_browser(provider, &account.email, cx)
@@ -775,6 +788,7 @@ impl AccountSetup {
                         this.signing_in = None;
                         cx.notify();
                         let editing = this.editing;
+                        let account = account.clone();
                         this.mail.update(cx, |mail, cx| match editing {
                             Some(id) => mail.edit_account(id, account, cx),
                             None => mail.add_account(account, cx),
@@ -791,6 +805,9 @@ impl AccountSetup {
                 match added {
                     Ok(()) => cx.emit(SetupEvent::Added),
                     Err(error) => {
+                        if error.field == AccountField::SmtpUnreachable {
+                            this.out_of_reach = Some((this.form(cx), account));
+                        }
                         let error = this.on_a_page(error, cx);
                         this.fail(error, cx);
                         this.focus_error(window, cx);
@@ -801,6 +818,36 @@ impl AccountSetup {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The account to save though its SMTP server is out of reach, while that is what the page
+    /// says and the form is as it was checked.
+    fn savable_anyway(&self, cx: &App) -> Option<&NewAccount> {
+        let error = self.error.as_ref()?;
+        let (form, account) = self.out_of_reach.as_ref()?;
+        (error.field == AccountField::SmtpUnreachable && *form == self.form(cx)).then_some(account)
+    }
+
+    /// The button under an SMTP server out of reach that saves the account all the same.
+    fn anyway_button(&self, cx: &Context<Self>) -> Option<Button> {
+        self.savable_anyway(cx)?;
+        let label = match self.editing {
+            Some(_) => "Save anyway",
+            None => "Add anyway",
+        };
+        Some(
+            small_button("setup-smtp-anyway", label, cx)
+                .self_start()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(account) = this.savable_anyway(cx).cloned() {
+                        let account = NewAccount {
+                            smtp_anyway: true,
+                            ..account
+                        };
+                        this.check(account, window, cx);
+                    }
+                })),
+        )
     }
 
     /// `error` as a page says it: the server that was found refused the password, so the username
@@ -825,7 +872,9 @@ impl AccountSetup {
             AccountField::Password => &self.password,
             AccountField::ImapHost if self.servers_shown => &self.host,
             AccountField::ImapPort => &self.port,
+            AccountField::SmtpHost | AccountField::SmtpUnreachable => &self.smtp_host,
             AccountField::SmtpPort => &self.smtp_port,
+            AccountField::SmtpUsername => &self.smtp_username,
             _ => return self.commit.focus(window, cx),
         };
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -907,20 +956,22 @@ impl AccountSetup {
             false => ["setup-host", "setup-port", "setup-security", "setup-username"],
         };
         let [host_id, port_id, security_id, username_id] = ids;
-        let errors = match smtp {
-            true => [None, Some(AccountField::SmtpPort), None],
+        let errors: [&[AccountField]; 4] = match smtp {
+            true => [
+                &[AccountField::SmtpHost, AccountField::SmtpUnreachable],
+                &[AccountField::SmtpPort],
+                &[],
+                &[AccountField::SmtpUsername],
+            ],
             false => [
-                Some(AccountField::ImapHost),
-                Some(AccountField::ImapPort),
-                Some(AccountField::ImapSecurity),
+                &[AccountField::ImapHost, AccountField::Certificate],
+                &[AccountField::ImapPort],
+                &[AccountField::ImapSecurity],
+                &[],
             ],
         };
-        let [host_error, port_error, security_error] =
-            errors.map(|field| field.and_then(|field| self.error_under(field, cx)));
-        let host_error = host_error.or_else(|| {
-            let refused = (!smtp).then_some(AccountField::Certificate)?;
-            self.error_under(refused, cx)
-        });
+        let [host_error, port_error, security_error, username_error] =
+            errors.map(|fields| fields.iter().find_map(|field| self.error_under(*field, cx)));
         // Two to a row, so both servers and the password fit the step.
         v_form()
             .columns(5)
@@ -929,7 +980,8 @@ impl AccountSetup {
                     .col_span(3)
                     .label(format!("{protocol} server"))
                     .child(named(host_id, input(host, checking)))
-                    .children(host_error),
+                    .children(host_error)
+                    .children(self.anyway_button(cx).filter(|_| smtp)),
             )
             .child(
                 field()
@@ -975,7 +1027,8 @@ impl AccountSetup {
                 field()
                     .col_span(3)
                     .label("Username")
-                    .child(named(username_id, input(username, checking))),
+                    .child(named(username_id, input(username, checking)))
+                    .children(username_error),
             )
     }
 }
@@ -1259,7 +1312,10 @@ fn error_id(field: AccountField) -> &'static str {
         AccountField::ImapPort => "setup-error-imap-port",
         AccountField::ImapSecurity => "setup-error-imap-security",
         AccountField::Certificate => "setup-error-certificate",
+        AccountField::SmtpHost => "setup-error-smtp-host",
+        AccountField::SmtpUnreachable => "setup-error-smtp-unreachable",
         AccountField::SmtpPort => "setup-error-smtp-port",
+        AccountField::SmtpUsername => "setup-error-smtp-username",
         AccountField::Trust => "setup-error-trust",
         AccountField::Form => "setup-error",
     }
@@ -1803,6 +1859,47 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_failure_of_the_outgoing_server_shows_under_its_fields_and_opens_them(cx: &mut TestAppContext) {
+        let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
+        let (_directory, window, setup) = open_screen(cx, None, AccountSetup::first_run).await;
+        let mail = cx.update(|cx| setup.read(cx).mail.clone());
+        mail.update(cx, |mail, _| {
+            mail.fake_imap = Some(engine::testing::FakeServer::new("grace@example.com", "secret"));
+        });
+        go_to_sign_in(cx, window, &setup, "grace@example.com");
+        type_in(cx, window, &setup, |setup| &setup.password, "secret");
+        type_in(cx, window, &setup, |setup| &setup.smtp_port, &refuses.to_string());
+        let before = cx.update(|cx| setup.read(cx).servers_shown());
+        submit(cx, window, &setup);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| setup.read(cx).checking()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let under = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let field = window.find("setup-smtp-username").bounds();
+                window.find("setup-error-smtp-username").bounds().origin.y >= field.bottom()
+            })
+            .unwrap();
+        let message = cx.update(|cx| setup.read(cx).error().map(|error| error.message.clone()));
+        assert_eq!(
+            (before, under, message.as_deref()),
+            (
+                false,
+                true,
+                Some(
+                    "smtp.office365.com refused the login for sending mail. Check the SMTP username, and \
+                     that the app password may send mail."
+                )
+            )
+        );
+    }
+
+    #[gpui_kit::test]
     async fn the_edit_form_shows_the_saved_smtp_server(cx: &mut TestAppContext) {
         let account = Account {
             id: AccountId(3),
@@ -1936,6 +2033,7 @@ mod tests {
                 username: "alice@example.org".into(),
                 smtp: Some(smtp),
                 oauth: None,
+                smtp_anyway: false,
             })
         );
     }

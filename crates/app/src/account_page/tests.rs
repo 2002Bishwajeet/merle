@@ -316,6 +316,92 @@ async fn a_server_that_cant_be_used_offers_to_try_again_and_to_change_it(cx: &mu
 }
 
 #[gpui_kit::test]
+async fn a_failure_of_the_outgoing_server_shows_under_its_fields_and_opens_them(cx: &mut TestAppContext) {
+    let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
+    let opened = open_with(cx, DEMO, None, |store, _| {
+        let mut demo = store.accounts().unwrap().remove(0);
+        demo.smtp.port = refuses;
+        store.save_account(&demo).unwrap();
+    })
+    .await;
+    let demo = cx.update(|cx| opened.mail.read(cx).accounts()[0].account.id);
+    opened.mail.update(cx, |mail, cx| {
+        mail.set_status(demo, Status::LoginRefused);
+        cx.notify();
+    });
+    opened.press(cx, "ctrl-,");
+    opened.click(cx, "fix-account-1");
+    let before = opened.shows(cx, "setup-smtp-host");
+    opened.answer(cx, "secret");
+    let (message, _) = opened.refusal(cx);
+    let under = opened.with_window(cx, |window, _| {
+        let field = window.find("setup-smtp-username").bounds();
+        window.find("setup-error-smtp-username").bounds().origin.y >= field.bottom()
+    });
+    assert_eq!(
+        (before, message.as_deref(), under),
+        (
+            false,
+            Some(
+                "smtp.example.org refused the login for sending mail. Check the SMTP username, and that the \
+                 app password may send mail."
+            ),
+            true
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn an_outgoing_server_out_of_reach_is_said_before_the_account_is_added_anyway(cx: &mut TestAppContext) {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let opened = open(cx, BEA, None).await;
+    opened.add_account(cx);
+    opened.answer(cx, BEA);
+    opened.click(cx, "setup-edit-servers");
+    let retype = |cx: &mut TestAppContext, id: &'static str, text: &str| {
+        opened.with_window(cx, |window, cx| {
+            window.click(id, cx);
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
+        });
+        opened.shows(cx, "setup-smtp-anyway")
+    };
+    retype(cx, "setup-smtp-port", &port.to_string());
+    retype(cx, "setup-password", "secret");
+    opened.press(cx, "enter");
+    let (message, _) = opened.refusal(cx);
+    let offered = opened.shows(cx, "setup-smtp-anyway");
+    let accounts = opened.accounts(cx);
+    let once_changed = retype(cx, "setup-smtp-host", "smtp.example.net");
+    let as_checked = retype(cx, "setup-smtp-host", "127.0.0.1");
+    opened.click(cx, "setup-smtp-anyway");
+    let saved = cx.update(|cx| {
+        let accounts = opened.mail.read(cx).store().accounts().unwrap();
+        accounts.last().unwrap().smtp.port
+    });
+    assert_eq!(
+        (
+            (message, offered, accounts),
+            (once_changed, as_checked),
+            (opened.title(cx), saved)
+        ),
+        (
+            (
+                Some(format!(
+                    "Can't reach 127.0.0.1:{port}, so mail can't be sent for now. Check the server and port."
+                )),
+                true,
+                vec![DEMO.to_owned()]
+            ),
+            (false, true),
+            (Some(format!("{BEA} is in Merle")), port)
+        )
+    );
+}
+
+#[gpui_kit::test]
 async fn an_address_nobody_knows_asks_for_its_servers(cx: &mut TestAppContext) {
     let opened = open(cx, BEA, None).await;
     opened.add_account(cx);

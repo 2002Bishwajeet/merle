@@ -6231,6 +6231,7 @@ mod tests {
                     username: "ada".into(),
                     smtp: None,
                     oauth: None,
+                    smtp_anyway: false,
                 },
                 cx,
             )

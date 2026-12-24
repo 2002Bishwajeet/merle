@@ -17,6 +17,7 @@ fn alice(password: &str) -> NewAccount {
         username: fixture::ALICE.email.into(),
         smtp: None,
         oauth: None,
+        smtp_anyway: false,
     }
 }
 
@@ -26,6 +27,13 @@ fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Mail>, app::profile::Passwo
     let directory = tempfile::tempdir().unwrap();
     let mut profile = Profile::scratch(directory.path());
     profile.tls = fixture::tls_config();
+    profile.smtp = |server, credential| {
+        let server = mail_smtp::SmtpServer {
+            port: fixture::SMTPS_PORT,
+            ..server.clone()
+        };
+        mail_smtp::Smtp::accepting_any_certificate(&server, credential)
+    };
     let passwords = profile.passwords.clone();
     let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
     (directory, mail, passwords)
