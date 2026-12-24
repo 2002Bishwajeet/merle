@@ -6,7 +6,7 @@
 //! hears about changes as [`MailEvent`]s.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Seek as _, Write as _};
+use std::io::{Seek as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -2595,6 +2595,26 @@ async fn stream_to_file(
     .await
 }
 
+/// Writes `bytes` to `file`. When that fails, as on a full disk, drops the `spare` copy, whose
+/// space that frees, and carries on from where it stopped.
+fn write_over_spare<T>(
+    file: &mut impl Write,
+    mut bytes: &[u8],
+    spare: &mut Option<T>,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match file.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                spare.take().ok_or(error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// [`stream_to_file`] with the way to keep the copy given: once the file is in place it gets
 /// the bytes streamed, from an unnamed file of their own beside it, unless they are more than
 /// the store keeps. The saved file is never read back: the user may change it at once.
@@ -2608,7 +2628,7 @@ async fn stream_then_keep(
     let mut copy = tempfile::tempfile_in(folder_of(&download.to)).ok();
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
-        file.write_all(decoded).map_err(unwritten)?;
+        write_over_spare(&mut file, decoded, &mut copy).map_err(unwritten)?;
         transfer.wrote(decoded.len());
         if transfer.written() > mail_store::KEPT_PARTS_LIMIT
             || copy.as_mut().is_some_and(|copy| copy.write_all(decoded).is_err())
@@ -3184,6 +3204,33 @@ pub(crate) mod tests {
             flags: engine::Flags::default(),
             envelope,
             modseq: None,
+        }
+    }
+
+    /// A file on a disk with room for `room` bytes, and for as many again once `spare` is dropped.
+    struct FullDisk {
+        written: Vec<u8>,
+        room: usize,
+        spare: std::rc::Weak<()>,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let room = if self.spare.strong_count() == 0 {
+                2 * self.room
+            } else {
+                self.room
+            };
+            let fits = bytes.len().min(room - self.written.len());
+            if fits == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.written.extend_from_slice(&bytes[..fits]);
+            Ok(fits)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
@@ -4008,6 +4055,32 @@ pub(crate) mod tests {
             (Ok(()), true, true, Ok(()))
         );
         assert!(kept(&mut store, message, &download.attachment.part) == Some(expected));
+    }
+
+    #[test]
+    fn a_full_disk_gives_up_the_kept_copy_before_the_download() {
+        let written_with_room_for = |room| {
+            let mut spare = Some(std::rc::Rc::new(()));
+            let mut disk = FullDisk {
+                written: Vec::new(),
+                room,
+                spare: spare.as_ref().map(std::rc::Rc::downgrade).unwrap(),
+            };
+            let result = write_over_spare(&mut disk, b"report", &mut spare);
+            (
+                result.map_err(|error| error.kind()),
+                disk.written,
+                spare.is_some(),
+            )
+        };
+        assert_eq!(
+            [6, 4, 2].map(written_with_room_for),
+            [
+                (Ok(()), b"report".to_vec(), true),
+                (Ok(()), b"report".to_vec(), false),
+                (Err(std::io::ErrorKind::StorageFull), b"repo".to_vec(), false),
+            ]
+        );
     }
 
     #[test]

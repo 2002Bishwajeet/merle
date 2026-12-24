@@ -598,14 +598,14 @@ impl Compose {
     }
 
     /// The images the draft, with `text` typed, still shows: in the text or an agent's HTML, or
-    /// in the quoted original it answers or forwards.
+    /// in the quoted original it answers or forwards, which a plain draft quotes as text.
     fn shown_images<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a InlineImage> {
-        mail_mime::shown_images(
-            &self.draft.inline,
-            text,
-            self.written_html(text),
-            &self.draft.quoted_html,
-        )
+        let quoted_html = if self.draft.plain {
+            ""
+        } else {
+            &self.draft.quoted_html
+        };
+        mail_mime::shown_images(&self.draft.inline, text, self.written_html(text), quoted_html)
     }
 
     /// The draft without its text, quote and images: cheap enough for every frame.
@@ -2887,6 +2887,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["logo@x"]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_draft_leaves_out_the_images_only_its_quote_shows(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |_, account, _| LocalDraft {
+            account,
+            answers: Some((MessageId(1), Answer::Reply)),
+            plain: true,
+            quoted_html: "<blockquote><img src=\"cid:logo@x\"></blockquote>".into(),
+            inline: vec![InlineImage {
+                content_id: "logo@x".into(),
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }],
+            ..draft()
+        })
+        .await;
+        cx.update(|cx| {
+            let compose = compose.read(cx);
+            assert_eq!(compose.draft(cx).inline, []);
+            assert!(!compose.size_note(cx).0.contains("3 bytes"));
+        });
     }
 
     /// A compose window on a draft an agent wrote as HTML with an inline image, as the owner opens
