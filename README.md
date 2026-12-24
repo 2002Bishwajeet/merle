@@ -11,7 +11,7 @@
 
 A mail client written entirely in Rust, built to use little memory and to keep your mail yours. It reads IMAP and POP3 accounts, sends over SMTP, encrypts and verifies with OpenPGP and S/MIME, keeps everything in an encrypted local store with instant search, and lets AI agents work with your mail only as far as you allow.
 
-**Status: beta.** The owner uses it daily. Expect rough edges, and keep another client around for now.
+**Status: alpha.** The owner uses it daily. Expect rough edges, and keep another client around for now.
 
 ## Install
 
@@ -21,7 +21,7 @@ Download the latest build from [Releases](https://github.com/2002Bishwajeet/merl
 - **Linux** (x86_64): `merle_…_x86_64.AppImage` (make it executable and run it) or `merle_…_amd64.deb` (`sudo apt install ./merle_…_amd64.deb`).
 - **Windows**: `merle_…_x64-setup.exe`, experimental: run it to install Merle. It isn't signed with a Windows certificate, so SmartScreen warns first.
 
-Each release lists what changed. Automatic updates are on the way.
+Each release lists what changed. The macOS app, the AppImage and the Windows installer check for updates once a day; you can turn that off in Settings › About.
 
 Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`).
 
@@ -38,6 +38,10 @@ Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `ru
 `merle-mcp` gives an agent your mail over MCP, and is off until you turn it on in Settings. You choose the accounts and folders it sees, everything it does is logged, and nothing is sent without your approval.
 
 ```sh
+# macOS
+claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
+
+# Linux, installed from the .deb
 claude mcp add merle -- merle-mcp
 ```
 
