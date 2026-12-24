@@ -4278,9 +4278,7 @@ pub(crate) mod tests {
         let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
         let (_directory, profile, mut store, server, _) = synced_with(list);
         let account = store.accounts().unwrap().remove(0);
-        // The demo account holds a message at the same UID, which sync keeps until UIDs change.
-        server.change_uid_validity("INBOX").unwrap();
-        let message = first_synced(&server, &mut store, account.id);
+        let message = synced_over_demo_mail(&server, &mut store, account.id);
         let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
         let (reports, mut reported) = unbounded_channel();
         runtime()
@@ -4303,8 +4301,7 @@ pub(crate) mod tests {
         settings.categories.on_server = true;
         store.save_settings(&settings).unwrap();
         let mut account = store.accounts().unwrap().remove(0);
-        server.change_uid_validity("INBOX").unwrap();
-        let message = first_synced(&server, &mut store, account.id);
+        let message = synced_over_demo_mail(&server, &mut store, account.id);
         server
             .deliver(
                 "INBOX",
@@ -4333,6 +4330,12 @@ pub(crate) mod tests {
             ),
             (true, Some(Category::Forums), true, true)
         );
+    }
+
+    /// [`first_synced`], dropping the demo mail stored at the same UIDs, which sync would keep.
+    fn synced_over_demo_mail(server: &FakeServer, store: &mut Store, account: AccountId) -> MessageId {
+        server.change_uid_validity("INBOX").unwrap();
+        first_synced(server, store, account)
     }
 
     /// A profile's store synced with a server whose Inbox holds only `raw`, and its message id.

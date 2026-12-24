@@ -1300,9 +1300,7 @@ impl Inbox {
         let id = message.id;
         let row = thread_list::found(message);
         let category = store.thread_category(key.mailbox, row.thread).unwrap_or_default();
-        self.current = Some(Place::Mailbox(key.mailbox));
-        self.reading = false;
-        self.show_category(category, window, cx);
+        self.select_category(Place::Mailbox(key.mailbox), category, window, cx);
         let Some(index) = self.list.read(cx).delegate().index_of(&row) else {
             return;
         };
@@ -1320,10 +1318,19 @@ impl Inbox {
     }
 
     pub(crate) fn select(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_category(place, Category::default(), window, cx);
+    }
+
+    fn select_category(
+        &mut self,
+        place: Place,
+        category: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.current = Some(place);
-        self.category = Category::default();
         self.reading = false;
-        self.show_local(None, window, cx);
+        self.show_category(category, window, cx);
     }
 
     /// Shows `view`, or with `None` the current mailbox, in place of Settings if they are open.

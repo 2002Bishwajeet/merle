@@ -183,12 +183,15 @@ pub fn category_by_model(messages: [u32; 5], tokens: &[[u32; 5]]) -> Option<Cate
     let learned: Vec<usize> = (0..messages.len())
         .filter(|&at| messages[at] >= LEARN_CATEGORY_FROM)
         .collect();
+    let known: Vec<&[u32; 5]> = tokens
+        .iter()
+        .filter(|seen| learned.iter().any(|&at| seen[at] > 0))
+        .collect();
     let scores: Vec<f64> = learned
         .iter()
         .map(|&at| {
-            tokens
+            known
                 .iter()
-                .filter(|seen| learned.iter().any(|&at| seen[at] > 0))
                 .map(|seen| ((f64::from(seen[at]) + UNSEEN) / (f64::from(messages[at]) + 2.0 * UNSEEN)).ln())
                 .sum()
         })
