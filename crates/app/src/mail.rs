@@ -439,7 +439,8 @@ impl Bodies {
 /// A message in the Drafts mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InDrafts {
-    /// The save of a draft kept here, which is the one to edit.
+    /// The save of a draft kept here, which is the one to edit. While it is handed over to be
+    /// sent (`sending`), [`Mail::unsend`] has to take it back first.
     Kept(Box<LocalDraft>),
     /// Written elsewhere: the message is all there is, saved on the server as this.
     Elsewhere(engine::SavedDraft),
