@@ -234,6 +234,11 @@ pub fn one_pane_below() -> Rems {
     rems(1000. / REM_SIZE)
 }
 
+/// Whether the window is narrower than `one_pane_below`.
+pub fn one_pane(window: &gpui_kit::Window) -> bool {
+    window.viewport_size().width < one_pane_below().to_pixels(window.rem_size())
+}
+
 /// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {

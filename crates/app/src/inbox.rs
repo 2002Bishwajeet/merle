@@ -3676,7 +3676,7 @@ impl Render for Inbox {
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
-        let one_pane = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let one_pane = theme::one_pane(window);
         self.one_pane = one_pane;
         let work_open =
             self.reading || self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();

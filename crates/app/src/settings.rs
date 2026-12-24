@@ -1480,8 +1480,7 @@ impl RenderOnce for Section {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        // In a narrow window a panel beside its label is too narrow for keys and fingerprints.
-        let stacked = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let stacked = theme::one_pane(window);
         let section = if stacked {
             v_flex().gap(space.md)
         } else {
