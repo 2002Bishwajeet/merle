@@ -101,12 +101,7 @@ fn close(open: &mut Vec<Open>, body: &mut Open) {
 /// `html` as ammonia writes it, with the `alt` text of each image left without a `src` in the
 /// image's place, as a browser shows it: in the image's own `style`, so what hid it hides the text.
 pub(crate) fn show_missing_images(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find("<img ") {
-        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
-        out.push_str(&rest[..start]);
-        rest = after;
+    replace_images(html, |tag, out| {
         match attribute(tag, "alt").filter(|_| attribute(tag, "src").is_none()) {
             Some(alt) if !alt.trim().is_empty() => match attribute(tag, "style") {
                 Some(style) => out.extend(["<span style=\"", style, "\">", alt, "</span>"]),
@@ -114,6 +109,18 @@ pub(crate) fn show_missing_images(html: &str) -> String {
             },
             _ => out.push_str(tag),
         }
+    })
+}
+
+/// `html` as ammonia writes it, with each image's tag written anew by `replace`.
+pub(crate) fn replace_images(html: &str, mut replace: impl FnMut(&str, &mut String)) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<img") {
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        out.push_str(&rest[..start]);
+        replace(tag, &mut out);
+        rest = after;
     }
     out.push_str(rest);
     out

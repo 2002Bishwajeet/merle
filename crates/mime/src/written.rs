@@ -9,7 +9,8 @@ use ammonia::{Builder, UrlRelative};
 
 use crate::MAX_HTML_BYTES;
 use crate::rich::escape_html;
-use crate::sanitize::{cut_deep_nesting, shallow, tag_len};
+use crate::sanitize::{cut_deep_nesting, shallow};
+use crate::unpainted::replace_images;
 
 /// The elements [`sanitize_agent_html`] keeps. The approval card must paint the text of each.
 pub const TAGS: &[&str] = &[
@@ -171,19 +172,12 @@ fn kept_style(style: &str) -> Option<String> {
 /// `html` as ammonia writes it, with each image left without a `src` replaced by its `alt` text:
 /// a mail program would show a broken image, and the approval card none.
 fn without_missing_images(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find("<img") {
-        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
-        out.push_str(&rest[..start]);
+    replace_images(html, |tag, out| {
         out.push_str(match attribute(tag, "src") {
             Some(_) => tag,
             None => attribute(tag, "alt").unwrap_or_default(),
         });
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+    })
 }
 
 /// `html` as ammonia writes it, with each link whose text isn't its address followed by
