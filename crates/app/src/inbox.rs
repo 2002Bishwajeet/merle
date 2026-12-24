@@ -2202,8 +2202,9 @@ impl Inbox {
         let toast = self.undo_toast(done.clone(), window, cx);
         let toast = match <[String; 1]>::try_from(senders) {
             Ok([sender]) => {
-                let offer = format!("Always do this for mail from {sender}");
-                with_offer(toast, done, offer, move |window, cx| {
+                let offer = format!("Always for {sender}");
+                let hint = format!("Always do this for mail from {sender}");
+                with_offer(toast, done, (offer, hint), move |window, cx| {
                     let sender = sender.clone();
                     inbox
                         .update(cx, |inbox, cx| inbox.always_file(sender, window, cx))

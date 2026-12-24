@@ -2694,7 +2694,8 @@ fn still_in_inbox(change: InboxChange, store: Option<&Store>) -> Option<InboxCha
 
 /// Files the mail in the Inbox under categories whenever sync says some may be `due`, the mail
 /// stored before there were any too. Mail that can't be filed now, as when offline, stays due, and
-/// what was filed before that is reported all the same.
+/// what was filed before that is reported all the same. A round that files nothing wakes nobody:
+/// a sync woken while offline fails, says mail may be due and would start the next round at once.
 async fn file_inbox(
     account: AccountId,
     login: &Login,
@@ -2738,10 +2739,12 @@ async fn file_due(
             };
             fetched = answer_within(FILTER_TIMEOUT, fetching).await;
         }
-        if store.next_action(account)?.is_some() {
-            wake.notify_one();
+        if batch.filed > 0 || fetched.is_ok() {
+            if store.next_action(account)?.is_some() {
+                wake.notify_one();
+            }
+            drop(reports.send(Report::Filtered));
         }
-        drop(reports.send(Report::Filtered));
         fetched?;
         tokio::time::sleep(SNIPPETS_PAUSE).await;
     }
@@ -4295,8 +4298,64 @@ pub(crate) mod tests {
 
     #[test]
     fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
+        let (_directory, mut store, message, login) = offline_with_one_message_to_fetch();
+        let round = filing_round(&mut store, &login);
+        assert_eq!(
+            (round, store.category(message).unwrap()),
+            (
+                Round {
+                    failed: true,
+                    reported: true,
+                    woken: true
+                },
+                Some(Category::Forums)
+            )
+        );
+    }
+
+    #[test]
+    fn a_round_that_files_nothing_wakes_no_sync_though_an_action_is_queued() {
+        let (_directory, mut store, _, login) = offline_with_one_message_to_fetch();
+        filing_round(&mut store, &login);
+        let account = store.accounts().unwrap().remove(0).id;
+        assert!(store.next_action(account).unwrap().is_some());
+        assert_eq!(
+            filing_round(&mut store, &login),
+            Round {
+                failed: true,
+                reported: false,
+                woken: false
+            }
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Round {
+        failed: bool,
+        reported: bool,
+        woken: bool,
+    }
+
+    fn filing_round(store: &mut Store, login: &Login) -> Round {
+        let account = store.accounts().unwrap().remove(0).id;
+        let (reports, mut reported) = unbounded_channel();
+        let wake = Notify::new();
+        runtime().block_on(async {
+            Round {
+                failed: file_due(account, login, store, &wake, &reports).await.is_err(),
+                reported: matches!(reported.try_recv(), Ok(Report::Filtered)),
+                woken: tokio::time::timeout(Duration::ZERO, wake.notified())
+                    .await
+                    .is_ok(),
+            }
+        })
+    }
+
+    /// A store that writes categories to the server, whose Inbox holds the returned message, ready
+    /// to file, and one that needs its body fetched first, with a login no server answers.
+    fn offline_with_one_message_to_fetch() -> (tempfile::TempDir, Store, MessageId, Login) {
         let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
-        let (_directory, profile, mut store, server, _) = synced_with(list);
+        let (directory, profile, mut store, server, _) = synced_with(list);
         let mut settings = store.settings().unwrap();
         settings.categories.on_server = true;
         store.save_settings(&settings).unwrap();
@@ -4312,24 +4371,8 @@ pub(crate) mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         account.host = "127.0.0.1".into();
         account.port = closed.local_addr().unwrap().port();
-        drop(closed);
         let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
-        let (reports, mut reported) = unbounded_channel();
-        let wake = Notify::new();
-        let (filing, woken) = runtime().block_on(async {
-            let filing = file_due(account.id, &login, &mut store, &wake, &reports).await;
-            let woken = tokio::time::timeout(Duration::ZERO, wake.notified()).await;
-            (filing, woken.is_ok())
-        });
-        assert_eq!(
-            (
-                filing.is_err(),
-                store.category(message).unwrap(),
-                matches!(reported.try_recv(), Ok(Report::Filtered)),
-                woken
-            ),
-            (true, Some(Category::Forums), true, true)
-        );
+        (directory, store, message, login)
     }
 
     /// [`first_synced`], dropping the demo mail stored at the same UIDs, which sync would keep.

@@ -75,14 +75,16 @@ pub fn status_toast(window: &Window, message: impl Into<SharedString>) -> Notifi
         .autohide(true)
 }
 
-/// `toast`, which says `message`, grown by a button under the message for one more thing to do.
+/// `toast`, which says `message`, grown by a button under the message for one more thing to do:
+/// its label, which the toast's width may cut, and its tooltip.
 pub fn with_offer(
     toast: Notification,
     message: impl Into<SharedString>,
-    offer: impl Into<SharedString>,
+    (offer, hint): (impl Into<SharedString>, impl Into<SharedString>),
     on_accept: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Notification {
-    let (message, offer, on_accept) = (message.into(), offer.into(), Rc::new(on_accept));
+    let (message, on_accept) = (message.into(), Rc::new(on_accept));
+    let (offer, hint) = (offer.into(), hint.into());
     toast.h_auto().content(move |_, _, cx| {
         let on_accept = on_accept.clone();
         v_flex()
@@ -95,7 +97,7 @@ pub fn with_offer(
                         .small()
                         .max_w_full()
                         .label(offer.clone())
-                        .tooltip(offer.clone())
+                        .tooltip(hint.clone())
                         .on_click(move |_, window, cx| on_accept(window, cx)),
                 ),
             )
