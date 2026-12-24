@@ -1505,7 +1505,7 @@ impl Mail {
     /// Sends at once the mail waiting out its undo-send window, as quitting asks. The future
     /// waits up to [`QUIT_SEND`] for each account's worker to finish a send round with it,
     /// blocking: GPUI polls it only once it has dropped the windows.
-    fn send_held_now(&mut self) -> impl Future<Output = ()> + use<> {
+    pub(crate) fn send_held_now(&mut self) -> impl Future<Output = ()> + use<> {
         let held = self.store.send_held_now().is_ok_and(|held| held > 0);
         let rounds: Vec<_> = self
             .accounts

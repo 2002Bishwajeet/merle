@@ -10,6 +10,7 @@ key x
 key j
 key x
 wait-idle
+expect-label row:2 Selected
 screenshot folders-marked-light.png
 appearance dark
 screenshot folders-marked-dark.png
@@ -23,12 +24,14 @@ type Archive
 key enter
 wait-idle
 wait 300
+expect-label row:0 Release v0.4.0
 screenshot folders-moved-light.png
 key x
 key j
 key x
 drag row:2 demo1@example.org/Trash
 wait-idle
+expect-label row:2 Katherine Johnson
 screenshot folders-dropped-light.png
 appearance dark
 screenshot folders-dropped-dark.png
@@ -40,6 +43,7 @@ screenshot folders-new-dark.png
 type Receipts
 key enter
 wait 500
+expect demo1@example.org/Receipts
 screenshot folders-created-dark.png
 appearance light
 wait 300
@@ -54,17 +58,21 @@ wait 300
 screenshot folders-rename-light.png
 key enter
 wait 500
+expect demo1@example.org/Bills
+expect-gone demo1@example.org/Receipts
 screenshot folders-renamed-light.png
 key ctrl-k
 type Delete this
 key enter
 wait 500
+expect dialog
 screenshot folders-delete-light.png
 appearance dark
 wait 300
 screenshot folders-delete-dark.png
 key enter
 wait 500
+expect-gone demo1@example.org/Bills
 screenshot folders-deleted-dark.png
 click demo1@example.org/Inbox
 wait-idle
@@ -72,6 +80,7 @@ key ctrl-k
 type Mark all
 key enter
 wait-idle
+expect-gone unread-dot
 screenshot folders-all-read-dark.png
 appearance light
 screenshot folders-all-read-light.png

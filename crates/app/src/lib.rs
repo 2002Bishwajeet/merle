@@ -10,9 +10,9 @@ mod compose;
 mod dates;
 pub mod demo;
 pub mod desktop;
-#[cfg(feature = "driver")]
+#[cfg(any(test, feature = "driver"))]
 pub mod driver;
-#[cfg(any(debug_assertions, feature = "driver"))]
+#[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
 mod inbox;
 mod keys;

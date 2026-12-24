@@ -20,6 +20,10 @@
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
 //! drag row:2 alice@x.org/Archive  drag the third row of the list (or `message:<stored id>`) onto an element
 //! hover archive       move the pointer over the element with that id
+//! expect undo         fail unless the element with that id shows
+//! expect-gone undo    fail while the element with that id shows
+//! expect-label row:0 Lunch on Friday  fail unless that element's label has that text
+//! send-now            end the undo-send window of the mail waiting it out, and send it
 //! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
 //! wait 500            advance the clock 500 ms, so animations and timers run
@@ -46,11 +50,12 @@ use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
 use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
+use gpui_kit::base::test_support::snapshots;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext,
-    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, point, px, size,
+    InputEvent as _, KeyUpEvent, Keystroke, Pixels, ScrollDelta, SharedString, Size, Window, point, px, size,
 };
 use tempfile::TempDir;
 
@@ -65,9 +70,9 @@ const SIZE_VARIABLE: &str = "GPUI_KIT_DRIVER_SIZE";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
-/// The element `spec` names: `message:<id>` for a message row, an element's id, or a sidebar row
-/// as `account/Mailbox`.
-fn element(window: &gpui_kit::Window, spec: &str) -> Option<ElementId> {
+/// The element `spec` names: `message:<id>` for a message row, an element's id, without its number
+/// when it ends in one (`message-body`), or a sidebar row as `account/Mailbox`.
+fn element(window: &Window, spec: &str) -> Option<ElementId> {
     if let Some(id) = spec
         .strip_prefix("message:")
         .and_then(|id| id.parse::<u64>().ok())
@@ -75,17 +80,118 @@ fn element(window: &gpui_kit::Window, spec: &str) -> Option<ElementId> {
         return Some(("message", id).into());
     }
     let id = ElementId::from(SharedString::from(spec.to_owned()));
-    if window.try_find(id.clone()).is_some() {
+    if !window.find_all(id.clone()).is_empty() {
         return Some(id);
     }
-    let own = ElementId::Name(spec.to_owned().into());
-    window.find_all("sidebar-item").into_iter().find_map(|item| {
+    let row = window.find_all("sidebar-item").into_iter().find_map(|item| {
         let row = item
             .path()
             .iter()
-            .find(|id| matches!(id, ElementId::NamedChild(named, _) if **named == own))?;
+            .find(|part| matches!(part, ElementId::NamedChild(named, _) if **named == id))?;
         Some(row.clone())
+    });
+    row.or_else(|| {
+        snapshots(window).iter().find_map(|numbered| {
+            let last = numbered.path().last()?;
+            matches!(last, ElementId::NamedInteger(name, _) if **name == *spec).then(|| last.clone())
+        })
     })
+}
+
+fn visible(window: &Window, spec: &str) -> Vec<ElementSnapshot> {
+    element(window, spec)
+        .map_or_default(|id| window.find_all(id))
+        .into_iter()
+        .filter(ElementSnapshot::visible)
+        .collect()
+}
+
+/// The element `command` puts the pointer on, whose centre must take it: an error when it is
+/// hidden, disabled or under a menu, a dialog or a toast. A dialog fading out still counts, since
+/// nothing fades until the script waits.
+fn target(window: &Window, command: &str, spec: &str) -> Result<ElementId, String> {
+    let id = element(window, spec).ok_or_else(|| format!("{command}: no element {spec:?}"))?;
+    let found = match &window.find_all(id.clone())[..] {
+        [] => return Err(format!("{command}: no element {spec:?}")),
+        [found] => found.clone(),
+        many => return Err(format!("{command}: {} elements are {spec:?}", many.len())),
+    };
+    if !found.visible() {
+        return Err(format!("{command}: {spec:?} is out of view"));
+    }
+    let at = found.bounds().center();
+    let here: Vec<_> = snapshots(window)
+        .into_iter()
+        .filter(|element| element.visible() && element.bounds().contains(&at))
+        .collect();
+    if here
+        .iter()
+        .any(|element| element.disabled() == Some(true) && element.path().starts_with(found.path()))
+    {
+        return Err(format!("{command}: {spec:?} is disabled"));
+    }
+    let cover = here
+        .iter()
+        .filter(|element| element.path().last().is_some_and(floats))
+        .max_by_key(|element| layer(element.path()))
+        .filter(|cover| layer(cover.path()) > layer(found.path()));
+    match cover {
+        Some(cover) => Err(format!(
+            "{command}: {spec:?} is covered by {}",
+            called(window, cover)
+        )),
+        None => Ok(id),
+    }
+}
+
+/// Whether the element `id` paints over the page it is opened from.
+fn floats(id: &ElementId) -> bool {
+    matches!(id, ElementId::Name(name) if matches!(&**name, "dialog" | "notification")) || is_menu(id)
+}
+
+fn is_menu(id: &ElementId) -> bool {
+    matches!(id, ElementId::Name(name)
+        if matches!(&**name, "popup-menu" | "submenu") || name.ends_with("-suggestions"))
+}
+
+/// How high the element at `path` paints: toasts over dialogs, a later dialog over an earlier one,
+/// and a menu over what opened it.
+fn layer(path: &[ElementId]) -> (bool, Option<u64>, usize) {
+    let toast = path
+        .iter()
+        .any(|id| matches!(id, ElementId::Name(name) if &**name == "notification"));
+    let dialog = path.iter().find_map(|id| match id {
+        ElementId::NamedInteger(name, number) if &**name == "dialog-instance" => Some(*number),
+        _ => None,
+    });
+    (toast, dialog, path.iter().filter(|id| is_menu(id)).count())
+}
+
+fn called(window: &Window, element: &ElementSnapshot) -> String {
+    let id = element.path().last().map_or_default(ToString::to_string);
+    match label(window, element) {
+        label if label.is_empty() => format!("the {id}"),
+        label => format!("the {id} {label:?}"),
+    }
+}
+
+/// The accessibility label of `element`, or of the outermost thing in it that has one.
+fn label(window: &Window, element: &ElementSnapshot) -> String {
+    if let Some(label) = element.label() {
+        return label.to_owned();
+    }
+    snapshots(window)
+        .into_iter()
+        .filter(|inner| inner.label().is_some() && inner.path().starts_with(element.path()))
+        .min_by_key(|inner| {
+            (
+                inner.path().len(),
+                inner.bounds().origin.y,
+                inner.bounds().origin.x,
+            )
+        })
+        .and_then(|inner| inner.label().map(ToOwned::to_owned))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +233,13 @@ enum Command {
         to: String,
     },
     Hover(String),
+    Expect(String),
+    ExpectGone(String),
+    ExpectLabel {
+        target: String,
+        text: String,
+    },
+    SendNow,
     Scroll {
         target: String,
         pixels: f32,
@@ -215,6 +328,18 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         },
         "hover" if !argument.is_empty() => Command::Hover(argument.into()),
         "hover" => return Err("hover: missing element id".into()),
+        "expect" if !argument.is_empty() => Command::Expect(argument.into()),
+        "expect" => return Err("expect: missing element id".into()),
+        "expect-gone" if !argument.is_empty() => Command::ExpectGone(argument.into()),
+        "expect-gone" => return Err("expect-gone: missing element id".into()),
+        "expect-label" => match argument.split_once(' ') {
+            Some((target, text)) if !text.trim().is_empty() => Command::ExpectLabel {
+                target: target.into(),
+                text: text.trim().into(),
+            },
+            _ => return Err("expect-label: expected an element id and text".into()),
+        },
+        "send-now" => Command::SendNow,
         "scroll" => match argument
             .split_once(' ')
             .map(|(target, pixels)| (target, pixels.trim().parse()))
@@ -378,7 +503,18 @@ struct Driver {
 
 /// Runs the commands on stdin against a headless `Inbox` window; returns the exit code.
 pub fn run() -> i32 {
-    match start() {
+    let window_size = std::env::var(SIZE_VARIABLE)
+        .ok()
+        .and_then(|value| parse_size(&value))
+        .map_or_else(crate::theme::window_size, |(width, height)| {
+            size(px(width), px(height))
+        });
+    let cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(crate::AppAssets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    match start(cx, window_size) {
         Ok((mut driver, _scratch)) => driver.run(),
         Err(error) => {
             println!("{{\"ok\":false,\"error\":{error:?}}}");
@@ -387,18 +523,7 @@ pub fn run() -> i32 {
     }
 }
 
-fn start() -> Result<(Driver, Option<TempDir>), String> {
-    let window_size = std::env::var(SIZE_VARIABLE)
-        .ok()
-        .and_then(|value| parse_size(&value))
-        .map_or_else(crate::theme::window_size, |(width, height)| {
-            size(px(width), px(height))
-        });
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(crate::AppAssets),
-        gpui_kit::platform::current_headless_renderer,
-    );
+fn start(mut cx: HeadlessAppContext, window_size: Size<Pixels>) -> Result<(Driver, Option<TempDir>), String> {
     cx.allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -453,8 +578,7 @@ impl Driver {
         for line in std::io::stdin().lock().lines() {
             let result = line
                 .map_err(|error| error.to_string())
-                .and_then(|line| parse(&line))
-                .and_then(|command| command.map_or(Ok(None), |command| self.execute(command).map(Some)));
+                .and_then(|line| self.play(&line));
             match result {
                 Ok(None) => {}
                 Ok(Some(reply)) => println!("{{\"ok\":true{reply}}}"),
@@ -467,9 +591,13 @@ impl Driver {
         i32::from(failed)
     }
 
+    fn play(&mut self, line: &str) -> Result<Option<String>, String> {
+        parse(line)?.map(|command| self.execute(command)).transpose()
+    }
+
     fn on_window<R>(
         &mut self,
-        f: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> Result<R, String>,
+        f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self
             .cx
@@ -629,34 +757,18 @@ impl Driver {
             }
             Command::Click(id) => {
                 self.on_window(|window, cx| {
-                    let element = element(window, &id).ok_or_else(|| format!("click: no element {id:?}"))?;
+                    let element = target(window, "click", &id)?;
                     window.click(element, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"click\":{id:?}"))
             }
             Command::Drag { from, to } => {
-                let from = match from
-                    .strip_prefix("row:")
-                    .and_then(|row| row.parse::<usize>().ok())
-                {
-                    Some(row) => {
-                        let inbox = self.inbox.clone().ok_or("drag: the window shows no Inbox")?;
-                        let message = self
-                            .cx
-                            .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)));
-                        format!(
-                            "message:{}",
-                            message.ok_or(format!("drag: the list has no row {row}"))?.0
-                        )
-                    }
-                    None => from.clone(),
-                };
+                let from = self.row("drag", from)?;
                 self.on_window(|window, cx| {
-                    let source =
-                        element(window, &from).ok_or_else(|| format!("drag: no element {from:?}"))?;
-                    let target = element(window, &to).ok_or_else(|| format!("drag: no element {to:?}"))?;
-                    window.drag_to(source, target, cx);
+                    let source = target(window, "drag", &from)?;
+                    let to = target(window, "drag", &to)?;
+                    window.drag_to(source, to, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"drag\":{from:?}"))
@@ -676,14 +788,66 @@ impl Driver {
             }
             Command::Hover(id) => {
                 self.on_window(|window, cx| {
-                    let id = SharedString::from(id.clone());
-                    if window.try_find(id.clone()).is_none() {
-                        return Err(format!("hover: no element {id:?}"));
-                    }
-                    window.hover(id, cx);
+                    let element = target(window, "hover", &id)?;
+                    window.hover(element, cx);
                     Ok(())
                 })?;
                 Ok(format!(",\"hover\":{id:?}"))
+            }
+            Command::Expect(id) => {
+                let element = self.row("expect", id.clone())?;
+                self.on_window(|window, _| match visible(window, &element)[..] {
+                    [] => Err(format!("expect: {id:?} isn't shown")),
+                    _ => Ok(format!(",\"expect\":{id:?}")),
+                })
+            }
+            Command::ExpectGone(id) => {
+                let Ok(element) = self.row("expect-gone", id.clone()) else {
+                    return Ok(format!(",\"gone\":{id:?}"));
+                };
+                self.on_window(|window, _| match visible(window, &element)[..] {
+                    [] => Ok(format!(",\"gone\":{id:?}")),
+                    _ => Err(format!("expect-gone: {id:?} is still shown")),
+                })
+            }
+            Command::ExpectLabel { target, text } => {
+                let element = self.row("expect-label", target.clone())?;
+                self.on_window(|window, _| {
+                    let labels: Vec<_> = visible(window, &element)
+                        .iter()
+                        .map(|element| label(window, element))
+                        .collect();
+                    if labels.is_empty() {
+                        return Err(format!("expect-label: {target:?} isn't shown"));
+                    }
+                    if !labels.iter().any(|label| label.contains(&text)) {
+                        return Err(format!(
+                            "expect-label: {target:?} is labelled {labels:?}, without {text:?}"
+                        ));
+                    }
+                    Ok(format!(",\"label\":{text:?}"))
+                })
+            }
+            Command::SendNow => {
+                let mail = self.mail.clone();
+                let window = self.cx.update(|cx| {
+                    let mail = mail.read(cx);
+                    let held = mail
+                        .accounts()
+                        .iter()
+                        .any(|state| matches!(mail.store().next_send_at(state.account.id), Ok(Some(_))));
+                    if !held {
+                        return Err("send-now: no message is waiting to be sent".to_owned());
+                    }
+                    mail.store()
+                        .undo_send_seconds()
+                        .map_err(|error| error.to_string())
+                })?;
+                self.cx.advance_clock(Duration::from_secs(window.into()));
+                self.cx.run_until_parked();
+                self.cx
+                    .update(|cx| mail.update(cx, |mail, _| drop(mail.send_held_now())));
+                Ok(String::new())
             }
             Command::Drop { target, path } => {
                 let file = std::fs::canonicalize(&path)
@@ -744,7 +908,14 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Screenshot(path) => {
-                self.on_window(|_, _| Ok(()))?;
+                self.on_window(|_, cx| {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let dark = Theme::global(cx).mode.is_dark();
+                    match stem.ends_with(if dark { "-light" } else { "-dark" }) {
+                        true => Err(format!("screenshot: {stem:?} would show the other appearance")),
+                        false => Ok(()),
+                    }
+                })?;
                 let image = self
                     .cx
                     .capture_screenshot(self.window)
@@ -764,6 +935,24 @@ impl Driver {
                 ))
             }
         }
+    }
+
+    /// `spec`, with `row:N` as the message in that row of the list.
+    fn row(&mut self, command: &str, spec: String) -> Result<String, String> {
+        let Some(row) = spec
+            .strip_prefix("row:")
+            .and_then(|row| row.parse::<usize>().ok())
+        else {
+            return Ok(spec);
+        };
+        let inbox = self
+            .inbox
+            .clone()
+            .ok_or_else(|| format!("{command}: the window shows no Inbox"))?;
+        self.cx
+            .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)))
+            .map(|message| format!("message:{}", message.0))
+            .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
     /// Reports `event` for the newest account, as its sync does.
@@ -827,14 +1016,164 @@ mod tests {
         assert!(parse("drop compose").is_err());
     }
 
+    /// A driver over a demo account, without a renderer, so it takes no screenshots.
+    fn demo_driver() -> (Driver, Option<TempDir>) {
+        let cx = HeadlessAppContext::with_asset_source(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(crate::AppAssets),
+        );
+        let (mut driver, scratch) = start(cx, crate::theme::window_size()).unwrap();
+        play(&mut driver, "seed 30\nwait-idle");
+        (driver, scratch)
+    }
+
+    fn play(driver: &mut Driver, script: &str) {
+        for line in script.lines() {
+            driver
+                .play(line)
+                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        }
+    }
+
+    fn refusals<const N: usize>(driver: &mut Driver, lines: [&str; N]) -> [String; N] {
+        lines.map(|line| driver.play(line).expect_err(line))
+    }
+
     #[test]
-    fn the_reader_flows_parse() {
-        let flows = [
-            include_str!("../../../scripts/ui/reader.txt"),
-            include_str!("../../../scripts/ui/fixture/reader.txt"),
-        ];
-        for line in flows.iter().flat_map(|flow| flow.lines()) {
-            assert!(parse(line).is_ok(), "{line}");
+    fn the_pointer_refuses_a_disabled_element_until_it_is_enabled() {
+        let (mut driver, _scratch) = demo_driver();
+        play(&mut driver, "agent-send\nwait-idle");
+        assert_eq!(
+            refusals(
+                &mut driver,
+                [
+                    "click approve-agent-send",
+                    "hover approve-agent-send",
+                    "drag row:0 approve-agent-send"
+                ]
+            ),
+            [
+                "click: \"approve-agent-send\" is disabled",
+                "hover: \"approve-agent-send\" is disabled",
+                "drag: \"approve-agent-send\" is disabled"
+            ]
+        );
+        play(
+            &mut driver,
+            "scroll message-body 10000\nwait-idle\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\nexpect undo",
+        );
+    }
+
+    #[test]
+    fn the_pointer_refuses_what_a_dialog_covers_until_it_is_gone() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500",
+        );
+        let cover = "is covered by the dialog \"Add a mail account\"";
+        assert_eq!(
+            refusals(
+                &mut driver,
+                [
+                    "click settings/Appearance",
+                    "hover settings/Appearance",
+                    "drag setup-email settings/Appearance"
+                ]
+            ),
+            [
+                format!("click: \"settings/Appearance\" {cover}"),
+                format!("hover: \"settings/Appearance\" {cover}"),
+                format!("drag: \"settings/Appearance\" {cover}")
+            ]
+        );
+        play(
+            &mut driver,
+            "click setup-email\nclick cancel-setup\nwait 500\nclick settings/Appearance",
+        );
+    }
+
+    #[test]
+    fn expect_fails_unless_the_element_shows_with_that_label() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "expect-gone undo\nkey e\nwait 500\nexpect undo\nexpect-gone row:99\n\
+             expect-label undo Undo\nexpect-label demo1@example.org/Inbox Inbox",
+        );
+        let [missing, shown, gone, label] = refusals(
+            &mut driver,
+            [
+                "expect compose-subject",
+                "expect-gone undo",
+                "expect-label compose-subject Lunch",
+                "expect-label undo Redo",
+            ],
+        );
+        assert_eq!(
+            [missing, shown, gone],
+            [
+                "expect: \"compose-subject\" isn't shown",
+                "expect-gone: \"undo\" is still shown",
+                "expect-label: \"compose-subject\" isn't shown"
+            ]
+        );
+        assert!(label.contains("Undo") && label.contains("\"Redo\""), "{label}");
+    }
+
+    #[test]
+    fn send_now_ends_the_undo_window_and_fails_when_nothing_waits() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "agent-send\nwait-idle\nscroll message-body 10000\nwait-idle\nclick approve-agent-send\nsend-now",
+        );
+        let [again] = refusals(&mut driver, ["send-now"]);
+        assert_eq!(again, "send-now: no message is waiting to be sent");
+    }
+
+    #[test]
+    fn a_screenshot_named_after_the_other_appearance_is_refused() {
+        let (mut driver, _scratch) = demo_driver();
+        play(&mut driver, "appearance dark");
+        assert_eq!(
+            refusals(&mut driver, ["screenshot settings-09-found-light.png"]),
+            ["screenshot: \"settings-09-found-light\" would show the other appearance"]
+        );
+    }
+
+    #[test]
+    fn the_expect_commands_take_an_element_and_text() {
+        assert_eq!(parse("expect undo"), Ok(Some(Command::Expect("undo".into()))));
+        assert_eq!(
+            parse("expect-gone undo"),
+            Ok(Some(Command::ExpectGone("undo".into())))
+        );
+        assert_eq!(
+            parse("expect-label row:0 Lunch on Friday"),
+            Ok(Some(Command::ExpectLabel {
+                target: "row:0".into(),
+                text: "Lunch on Friday".into()
+            }))
+        );
+        assert!(parse("expect").is_err());
+        assert!(parse("expect-gone").is_err());
+        assert!(parse("expect-label undo").is_err());
+    }
+
+    #[test]
+    fn every_flow_parses() {
+        let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ui");
+        for folder in ["", "fixture", "fixture/first-launch"] {
+            for flow in std::fs::read_dir(scripts.join(folder)).unwrap() {
+                let flow = flow.unwrap().path();
+                if flow.extension().is_none_or(|extension| extension != "txt") {
+                    continue;
+                }
+                for line in std::fs::read_to_string(&flow).unwrap().lines() {
+                    assert!(parse(line).is_ok(), "{}: {line}", flow.display());
+                }
+            }
         }
     }
 
