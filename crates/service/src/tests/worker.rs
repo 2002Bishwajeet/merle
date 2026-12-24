@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use engine::{Error, Pacing, Query, ServerSearch, Wake};
 
 use super::*;
-use crate::worker::{WAKE_CHECK, Wakes, next_wake, stopped};
+use crate::worker::{WAKE_CHECK, Wakes, next_check, next_wake, stopped};
 use crate::{Download, Report, Status, Worker, wait_for};
 
 #[test]
@@ -70,6 +70,25 @@ fn only_a_check_for_new_mail_is_reported_when_the_sync_gets_to_it() {
     assert_eq!(
         [next(Wake::Replay), next(sent.clone()), next(Wake::Everything)],
         [(Wake::Replay, false), (sent, false), (Wake::Everything, true)]
+    );
+}
+
+#[test]
+fn only_a_check_for_new_mail_ends_a_pop3_wait() {
+    let wakes = Wakes::default();
+    let (reports, _reported) = tokio::sync::mpsc::unbounded_channel();
+    let ended = |wake: Wake| {
+        wakes.ask(wake);
+        let waiting = next_check(&wakes, AccountId(1), &reports);
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), waiting)
+                .await
+                .is_ok()
+        })
+    };
+    assert_eq!(
+        [Wake::Replay, Wake::Mailbox("Sent".into()), Wake::Everything].map(ended),
+        [false, false, true]
     );
 }
 

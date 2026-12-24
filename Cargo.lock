@@ -6278,10 +6278,12 @@ name = "mail-service"
 version = "0.2.0-alpha.4"
 dependencies = [
  "engine",
+ "fixture",
  "imap",
  "log",
  "mail-mime",
  "mail-pgp",
+ "mail-pop3",
  "mail-smime",
  "mail-smtp",
  "mail-store",

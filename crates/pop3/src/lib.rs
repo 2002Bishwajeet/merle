@@ -27,13 +27,19 @@ const MAX_CAPABILITIES: usize = 64 * 1024;
 /// byte for [`TlsMode::Implicit`], after STLS for [`TlsMode::StartTls`]. [`TlsMode::Plain`] is
 /// refused before connecting, so the password never crosses the network in clear text.
 pub async fn open(account: &Account, password: &str, tls: Arc<ClientConfig>) -> Result<Session> {
-    let mut session = match account.tls {
-        TlsMode::Implicit => Session::connect(&account.host, account.port, tls).await?,
-        TlsMode::StartTls => Session::connect_starttls(&account.host, account.port, tls).await?,
-        TlsMode::Plain => return Err(Error::Protocol("POP3 needs TLS or STLS".into())),
-    };
+    let mut session = connect(account, tls).await?;
     session.login(&account.username, password).await?;
     Ok(session)
+}
+
+/// A session as [`open`] makes it, not logged in, so it leaves the maildrop unlocked: it tells
+/// whether the server can be reached.
+pub async fn connect(account: &Account, tls: Arc<ClientConfig>) -> Result<Session> {
+    match account.tls {
+        TlsMode::Implicit => Session::connect(&account.host, account.port, tls).await,
+        TlsMode::StartTls => Session::connect_starttls(&account.host, account.port, tls).await,
+        TlsMode::Plain => Err(Error::Protocol("POP3 needs TLS or STLS".into())),
+    }
 }
 
 /// One POP3 session, over TLS unless built on another stream.
