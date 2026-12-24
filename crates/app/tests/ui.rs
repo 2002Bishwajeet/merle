@@ -544,6 +544,22 @@ async fn a_plain_text_message_shows_its_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn plain_text_lines_up_with_the_subject_in_a_wide_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 1900., 900.);
+    for _ in 0..5 {
+        press(cx, *window, "j");
+    }
+    settle(cx, *window);
+    let left = |cx: &mut TestAppContext, id: ElementId| {
+        let found = find_in(cx, *window, id).expect("a plain-text message is open");
+        f32::from(found.bounds().left()).round()
+    };
+    let text = left(cx, ("text-piece", 0usize).into());
+    assert_eq!(text, left(cx, "reader-subject".into()));
+}
+
+#[gpui_kit::test]
 async fn pressing_e_moves_the_selected_thread_to_the_archive(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let (inbox_id, archive) = (
@@ -977,7 +993,7 @@ fn sidebar_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Strin
 }
 
 #[gpui_kit::test]
-async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_in_order(
+async fn the_sidebar_lists_compose_the_folders_with_snoozed_and_scheduled_and_settings_in_order(
     cx: &mut TestAppContext,
 ) {
     let Opened { window, .. } = &open_inbox(cx).await;
@@ -987,13 +1003,12 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
         [
             "Inbox, 12 unread",
             "Snoozed",
+            "Scheduled",
             "Sent",
             "Drafts",
             "Archive",
             "Junk",
             "Trash",
-            "demo1@example.org",
-            "Scheduled",
             "Settings",
         ]
     );
@@ -1010,6 +1025,56 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
     assert!(
         compose.bottom() <= first.top(),
         "Compose {compose:?} above {first:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_picked(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_two_accounts(cx).await;
+    let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
+    click(cx, *window, "account");
+    let items = menu_items(cx, *window);
+    let trouble = cx.update(|cx| {
+        let accounts = inbox.read(cx).mail().read(cx).accounts();
+        accounts[0].status_line().expect("a demo account can't sync")
+    });
+    press(cx, *window, "down");
+    press(cx, *window, "down");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    assert_eq!(
+        items,
+        [
+            format!("Ada Lovelace, demo1@example.org, {trouble}"),
+            format!("Ada Lovelace, demo2@example.org, {trouble}"),
+            "Add account".to_owned(),
+        ]
+    );
+    assert_eq!(shown, Some(second));
+}
+
+#[gpui_kit::test]
+async fn the_unread_dot_sits_before_the_avatar(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let (dot, text) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            let first = |id: &'static str| window.find_all(id)[0].bounds();
+            (first("unread-dot"), first("message-text"))
+        })
+        .unwrap();
+    assert!(dot.right() <= text.left() - px(32.), "dot {dot:?}, text {text:?}");
+}
+
+#[gpui_kit::test]
+async fn an_empty_mailbox_shows_no_toolbar_for_mail_it_does_not_hold(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let with_mail = is_shown(cx, *window, "reader-toolbar");
+    ask(cx, *window, "Go to Archive");
+    assert_eq!(
+        (with_mail, is_shown(cx, *window, "reader-toolbar")),
+        (true, false)
     );
 }
 

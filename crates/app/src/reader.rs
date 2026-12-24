@@ -2281,15 +2281,13 @@ fn render_plain_text(plain_text: &PlainText, id: u64, cx: &App) -> impl IntoElem
     let (text, pieces) = (plain_text.text.clone(), plain_text.pieces.clone());
     let lines = list(plain_text.list.clone(), move |index, _, _| {
         let piece = pieces.get(index).cloned().unwrap_or_default();
-        column()
-            .child(
-                div()
-                    .id(("text-piece", index))
-                    .text_role(TextRole::Reader)
-                    .child(SharedString::from(text[piece].to_owned()))
-                    .test_support(),
-            )
-            .into_any_element()
+        let text = div()
+            .id(("text-piece", index))
+            .text_role(TextRole::Reader)
+            .child(SharedString::from(text[piece].to_owned()))
+            .test_support();
+        // A list ignores the margins of its rows, which centre the column.
+        div().w_full().child(column().child(text)).into_any_element()
     })
     .size_full()
     .pb(space.xl);
