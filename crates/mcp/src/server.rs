@@ -263,7 +263,7 @@ fn signature_of(store: &Store, raw: &[u8], envelope: &engine::Envelope) -> Resul
 }
 
 /// Refuses a draft that asks to be signed or encrypted when the user's keys can't do it, saying
-/// which recipients have no key. The agent supplies no key: only the ones the user kept count.
+/// which recipients have no key usable now. The agent supplies no key: only the ones the user kept count.
 fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
     if !draft.sign && !draft.encrypt {
         return Ok(());
@@ -273,10 +273,17 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
     let now = SystemTime::now();
     let signs = mail_pgp::own_signing_key(&own, &draft.from.email, now).is_some();
     let encrypts = mail_pgp::own_encryption_key(&own, &draft.from.email, now).is_some();
-    if !signs && (draft.sign || !encrypts) {
+    if !signs && !encrypts {
         return Err(format!(
             "The user has no OpenPGP key for {} that can be used now, so this email can't be signed or \
             encrypted.",
+            draft.from.email
+        ));
+    }
+    if !signs && draft.sign {
+        return Err(format!(
+            "The user's OpenPGP key for {} can encrypt but not sign, so only signing is impossible. Leave \
+            sign out, or ask the user to add a key that signs in the app.",
             draft.from.email
         ));
     }
@@ -302,7 +309,7 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
                 .map_err(store_failed)?
                 .is_some_and(|kept| {
                     kept.acceptance.encrypts(kept.origin)
-                        && PublicKey::from_bytes(&kept.key).is_ok_and(|key| key.can_encrypt())
+                        && PublicKey::from_bytes(&kept.key).is_ok_and(|key| key.encrypts_for(email, now))
                 });
         if !known && !lacking.iter().any(|seen| seen.eq_ignore_ascii_case(email)) {
             lacking.push(email);
@@ -312,7 +319,7 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "No OpenPGP key to encrypt to for: {}. Agents can't import keys: ask the user to add \
+            "No OpenPGP key that can be encrypted to now for: {}. Agents can't import keys: ask the user to add \
             them in the app, or send without encrypt.",
             lacking.join(", ")
         ))
