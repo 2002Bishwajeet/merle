@@ -254,7 +254,7 @@ async fn attempt(
     }
     match sent.file(&entry.message.message).await {
         Ok(()) => Step::Done,
-        Err(error) if matches!(error, Error::Network(_)) || error.is_busy() => {
+        Err(error) if matches!(error, Error::Network(_) | Error::Certificate(_)) || error.is_busy() => {
             *sent_copies = SentCopies::HeldUntilNextFlush;
             Step::Keep
         }

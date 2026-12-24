@@ -97,36 +97,29 @@ screenshot settings-08-update-ready-dark.png
 wait 6000
 click settings/Accounts
 click settings-add-account
-click setup-email
 type ada@example.com
-click setup-password
+key enter
 wait-idle
-# The dialog fades in.
-wait 500
-expect setup-lookup
+expect setup-who
 appearance light
 screenshot settings-09-found-light.png
 appearance dark
 screenshot settings-09-found-dark.png
-click cancel-setup
-# The dialog fades out before the next one opens.
-wait 500
-click settings-add-account
-click setup-email
+key escape
+key ctrl-a
 type grace@example.net
-click setup-password
-type app password
+key enter
 wait-idle
-click add-account
-wait 500
+type app password
+key enter
 expect setup-untrusted
 expect setup-error-trust
 screenshot settings-10-check-server-dark.png
 appearance light
 screenshot settings-10-check-server-light.png
-click cancel-setup
-wait 500
-expect-gone dialog
+key escape
+key escape
+expect settings-add-account
 click settings/Appearance
 click density-comfortable
 click accent-blue
