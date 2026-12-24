@@ -1,8 +1,8 @@
-# Beta releases: a `v*` tag builds the installers on Linux (AppImage, .deb), macOS (.dmg, signed with the Developer
-# ID certificate, notarised and stapled) and Windows (NSIS) with scripts/release/package.sh, and publishes them as a
-# GitHub pre-release whose notes are docs/releases/<tag>.md followed by the merged PRs. The tag must match the
-# workspace version. Signing secrets live in the `release` environment, which only `v*` tags can use: re-run a
-# release with `gh workflow run release.yml --ref <tag>`. docs/RELEASING.md has the steps.
+# A `v*` tag builds the installers on Linux (AppImage, .deb), macOS (.dmg, signed with the Developer ID certificate,
+# notarised and stapled) and Windows (NSIS) with scripts/release/package.sh, and publishes them on GitHub with the notes
+# scripts/release/notes.sh writes. The tag names the version: vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z. channels.yml
+# makes the tags and starts this workflow on them. Signing secrets live in the `release` environment, which only `v*`
+# tags can use: re-run a release with `gh workflow run release.yml --ref <tag>`. docs/RELEASING.md has the steps.
 name: Release
 
 on:
@@ -46,12 +46,10 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - if: runner.os == 'Linux'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - name: Check the tag matches the workspace version
+      - name: Take the version from the tag
         if: env.RELEASE == 'true'
         shell: bash
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          test "v$version" = "$TAG" || { echo "tag $TAG does not match workspace version $version" >&2; exit 1; }
+        run: scripts/release/set-version.sh "${TAG#v}"
       - run: cargo install cargo-packager --locked --version 0.11.8
       - name: Package
         if: runner.os != 'macOS' || env.RELEASE != 'true'
@@ -156,33 +154,22 @@ jobs:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
-          # and becomes the latest release.
-          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); latest=latest-alpha.json
-          else kind=(--latest); latest=latest.json; fi
+          # Alphas and betas are GitHub pre-releases. A plain vX.Y.Z is stable and becomes the latest release.
+          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
           # Without the update-signing secret the installers still publish, with no manifest for the updater to read.
-          manifest=()
-          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
-            src/scripts/release/manifest.sh dist "$TAG"
-            manifest=("$latest" "$latest.sig")
-          else echo "::warning::no update-signing key: publishing $TAG without $latest"; fi
+          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then src/scripts/release/manifest.sh dist "$TAG"
+          else echo "::warning::no update-signing key: publishing $TAG without a manifest"; fi
           cd dist
           shopt -s nullglob
           files=(merle_* Merle_* Merle.app.tar.gz*)
           [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
           sha256sum "${files[@]}" > SHA256SUMS
-          # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
-          prev=$(gh release list -R "$GITHUB_REPOSITORY" --json tagName -q '[.[].tagName | select(startswith("v"))][0] // empty')
-          {
-            cat "../src/docs/releases/$TAG.md"
-            echo
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
-          } > notes.md
-          gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
+          ../src/scripts/release/notes.sh "$TAG" > notes.md
+          gh release create "$TAG" "${files[@]}" SHA256SUMS latest*.json latest*.json.sig -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
             --notes-file notes.md --title "Merle ${TAG#v}"
 
-  # Points alpha builds at the newest alpha. It does so whatever tag it runs for, so it can be re-run by itself, or after
-  # a publish that failed because the release exists.
+  # Points alpha and beta builds at their newest release. It does so whatever tag it runs for, so it can be re-run by
+  # itself, or after a publish that failed because the release exists.
   alpha-channel:
     needs: publish
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') }}

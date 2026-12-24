@@ -36,6 +36,8 @@ const MANIFEST: &str = "https://github.com/2002Bishwajeet/merle/releases/latest/
 /// workflow replaces this copy, on the release tagged `alpha`, with each alpha it publishes.
 const ALPHA_MANIFEST: &str =
     "https://github.com/2002Bishwajeet/merle/releases/download/alpha/latest-alpha.json";
+/// The newest beta's manifest, kept the same way on the release tagged `beta`.
+const BETA_MANIFEST: &str = "https://github.com/2002Bishwajeet/merle/releases/download/beta/latest-beta.json";
 /// The minisign public key releases are signed with, as `cargo packager signer generate` prints
 /// it. A build without one never checks.
 const PUBLIC_KEY: &str = include_str!("../../../packaging/updater.pub");
@@ -108,13 +110,19 @@ fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package versions are semver")
 }
 
+/// The channel `version` was released on. A pre-release Merle doesn't know counts as an alpha, the
+/// least stable.
+fn released_on(version: &Version) -> UpdateChannel {
+    match version.pre.split('.').next() {
+        Some("") => UpdateChannel::Stable,
+        Some("beta") => UpdateChannel::Beta,
+        _ => UpdateChannel::Alpha,
+    }
+}
+
 /// The channel a build of `version` follows: the one the user chose, or the one it was released on.
 fn followed(chosen: Option<UpdateChannel>, version: &Version) -> UpdateChannel {
-    chosen.unwrap_or(if version.pre.is_empty() {
-        UpdateChannel::Stable
-    } else {
-        UpdateChannel::Alpha
-    })
+    chosen.unwrap_or_else(|| released_on(version))
 }
 
 fn channel(cx: &App) -> UpdateChannel {
@@ -125,7 +133,8 @@ fn channel(cx: &App) -> UpdateChannel {
 fn manifests(channel: UpdateChannel) -> &'static [&'static str] {
     match channel {
         UpdateChannel::Stable => &[MANIFEST],
-        UpdateChannel::Alpha => &[ALPHA_MANIFEST, MANIFEST],
+        UpdateChannel::Beta => &[BETA_MANIFEST, MANIFEST],
+        UpdateChannel::Alpha => &[ALPHA_MANIFEST, BETA_MANIFEST, MANIFEST],
     }
 }
 
@@ -161,9 +170,9 @@ pub unsafe fn set_certificate_paths() {
 }
 
 /// The newest release above `current` that any of `config`'s manifests offers. Only the first
-/// one, the channel's own, has to answer: Alpha also reads the stable manifest, which isn't there
-/// before the first stable release. Stable refuses a pre-release: the signature says who made a
-/// manifest, not which channel it is for. Blocks.
+/// one, the channel's own, has to answer: the others aren't there before the first beta and the
+/// first stable release. A channel refuses a release of a less stable one: the signature says who
+/// made a manifest, not which channel it is for. Blocks.
 fn find_newest(current: &Version, channel: UpdateChannel, config: &Config) -> Result<Option<Update>, Error> {
     let version = |update: &Update| Version::parse(&update.version).ok();
     let mut newest: Option<Update> = None;
@@ -174,13 +183,11 @@ fn find_newest(current: &Version, channel: UpdateChannel, config: &Config) -> Re
             ..config.clone()
         };
         match find(current, one) {
-            Ok(Some(update))
-                if channel == UpdateChannel::Stable
-                    && version(&update).is_none_or(|version| !version.pre.is_empty()) =>
-            {
+            Ok(Some(update)) if version(&update).is_none_or(|version| released_on(&version) > channel) => {
                 failed = Some(Error::Network(format!(
-                    "the stable manifest offers the pre-release {}",
-                    update.version
+                    "{manifest} offers {}, which isn't for the {} channel",
+                    update.version,
+                    channel.key()
                 )));
             }
             Ok(found) => newest = newest.into_iter().chain(found).max_by_key(version),
@@ -732,21 +739,25 @@ pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
             screen.save(|settings: &mut Settings| settings.check_updates = on, cx);
         }));
     let followed = channel(cx);
-    let channels =
-        [(UpdateChannel::Stable, "Stable"), (UpdateChannel::Alpha, "Alpha")].map(|(value, label)| {
-            settings::segment(
-                format!("update-channel-{}", value.key()),
-                label,
-                value == followed,
-                cx,
-            )
-            .on_click(cx.listener(move |screen, _, _, cx| {
-                screen.save(|settings| settings.update_channel = Some(value), cx);
-                if value != followed {
-                    channel_switched(cx);
-                }
-            }))
-        });
+    let channels = [
+        (UpdateChannel::Stable, "Stable"),
+        (UpdateChannel::Beta, "Beta"),
+        (UpdateChannel::Alpha, "Alpha"),
+    ]
+    .map(|(value, label)| {
+        settings::segment(
+            format!("update-channel-{}", value.key()),
+            label,
+            value == followed,
+            cx,
+        )
+        .on_click(cx.listener(move |screen, _, _, cx| {
+            screen.save(|settings| settings.update_channel = Some(value), cx);
+            if value != followed {
+                channel_switched(cx);
+            }
+        }))
+    });
     Section::new("Updates")
         .description("Merle checks GitHub for a newer version.")
         .child(
@@ -759,8 +770,9 @@ pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
         .child(
             Field::new("Channel")
                 .description(
-                    "Alpha gets new versions early, with less testing. On Stable, Merle waits for a stable \
-                     release newer than this version.",
+                    "Stable gets finished versions. Beta gets them early, to test. Alpha gets every change \
+                     within hours, with the least testing. After a switch, Merle waits for a version \
+                     newer than this one.",
                 )
                 .control(ButtonGroup::new("update-channel").outline().children(channels)),
         )
@@ -940,10 +952,17 @@ mod tests {
     /// A server with the release `alpha` in the alpha channel's manifest and `stable` in the
     /// stable one's, both signed by the release key, or no manifest for `None`.
     fn channels(alpha: Option<&str>, stable: Option<&str>) -> Server {
-        let releases = [(ALPHA_MANIFEST, alpha), (MANIFEST, stable)].map(|(manifest, version)| {
-            let version = version.map(str::to_owned);
-            (served_path(manifest), version)
-        });
+        all_channels(alpha, None, stable)
+    }
+
+    /// A server like [`channels`]', with the release `beta` in the beta channel's manifest.
+    fn all_channels(alpha: Option<&str>, beta: Option<&str>, stable: Option<&str>) -> Server {
+        let releases = [(ALPHA_MANIFEST, alpha), (BETA_MANIFEST, beta), (MANIFEST, stable)].map(
+            |(manifest, version)| {
+                let version = version.map(str::to_owned);
+                (served_path(manifest), version)
+            },
+        );
         Server::start(move |url| {
             let signer = Signer::new();
             let mut files = Vec::new();
@@ -972,6 +991,8 @@ mod tests {
     fn served_path(manifest: &str) -> (&'static str, &'static str) {
         if manifest == ALPHA_MANIFEST {
             ("/latest-alpha.json", "/latest-alpha.json.sig")
+        } else if manifest == BETA_MANIFEST {
+            ("/latest-beta.json", "/latest-beta.json.sig")
         } else {
             ("/latest.json", "/latest.json.sig")
         }
@@ -994,12 +1015,82 @@ mod tests {
     }
 
     #[test]
-    fn a_build_follows_the_channel_of_its_version_until_another_is_chosen() {
-        use UpdateChannel::{Alpha, Stable};
+    fn alpha_is_offered_the_newest_of_alpha_beta_and_stable() {
+        for (alpha, beta, stable, expected) in [
+            ("0.2.0-alpha.9", Some("0.2.0-beta.1"), None, "0.2.0-beta.1"),
+            ("0.3.0-alpha.1", Some("0.2.0-beta.1"), None, "0.3.0-alpha.1"),
+            ("0.2.0-alpha.9", Some("0.2.0-beta.1"), Some("0.2.0"), "0.2.0"),
+        ] {
+            let server = all_channels(Some(alpha), beta, stable);
+            let offered = offered("0.2.0-alpha.8", UpdateChannel::Alpha, &server).unwrap();
+            assert_eq!(
+                offered.as_deref(),
+                Some(expected),
+                "{alpha}, {beta:?}, {stable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn beta_is_offered_the_newer_of_beta_and_stable_and_never_asks_for_alphas() {
+        for (beta, stable, expected) in [
+            ("0.2.0-beta.2", None, Some("0.2.0-beta.2")),
+            ("0.2.0-beta.2", Some("0.2.0"), Some("0.2.0")),
+            ("0.3.0-beta.1", Some("0.2.0"), Some("0.3.0-beta.1")),
+            ("0.2.0-beta.1", Some("0.1.1"), None),
+        ] {
+            let server = all_channels(Some("0.4.0-alpha.1"), Some(beta), stable);
+            let offered = offered("0.2.0-beta.1", UpdateChannel::Beta, &server).unwrap();
+            assert_eq!(offered.as_deref(), expected, "{beta}, {stable:?}");
+            let asked = server.paths();
+            assert!(!asked.iter().any(|path| path.contains("alpha")), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_channel_refuses_a_signed_release_of_a_less_stable_one() {
+        for (channel, beta, stable) in [
+            (UpdateChannel::Beta, Some("0.3.0-alpha.1"), None),
+            (UpdateChannel::Beta, Some("0.3.0-rc.1"), None),
+            (UpdateChannel::Stable, None, Some("0.3.0-beta.1")),
+        ] {
+            let offered = offered("0.2.0", channel, &all_channels(None, beta, stable));
+            assert!(
+                matches!(offered, Err(Error::Network(_))),
+                "{channel:?}: {offered:?}"
+            );
+        }
+        let server = all_channels(None, Some("0.3.0-alpha.1"), Some("0.2.1"));
+        let stable = offered("0.2.0", UpdateChannel::Beta, &server).unwrap();
+        assert_eq!(stable.as_deref(), Some("0.2.1"));
+    }
+
+    #[gpui_kit::test]
+    async fn about_offers_the_beta_channel_and_saves_it(cx: &mut TestAppContext) {
+        let (_directory, window, mail, _received) = open_settings(cx).await;
+        click(cx, window, "update-channel-beta");
+        let (saved, followed) = cx.update(|cx| {
+            (
+                mail.read(cx).store().settings().unwrap().update_channel,
+                channel(cx),
+            )
+        });
+        assert_eq!(
+            (saved, followed),
+            (Some(UpdateChannel::Beta), UpdateChannel::Beta)
+        );
+    }
+
+    #[test]
+    fn a_build_follows_the_channel_it_was_released_on_until_another_is_chosen() {
+        use UpdateChannel::{Alpha, Beta, Stable};
         let follows = [
             (None, "0.2.0-alpha.3", Alpha),
+            (None, "0.2.0-beta.1", Beta),
+            (None, "0.2.0-rc.1", Alpha),
             (None, "0.2.0", Stable),
             (Some(Stable), "0.2.0-alpha.3", Stable),
+            (Some(Beta), "0.2.0-alpha.3", Beta),
             (Some(Alpha), "0.2.0", Alpha),
         ];
         for (chosen, build, expected) in follows {
@@ -1013,10 +1104,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let stable = "/2002Bishwajeet/merle/releases/latest/download/latest.json";
+        let beta = "/2002Bishwajeet/merle/releases/download/beta/latest-beta.json";
         let alpha = "/2002Bishwajeet/merle/releases/download/alpha/latest-alpha.json";
         assert_eq!(
-            (read(Stable), read(Alpha)),
-            (vec![stable.into()], vec![alpha.into(), stable.into()])
+            [read(Stable), read(Beta), read(Alpha)],
+            [
+                vec![stable.to_owned()],
+                vec![beta.into(), stable.into()],
+                vec![alpha.into(), beta.into(), stable.into()]
+            ]
         );
     }
 
@@ -1618,7 +1714,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_check_the_user_asked_for_survives_a_channel_switch_with_automatic_checks_off(
+    async fn a_check_the_user_asked_for_survives_a_switch_of_channel_with_automatic_checks_off(
         cx: &mut TestAppContext,
     ) {
         let (_directory, window, mail, received) = open_settings(cx).await;
@@ -1627,7 +1723,7 @@ mod tests {
         let asked = received.try_recv().ok();
         let other = match cx.update(|cx| channel(cx)) {
             UpdateChannel::Stable => "update-channel-alpha",
-            UpdateChannel::Alpha => "update-channel-stable",
+            UpdateChannel::Beta | UpdateChannel::Alpha => "update-channel-stable",
         };
         click(cx, window, other);
         cx.update(|cx| set_state(State::Idle, cx));

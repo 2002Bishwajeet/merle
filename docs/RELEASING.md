@@ -1,36 +1,66 @@
 # Releasing
 
-A release is a `v*` tag. The release workflow (`.github/workflows/release.yml`, which the owner maintains) builds the installers on Linux, macOS and Windows with `scripts/release/package.sh` and publishes them as a GitHub pre-release.
-
-## Cut a release
-
-1. Set the new version in `[workspace.package]` in `Cargo.toml`. Every crate takes it (`version.workspace = true`), and the installers are named after it. Run `cargo update --workspace --offline` so `Cargo.lock` follows.
-   In the same PR, write `docs/releases/v<version>.md`: what changed for someone using Merle, in a few bullets, and the known gaps. The release notes are that file followed by the list of merged PRs, and the workflow fails without it. Land the PR.
-2. Tag the merged commit on `main` with the same version, and push the tag:
-
-   ```sh
-   git switch main && git pull
-   git tag -a v0.2.0 -m "Merle 0.2.0"
-   git push origin v0.2.0
-   ```
-
-3. The tag starts the release workflow. To rebuild an existing tag, run it on the tag: `gh workflow run release.yml --ref v0.2.0`.
+A release is a `v*` tag, which names its version. The release workflow (`.github/workflows/release.yml`) builds the installers on Linux, macOS and Windows with `scripts/release/package.sh`, then signs and publishes them on GitHub. The channels workflow (`.github/workflows/channels.yml`) makes the tags and starts the release workflow on them. The owner maintains both.
 
 ## Channels and versions
 
-Merle follows semver and has two channels:
+Merle follows semver and has three channels:
 
 | Channel | Tag | When | On GitHub |
 |---|---|---|---|
-| Alpha | `vX.Y.Z-alpha.N` | after each harness run that merged something, when `main` is green | a pre-release |
-| Stable | `vX.Y.Z` | when the milestone for X.Y is done: no open `must` issues in it, `main` green, and the last alpha used daily for at least 3 days with no new data-loss or security bug | the latest release |
+| Alpha | `vX.Y.Z-alpha.N` | by itself, when `main` has something new and is green | a pre-release |
+| Beta | `vX.Y.Z-beta.N` | when a person promotes an alpha, for a small group of testers | a pre-release |
+| Stable | `vX.Y.Z` | when a person promotes the newest beta, once the milestone for X.Y is done: no open `must` issues in it, and the beta used daily for at least 3 days with no new data-loss or security bug | the latest release |
 
-- Alphas count up within a version: `0.2.0-alpha.1`, `0.2.0-alpha.2`, and so on. Each one gets its own `docs/releases/<tag>.md`.
-- The stable release of that version is the plain `0.2.0`. After it, the next alpha is `0.3.0-alpha.1`, or `0.2.1-alpha.1` for a fix-only release.
-- The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. The updater follows the same split (see "What the release publishes"). Both are built, signed and notarised the same way.
-- Every release ships the macOS `.dmg`, the Linux AppImage and `.deb`, and the Windows setup. If one build fails, nothing is published: choose **Re-run failed jobs** on the workflow run, and the full release is published once every build has succeeded.
+Every channel ships the same installers, built, signed and notarised the same way: the macOS `.dmg`, the Linux AppImage and `.deb`, and the Windows setup.
 
-The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
+### Alpha
+
+Every 30 minutes, `scripts/release/alpha.sh` looks for the newest commit on `main` whose CI passed and releases it, skipping the commits before it. It starts nothing when:
+- a release is still running;
+- the last alpha started less than 3 hours ago;
+- nothing that changed since the last published alpha is in the installed app: docs, tests, CI and scripts don't count.
+
+The notes are the PRs merged since the last alpha, grouped by label (`.github/release.yml`).
+
+To release one now, run `gh workflow run channels.yml`. It skips the 3 hours and releases a docs-only change too, but still waits for a running release and for green CI.
+
+### Beta
+
+1. On `main`, write `docs/releases/<tag>.md` for the beta: what changed for someone using Merle, in a few bullets, and the known gaps. If you don't know which tag comes next, step 2 names it.
+2. Promote a published alpha:
+
+   ```sh
+   gh workflow run channels.yml -f promote=v0.2.0-alpha.7
+   ```
+
+`scripts/release/promote.sh` tags the alpha's commit and builds it again as the beta. The notes are the written file, then the PRs merged since the last beta or stable release. It refuses an alpha that lacks something the last beta or stable release has.
+
+### Stable
+
+The same, with the newest beta and `docs/releases/v0.2.0.md`:
+
+```sh
+gh workflow run channels.yml -f promote=v0.2.0-beta.2
+```
+
+### How versions are chosen
+
+The scripts take the next number from the tags, and never use a tag again.
+- Alphas count up within a version. Semver puts every alpha of a version below its betas, so once 0.2.0-beta.1 exists, the next alpha is 0.3.0-alpha.1.
+- Betas count up until their version is stable. With 0.2.0-beta.1 out, promoting 0.3.0-alpha.4 makes 0.2.0-beta.2, which has everything that alpha has.
+- After a stable release, the next alpha to be promoted starts the betas of its own version.
+- To go to another version than the next minor one, set a later one in `[workspace.package]` in `Cargo.toml`, and run `cargo update --workspace --offline`. The next alpha takes it. Otherwise that version is only what local builds call themselves: the release workflow sets the tag's version in its checkout with `scripts/release/set-version.sh`.
+
+### When a release fails
+
+If one build fails, nothing is published. Its tag stays, without a release, and its number isn't used again.
+- **Alpha:** the next one starts by itself, from the newest green commit, 3 hours after the failed one started. A person can start it sooner.
+- **Beta and stable:** choose **Re-run failed jobs** on the workflow run. The full release is published once every build has succeeded. If the release workflow never started, start it on the tag: `gh workflow run release.yml --ref v0.2.0-beta.1`.
+
+### Permissions
+
+The channels workflow has no access to the signing secrets. It has the job's own `GITHUB_TOKEN`, with `contents: write` to make the tag and `actions: write` to start the release workflow. A tag made with that token starts no workflow, but a `workflow_dispatch` does. The release workflow then runs on the tag, and only `v*` tags can use the `release` environment, which holds the secrets. The channels workflow runs on a schedule or when someone with write access starts it, never for a pull request or a fork.
 
 ## Build the installers
 
@@ -70,11 +100,12 @@ On first use, cargo-packager downloads the tools it packages with into the user'
 Every OS runs the same steps:
 1. Check out the tag.
 2. Install the pinned toolchain (`rustup show active-toolchain || rustup toolchain install`).
-3. Install cargo-packager (`cargo install cargo-packager --locked --version 0.11.8`).
-4. Run `scripts/release/package.sh dist` in `bash`.
-5. Upload the installers below as the job's artifact.
+3. Set the tag's version with `scripts/release/set-version.sh`, which changes `Cargo.toml` and `Cargo.lock` in the checkout only.
+4. Install cargo-packager (`cargo install cargo-packager --locked --version 0.11.8`).
+5. Run `scripts/release/package.sh dist` in `bash`.
+6. Upload the installers below as the job's artifact.
 
-The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) and runs `gh release create` as it does today. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
+The publish job then downloads every artifact, writes `SHA256SUMS` (over the installers, `Merle.app.tar.gz` and the `.sig` files) takes the notes from `scripts/release/notes.sh <tag>` and runs `gh release create`. The installers are named `merle_*` and `Merle_*`, not `merle-*`, so the upload and publish globs change with them.
 
 Every OS's Package step also gets the two update-signing secrets as environment variables, and the jobs upload the signed update packages beside the installers (see "Signing updates"):
 
@@ -84,7 +115,7 @@ env:
   CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
 ```
 
-The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the manifest it writes for the tag's channel (`latest-alpha.json` or `latest.json`) and its `.sig`. It runs in the `release` environment, which holds the secrets.
+The publish job installs cargo-packager, runs `scripts/release/manifest.sh <artifact-dir> <tag>` with the same two secrets before `gh release create`, and attaches the manifest it writes for the tag's channel (`latest-alpha.json`, `latest-beta.json` or `latest.json`) and its `.sig`. It runs in the `release` environment, which holds the secrets.
 
 ### Linux
 
@@ -189,18 +220,19 @@ With the key set, cargo-packager writes a `<package>.sig` beside every package i
 | macOS | `Merle.app.tar.gz` | `Merle.app.tar.gz.sig` |
 | Windows | `merle_<version>_x64-setup.exe` | `merle_<version>_x64-setup.exe.sig` |
 
-`scripts/release/manifest.sh <dir> <tag>` writes the channel's manifest from them, `latest-alpha.json` for a tag with a `-` part and `latest.json` for a plain one: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature. It then signs the manifest with the same key (`cargo packager signer sign`, which reads the two secrets), writing `<manifest>.sig`; attach both to the release.
+`scripts/release/manifest.sh <dir> <tag>` writes the channel's manifest from them, `latest-alpha.json` for an alpha, `latest-beta.json` for a beta and `latest.json` for a stable release: the version, and for each platform the package's URL on the release, its signature and its format. It fails on a package without a signature. It then signs the manifest with the same key (`cargo packager signer sign`, which reads the two secrets), writing `<manifest>.sig`; attach both to the release.
 
-The app reads the manifest of its channel, and the `.sig` beside it. A build with a pre-release version follows Alpha and a plain one Stable, unless the user chose the channel in Settings → About:
+The app reads the manifest of its channel, and the `.sig` beside it. A build follows the channel it was released on, unless the user chose another in Settings → About:
 
 | Channel | Reads |
 |---|---|
 | Stable | `releases/latest/download/latest.json`. GitHub's `latest` is the newest release that isn't a pre-release. |
-| Alpha | `releases/download/alpha/latest-alpha.json`, and the stable manifest too. It offers the newer of the two. |
+| Beta | `releases/download/beta/latest-beta.json` and the stable manifest. It offers the newer of the two. |
+| Alpha | `releases/download/alpha/latest-alpha.json`, the beta manifest and the stable one. It offers the newest of the three. |
 
-GitHub has no such link to the newest pre-release, so the workflow keeps one: its `alpha-channel` job copies the newest alpha's manifest to a pre-release tagged `alpha`, which it creates when missing. Keep immutable releases off for the repository, as these files are replaced. If alpha builds say "Couldn't check for updates", re-run that job, or run `scripts/release/alpha-channel.sh` with `gh` signed in. Both work whether or not the `alpha` release exists.
+GitHub has no such link to the newest pre-release, so the workflow keeps one per channel: its `alpha-channel` job copies the newest alpha's manifest to a pre-release tagged `alpha`, and the newest beta's to one tagged `beta`, creating them when missing. Installed copies read these addresses, so neither they nor the manifest's format can change. Keep immutable releases off for the repository, as these files are replaced. If alpha or beta builds say "Couldn't check for updates", re-run that job, or run `scripts/release/alpha-channel.sh` with `gh` signed in. Until the first beta is out, Beta says that too, as Stable does until the first stable release.
 
-Stable also refuses a pre-release version, even one signed by the key. Neither channel offers a version older than the running one, so an alpha switched to Stable waits for a newer stable release. `0.2.0-alpha.2` and earlier know nothing of channels: 0.2.0-alpha.2 reads only the stable manifest, and the earlier builds never check.
+A channel refuses a version of a less stable one, even one signed by the key: Stable takes only stable versions, and Beta takes no alphas. No channel offers a version older than the running one, so an alpha switched to Beta or Stable waits for a newer release there. 0.2.0-alpha.3 knows only Alpha and Stable, and keeps updating from the alpha manifest. `0.2.0-alpha.2` and earlier know nothing of channels: 0.2.0-alpha.2 reads only the stable manifest, and the earlier builds never check.
 
 ### What updates itself
 
