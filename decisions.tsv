@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+2026-12-24T21:46:42+05:30	start	New branch from origin/main	no earlier branch or trail for #378	f5400994	ok
+2026-12-24T21:46:42+05:30	plan	Written requirements plus five small fixes	no server code exists on main; the review found gaps in existing code	crates/mcp/src/server.rs, crates/store/src/key.rs	contract written
