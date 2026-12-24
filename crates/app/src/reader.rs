@@ -76,7 +76,9 @@ actions!(
         /// Opens the next message of the list from the reader.
         NextMessage,
         /// Opens the previous message of the list from the reader.
-        PreviousMessage
+        PreviousMessage,
+        /// Opens the newest message of the selected thread from the reader.
+        NewestMessage
     ]
 );
 
@@ -315,6 +317,8 @@ pub enum ReaderEvent {
     Open(MessageId),
     /// The user asked for the next message of the list, or with `next` false the one before it.
     Step { next: bool },
+    /// The user asked for the selected row again: the newest message of its thread.
+    Newest,
     /// The user asked for mail from `sender` to load its remote content without asking, or with
     /// `load` false to ask again.
     LoadRemoteContentFrom { sender: SharedString, load: bool },
@@ -417,6 +421,8 @@ pub struct Reader {
     page: Option<Page>,
     failure: Option<mail_render::Error>,
     markdown: Option<SharedString>,
+    /// How tall the simplified text was last drawn: nothing while a long one is still parsed.
+    simplified_height: Rc<Cell<Pixels>>,
     plain_text: Option<PlainText>,
     /// Whether the shown thread is flagged; `None` where a message can't be.
     flagged: Option<bool>,
@@ -470,6 +476,7 @@ impl Reader {
             page: None,
             failure: None,
             markdown: None,
+            simplified_height: Rc::default(),
             plain_text: None,
             flagged: None,
             unfolded: false,
@@ -981,6 +988,7 @@ impl Reader {
     }
 
     fn update_body_with(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.simplified_height.set(Pixels::ZERO);
         cx.notify();
         if self.plain_text.is_none()
             && let Some(text) = self.text()
@@ -1095,9 +1103,9 @@ impl Reader {
 
     /// Whether the body is scrolled to its last line, or has nothing to scroll. Not while it loads.
     fn at_end(&self) -> bool {
-        if self.message.is_none() {
+        let Some(message) = &self.message else {
             return true;
-        }
+        };
         if self.loading() {
             return false;
         }
@@ -1109,13 +1117,19 @@ impl Reader {
                 .bounds_for_item(last)
                 .is_some_and(|item| f32::from(item.bottom() - bottom) <= 0.5);
         }
+        let drawn = match &self.page {
+            Some(page) if self.shows_page() => self.scroll_covers(page.layout.height),
+            _ => !matches!(message.body, Body::Html { .. }) || self.simplified_drawn(),
+        };
         let range = self.scroll.max_offset().y;
-        if let Some(page) = self.page.as_ref().filter(|_| self.shows_page())
-            && !self.scroll_covers(page.layout.height)
-        {
-            return false;
-        }
-        seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+        drawn && seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+    }
+
+    /// Whether the simplified text is converted and on screen.
+    fn simplified_drawn(&self) -> bool {
+        self.markdown
+            .as_ref()
+            .is_some_and(|markdown| markdown.trim().is_empty() || self.simplified_height.get() > Pixels::ZERO)
     }
 
     /// Whether the scroll range takes in a page this tall. It is stale until the page's first frame.
@@ -1133,6 +1147,13 @@ impl Reader {
             }))
             .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
                 cx.emit(ReaderEvent::Step { next: false });
+            }))
+            .on_action(cx.listener(|this, _: &NewestMessage, window, cx| {
+                if this.focus_handle.is_focused(window) {
+                    cx.emit(ReaderEvent::Newest);
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
     }
@@ -2284,6 +2305,7 @@ impl Reader {
         }
         if let (BodyView::Simplified, _) | (_, Some(_)) = (self.view, &self.failure) {
             let markdown = self.markdown.clone().unwrap_or_default();
+            let height = self.simplified_height.clone();
             return v_flex()
                 .w_full()
                 .gap(space.md)
@@ -2298,12 +2320,21 @@ impl Reader {
                 .child(
                     div()
                         .id(("simplified-text", id))
+                        .relative()
                         .child(
                             TextView::markdown(("markdown", id), markdown)
                                 .selectable(true)
                                 .link(|link, _| {
                                     mail_render::opens_externally(&link.url).then(|| link.clone())
                                 }),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| height.set(bounds.size.height),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                         .test_support(),
                 )
@@ -4077,6 +4108,89 @@ mod tests {
         reader.update(cx, |reader, cx| reader.show(long(2, 2), cx));
         settle(cx);
         assert_eq!((scrolled < unscrolled, top(cx)), (true, unscrolled));
+    }
+
+    /// 400 lines of plain text in a window the app's size, with the focus in the reader and the
+    /// app's keys bound.
+    async fn open_long_text(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Reader>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let reader = cx.new(|cx| {
+            let mut reader = Reader::new(cx);
+            let body = Body::text("A line of the message\n".repeat(400));
+            reader.show(message(1, body), cx);
+            reader
+        });
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let shown = reader.clone();
+        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(shown))));
+        let (window, _) = opening.await.expect("open the reader window");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            reader.focus_handle(cx).focus(window, cx);
+        })
+        .unwrap();
+        (window, reader)
+    }
+
+    /// Presses `key`, then answers with the line at the top of the plain text, as its piece and
+    /// how far that is scrolled, and where the last piece ends once it is laid out.
+    fn text_after(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        reader: &Entity<Reader>,
+        key: &str,
+    ) -> ((usize, Pixels), Option<Pixels>) {
+        cx.update_window(window, |_, window, cx| {
+            window.press(key, cx);
+            window.render_frame(cx);
+            let list = &reader.read(cx).plain_text.as_ref().unwrap().list;
+            let top = list.logical_scroll_top();
+            let last = list.bounds_for_item(list.item_count() - 1);
+            (
+                (top.item_ix, top.offset_in_item),
+                last.map(|last| last.bottom().round()),
+            )
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn home_returns_a_plain_text_body_from_its_end_to_its_top(cx: &mut TestAppContext) {
+        let (window, reader) = open_long_text(cx).await;
+        let (end, _) = text_after(cx, window, &reader, "end");
+        let (home, _) = text_after(cx, window, &reader, "home");
+        let top = (0, Pixels::ZERO);
+        assert_eq!((end > top, home), (true, top));
+    }
+
+    #[gpui_kit::test]
+    async fn space_reads_a_plain_text_body_to_its_end_before_the_next_message(cx: &mut TestAppContext) {
+        let (window, reader) = open_long_text(cx).await;
+        let events = events(cx, &reader);
+        let (_, end) = text_after(cx, window, &reader, "end");
+        text_after(cx, window, &reader, "home");
+        let mut read_to = None;
+        for _ in 0..100 {
+            let (_, now) = text_after(cx, window, &reader, "space");
+            if !events.borrow().is_empty() {
+                break;
+            }
+            read_to = now;
+        }
+        assert!(end.is_some());
+        assert_eq!(
+            (events.take(), read_to),
+            (vec![ReaderEvent::Step { next: true }], end)
+        );
     }
 
     #[gpui_kit::test]
