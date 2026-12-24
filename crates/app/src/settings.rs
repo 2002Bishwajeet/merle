@@ -1477,19 +1477,25 @@ impl Section {
 }
 
 impl RenderOnce for Section {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        h_flex()
+        // In a narrow window a panel beside its label is too narrow for keys and fingerprints.
+        let stacked = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let section = if stacked {
+            v_flex().gap(space.md)
+        } else {
+            h_flex().items_start().gap(space.xl)
+        };
+        section
             .w_full()
-            .items_start()
-            .gap(space.xl)
             .child(
                 v_flex()
                     .id(SharedString::from(format!("label/{}", self.title)))
                     .test_support()
-                    .w(theme::settings_label_width())
-                    .flex_shrink_0()
+                    .when(!stacked, |label| {
+                        label.w(theme::settings_label_width()).flex_shrink_0()
+                    })
                     .gap(space.xs)
                     .child(div().text_role(TextRole::SectionTitle).child(self.title.clone()))
                     .children(self.description.map(|description| {
@@ -1503,7 +1509,7 @@ impl RenderOnce for Section {
                 v_flex()
                     .id(SharedString::from(format!("panel/{}", self.title)))
                     .test_support()
-                    .flex_1()
+                    .map(|panel| if stacked { panel.w_full() } else { panel.flex_1() })
                     .min_w_0()
                     .max_w(theme::settings_panel_width())
                     .gap(space.lg)

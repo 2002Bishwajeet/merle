@@ -106,7 +106,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ## Settings
 
 - It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area**: Accounts, Appearance, Notifications, Compose, Encryption, Agents, About. The area's name is the view's title at 24/600, and Esc returns to the mail.
-- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below.
+- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below. Below 1000 px of window width the label sits over its panel, 12 px apart.
 - **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
 - **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
