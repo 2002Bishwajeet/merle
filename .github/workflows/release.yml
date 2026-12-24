@@ -149,27 +149,46 @@ jobs:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
+          # and becomes the latest release.
+          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); latest=latest-alpha.json
+          else kind=(--latest); latest=latest.json; fi
           # Without the update-signing secret the installers still publish, with no manifest for the updater to read.
           manifest=()
           if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
             src/scripts/release/manifest.sh dist "$TAG"
-            manifest=(latest.json latest.json.sig)
-          else echo "::warning::no update-signing key: publishing $TAG without latest.json"; fi
+            manifest=("$latest" "$latest.sig")
+          else echo "::warning::no update-signing key: publishing $TAG without $latest"; fi
           cd dist
           shopt -s nullglob
           files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
           [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
           sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.
-          prev=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName // empty')
+          prev=$(gh release list -R "$GITHUB_REPOSITORY" --json tagName -q '[.[].tagName | select(startswith("v"))][0] // empty')
           {
             cat "../src/docs/releases/$TAG.md"
             echo
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body
           } > notes.md
-          # A tag with a pre-release part (v0.2.0-alpha.1) is an alpha: a GitHub pre-release. A plain vX.Y.Z is stable
-          # and becomes the latest release.
-          if [[ "$TAG" == *-* ]]; then kind=(--prerelease --latest=false); title="Merle ${TAG#v}"
-          else kind=(--latest); title="Merle ${TAG#v}"; fi
           gh release create "$TAG" "${files[@]}" SHA256SUMS "${manifest[@]}" -R "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" \
-            --notes-file notes.md --title "$title"
+            --notes-file notes.md --title "Merle ${TAG#v}"
+
+  # Points alpha builds at the newest alpha. It does so whatever tag it runs for, so it can be re-run by itself, or after
+  # a publish that failed because the release exists.
+  alpha-channel:
+    needs: publish
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: alpha-channel
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - run: scripts/release/alpha-channel.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

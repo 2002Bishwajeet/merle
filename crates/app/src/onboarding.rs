@@ -815,22 +815,6 @@ impl Onboarding {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .id("welcome-credit")
-                    .test_support()
-                    .absolute()
-                    .left(left)
-                    .ml(-space.sm)
-                    .bottom(space.xl)
-                    .px(space.sm)
-                    .py(space.xs)
-                    .rounded(theme.radius)
-                    .bg(theme.sidebar)
-                    .text_role(TextRole::Meta)
-                    .text_color(theme.muted_foreground)
-                    .child("Charles Meryon, Le Pont-au-Change, Paris, 1854. The Metropolitan Museum of Art."),
-            )
             .into_any_element()
     }
 

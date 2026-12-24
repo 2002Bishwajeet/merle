@@ -51,7 +51,7 @@ pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Tra
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{
     Accent, Acceptance, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk, KeyOrigin,
-    MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
+    MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{

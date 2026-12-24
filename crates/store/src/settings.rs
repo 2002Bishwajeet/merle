@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use engine::{
     Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, Junk, KeyOrigin, MAX_LIST_WIDTH,
-    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
+    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -19,6 +19,7 @@ const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
+const UPDATE_CHANNEL: &str = "update_channel";
 const LIST_WIDTH: &str = "list_width";
 pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -133,6 +134,7 @@ impl Store {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            update_channel: value(UPDATE_CHANNEL).and_then(UpdateChannel::from_key),
             list_width: value(LIST_WIDTH)
                 .and_then(|value| value.parse().ok())
                 .map_or(defaults.list_width, |width: u32| {
@@ -180,6 +182,10 @@ impl Store {
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
+            (
+                UPDATE_CHANNEL,
+                settings.update_channel.map_or("", UpdateChannel::key),
+            ),
             (LIST_WIDTH, list_width.as_str()),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),

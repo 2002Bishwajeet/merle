@@ -1,5 +1,5 @@
-//! Updates (#273): Merle checks the manifest on its latest GitHub release at start and once a day,
-//! downloads a newer package in the background, and installs it when the user restarts. Every
+//! Updates (#273): Merle checks its channel's manifest on GitHub at start and once a day, downloads
+//! a newer package in the background, and installs it when the user restarts. Every
 //! package is checked against the minisign key compiled in, once when it downloads and again just
 //! before it is installed, and the manifest itself is trusted only once its own signature by that
 //! key checks out (docs/RELEASING.md, "Signing updates").
@@ -13,8 +13,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::url::Url;
 use cargo_packager_updater::{Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder};
-use engine::Settings;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use engine::{Settings, UpdateChannel};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
@@ -24,9 +24,13 @@ use tempfile::NamedTempFile;
 use crate::mail::Mail;
 use crate::settings::{self, Field, Section, SettingsScreen};
 
-/// The manifest the release workflow attaches to every release. GitHub redirects this to the
-/// newest release that isn't a pre-release.
+/// The manifest the release workflow attaches to every stable release. GitHub redirects this to
+/// the newest release that isn't a pre-release.
 const MANIFEST: &str = "https://github.com/2002Bishwajeet/merle/releases/latest/download/latest.json";
+/// The newest alpha's manifest. GitHub has no such redirect for pre-releases, so the release
+/// workflow replaces this copy, on the release tagged `alpha`, with each alpha it publishes.
+const ALPHA_MANIFEST: &str =
+    "https://github.com/2002Bishwajeet/merle/releases/download/alpha/latest-alpha.json";
 /// The minisign public key releases are signed with, as `cargo packager signer generate` prints
 /// it. A build without one never checks.
 const PUBLIC_KEY: &str = include_str!("../../../packaging/updater.pub");
@@ -99,6 +103,38 @@ fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package versions are semver")
 }
 
+/// The channel a build of `version` follows: the one the user chose, or the one it was released on.
+fn followed(chosen: Option<UpdateChannel>, version: &Version) -> UpdateChannel {
+    chosen.unwrap_or(if version.pre.is_empty() {
+        UpdateChannel::Stable
+    } else {
+        UpdateChannel::Alpha
+    })
+}
+
+fn channel(cx: &App) -> UpdateChannel {
+    followed(settings::chosen_update_channel(cx), &current_version())
+}
+
+/// The manifests `channel` reads, its own first.
+fn manifests(channel: UpdateChannel) -> &'static [&'static str] {
+    match channel {
+        UpdateChannel::Stable => &[MANIFEST],
+        UpdateChannel::Alpha => &[ALPHA_MANIFEST, MANIFEST],
+    }
+}
+
+fn config(channel: UpdateChannel, public_key: &str) -> Config {
+    Config {
+        endpoints: manifests(channel)
+            .iter()
+            .map(|manifest| Url::parse(manifest).expect("the manifests are valid URLs"))
+            .collect(),
+        pubkey: public_key.to_owned(),
+        windows: None,
+    }
+}
+
 /// Points TLS at the system's certificates on Linux, as cargo-packager-updater's `check` would
 /// otherwise do itself by writing `SSL_CERT_FILE` and `SSL_CERT_DIR` from a background thread.
 ///
@@ -116,6 +152,40 @@ pub unsafe fn set_certificate_paths() {
             // SAFETY: the caller guarantees no other thread runs yet.
             unsafe { std::env::set_var(name, path) };
         }
+    }
+}
+
+/// The newest release above `current` that any of `config`'s manifests offers. Only the first
+/// one, the channel's own, has to answer: Alpha also reads the stable manifest, which isn't there
+/// before the first stable release. Stable refuses a pre-release: the signature says who made a
+/// manifest, not which channel it is for. Blocks.
+fn find_newest(current: &Version, channel: UpdateChannel, config: &Config) -> Result<Option<Update>, Error> {
+    let version = |update: &Update| Version::parse(&update.version).ok();
+    let mut newest: Option<Update> = None;
+    let mut failed = None;
+    for (index, manifest) in config.endpoints.iter().enumerate() {
+        let one = Config {
+            endpoints: vec![manifest.clone()],
+            ..config.clone()
+        };
+        match find(current, one) {
+            Ok(Some(update))
+                if channel == UpdateChannel::Stable
+                    && version(&update).is_none_or(|version| !version.pre.is_empty()) =>
+            {
+                failed = Some(Error::Network(format!(
+                    "the stable manifest offers the pre-release {}",
+                    update.version
+                )));
+            }
+            Ok(found) => newest = newest.into_iter().chain(found).max_by_key(version),
+            Err(error) if index == 0 => failed = Some(error),
+            Err(error) => log::info!("no other release to offer: {error}"),
+        }
+    }
+    match (newest, failed) {
+        (None, Some(error)) => Err(error),
+        (newest, _) => Ok(newest),
     }
 }
 
@@ -140,7 +210,7 @@ fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
     }
 }
 
-/// Reads `config`'s manifest and the signature the release writes beside it as `latest.json.sig`,
+/// Reads `config`'s manifest and the signature the release writes beside it as `<manifest>.sig`,
 /// and returns the release it offers once the signature checks out against `config`'s key.
 fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
     let manifest = config.endpoints.first().ok_or(Error::EmptyEndpoints)?;
@@ -344,12 +414,6 @@ pub fn start(mail: &Entity<Mail>, cx: &mut App) {
         log::warn!("Merle has no cache directory to download updates to");
         return;
     };
-    let manifest = Url::parse(MANIFEST).expect("MANIFEST is a valid URL");
-    let config = Config {
-        endpoints: vec![manifest],
-        pubkey: public_key.to_owned(),
-        windows: None,
-    };
     let (requests, received) = async_channel::bounded(1);
     cx.set_global(Updates::new(requests.clone()));
     schedule(requests, cx);
@@ -361,7 +425,8 @@ pub fn start(mail: &Entity<Mail>, cx: &mut App) {
             .await;
         while let Ok(request) = received.recv().await {
             if cx.update(|cx| wanted(request, &mail, cx)) {
-                run(config.clone(), downloads.clone(), install, cx).await;
+                let config = cx.update(|cx| config(channel(cx), public_key));
+                run(config, downloads.clone(), install, cx).await;
             }
         }
     })
@@ -390,38 +455,55 @@ fn wanted(request: Request, mail: &WeakEntity<Mail>, cx: &App) -> bool {
     idle && (request == Request::Now || automatic())
 }
 
+/// Checks once. What it finds is dropped when the user switched channels meanwhile.
 async fn run(config: Config, downloads: PathBuf, install: Install, cx: &mut AsyncApp) {
-    cx.update(|cx| set_state(State::Checking, cx));
+    let followed = cx.update(|cx| {
+        set_state(State::Checking, cx);
+        channel(cx)
+    });
+    let state = check(config, followed, downloads, install, cx).await;
+    cx.update(|cx| {
+        let switched = channel(cx) != followed;
+        set_state(if switched { State::Idle } else { state }, cx);
+    });
+}
+
+async fn check(
+    config: Config,
+    channel: UpdateChannel,
+    downloads: PathBuf,
+    install: Install,
+    cx: &mut AsyncApp,
+) -> State {
     let current = current_version();
     let found = cx
         .background_executor()
-        .spawn(async move { find(&current, config) })
+        .spawn(async move { find_newest(&current, channel, &config) })
         .await;
     let update = match found {
         Ok(Some(update)) => update,
-        Ok(None) => return cx.update(|cx| set_state(State::UpToDate, cx)),
+        Ok(None) => return State::UpToDate,
         Err(error) => {
             log::warn!("can't check for updates: {error}");
-            return cx.update(|cx| set_state(State::Failed, cx));
+            return State::Failed;
         }
     };
     let version = update.version.clone();
     if !install.updates_itself() {
-        return cx.update(|cx| set_state(State::Available(version), cx));
+        return State::Available(version);
     }
     cx.update(|cx| set_state(State::Downloading(version.clone()), cx));
     let downloaded = cx
         .background_executor()
         .spawn(async move { download(update, &downloads) })
         .await;
-    let state = downloaded.map_or_else(
+    downloaded.map_or_else(
         |error| {
             log::warn!("Merle {version} didn't download: {error}");
             State::Failed
         },
         |ready| State::Ready(Box::new(ready)),
-    );
-    cx.update(|cx| set_state(state, cx));
+    )
 }
 
 fn set_state(state: State, cx: &mut App) {
@@ -490,6 +572,22 @@ fn check_now(cx: &mut App) {
     }
 }
 
+/// Drops what the last check found on the channel just left, a downloaded package included, and
+/// asks for a check of the new one. A check under way drops its own result.
+fn channel_switched(cx: &mut App) {
+    if !cx.has_global::<Updates>() {
+        return;
+    }
+    let updates = cx.global_mut::<Updates>();
+    if !matches!(
+        updates.state,
+        State::Checking | State::Downloading(_) | State::Installing(_)
+    ) {
+        updates.state = State::Idle;
+    }
+    let _ = updates.requests.try_send(Request::Scheduled);
+}
+
 /// Installs the update that is ready and starts Merle again. Only the user asks for this.
 fn restart(cx: &mut App) {
     if !cx.has_global::<Updates>() {
@@ -526,8 +624,8 @@ fn restart(cx: &mut App) {
     .detach();
 }
 
-/// The About view's updates: the daily check's switch, where the updater is, and Check now, or
-/// Restart to update once an update is ready.
+/// The About view's updates: the daily check's switch, the channel, where the updater is, and
+/// Check now, or Restart to update once an update is ready.
 pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
     let state = cx.try_global::<Updates>().map(|updates| &updates.state);
     let action = if matches!(state, Some(State::Ready(_))) {
@@ -553,6 +651,22 @@ pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
             let on = *on;
             screen.save(|settings: &mut Settings| settings.check_updates = on, cx);
         }));
+    let followed = channel(cx);
+    let channels =
+        [(UpdateChannel::Stable, "Stable"), (UpdateChannel::Alpha, "Alpha")].map(|(value, label)| {
+            settings::segment(
+                format!("update-channel-{}", value.key()),
+                label,
+                value == followed,
+                cx,
+            )
+            .on_click(cx.listener(move |screen, _, _, cx| {
+                screen.save(|settings| settings.update_channel = Some(value), cx);
+                if value != followed {
+                    channel_switched(cx);
+                }
+            }))
+        });
     Section::new("Updates")
         .description("Merle checks GitHub for a newer version.")
         .child(
@@ -561,6 +675,14 @@ pub(crate) fn about_section(cx: &Context<SettingsScreen>) -> Section {
                     "Once a day, from GitHub. Updates download in the background and install when you restart.",
                 )
                 .control(automatic),
+        )
+        .child(
+            Field::new("Channel")
+                .description(
+                    "Alpha gets new versions early, with less testing. On Stable, Merle waits for a stable \
+                     release newer than this version.",
+                )
+                .control(ButtonGroup::new("update-channel").outline().children(channels)),
         )
         .child(status)
 }
@@ -728,6 +850,183 @@ mod tests {
         cx.update(|cx| cx.spawn(async move |cx| run(config, std::env::temp_dir(), install, cx).await))
             .detach();
         cx.run_until_parked();
+    }
+
+    /// A server with the release `alpha` in the alpha channel's manifest and `stable` in the
+    /// stable one's, both signed by the release key, or no manifest for `None`.
+    fn channels(alpha: Option<&str>, stable: Option<&str>) -> Server {
+        let releases = [(ALPHA_MANIFEST, alpha), (MANIFEST, stable)].map(|(manifest, version)| {
+            let version = version.map(str::to_owned);
+            (served_path(manifest), version)
+        });
+        Server::start(move |url| {
+            let signer = Signer::new();
+            let mut files = Vec::new();
+            for ((path, signature_path), version) in releases {
+                let Some(version) = version else { continue };
+                let manifest = serde_json::json!({
+                    "version": version,
+                    "platforms": {
+                        platform_key(): {
+                            "url": format!("{url}/merle.AppImage"),
+                            "signature": signer.sign(PACKAGE),
+                            "format": "appimage",
+                        },
+                    },
+                })
+                .to_string()
+                .into_bytes();
+                files.push((signature_path, signer.sign(&manifest).into_bytes()));
+                files.push((path, manifest));
+            }
+            files
+        })
+    }
+
+    /// The paths a test server has `manifest` and its signature at.
+    fn served_path(manifest: &str) -> (&'static str, &'static str) {
+        if manifest == ALPHA_MANIFEST {
+            ("/latest-alpha.json", "/latest-alpha.json.sig")
+        } else {
+            ("/latest.json", "/latest.json.sig")
+        }
+    }
+
+    /// What Merle `current` on `channel` is offered by `server`.
+    fn offered(current: &str, channel: UpdateChannel, server: &Server) -> Result<Option<String>, Error> {
+        let config = Config {
+            endpoints: manifests(channel)
+                .iter()
+                .map(|manifest| {
+                    format!("{}{}", server.url, served_path(manifest).0)
+                        .parse()
+                        .unwrap()
+                })
+                .collect(),
+            ..server.config(&Signer::new().public_key())
+        };
+        find_newest(&version(current), channel, &config).map(|update| update.map(|update| update.version))
+    }
+
+    #[test]
+    fn a_build_follows_the_channel_of_its_version_until_another_is_chosen() {
+        use UpdateChannel::{Alpha, Stable};
+        let follows = [
+            (None, "0.2.0-alpha.3", Alpha),
+            (None, "0.2.0", Stable),
+            (Some(Stable), "0.2.0-alpha.3", Stable),
+            (Some(Alpha), "0.2.0", Alpha),
+        ];
+        for (chosen, build, expected) in follows {
+            assert_eq!(followed(chosen, &version(build)), expected, "{chosen:?}, {build}");
+        }
+        let read = |channel| {
+            config(channel, "")
+                .endpoints
+                .iter()
+                .map(|url| url.path().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let stable = "/2002Bishwajeet/merle/releases/latest/download/latest.json";
+        let alpha = "/2002Bishwajeet/merle/releases/download/alpha/latest-alpha.json";
+        assert_eq!(
+            (read(Stable), read(Alpha)),
+            (vec![stable.into()], vec![alpha.into(), stable.into()])
+        );
+    }
+
+    #[test]
+    fn an_alpha_is_offered_the_newer_of_the_next_alpha_and_the_stable_release() {
+        for (alpha, stable, expected) in [
+            ("0.2.0-alpha.3", Some("0.2.0"), Some("0.2.0")),
+            ("0.2.0-alpha.4", None, Some("0.2.0-alpha.4")),
+            ("0.3.0-alpha.1", Some("0.2.0"), Some("0.3.0-alpha.1")),
+            ("0.2.0-alpha.3", Some("0.1.9"), None),
+        ] {
+            let server = channels(Some(alpha), stable);
+            let offered = offered("0.2.0-alpha.3", UpdateChannel::Alpha, &server).unwrap();
+            assert_eq!(offered.as_deref(), expected, "{alpha}, {stable:?}");
+        }
+    }
+
+    #[test]
+    fn an_alpha_switched_to_stable_waits_for_a_newer_stable_release() {
+        for (stable, expected) in [("0.2.0", None), ("0.3.0", Some("0.3.0"))] {
+            let server = channels(Some("0.3.0-alpha.2"), Some(stable));
+            let offered = offered("0.3.0-alpha.1", UpdateChannel::Stable, &server).unwrap();
+            assert_eq!(offered.as_deref(), expected, "{stable}");
+            let asked = server.paths();
+            assert!(!asked.iter().any(|path| path.contains("alpha")), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn stable_refuses_a_signed_alpha_in_place_of_the_stable_manifest() {
+        let server = channels(None, Some("0.3.0-alpha.1"));
+        let offered = offered("0.2.0", UpdateChannel::Stable, &server);
+        assert!(matches!(offered, Err(Error::Network(_))), "{offered:?}");
+    }
+
+    #[test]
+    fn a_missing_alpha_manifest_fails_the_check_unless_a_stable_release_is_newer() {
+        let old = offered(
+            "0.2.0-alpha.3",
+            UpdateChannel::Alpha,
+            &channels(None, Some("0.1.9")),
+        );
+        assert!(matches!(old, Err(Error::Network(_))), "{old:?}");
+        let new = offered(
+            "0.2.0-alpha.3",
+            UpdateChannel::Alpha,
+            &channels(None, Some("0.2.0")),
+        );
+        assert_eq!(new.unwrap().as_deref(), Some("0.2.0"));
+    }
+
+    #[gpui_kit::test]
+    async fn switching_channels_is_saved_and_drops_the_update_waiting(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, window, mail, received) = open_settings(cx).await;
+        let idle =
+            |cx: &mut TestAppContext| cx.update(|cx| matches!(cx.global::<Updates>().state, State::Idle));
+        click(cx, window, "update-channel-alpha");
+        let _ = received.try_recv();
+        let signer = Signer::new();
+        let ready = fetch(&release("0.4.0", signer.sign(PACKAGE), PACKAGE), &signer).unwrap();
+        cx.update(|cx| set_state(State::Ready(Box::new(ready)), cx));
+        click(cx, window, "update-channel-alpha");
+        let same_channel = (idle(cx), received.try_recv().ok());
+        click(cx, window, "update-channel-stable");
+        let switched = (idle(cx), received.try_recv().ok());
+        let saved = cx.update(|cx| mail.read(cx).store().settings().unwrap().update_channel);
+        assert_eq!(
+            (same_channel, switched, saved),
+            (
+                (false, None),
+                (true, Some(Request::Scheduled)),
+                Some(UpdateChannel::Stable)
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_check_under_way_when_the_channel_changes_offers_nothing(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, window, _mail, _received) = open_settings(cx).await;
+        click(cx, window, "update-channel-alpha");
+        let signer = Signer::new();
+        let server = release("9.0.0", signer.sign(PACKAGE), PACKAGE);
+        let config = server.config(&signer.public_key());
+        let state = |cx: &mut TestAppContext| cx.update(|cx| headline(Some(&cx.global::<Updates>().state)));
+        cx.update(|cx| {
+            cx.spawn(async move |cx| run(config, std::env::temp_dir(), Install::Deb, cx).await)
+                .detach();
+        });
+        while state(cx) != headline(Some(&State::Checking)) {
+            assert!(cx.executor().tick(), "the check never started");
+        }
+        click(cx, window, "update-channel-stable");
+        assert_eq!(state(cx), headline(Some(&State::Idle)));
     }
 
     #[test]
