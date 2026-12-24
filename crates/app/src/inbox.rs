@@ -56,8 +56,9 @@ use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, Reader, ReaderEvent,
-    RetryRemoteContent, ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
+    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -176,6 +177,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-space", PageUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("space", PageDown, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("home", ScrollTop, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
     ]);
 }
 
@@ -1359,12 +1364,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListEvent::Select(index) => {
-                self.list
-                    .update(cx, |list, _| list.delegate_mut().anchor = Some(index.row));
-                self.show_selected(cx);
-                self.mark_shown_read_soon(window, cx);
-            }
+            ListEvent::Select(index) => self.picked(index.row, window, cx),
             ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
                 self.edit_scheduled(window, cx);
             }
@@ -1383,6 +1383,35 @@ impl Inbox {
             }
             ListEvent::Cancel => self.show_selected(cx),
         }
+    }
+
+    /// Opens the list row after the selected one, or with `next` false the one before it, leaving
+    /// the focus in the reader. Stops at both ends.
+    fn step(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.read(cx);
+        let Some(at) = list.selected_index() else {
+            return;
+        };
+        let row = if next {
+            at.row.checked_add(1)
+        } else {
+            at.row.checked_sub(1)
+        };
+        let Some(row) = row.filter(|&row| row < list.delegate().len()) else {
+            return;
+        };
+        self.list.update(cx, |list, cx| {
+            list.set_selected_index(Some(IndexPath::new(row)), window, cx);
+            list.scroll_to_selected_item(window, cx);
+        });
+        self.picked(row, window, cx);
+    }
+
+    fn picked(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.list
+            .update(cx, |list, _| list.delegate_mut().anchor = Some(row));
+        self.show_selected(cx);
+        self.mark_shown_read_soon(window, cx);
     }
 
     fn on_search_event(
@@ -1426,6 +1455,7 @@ impl Inbox {
                 self.show_selected(cx);
                 self.mark_shown_read(window, cx);
             }
+            &ReaderEvent::Step { next } => self.step(next, window, cx),
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
                 let saved = self
                     .mail
