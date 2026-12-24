@@ -16,13 +16,14 @@ use crate::mail::{Mail, Status};
 const BEA: &str = "bea@example.net";
 const DEMO: &str = "demo1@example.org";
 
-/// The provider database knows gmail.com and example.net, whose server is `127.0.0.1`.
-struct TwoProviders;
+/// The provider database knows gmail.com, outlook.com and example.net, whose server is `127.0.0.1`.
+struct KnownProviders;
 
-impl Net for TwoProviders {
+impl Net for KnownProviders {
     fn get(&self, url: &str) -> Option<String> {
         let host = match url.strip_prefix(ISPDB)? {
             "gmail.com" => "imap.gmail.com",
+            "outlook.com" => "outlook.office365.com",
             "example.net" => "127.0.0.1",
             _ => return None,
         };
@@ -65,7 +66,7 @@ async fn open_with(
     });
     let directory = tempfile::tempdir().unwrap();
     let mut profile = crate::Profile::scratch(directory.path());
-    profile.autoconfig = Arc::new(TwoProviders);
+    profile.autoconfig = Arc::new(KnownProviders);
     profile.oauth = Arc::new(move |_| oauth.clone());
     let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
     crate::demo::seed(&mut store, 1).unwrap();
@@ -178,6 +179,32 @@ impl Opened {
     fn in_settings(&self, cx: &mut TestAppContext) -> bool {
         cx.update(|cx| self.inbox.read(cx).settings().is_some())
     }
+}
+
+#[gpui_kit::test]
+async fn a_provider_s_logo_shows_only_with_the_label_it_approves(cx: &mut TestAppContext) {
+    let endpoint = TokenEndpoint::start(Vec::new());
+    let opened = open(cx, BEA, Some(test_client(&endpoint))).await;
+    let button =
+        |cx: &mut TestAppContext| (opened.label(cx, "add-account"), opened.shows(cx, "provider-logo"));
+    let mut seen = Vec::new();
+    opened.add_account(cx);
+    for address in ["ada@outlook.com", "ada@gmail.com"] {
+        opened.answer(cx, address);
+        seen.push(button(cx));
+        opened.click(cx, "add-account");
+        seen.push(button(cx));
+        opened.click(cx, "setup-cancel");
+        opened.press(cx, "escape");
+    }
+    let expected = [
+        ("Sign in with Microsoft", true),
+        ("Waiting for Microsoft…", false),
+        ("Sign in with Google", true),
+        ("Waiting for Google…", false),
+    ]
+    .map(|(label, logo)| (Some(label.to_owned()), logo));
+    assert_eq!(seen, expected);
 }
 
 #[gpui_kit::test]

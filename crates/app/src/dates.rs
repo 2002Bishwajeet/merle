@@ -21,6 +21,24 @@ pub(crate) fn short(date: SystemTime, now: SystemTime, zone: &TimeZone) -> Strin
     date.strftime(format).to_string()
 }
 
+/// When something in the past began, after "since": "18:00" today, "Wednesday" in the six days
+/// before, then as [`short`].
+pub(crate) fn began(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    match (local(date, zone), local(now, zone)) {
+        (Some(day), Some(today)) if (1..=6).contains(&(today.date() - day.date()).get_days()) => {
+            day.strftime("%A").to_string()
+        }
+        _ => short(date, now, zone),
+    }
+}
+
+/// The same as when it happened: "at 18:00", "on Wednesday", "on Dec 8".
+pub(crate) fn happened(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    let today = local(date, zone).map(|date| date.date()) == local(now, zone).map(|now| now.date());
+    let preposition = if today { "at" } else { "on" };
+    format!("{preposition} {}", began(date, now, zone))
+}
+
 /// "18:00", whatever the day.
 pub(crate) fn time(date: SystemTime, zone: &TimeZone) -> String {
     local(date, zone).map_or_default(|date| date.strftime("%H:%M").to_string())
@@ -86,6 +104,29 @@ mod tests {
 
     fn minutes_ago(minutes: u64) -> SystemTime {
         now() - Duration::from_secs(minutes * 60)
+    }
+
+    #[test]
+    fn a_past_start_is_a_time_today_a_day_within_the_week_and_a_date_before_it() {
+        let days = [0, 1, 6, 7, 400].map(|days| minutes_ago(days * 24 * 60 + 37));
+        let zone = &TimeZone::UTC;
+        assert_eq!(
+            (
+                days.map(|date| began(date, now(), zone)),
+                days.map(|date| happened(date, now(), zone))
+            ),
+            (
+                ["17:23", "Wednesday", "Friday", "Dec 3", "Nov 5, 2025"].map(str::to_owned),
+                [
+                    "at 17:23",
+                    "on Wednesday",
+                    "on Friday",
+                    "on Dec 3",
+                    "on Nov 5, 2025"
+                ]
+                .map(str::to_owned)
+            )
+        );
     }
 
     #[test]

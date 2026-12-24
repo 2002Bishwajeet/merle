@@ -23,7 +23,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::components::{muted_line, step_button, step_heading};
+use crate::components::{BrowserSignIn, muted_line, provider_button, step_button, step_heading};
 use crate::mail::{AccountError, AccountField, Mail, NewAccount};
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -1146,8 +1146,19 @@ impl AccountSetup {
             .into_any_element()
     }
 
+    fn browser_button(&self, provider: Provider, window: &Window, cx: &Context<Self>) -> Button {
+        let progress = match (&self.signing_in, &self.checking) {
+            (Some(_), _) => BrowserSignIn::Waiting,
+            (None, Some(_)) => BrowserSignIn::Checking,
+            (None, None) => BrowserSignIn::Ready,
+        };
+        provider_button("add-account", provider, progress, window, cx)
+            .track_focus(&self.commit)
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+    }
+
     /// "Sign in to example.com" with the app password, or "Sign in with Google" in the browser.
-    fn sign_in_step(&self, cx: &Context<Self>) -> AnyElement {
+    fn sign_in_step(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let checking = self.checking.is_some();
@@ -1155,10 +1166,6 @@ impl AccountSetup {
         if let Some(provider) = self.oauth(cx) {
             let name = provider.name();
             let email = self.email.read(cx).value().trim().to_owned();
-            let label: SharedString = match self.signing_in {
-                Some(_) => format!("Waiting for {name}…").into(),
-                None => format!("Continue to {name}").into(),
-            };
             return step
                 .child(step_heading(
                     format!("Sign in with {name}"),
@@ -1180,10 +1187,8 @@ impl AccountSetup {
                         .items_start()
                         .gap(space.md)
                         .child(
-                            step_button("add-account", label)
-                            .track_focus(&self.commit)
-                                .disabled(checking)
-                                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                            self.browser_button(provider, window, cx)
+                                .rounded(theme.radius_full()),
                         )
                         .child(muted_line(
                             format!(
@@ -1240,7 +1245,7 @@ impl Render for AccountSetup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (self.on_sheet, self.stage) {
             (true, _) => self.page(window, cx),
-            (false, Some(SetupStage::SignIn)) => self.sign_in_step(cx),
+            (false, Some(SetupStage::SignIn)) => self.sign_in_step(window, cx),
             (false, _) => self.address_step(cx),
         }
     }

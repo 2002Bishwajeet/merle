@@ -27,6 +27,7 @@ mod menu;
 pub mod onboarding;
 pub mod openpgp;
 mod palette;
+mod photo;
 pub mod profile;
 mod quiet;
 mod reader;

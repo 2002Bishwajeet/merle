@@ -8,6 +8,7 @@ pub mod accounts;
 #[cfg(test)]
 mod literals;
 mod palette;
+pub mod sign_in;
 
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};

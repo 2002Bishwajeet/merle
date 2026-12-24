@@ -1,6 +1,7 @@
 //! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
 //! its fix, then what is downloaded and how junk is told from good mail.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use engine::{AccountId, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
@@ -11,8 +12,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _,
+    IntoElement, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 
@@ -144,7 +145,11 @@ impl SettingsScreen {
             .gap(space.lg)
             .border_b_1()
             .border_color(theme.border)
-            .child(Avatar::new(&title, &email).large(theme::accounts::settings_avatar(), TextRole::PaneTitle))
+            .child(
+                Avatar::new(&title, &email)
+                    .photo(state.photo.clone())
+                    .large(theme::accounts::settings_avatar(), TextRole::PaneTitle),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -163,7 +168,7 @@ impl SettingsScreen {
             .into_any_element()
     }
 
-    /// How the connection test went.
+    /// How the connection test went, or why a file can't be the photo.
     fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
@@ -184,12 +189,13 @@ impl SettingsScreen {
         )
     }
 
-    /// The account's `⋯` menu: test the connection, edit its servers, rename it, and last, apart
-    /// and in `error`, remove it.
+    /// The account's `⋯` menu: test the connection, edit its servers, rename it, choose or
+    /// remove its photo, and last, apart and in `error`, remove it.
     fn account_menu(&self, state: &AccountState, cx: &Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let id = state.account.id;
         let label: SharedString = state.label().into();
+        let has_photo = state.photo.is_some();
         let testing = matches!(self.checks.get(&id), Some(Check::Running));
         Button::new(SharedString::from(format!("account-menu-{}", id.0)))
             .ghost()
@@ -220,6 +226,24 @@ impl SettingsScreen {
                         this.rename(id, window, cx);
                     },
                 )))
+                .item(
+                    item("photo", IconName::Image, "Choose photo\u{2026}").on_click(on_screen(
+                        &this,
+                        move |this, _, cx| {
+                            this.pick_photo(id, cx);
+                        },
+                    )),
+                )
+                .when(has_photo, |menu| {
+                    let remove = item("remove-photo", IconName::ImageOff, "Remove photo");
+                    menu.item(remove.on_click(on_screen(&this, move |this, window, cx| {
+                        this.checks.remove(&id);
+                        let removed = this.mail.update(cx, |mail, cx| mail.remove_photo(id, cx));
+                        if let Err(problem) = removed {
+                            window.push_notification(problem, cx);
+                        }
+                    })))
+                })
                 .separator()
                 .item(
                     self::item(
@@ -233,6 +257,42 @@ impl SettingsScreen {
                     })),
                 )
             })
+    }
+
+    fn pick_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| this.use_photo(account, path, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Shows `account` with the picture at `path`, or says in its row why it can't.
+    pub(crate) fn use_photo(&mut self, account: AccountId, path: PathBuf, cx: &mut Context<Self>) {
+        let choosing = self
+            .mail
+            .update(cx, |mail, cx| mail.choose_photo(account, path, cx));
+        cx.spawn(async move |this, cx| {
+            let chosen = choosing.await;
+            this.update(cx, |this, cx| {
+                match chosen {
+                    Ok(()) => this.checks.remove(&account),
+                    Err(problem) => this.checks.insert(account, Check::Failed(problem.into())),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Turns the account's name into a field, filled in with it.
@@ -399,10 +459,15 @@ impl SettingsScreen {
             let [moves, trusts] = self.junk_switches(state, cx);
             let label = state.label();
             h_flex()
+                .id(SharedString::from(format!("junk-account-{}", state.account.id.0)))
                 .w_full()
                 .h(theme::accounts::junk_row_height())
                 .gap(space.md)
-                .child(Avatar::new(&state.title(), &state.email()).large(avatar, TextRole::Chip))
+                .child(
+                    Avatar::new(&state.title(), &state.email())
+                        .photo(state.photo.clone())
+                        .large(avatar, TextRole::Chip),
+                )
                 .child(
                     div()
                         .flex_1()
