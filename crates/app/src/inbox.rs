@@ -1639,7 +1639,19 @@ impl Inbox {
                 }
             }
             ReaderEvent::Unsubscribe { key, sender, how } => {
-                unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
+                let this = cx.weak_entity();
+                let asked = move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.forget_undo(window, cx)).ok();
+                };
+                unsubscribe::confirm(
+                    self.mail.clone(),
+                    *key,
+                    sender.clone(),
+                    how.clone(),
+                    asked,
+                    window,
+                    cx,
+                );
             }
             &ReaderEvent::NotJunk(key) => {
                 let message = self.mail.read(cx).store().message_at(key.mailbox, key.uid);
@@ -7569,10 +7581,29 @@ mod tests {
         });
     }
 
+    /// Unsubscribes from the reader as `how` says, and confirms it.
+    fn unsubscribe_by(demo: &Demo, cx: &mut TestAppContext, how: &mail_mime::Unsubscribe) {
+        let key = MailKey {
+            account: AccountId(1),
+            mailbox: demo.mailbox(cx, MailboxRole::Inbox),
+            uid: Uid::new(1).unwrap(),
+        };
+        demo.run(cx, &|inbox, _, cx| {
+            inbox.reader.update(cx, |_, cx| {
+                cx.emit(ReaderEvent::Unsubscribe {
+                    key,
+                    sender: "Example News".into(),
+                    how: how.clone(),
+                });
+            });
+        });
+        demo.press(cx, "enter");
+    }
+
     #[gpui_kit::test]
     async fn a_gesture_that_cant_be_undone_leaves_nothing_to_undo(cx: &mut TestAppContext) {
         type Gesture = fn(&Demo, &mut TestAppContext);
-        let gestures: [(&str, Gesture); 9] = [
+        let gestures: [(&str, Gesture); 11] = [
             ("delete forever", |demo, cx| {
                 let trash = demo.mailbox(cx, MailboxRole::Trash);
                 demo.run(cx, &|inbox, window, cx| {
@@ -7639,13 +7670,34 @@ mod tests {
                 demo.press(cx, "enter");
                 assert!(cx.update(|cx| demo.inbox.read(cx).compose().is_none()));
             }),
+            ("unsubscribe by email", |demo, cx| {
+                let how = mail_mime::Unsubscribe::Mail {
+                    to: "leave@lists.example".into(),
+                    subject: "unsubscribe".into(),
+                    body: "unsubscribe".into(),
+                };
+                unsubscribe_by(demo, cx, &how);
+                let handed_over = |cx: &mut App| demo.mail.read(cx).store().drafts_to_send(AccountId(1));
+                assert_eq!(cx.update(handed_over).unwrap().len(), 1);
+            }),
+            ("unsubscribe with one click", |demo, cx| {
+                let never_reached = "https://192.0.2.1/unsubscribe".to_owned();
+                unsubscribe_by(demo, cx, &mail_mime::Unsubscribe::OneClick(never_reached));
+            }),
         ];
         let demo = Demo::open(cx, 20).await;
         demo.run(cx, &select_first);
         snooze_selected(&demo, cx, false);
-        demo.run(cx, &|inbox, window, cx| {
-            select_first(inbox, window, cx);
-            inbox.delete(&Delete, window, cx);
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        demo.mail.update(cx, |mail, cx| {
+            let on_the_server = engine::MessageSummary {
+                uid: Uid::new(1).unwrap(),
+                flags: Flags::default(),
+                envelope: engine::Envelope::default(),
+                modseq: None,
+            };
+            mail.store_mut().add_messages(trash, &[on_the_server]).unwrap();
+            mail.reload(cx);
         });
         let mut reversed = Vec::new();
         for (name, gesture) in gestures {
