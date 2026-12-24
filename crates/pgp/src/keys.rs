@@ -29,6 +29,27 @@ impl fmt::Display for Fingerprint {
     }
 }
 
+/// Why mail to an address can't be encrypted to a key now. Reads on from "the key for bob@…".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unusable {
+    Revoked,
+    Expired,
+    /// The key no longer vouches for the user ID that names the address.
+    NotForAddress,
+    NoEncryptionSubkey,
+}
+
+impl fmt::Display for Unusable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Unusable::Revoked => "has been revoked",
+            Unusable::Expired => "has expired",
+            Unusable::NotForAddress => "is no longer valid for that address",
+            Unusable::NoEncryptionSubkey => "can't encrypt",
+        })
+    }
+}
+
 /// A public key (certificate) whose self-signatures have been checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicKey(pub(crate) SignedPublicKey);
@@ -69,17 +90,11 @@ impl PublicKey {
         self.emails().contains(&email.to_lowercase())
     }
 
-    /// Whether the key has an unrevoked subkey that mail can be encrypted to. It doesn't look at
-    /// expiry or the key's own revocation, as [`PublicKey::encrypts_for`] does.
-    pub fn can_encrypt(&self) -> bool {
-        !encryption_subkeys(&self.0).is_empty()
-    }
-
     /// Whether the key can sign mail from `email` at `at`: the key, its user ID for `email` and
     /// what it signs with are neither expired nor revoked.
     pub fn signs_for(&self, email: &str, at: SystemTime) -> bool {
         let PublicKey(key) = self;
-        stands_for(&key.primary_key, &key.details, email, at)
+        stands_for(&key.primary_key, &key.details, email, at).is_ok()
             && (primary_signs(&key.details, at)
                 || key
                     .public_subkeys
@@ -90,8 +105,17 @@ impl PublicKey {
     /// Whether mail to `email` can be encrypted to the key at `at`: the key, its user ID for
     /// `email` and an encryption subkey are neither expired nor revoked.
     pub fn encrypts_for(&self, email: &str, at: SystemTime) -> bool {
+        self.check_encrypts_for(email, at).is_ok()
+    }
+
+    /// [`PublicKey::encrypts_for`], saying why not.
+    pub fn check_encrypts_for(&self, email: &str, at: SystemTime) -> std::result::Result<(), Unusable> {
         let PublicKey(key) = self;
-        stands_for(&key.primary_key, &key.details, email, at) && !live_encryption_subkeys(key, at).is_empty()
+        stands_for(&key.primary_key, &key.details, email, at)?;
+        if live_encryption_subkeys(key, at).is_empty() {
+            return Err(Unusable::NoEncryptionSubkey);
+        }
+        Ok(())
     }
 }
 
@@ -236,19 +260,6 @@ fn email_of(user_id: &str) -> Option<String> {
     address.contains('@').then(|| address.to_lowercase())
 }
 
-/// Subkeys bound for encryption and not revoked.
-pub(crate) fn encryption_subkeys(key: &SignedPublicKey) -> Vec<&SignedPublicSubKey> {
-    key.public_subkeys
-        .iter()
-        .filter(|subkey| {
-            usable_for(&subkey.signatures, |sig| {
-                let flags = sig.key_flags();
-                flags.encrypt_comms() || flags.encrypt_storage()
-            })
-        })
-        .collect()
-}
-
 /// The encryption subkeys neither expired nor revoked at `at`.
 pub(crate) fn live_encryption_subkeys(key: &SignedPublicKey, at: SystemTime) -> Vec<&SignedPublicSubKey> {
     key.public_subkeys
@@ -272,15 +283,29 @@ pub(crate) fn signing_key(key: &SignedSecretKey, at: SystemTime) -> Option<&dyn 
 }
 
 /// Whether the primary key is neither expired nor revoked at `at`, and vouches for `email`.
-fn stands_for(primary: &impl KeyDetails, details: &SignedKeyDetails, email: &str, at: SystemTime) -> bool {
+fn stands_for(
+    primary: &impl KeyDetails,
+    details: &SignedKeyDetails,
+    email: &str,
+    at: SystemTime,
+) -> std::result::Result<(), Unusable> {
+    if !details.revocation_signatures.is_empty() {
+        return Err(Unusable::Revoked);
+    }
+    if expired(primary.created_at(), primary_lifetime(details, at), at) {
+        return Err(Unusable::Expired);
+    }
     let email = email.to_lowercase();
-    details.revocation_signatures.is_empty()
-        && !expired(primary.created_at(), primary_lifetime(details, at), at)
-        && details.users.iter().any(|user| {
-            user.id.as_str().and_then(email_of).as_ref() == Some(&email)
-                && newest(&user.signatures, at)
-                    .is_some_and(|sig| sig.typ() != Some(SignatureType::CertRevocation))
-        })
+    let vouched = details.users.iter().any(|user| {
+        user.id.as_str().and_then(email_of).as_ref() == Some(&email)
+            && newest(&user.signatures, at)
+                .is_some_and(|sig| sig.typ() != Some(SignatureType::CertRevocation))
+    });
+    if vouched {
+        Ok(())
+    } else {
+        Err(Unusable::NotForAddress)
+    }
 }
 
 /// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
@@ -354,10 +379,6 @@ fn revoked(binding: &[Signature]) -> bool {
     binding
         .iter()
         .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation))
-}
-
-fn usable_for(binding: &[Signature], capable: impl Fn(&Signature) -> bool) -> bool {
-    binding.iter().any(capable) && !revoked(binding)
 }
 
 #[cfg(test)]

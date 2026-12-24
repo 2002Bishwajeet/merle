@@ -2158,6 +2158,68 @@ async fn an_agent_can_sign_and_encrypt_only_once_an_expired_key_has_a_successor(
 }
 
 #[tokio::test]
+async fn encrypt_is_refused_for_a_contact_whose_key_expired_or_was_revoked() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    save_keys(&setup);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["encrypt"] = json!(true);
+    let bob = || TestKey::new(&["bob@example.com"]);
+    for key in [
+        bob().certify(1, Some(10)),
+        bob().revoke(1),
+        bob().bind(Subkey::Encryption, 1, Some(10)),
+        bob().revoke_subkey(Subkey::Encryption, 1),
+    ] {
+        keep_key(&setup, "bob@example.com", &key.public_key());
+        for tool in ["create_draft", "send_email"] {
+            let refused = call(&client, tool, args.clone()).await;
+            assert!(
+                failed(&refused)
+                    && text(&refused)
+                        .contains("No OpenPGP key that can be encrypted to now for: bob@example.com."),
+                "{}",
+                text(&refused)
+            );
+        }
+    }
+    assert!(setup.store().pending_agent_send().unwrap().is_none());
+
+    keep_key(&setup, "bob@example.com", &bob().public_key());
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn only_signing_is_refused_when_the_user_s_key_encrypts_but_cannot_sign() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    setup.store().save_secret_key("ENCRYPTS", &own.0[0]).unwrap();
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args.clone()).await;
+    args["sign"] = json!(false);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused)
+            && text(&refused).contains("only signing is impossible")
+            && !text(&refused).contains("signed or encrypted"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
 async fn an_agent_can_sign_with_one_key_and_encrypt_to_another() {
     use mail_pgp::testing::Subkey;
     let setup = setup();

@@ -40,7 +40,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **HTML rendering** — Blitz lays out sanitised HTML as tiles with clickable links — `crates/render/src/lib.rs` `Session` `Page` `Tile` `Link`, `crates/app/src/reader.rs` `Reader` `BodyView` — `crates/render/src/lib.rs` tests, `ui.rs` `the_selected_newsletter_*` — `reader.txt`, `fixture/scripts.txt`
 - **HTML sanitising** — strips scripts, forms, iframes; caps hostile nesting — `crates/mime/src/sanitize.rs` `sanitize_html` `html_to_text` — `sanitize.rs` unit tests, `crates/mime/tests/corpus.rs`
-- **Remote content blocking** — remote images/CSS blocked by default, per-message load, per-sender allow — `crates/render/src/net.rs`, `crates/app/src/components/body_notice.rs` `BodyNotice`, `crates/store/src/contacts.rs` `loads_remote_content` — `crates/render/src/net.rs` tests, `components.rs` `the_blocked_content_bar_*` — `fixture/reader.txt`
+- **Remote content blocking** — remote images/CSS blocked by default, per-message load, per-sender allow; tracking pixels never load and never count — `crates/mime/src/unpainted.rs` `drop_tracking_pixels`, `crates/render/src/net.rs`, `crates/app/src/components/body_notice.rs` `BodyNotice`, `crates/store/src/contacts.rs` `loads_remote_content` — `crates/render/src/net.rs` tests, `components.rs` `the_blocked_content_bar_*` — `fixture/reader.txt`
 - **Simplified text** — Markdown view of HTML (v), fallback when Blitz fails — `crates/render/src/markdown.rs` `to_markdown` — `markdown.rs` tests, `ui.rs` `pressing_v_*` — `reader.txt`
 - **Plain-text bodies** — shown a slice of lines at a time — `crates/app/src/reader.rs` `Body` — `reader.rs` unit tests, `ui.rs` `a_plain_text_message_*`
 - **Conversation view** — thread messages in the reader, p/n to step, quoted text folded — `crates/app/src/reader.rs` `ThreadEntry`, `crates/mime/src/quote.rs` — `quote.rs` tests, `ui.rs` `pressing_p_and_n_*` `opening_a_thread_*`
@@ -75,7 +75,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Key generation and import** — generate or import an armored secret key, list public keys — `crates/pgp/src/keys.rs` `generate_key` `import_secret_key` `public_keys`, `crates/app/src/settings.rs` — `crates/pgp/tests/roundtrip.rs`, `crates/pgp/tests/gnupg.rs` `imports_*` — `settings.txt`
 - **Decrypt and verify on read** — PGP/MIME and inline; lock and signature status in the reader header — `crates/pgp/src/open.rs` `open` `SignatureStatus`, `crates/app/src/components/reader_header.rs` `ReaderHeader` `Trust` — `crates/pgp/tests/gnupg.rs`, `reader_header.rs` tests
-- **Sign and encrypt (engine)** — protects outgoing mail; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`
+- **Sign and encrypt (engine)** — protects outgoing mail, never encrypting to a contact's key that is expired, revoked or without a usable encryption subkey; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/pgp/src/keys.rs` `check_encrypts_for`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`, `crates/pgp/tests/contact_key.rs`
 - **WKD lookup** — finds recipient keys over HTTPS — `crates/pgp/src/wkd.rs` `wkd_lookup` `HttpsWkd` — `wkd.rs` unit tests
 
 ## Encryption (S/MIME)
