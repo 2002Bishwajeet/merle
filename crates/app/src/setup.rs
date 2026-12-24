@@ -1,10 +1,11 @@
-//! The account setup form: the address and app password, then one line with the servers
-//! autoconfig found (`engine::autoconfig`), whose Edit reveals the IMAP and SMTP fields. On the
-//! first launch the same form is split into two of docs/DESIGN.md's "Onboarding" steps, the
-//! address and then the sign-in, inside the onboarding's step shell. The login is checked against
-//! the server before the account is saved, with its password in the keyring (SPEC §3.1). A Gmail or Microsoft 365 server signs in with
-//! OAuth in the system browser instead, where the build has the provider's client, and the
-//! keyring keeps the refresh token. The same form edits an account, in a dialog.
+//! Signing an account in: the address, whose servers autoconfig looks up (`engine::autoconfig`),
+//! then its app password. The login is checked against the server before the account is saved, with
+//! its password in the system keychain (SPEC §3.1). A Gmail or Microsoft 365 server signs in with
+//! OAuth in the system browser instead, where the build has the provider's client, and the keychain
+//! keeps the refresh token. The first launch shows the two questions as steps of docs/DESIGN.md's
+//! "Onboarding"; `sheet` shows them, and the forms that change a saved account, inside the window.
+
+mod sheet;
 
 use engine::autoconfig::{Found, Source};
 use engine::{Account, AccountId, Provider, SmtpServer, TlsMode};
@@ -18,9 +19,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::components::{muted_line, step_button, step_heading};
@@ -135,10 +135,10 @@ pub enum SetupEvent {
     Cancelled,
 }
 
-/// The first launch's two steps of the form.
+/// The two questions that add an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupStage {
-    /// "What's your email address?", whose Continue looks the server up.
+    /// The address, whose Continue looks the server up.
     Address,
     /// The app password, or the provider's own sign-in page.
     SignIn,
@@ -157,9 +157,10 @@ pub struct AccountSetup {
     smtp_port: Entity<InputState>,
     smtp_username: Entity<InputState>,
     smtp_starttls: bool,
-    cancellable: bool,
-    /// Shown inside a dialog, which carries the title.
-    in_dialog: bool,
+    /// Shown as a page inside the window, rather than as a step of the first launch.
+    on_sheet: bool,
+    /// Only the password of the saved account is asked for.
+    password_only: bool,
     /// The IMAP and SMTP fields are shown.
     servers_shown: bool,
     error: Option<AccountError>,
@@ -175,11 +176,11 @@ pub struct AccountSetup {
     filled: Option<Servers>,
     /// The hosts found over plain HTTP or by DNS that the user ticked they trust.
     checked_hosts: Vec<String>,
-    /// The first launch's step, or `None` for the whole form at once.
+    /// The question that adds an account, or `None` for a saved one's form.
     stage: Option<SetupStage>,
     /// Continue was pressed while the lookup ran: the sign-in follows its answer.
     advancing: bool,
-    /// The first launch's primary button, focused where there is no field to type in.
+    /// The primary button, focused where there is no field to type in.
     commit: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -216,17 +217,21 @@ impl EventEmitter<SetupEvent> for AccountSetup {}
 
 impl Focusable for AccountSetup {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match (self.stage, self.oauth(cx)) {
-            (Some(SetupStage::SignIn), Some(_)) => self.commit.clone(),
-            (Some(SetupStage::SignIn), None) => self.password.read(cx).focus_handle(cx),
-            _ => self.email.read(cx).focus_handle(cx),
-        }
+        let signs_in = self.password_only || self.stage == Some(SetupStage::SignIn);
+        let input = match (signs_in, self.oauth(cx)) {
+            (true, Some(_)) => return self.commit.clone(),
+            (true, None) if self.on_sheet && self.servers_shown && self.servers(cx).host.is_empty() => {
+                &self.host
+            }
+            (true, None) => &self.password,
+            (false, _) => &self.email,
+        };
+        input.read(cx).focus_handle(cx)
     }
 }
 
 impl AccountSetup {
-    /// `cancellable` offers a way back, for when there is already an account to go back to.
-    pub fn new(mail: Entity<Mail>, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -234,10 +239,10 @@ impl AccountSetup {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let host = input("imap.example.org", window, cx);
         let port = cx.new(|cx| InputState::new(window, cx).default_value(IMAPS_PORT));
-        let username = input("Same as the email address", window, cx);
+        let username = input("Same as the address", window, cx);
         let smtp_host = input("smtp.example.org", window, cx);
         let smtp_port = cx.new(|cx| InputState::new(window, cx).default_value(SMTPS_PORT));
-        let smtp_username = input("Same as the IMAP username", window, cx);
+        let smtp_username = input("Same as for IMAP", window, cx);
         let mut subscriptions: Vec<Subscription> = [
             &email,
             &password,
@@ -264,6 +269,13 @@ impl AccountSetup {
                 }
             }),
         );
+        // A password being checked reaches the keychain on its own, so leaving the page must not
+        // drop the account it is for.
+        subscriptions.push(cx.on_release(|this, _| {
+            if let Some(checking) = this.checking.take().filter(|_| this.signing_in.is_none()) {
+                checking.detach();
+            }
+        }));
         email.update(cx, |email, cx| email.focus(window, cx));
         Self {
             mail,
@@ -278,8 +290,8 @@ impl AccountSetup {
             smtp_port,
             smtp_username,
             smtp_starttls: false,
-            cancellable,
-            in_dialog: false,
+            on_sheet: false,
+            password_only: false,
             servers_shown: false,
             error: None,
             details_shown: false,
@@ -296,10 +308,29 @@ impl AccountSetup {
         }
     }
 
-    /// The first launch's form, one step at a time, starting at the address.
+    /// The first launch's two steps, starting at the address.
     pub fn first_run(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut setup = Self::new(mail, false, window, cx);
+        let mut setup = Self::new(mail, window, cx);
         setup.stage = Some(SetupStage::Address);
+        setup
+    }
+
+    /// The same two questions as pages inside the window, to add an account to those there.
+    pub fn add(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut setup = Self::first_run(mail, window, cx);
+        setup.on_sheet = true;
+        setup
+    }
+
+    /// Asks for a new password for `account`, or for its provider's sign-in again.
+    pub fn renew(mail: Entity<Mail>, account: &Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut setup = Self::edit(mail, account, window, cx);
+        setup.password_only = true;
+        setup.servers_shown = false;
+        setup.password.update(cx, |password, cx| {
+            password.set_placeholder("", window, cx);
+        });
+        setup.focus_handle(cx).focus(window, cx);
         setup
     }
 
@@ -326,13 +357,12 @@ impl AccountSetup {
     /// answers.
     fn continue_to_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.email.read(cx).value().contains('@') {
-            return self.fail(
-                AccountError::new(
-                    AccountField::Email,
-                    "Enter your email address, like ada@example.org.",
-                ),
-                cx,
-            );
+            let message = match self.on_sheet {
+                true => "Enter the whole address, like ada@example.org.",
+                false => "Enter your email address, like ada@example.org.",
+            };
+            self.fail(AccountError::new(AccountField::Email, message), cx);
+            return self.focus_error(window, cx);
         }
         self.error = None;
         self.look_up(window, cx);
@@ -360,7 +390,8 @@ impl AccountSetup {
     /// The form for changing `account`, filled in with it; an empty password keeps the saved
     /// password of an account that signs in with one.
     pub fn edit(mail: Entity<Mail>, account: &Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut setup = Self::new(mail, true, window, cx);
+        let mut setup = Self::new(mail, window, cx);
+        setup.on_sheet = true;
         setup.editing = Some(account.id);
         setup.servers_shown = true;
         let email = account.identities.default_identity().email;
@@ -384,16 +415,10 @@ impl AccountSetup {
         );
         if account.oauth.is_none() {
             setup.password.update(cx, |password, cx| {
-                password.set_placeholder("Leave empty to keep the saved password", window, cx);
+                password.set_placeholder("Unchanged", window, cx);
             });
         }
         setup
-    }
-
-    /// Shown in a dialog, which carries the title.
-    pub fn in_dialog(mut self) -> Self {
-        self.in_dialog = true;
-        self
     }
 
     pub fn form(&self, cx: &App) -> AccountForm {
@@ -515,9 +540,7 @@ impl AccountSetup {
         if !self.untouched(cx) {
             return;
         }
-        if self.stage.is_some() {
-            self.servers_shown = false;
-        }
+        self.servers_shown = false;
         self.looked_up = Some((email.clone(), None));
         let lookup = self.mail.read(cx).autoconfig(email, cx);
         self.looking_up = Some(cx.spawn_in(window, async move |this, cx| {
@@ -643,11 +666,6 @@ impl AccountSetup {
         self.error.as_ref()
     }
 
-    /// Whether the screen offers a way back; the first account can't be skipped.
-    pub fn cancellable(&self) -> bool {
-        self.cancellable
-    }
-
     pub fn checking(&self) -> bool {
         self.checking.is_some()
     }
@@ -658,14 +676,34 @@ impl AccountSetup {
     }
 
     fn fail(&mut self, error: AccountError, cx: &mut Context<Self>) {
-        if !matches!(
+        let elsewhere = matches!(
             error.field,
             AccountField::Email | AccountField::Password | AccountField::Trust | AccountField::Form
-        ) {
+        );
+        if !elsewhere && !self.in_a_card(error.field, cx) {
             self.servers_shown = true;
         }
         self.error = Some(error);
         self.details_shown = false;
+        cx.notify();
+    }
+
+    /// Whether a page says what is wrong with the server in a card, leaving its fields behind
+    /// Change: it was found or saved, not typed here.
+    fn in_a_card(&self, field: AccountField, cx: &App) -> bool {
+        matches!(field, AccountField::ImapHost | AccountField::Certificate)
+            && self.on_sheet
+            && !self.servers_shown
+            && !self.servers(cx).host.is_empty()
+    }
+
+    /// Trusts the untrusted hosts in the form, or none of them.
+    fn trust_servers(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        self.checked_hosts = match trusted {
+            true => self.untrusted_hosts(cx),
+            false => Vec::new(),
+        };
+        self.error = None;
         cx.notify();
     }
 
@@ -699,14 +737,24 @@ impl AccountSetup {
             .confirmation(cx)
             .filter(|_| self.unchecked_servers(cx).is_some())
         {
-            let message = format!("Check the servers, then tick \u{201c}{confirmation}\u{201d}.");
+            let message = match self.on_sheet {
+                true => "Check the servers and tick the box to go on.".to_owned(),
+                false => format!("Check the servers, then tick \u{201c}{confirmation}\u{201d}."),
+            };
             self.error = Some(AccountError::new(AccountField::Trust, message));
             cx.notify();
             return;
         }
-        let account = match self.form(cx).validate() {
+        let form = AccountForm {
+            editing: self.editing.is_some() && !self.password_only,
+            ..self.form(cx)
+        };
+        let account = match form.validate() {
             Ok(account) => account,
-            Err(error) => return self.fail(error, cx),
+            Err(error) => {
+                self.fail(error, cx);
+                return self.focus_error(window, cx);
+            }
         };
         self.error = None;
         self.signing_in = account.oauth;
@@ -715,7 +763,7 @@ impl AccountSetup {
                 .read(cx)
                 .sign_in_with_browser(provider, &account.email, cx)
         });
-        self.checking = Some(cx.spawn(async move |this, cx| {
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
             let mut account = account;
             let signed_in = match signing_in {
                 Some(signing_in) => signing_in.await.map(|token| account.password = token),
@@ -737,12 +785,16 @@ impl AccountSetup {
                 }
                 Err(error) => Err(error.into()),
             };
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.checking = None;
                 this.signing_in = None;
                 match added {
                     Ok(()) => cx.emit(SetupEvent::Added),
-                    Err(error) => this.fail(error, cx),
+                    Err(error) => {
+                        let error = this.on_a_page(error, cx);
+                        this.fail(error, cx);
+                        this.focus_error(window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -751,23 +803,41 @@ impl AccountSetup {
         cx.notify();
     }
 
+    /// `error` as a page says it: the server that was found refused the password, so the username
+    /// is not in question.
+    fn on_a_page(&self, mut error: AccountError, cx: &App) -> AccountError {
+        if self.on_sheet && !self.servers_shown && error.field == AccountField::Password {
+            let host = self.servers(cx).host;
+            error.message =
+                format!("{host} refused this password. Make a new app password and enter it here.");
+        }
+        error
+    }
+
+    /// Moves the focus to what fixes the error on a page: the field it is about, or the button
+    /// that tries again.
+    fn focus_error(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(error) = self.error.as_ref().filter(|_| self.on_sheet) else {
+            return;
+        };
+        let input = match error.field {
+            AccountField::Email => &self.email,
+            AccountField::Password => &self.password,
+            AccountField::ImapHost if self.servers_shown => &self.host,
+            AccountField::ImapPort => &self.port,
+            AccountField::SmtpPort => &self.smtp_port,
+            _ => return self.commit.focus(window, cx),
+        };
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     /// The error under `field`, with what the OS said behind "Details".
     fn error_under(&self, field: AccountField, cx: &Context<Self>) -> Option<AnyElement> {
         let error = self.error.as_ref().filter(|error| error.field == field)?;
         let theme = cx.theme();
-        let id = match field {
-            AccountField::Email => "setup-error-email",
-            AccountField::Password => "setup-error-password",
-            AccountField::ImapHost => "setup-error-imap-host",
-            AccountField::ImapPort => "setup-error-imap-port",
-            AccountField::ImapSecurity => "setup-error-imap-security",
-            AccountField::SmtpPort => "setup-error-smtp-port",
-            AccountField::Trust => "setup-error-trust",
-            AccountField::Form => "setup-error",
-        };
         Some(
             v_flex()
-                .id(id)
+                .id(error_id(field))
                 .test_support()
                 .gap(theme.spacing_tokens().xs)
                 .text_role(TextRole::Chrome)
@@ -847,28 +917,30 @@ impl AccountSetup {
         };
         let [host_error, port_error, security_error] =
             errors.map(|field| field.and_then(|field| self.error_under(field, cx)));
-        // The first launch sets them two to a row, so both servers and the password fit the step.
-        let compact = self.stage.is_some();
-        let span = |columns: u16| if compact { columns } else { 1 };
+        let host_error = host_error.or_else(|| {
+            let refused = (!smtp).then_some(AccountField::Certificate)?;
+            self.error_under(refused, cx)
+        });
+        // Two to a row, so both servers and the password fit the step.
         v_form()
-            .columns(if compact { 5 } else { 1 })
+            .columns(5)
             .child(
                 field()
-                    .col_span(span(3))
+                    .col_span(3)
                     .label(format!("{protocol} server"))
                     .child(named(host_id, input(host, checking)))
                     .children(host_error),
             )
             .child(
                 field()
-                    .col_span(span(2))
+                    .col_span(2)
                     .label("Port")
                     .child(named(port_id, input(port, checking)))
                     .children(port_error),
             )
             .child(
                 field()
-                    .col_span(span(2))
+                    .col_span(2)
                     .label("Security")
                     .child(
                         div().id(security_id).test_support().child(
@@ -901,54 +973,9 @@ impl AccountSetup {
             )
             .child(
                 field()
-                    .col_span(span(3))
+                    .col_span(3)
                     .label("Username")
                     .child(named(username_id, input(username, checking))),
-            )
-    }
-}
-
-impl AccountSetup {
-    /// Back (Cancel while the browser sign-in waits) and Sign in, or Cancel and Save, under the form
-    /// or in its dialog's footer.
-    pub(crate) fn buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let checking = self.checking.is_some();
-        let waiting_for_browser = self.signing_in.is_some();
-        let (commit, back) = match (self.editing.is_some(), waiting_for_browser) {
-            (true, _) => ("Save", "Cancel"),
-            (false, true) => ("Sign in", "Cancel"),
-            (false, false) => ("Sign in", "Back"),
-        };
-        let commit: SharedString = match (self.signing_in, self.oauth(cx)) {
-            (Some(provider), _) => format!("Waiting for {}…", provider.name()).into(),
-            (None, Some(provider)) => format!("Sign in with {}", provider.name()).into(),
-            (None, None) => commit.into(),
-        };
-        h_flex()
-            .justify_end()
-            .gap(cx.theme().spacing_tokens().sm)
-            .when(self.cancellable || waiting_for_browser, |buttons| {
-                buttons.child(
-                    div().id("setup-cancel").test_support().child(
-                        Button::new("cancel-setup")
-                            .ghost()
-                            .large()
-                            .h(theme::form_control_height())
-                            .label(back)
-                            .disabled(checking && !waiting_for_browser)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
-                )
-            })
-            .child(
-                Button::new("add-account")
-                    .primary()
-                    .large()
-                    .h(theme::form_control_height())
-                    .label(commit)
-                    .loading(checking)
-                    .disabled(checking)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
     }
 }
@@ -979,13 +1006,7 @@ impl AccountSetup {
                         .checked(self.unchecked_servers(cx).is_none())
                         .disabled(self.checking.is_some())
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.checked_hosts = if *checked {
-                                this.untrusted_hosts(cx)
-                            } else {
-                                Vec::new()
-                            };
-                            this.error = None;
-                            cx.notify();
+                            this.trust_servers(*checked, cx);
                         })),
                 )
                 .children(self.error_under(AccountField::Trust, cx))
@@ -1173,11 +1194,6 @@ impl AccountSetup {
                 )
                 .into_any_element();
         }
-        let keychain = if cfg!(target_os = "macos") {
-            "macOS Keychain"
-        } else {
-            "system keychain"
-        };
         let host = self.servers(cx).host;
         step.child(step_heading(format!("Sign in to {}", self.domain(cx)), None, cx))
             .child(self.step_servers(cx))
@@ -1192,7 +1208,8 @@ impl AccountSetup {
                         ))
                         .children(self.error_under(AccountField::Password, cx))
                         .description(format!(
-                            "Make one in your provider's security settings. Merle keeps it in the {keychain}."
+                            "Make one in your provider's security settings. Merle keeps it in the {}.",
+                            keychain()
                         )),
                 ),
             )
@@ -1220,114 +1237,34 @@ impl AccountSetup {
 }
 
 impl Render for AccountSetup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.stage {
-            Some(SetupStage::Address) => return self.address_step(cx),
-            Some(SetupStage::SignIn) => return self.sign_in_step(cx),
-            None => {}
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match (self.on_sheet, self.stage) {
+            (true, _) => self.page(window, cx),
+            (false, Some(SetupStage::SignIn)) => self.sign_in_step(cx),
+            (false, _) => self.address_step(cx),
         }
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let checking = self.checking.is_some();
-        let lookup_line = self.lookup_line(cx);
-        let found_line = lookup_line.is_some() && !self.found_hosts_in_form(cx).is_empty();
-        let title = match self.editing {
-            Some(_) => "Edit account",
-            None => "Add a mail account",
-        };
-        let oauth = self.oauth(cx);
-        let intro: SharedString = match oauth {
-            Some(provider) => format!(
-                "You sign in with {0} in your browser; Merle never sees your password. The \
-                 sign-in is kept in the system keyring.",
-                provider.name()
-            )
-            .into(),
-            None => "Use an app password from your mail provider. It is kept in the system keyring.".into(),
-        };
-        let form = v_flex()
-            .id("setup-form")
-            .test_support()
-            .w(theme::welcome_card_width())
-            .max_w_full()
-            .gap(space.lg)
-            .when(!self.in_dialog, |form| {
-                form.child(
-                    v_flex()
-                        .gap(space.xs)
-                        .child(div().text_role(TextRole::ViewTitle).child(title))
-                        .child(
-                            div()
-                                .text_role(TextRole::Chrome)
-                                .text_color(theme.muted_foreground)
-                                .child(intro),
-                        ),
-                )
-            })
-            .child(
-                v_form()
-                    .child(
-                        field()
-                            .label("Email address")
-                            .child(named("setup-email", input(&self.email, checking)))
-                            .children(self.error_under(AccountField::Email, cx)),
-                    )
-                    .when(oauth.is_none(), |form| {
-                        form.child(
-                            field()
-                                .label("App password")
-                                .child(named(
-                                    "setup-password",
-                                    input(&self.password, checking).mask_toggle(),
-                                ))
-                                .children(self.error_under(AccountField::Password, cx)),
-                        )
-                    }),
-            )
-            .when_some(lookup_line, |form, line| {
-                form.child(
-                    h_flex()
-                        .id("setup-lookup")
-                        .test_support()
-                        .flex_wrap()
-                        .gap(space.sm)
-                        .text_role(TextRole::Chrome)
-                        .text_color(theme.muted_foreground)
-                        .child(line)
-                        .when(found_line && !self.servers_shown, |line| {
-                            line.child(
-                                Button::new("setup-edit-servers")
-                                    .link()
-                                    .label("Edit")
-                                    .disabled(checking)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.servers_shown = true;
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                )
-            })
-            .children(self.untrusted_notice_block(cx))
-            .when(self.servers_shown, |form| {
-                form.child(self.server_fields("IMAP", cx))
-                    .child(self.server_fields("SMTP", cx))
-            })
-            .children(self.error_under(AccountField::Form, cx))
-            .when(!self.in_dialog, |form| form.child(self.buttons(cx)));
-        if self.in_dialog {
-            return form.into_any_element();
-        }
-        // Top-anchored, not centred, so lines appearing under the fields never move them.
-        v_flex()
-            .id("account-setup")
-            .size_full()
-            .bg(cx.theme().sidebar)
-            .items_center()
-            .overflow_y_scroll()
-            .p(space.xl)
-            .child(form)
-            .into_any_element()
+    }
+}
+
+fn error_id(field: AccountField) -> &'static str {
+    match field {
+        AccountField::Email => "setup-error-email",
+        AccountField::Password => "setup-error-password",
+        AccountField::ImapHost => "setup-error-imap-host",
+        AccountField::ImapPort => "setup-error-imap-port",
+        AccountField::ImapSecurity => "setup-error-imap-security",
+        AccountField::Certificate => "setup-error-certificate",
+        AccountField::SmtpPort => "setup-error-smtp-port",
+        AccountField::Trust => "setup-error-trust",
+        AccountField::Form => "setup-error",
+    }
+}
+
+/// Where the app password is kept, by the name the system gives it.
+fn keychain() -> &'static str {
+    match cfg!(target_os = "macos") {
+        true => "macOS Keychain",
+        false => "system keychain",
     }
 }
 
@@ -1416,6 +1353,7 @@ mod tests {
         }
     }
 
+    /// The first launch's form on its sign-in step.
     async fn open_setup(
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
@@ -1428,7 +1366,9 @@ mod tests {
         oauth: Option<Client>,
     ) -> (tempfile::TempDir, AnyWindowHandle, Entity<AccountSetup>) {
         open_screen(cx, oauth, |mail, window, cx| {
-            AccountSetup::new(mail, false, window, cx)
+            let mut setup = AccountSetup::first_run(mail, window, cx);
+            setup.stage = Some(SetupStage::SignIn);
+            setup
         })
         .await
     }
@@ -1646,45 +1586,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn adding_an_account_looks_a_changed_address_up_before_signing_in(cx: &mut TestAppContext) {
-        let guessed = "imap.example.com".to_owned();
-        for by_return in [true, false] {
-            let (_directory, window, setup) = open_setup(cx).await;
-            enter_address(cx, window, &setup, "grace@example.net");
-            wait_for_lookup(cx, &setup);
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.click("setup-servers-checked", cx);
-            })
-            .unwrap();
-            type_in(cx, window, &setup, |setup| &setup.port, "1993");
-            let filled = sign_in_form(cx, &setup);
-            change_address(cx, window, "bob@example.net", by_return);
-            let sending = cx.update(|cx| setup.read(cx).checking());
-            let emptied = sign_in_form(cx, &setup);
-            wait_for_lookup(cx, &setup);
-            let found = sign_in_form(cx, &setup);
-            type_in(cx, window, &setup, |setup| &setup.password, "bob's");
-            assert_eq!(
-                (filled, sending, emptied, found, submit(cx, window, &setup)),
-                (
-                    (
-                        guessed.clone(),
-                        "1993".to_owned(),
-                        "app password".to_owned(),
-                        true
-                    ),
-                    false,
-                    (String::new(), "993".to_owned(), String::new(), false),
-                    (guessed.clone(), "993".to_owned(), String::new(), false),
-                    (false, guessed.clone(), true)
-                ),
-                "by Return: {by_return}"
-            );
-        }
-    }
-
-    #[gpui_kit::test]
     async fn an_edited_account_keeps_its_servers_when_the_address_changes(cx: &mut TestAppContext) {
         for by_return in [true, false] {
             let account = demo_account();
@@ -1793,50 +1694,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn cancelling_the_oauth_wait_on_first_run_frees_the_port(cx: &mut TestAppContext) {
-        let endpoint = TokenEndpoint::start(Vec::new());
-        let (_directory, window, setup) = open_setup_with(cx, Some(test_client(&endpoint))).await;
-        enter_address(cx, window, &setup, "ada@gmail.com");
-        wait_for_lookup(cx, &setup);
-        submit(cx, window, &setup);
-        let url = cx.opened_url().unwrap_or_default();
-        let port: u16 = url
-            .split("127.0.0.1%3A")
-            .nth(1)
-            .and_then(|rest| rest.split("%2F").next())
-            .and_then(|port| port.parse().ok())
-            .expect("the redirect names a loopback port");
-        let offered = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find("setup-cancel").is_some()
-            })
-            .unwrap();
-        let held = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
-        cx.update(|cx| setup.update(cx, AccountSetup::cancel));
-        let mut freed = false;
-        for _ in 0..500 {
-            cx.run_until_parked();
-            freed = std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
-            if freed {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let (checking, waiting, error) = cx.update(|cx| {
-            (
-                setup.read(cx).checking(),
-                setup.read(cx).signing_in,
-                setup.read(cx).error.clone(),
-            )
-        });
-        assert_eq!(
-            (offered, held, freed, checking, waiting, error),
-            (true, true, true, false, None, None)
-        );
-    }
-
-    #[gpui_kit::test]
     async fn editing_only_the_username_keeps_a_guessed_server_unchecked(cx: &mut TestAppContext) {
         let (_directory, window, setup) = open_setup(cx).await;
         enter_address(cx, window, &setup, "grace@example.net");
@@ -1853,278 +1710,6 @@ mod tests {
         assert_eq!(
             (connected, host, checkbox),
             (false, "imap.example.com".to_owned(), true)
-        );
-    }
-
-    /// Renders the form; for each id, whether it shows.
-    fn shown<const N: usize>(
-        cx: &mut TestAppContext,
-        window: AnyWindowHandle,
-        ids: [&'static str; N],
-    ) -> [bool; N] {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            ids.map(|id| window.try_find(id).is_some())
-        })
-        .unwrap()
-    }
-
-    fn top(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> gpui_kit::Pixels {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.find(id).bounds().origin.y
-        })
-        .unwrap()
-    }
-
-    const FIELDS: [&str; 6] = [
-        "setup-email",
-        "setup-password",
-        "setup-host",
-        "setup-smtp-host",
-        "setup-smtp-security",
-        "setup-edit-servers",
-    ];
-
-    #[gpui_kit::test]
-    async fn the_address_and_app_password_fields_are_40_px(cx: &mut TestAppContext) {
-        let (_directory, window, _setup) = open_setup(cx).await;
-        let (heights, control) = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                (
-                    ["setup-email", "setup-password"].map(|id| window.find(id).bounds().size.height),
-                    theme::form_control_height().to_pixels(window.rem_size()),
-                )
-            })
-            .unwrap();
-        assert_eq!(heights, [control, control]);
-    }
-
-    #[gpui_kit::test]
-    async fn only_the_address_and_app_password_show_until_edit_reveals_imap_and_smtp(
-        cx: &mut TestAppContext,
-    ) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        let empty = shown(cx, window, FIELDS);
-        enter_address(cx, window, &setup, "grace@example.com");
-        wait_for_lookup(cx, &setup);
-        let line = cx.update(|cx| setup.read(cx).lookup_line(cx));
-        let found = shown(cx, window, FIELDS);
-        cx.update_window(window, |_, window, cx| window.click("setup-edit-servers", cx))
-            .unwrap();
-        let edited = shown(cx, window, FIELDS);
-        let form = cx.update(|cx| setup.read(cx).form(cx));
-        assert_eq!(
-            (
-                empty,
-                line,
-                found,
-                edited,
-                (form.host, form.port, form.smtp_host, form.smtp_port)
-            ),
-            (
-                [true, true, false, false, false, false],
-                Some("Found settings for example.com · IMAP 993 TLS · SMTP 587 STARTTLS".into()),
-                [true, true, false, false, false, true],
-                [true, true, true, true, true, false],
-                (
-                    "imap.example.com".to_owned(),
-                    "993".to_owned(),
-                    "smtp.office365.com".to_owned(),
-                    "587".to_owned()
-                )
-            )
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn a_guessed_server_is_one_notice_with_a_trust_checkbox(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        enter_address(cx, window, &setup, "grace@example.net");
-        wait_for_lookup(cx, &setup);
-        let (line, notice, label, warnings) = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                (
-                    window.find("setup-lookup").bounds(),
-                    window.find("setup-untrusted").bounds(),
-                    window.find("setup-servers-checked").label().map(str::to_owned),
-                    ["setup-error", "setup-error-trust"].map(|id| window.try_find(id).is_some()),
-                )
-            })
-            .unwrap();
-        type_in(cx, window, &setup, |setup| &setup.smtp_host, "smtp.example.net");
-        let imap_only = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.find("setup-servers-checked").label().map(str::to_owned)
-            })
-            .unwrap();
-        assert_eq!(
-            (notice.origin.y >= line.bottom(), label, imap_only, warnings),
-            (
-                true,
-                Some("I trust imap.example.com and smtp.office365.com".to_owned()),
-                Some("I trust imap.example.com".to_owned()),
-                [false, false]
-            )
-        );
-    }
-
-    #[gpui_kit::test]
-    async fn the_form_stays_put_as_the_lookup_line_appears(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        let before = (top(cx, window, "setup-email"), top(cx, window, "setup-password"));
-        enter_address(cx, window, &setup, "grace@example.net");
-        wait_for_lookup(cx, &setup);
-        let [line, notice] = shown(cx, window, ["setup-lookup", "setup-untrusted"]);
-        let after = (top(cx, window, "setup-email"), top(cx, window, "setup-password"));
-        assert_eq!((line, notice, after), (true, true, before));
-    }
-
-    #[gpui_kit::test]
-    async fn errors_sit_under_their_field_with_details_behind_a_toggle(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        cx.update_window(window, |_, window, cx| {
-            setup.update(cx, |setup, cx| {
-                setup
-                    .email
-                    .update(cx, |input, cx| input.set_value("grace@example.org", window, cx));
-                setup.submit(window, cx);
-            });
-        })
-        .unwrap();
-        let password = top(cx, window, "setup-password");
-        let refused = top(cx, window, "setup-error-password");
-        let fail = |cx: &mut TestAppContext, field, detail: Option<&str>| {
-            cx.update(|cx| {
-                setup.update(cx, |setup, cx| {
-                    setup.fail(
-                        AccountError {
-                            field,
-                            message: "One sentence.".into(),
-                            detail: detail.map(str::to_owned),
-                        },
-                        cx,
-                    );
-                });
-            });
-        };
-        fail(
-            cx,
-            AccountField::ImapHost,
-            Some("Connection refused (os error 111)"),
-        );
-        let [password_error, detail] = shown(cx, window, ["setup-error-password", "setup-error-detail"]);
-        let unreachable = between(cx, window, "setup-host", "setup-error-imap-host", "setup-port");
-        cx.update_window(window, |_, window, cx| window.click("setup-error-details", cx))
-            .unwrap();
-        let [detail_shown] = shown(cx, window, ["setup-error-detail"]);
-        fail(cx, AccountField::ImapPort, None);
-        let imap_port = between(
-            cx,
-            window,
-            "setup-port",
-            "setup-error-imap-port",
-            "setup-security",
-        );
-        fail(cx, AccountField::ImapSecurity, None);
-        let security = between(
-            cx,
-            window,
-            "setup-security",
-            "setup-error-imap-security",
-            "setup-username",
-        );
-        fail(cx, AccountField::SmtpPort, None);
-        let smtp_port = between(
-            cx,
-            window,
-            "setup-smtp-port",
-            "setup-error-smtp-port",
-            "setup-smtp-security",
-        );
-        assert_eq!(
-            (
-                refused > password,
-                password_error,
-                [unreachable, imap_port, security, smtp_port],
-                detail,
-                detail_shown
-            ),
-            (true, false, [true; 4], false, true)
-        );
-    }
-
-    /// Whether `error` is drawn below the field `above` and above the next field, `below`.
-    fn between(
-        cx: &mut TestAppContext,
-        window: AnyWindowHandle,
-        above: &'static str,
-        error: &'static str,
-        below: &'static str,
-    ) -> bool {
-        let [above, error, below] = [above, error, below].map(|id| top(cx, window, id));
-        above < error && error < below
-    }
-
-    #[gpui_kit::test]
-    async fn connecting_disables_the_form_and_spins_the_sign_in_button(cx: &mut TestAppContext) {
-        let (_directory, window, setup) = open_setup(cx).await;
-        enter_address(cx, window, &setup, "grace@example.com");
-        wait_for_lookup(cx, &setup);
-        cx.update_window(window, |_, window, cx| {
-            setup.update(cx, |setup, cx| {
-                setup
-                    .host
-                    .update(cx, |input, cx| input.set_value("127.0.0.1", window, cx));
-                setup
-                    .port
-                    .update(cx, |input, cx| input.set_value("9", window, cx));
-            });
-        })
-        .unwrap();
-        let disabled = |cx: &mut TestAppContext| {
-            cx.update(|cx| {
-                let setup = setup.read(cx);
-                [&setup.email, &setup.password].map(|input| input.read(cx).presentation().is_disabled())
-            })
-        };
-        let width = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.find("add-account").bounds().size.width
-            })
-            .unwrap()
-        };
-        let (idle_inputs, idle_width) = (disabled(cx), width(cx));
-        let (connecting, ..) = submit(cx, window, &setup);
-        let (busy_inputs, busy_width) = (disabled(cx), width(cx));
-        let label = cx
-            .update_window(window, |_, window, _| {
-                window.find("add-account").label().map(str::to_owned)
-            })
-            .unwrap();
-        let again = cx
-            .update_window(window, |_, window, cx| {
-                setup.update(cx, |setup, cx| setup.submit(window, cx));
-                setup.read(cx).checking()
-            })
-            .unwrap();
-        assert_eq!(
-            (connecting, idle_inputs, busy_inputs, label, again),
-            (
-                true,
-                [false, false],
-                [true, true],
-                Some("Sign in".to_owned()),
-                true
-            )
-        );
-        assert!(
-            busy_width > idle_width,
-            "the spinner takes room in the Sign in button: {idle_width:?} -> {busy_width:?}"
         );
     }
 

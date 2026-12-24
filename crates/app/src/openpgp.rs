@@ -328,6 +328,8 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, Str
 pub struct KeyStatus {
     /// The sender has a key of their own to sign with.
     pub own: bool,
+    /// The sender has an OpenPGP key for the address, but it has expired or was revoked.
+    pub lapsed: bool,
     /// The sender's key can also encrypt, for the copy they keep.
     pub encrypts: bool,
     /// The recipients without a key that can be encrypted to now, by address.
@@ -384,6 +386,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
             None => status.unknown.push(email.clone()),
         }
     }
+    status.lapsed = !signs && !encrypts && own.iter().any(|key| key.has_email(from));
     status.own = signs;
     status.encrypts = encrypts;
     status
@@ -811,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recipient_with_a_contact_key_is_not_missing() {
+    fn a_recipient_with_a_contact_key_is_not_missing_and_a_usable_key_is_not_lapsed() {
         let (_dir, mut store, _) = with_key(&ann());
         let (_bob_dir, _, bob_key) = with_key(&bob());
         store
@@ -821,6 +824,7 @@ mod tests {
         assert_eq!(
             key_status(&mut store, "ann@example.org", &[bob(), carol, ann()]),
             KeyStatus {
+                lapsed: false,
                 own: true,
                 encrypts: true,
                 missing: vec!["carol@example.org".into()],
@@ -1185,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_with_only_expired_and_revoked_keys_is_treated_as_without_one() {
+    fn a_sender_with_only_expired_and_revoked_keys_is_reported_lapsed_and_sends_no_key() {
         let (_dir, mut store) = with_unusable_keys();
         let (_bob_dir, _, bob_key) = with_key(&bob());
         import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
@@ -1202,7 +1206,13 @@ mod tests {
                 key_status(&mut store, "ann@example.org", &[bob()]),
                 String::from_utf8_lossy(&plain).contains("Autocrypt:")
             ),
-            (KeyStatus::default(), false)
+            (
+                KeyStatus {
+                    lapsed: true,
+                    ..KeyStatus::default()
+                },
+                false
+            )
         );
     }
 

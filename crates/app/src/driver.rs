@@ -378,10 +378,11 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "syncing" => Status::Syncing,
             "offline" => Status::Offline,
             "refused" => Status::LoginRefused,
+            "untrusted" => Status::Untrusted,
             "no-password" => Status::NoPassword,
             _ => {
                 return Err(format!(
-                    "status: expected syncing, offline, refused or no-password, got {argument:?}"
+                    "status: expected syncing, offline, refused, untrusted or no-password, got {argument:?}"
                 ));
             }
         }),
@@ -714,6 +715,7 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
+                self.leave_history(&mailbox, done < total)?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
@@ -955,6 +957,26 @@ impl Driver {
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
+    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
+    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts().last().map(|state| state.account.id);
+                let store = mail.store_mut();
+                let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
+                for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
+                    if stored.name == mailbox {
+                        engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                mail.reload(cx);
+                Ok(())
+            })
+        })
+    }
+
     /// Reports `event` for the newest account, as its sync does.
     fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
         let mail = self.mail.clone();
@@ -1065,20 +1087,22 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_refuses_what_a_dialog_covers_until_it_is_gone() {
+    fn the_pointer_reaches_past_the_account_page_but_not_past_a_dialog() {
         let (mut driver, _scratch) = demo_driver();
         play(
             &mut driver,
-            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500",
+            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500\n\
+             expect setup-email\nclick settings/Appearance\nexpect-gone setup-email\n\
+             click settings/Accounts\nclick account-menu-1\nclick remove-account-1\nwait 500",
         );
-        let cover = "is covered by the dialog \"Add a mail account\"";
+        let cover = "is covered by the dialog \"Remove \u{201c}demo1@example.org\u{201d}?\"";
         assert_eq!(
             refusals(
                 &mut driver,
                 [
                     "click settings/Appearance",
                     "hover settings/Appearance",
-                    "drag setup-email settings/Appearance"
+                    "drag cancel settings/Appearance"
                 ]
             ),
             [
@@ -1089,7 +1113,7 @@ mod tests {
         );
         play(
             &mut driver,
-            "click setup-email\nclick cancel-setup\nwait 500\nclick settings/Appearance",
+            "click cancel\nwait 500\nclick settings/Appearance\nexpect-gone account-menu-1",
         );
     }
 

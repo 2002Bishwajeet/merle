@@ -8,19 +8,29 @@ wait-idle 60000
 key ctrl-k
 type add an account
 key enter
-click setup-email
 type bob@rust-mail.test
-click setup-password
-type bob-fixture-pw
-wait-idle
+key enter
+wait-idle 60000
 click setup-host
 type 127.0.0.1
 click setup-port
-key backspace 3
+key ctrl-a
 type 31993
+click setup-password
+type bob-fixture-pw
 key enter
 wait-idle 60000
-expect-gone setup-email
+expect account-added
+click create-key
+expect added-key
+appearance light
+wait 500
+screenshot unified-00-key-made-light.png
+appearance dark
+screenshot unified-00-key-made-dark.png
+click open-inbox
+wait-idle 60000
+expect-gone account-added
 click all/Inbox
 wait-idle 60000
 expect-label row:0 Agenda for Friday
@@ -46,16 +56,14 @@ click open-settings
 wait-idle
 click account-menu-3
 click rename-account-3
-# The dialog fades in.
-wait 500
-expect dialog
+expect account-name
 type Personal
 screenshot unified-04-rename-dark.png
 appearance light
 screenshot unified-04-rename-light.png
 key enter
-wait 500
-expect-gone dialog
+wait-idle
+expect-gone account-name
 screenshot unified-05-renamed-light.png
 appearance dark
 screenshot unified-05-renamed-dark.png

@@ -14,16 +14,16 @@ appearance light
 screenshot alice-01-setup-light.png
 appearance dark
 screenshot alice-01-setup-dark.png
-click setup-email
 type alice@rust-mail.test
-click setup-password
-type not-alice-fixture-pw
-wait-idle
+key enter
+wait-idle 60000
 click setup-host
 type 127.0.0.1
 click setup-port
-key backspace 3
+key ctrl-a
 type 31993
+click setup-password
+type not-alice-fixture-pw
 key enter
 wait-idle 60000
 expect setup-error-password
@@ -40,7 +40,16 @@ screenshot alice-02-filled-light.png
 click setup-password
 key enter
 wait-idle 60000
-expect-gone setup-email
+expect account-added
+# The bar moves to where the sync is.
+wait 500
+screenshot alice-02-added-light.png
+appearance dark
+screenshot alice-02-added-dark.png
+appearance light
+click open-inbox
+wait-idle 60000
+expect-gone account-added
 key ctrl-k
 type alice
 key enter

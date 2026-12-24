@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Error, Flags, LocalDraft, MailKey,
-    MailboxId, MailboxRole, MessageId, Messages, Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid,
-    UidValidity, Undo,
+    MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit, ServerSearch, StoreMode,
+    ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -21,7 +21,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
@@ -32,32 +32,36 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, svg,
+    App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, actions, canvas, div, point, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
 
+use crate::account_menu::account_button;
+use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
+use crate::account_trouble::Fix;
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Avatar, Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text,
-    undo_toast,
+    Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast, status_toast,
+    toast_text, undo_toast,
 };
-use crate::compose::{self, Closed, Compose, Sent};
+use crate::compose::{self, Closed, Compose, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
+use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
     self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, Reader, ReaderEvent,
-    RetryRemoteContent, ThreadEntry, ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
+    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
-use crate::setup::{AccountSetup, SetupEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Dragged, Empty, Rows, ThreadList};
 use crate::unsubscribe;
@@ -126,7 +130,7 @@ const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
-const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings";
+const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage";
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
@@ -174,6 +178,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-space", PageUp, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("space", PageDown, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("home", ScrollTop, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
     ]);
 }
 
@@ -329,17 +337,24 @@ pub struct Inbox {
     listing: Listing,
     /// No message matched every word of the search, so it lists those with any of them.
     any_word: bool,
+    /// The last letter of the folder shown left while it was shown.
+    emptied: bool,
+    /// The account whose Retry was pressed and what was wrong with it, until its sync gets somewhere
+    /// or gives up.
+    retrying: Option<(AccountId, Status)>,
     list: Entity<ListState<ThreadList>>,
     reader: Entity<Reader>,
     search: Entity<InputState>,
     server: Option<ServerResults>,
-    setup: Option<Entity<AccountSetup>>,
-    /// The account form in a dialog over the settings, while the dialog holds it.
-    setup_dialog: WeakEntity<AccountSetup>,
+    /// The page that adds or changes an account, on the sheet in place of the mail or the
+    /// settings it was opened from.
+    setup: Option<(Entity<AccountPage>, Subscription)>,
+    /// The account just added, whose Inbox shows as soon as the server lists it.
+    awaited_inbox: Option<AccountId>,
     /// The first launch, shown while the profile has no account and after the first is added,
     /// until Open inbox.
     onboarding: Option<Entity<Onboarding>>,
-    /// Shown instead of the mail until closed; account setup shows over it.
+    /// Shown instead of the mail until closed.
     settings: Option<Entity<SettingsScreen>>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
@@ -400,15 +415,11 @@ impl Render for ResizeList {
 impl Inbox {
     pub fn new(mail: Entity<Mail>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inbox = cx.weak_entity();
-        let clear_search = move |window: &mut Window, cx: &mut App| {
-            inbox.update(cx, |inbox, cx| inbox.clear_search(window, cx)).ok();
-        };
-        let inbox = cx.weak_entity();
         let row_menu = move |rows: Vec<ThreadRow>, menu, cx: &mut App| match inbox.upgrade() {
             Some(inbox) => Self::fill_row_menu(&inbox, &rows, menu, cx),
             None => menu,
         };
-        let list = ThreadList::new(mail.clone(), clear_search, row_menu);
+        let list = ThreadList::new(mail.clone(), row_menu);
         let list = cx.new(|cx| ListState::new(list, window, cx));
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
@@ -439,12 +450,14 @@ impl Inbox {
             local: None,
             listing: Listing::Nothing,
             any_word: false,
+            emptied: false,
+            retrying: None,
             list,
             reader,
             search,
             server: None,
             setup: None,
-            setup_dialog: WeakEntity::new_invalid(),
+            awaited_inbox: None,
             onboarding: None,
             settings: None,
             zone: TimeZone::system(),
@@ -468,7 +481,7 @@ impl Inbox {
         };
         inbox.reload(window, cx);
         inbox.preview_agent_send(cx);
-        if inbox.setup.is_none() && inbox.onboarding.is_none() {
+        if inbox.onboarding.is_none() {
             inbox.list.update(cx, |list, cx| list.focus(window, cx));
         }
         inbox
@@ -482,8 +495,9 @@ impl Inbox {
         &self.reader
     }
 
-    pub fn setup(&self) -> Option<&Entity<AccountSetup>> {
-        self.setup.as_ref()
+    /// The page that adds or changes an account, while it is open.
+    pub fn setup(&self) -> Option<&Entity<AccountPage>> {
+        self.setup.as_ref().map(|(page, _)| page)
     }
 
     pub fn onboarding(&self) -> Option<&Entity<Onboarding>> {
@@ -535,11 +549,7 @@ impl Inbox {
             && self.opening.is_none()
             && !self.reader.read(cx).rendering()
             && self.agent_card_settled(cx)
-            && !self
-                .setup
-                .iter()
-                .chain(self.setup_dialog.upgrade().as_ref())
-                .any(|setup| setup.read(cx).checking() || setup.read(cx).looking_up())
+            && self.setup().is_none_or(|page| page.read(cx).settled(cx))
             && self
                 .onboarding
                 .as_ref()
@@ -577,7 +587,7 @@ impl Inbox {
                 .onboarding
                 .as_ref()
                 .is_some_and(|onboarding| onboarding.read(cx).has_account());
-            if self.setup.is_none() && (self.onboarding.is_none() || left_without_account) {
+            if self.onboarding.is_none() || left_without_account {
                 self.open_onboarding(window, cx);
                 self.focus_main(window, cx);
             }
@@ -592,6 +602,15 @@ impl Inbox {
             self.list.update(cx, |list, cx| list.focus(window, cx));
         }
         self.mailboxes = mailboxes(self.mail.read(cx));
+        self.retrying = self.retrying.take().filter(|(account, _)| {
+            let mut accounts = self.mail.read(cx).accounts().iter();
+            accounts.any(|state| {
+                state.account.id == *account && state.status == Status::Syncing && state.progress.is_none()
+            })
+        });
+        if let Some(account) = self.awaited_inbox.filter(|_| self.shows_mail()) {
+            self.show_inbox_of(account, window, cx);
+        }
         let several = self.mail.read(cx).accounts().len() > 1;
         let current_exists = self.current.is_some_and(|current| {
             (several || matches!(current, Place::Mailbox(_)))
@@ -662,6 +681,7 @@ impl Inbox {
             self.role_of(&listing),
             Some(MailboxRole::Sent | MailboxRole::Drafts)
         );
+        let held_mail = self.row_count(cx) > 0;
         crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
@@ -717,6 +737,16 @@ impl Inbox {
             cx.notify();
             collapsing
         });
+        let none_left = unchanged && self.row_count(cx) == 0;
+        self.emptied = none_left && (held_mail || self.emptied);
+        match self.shows_mail() {
+            true if none_left => {
+                self.close_reader(window, cx);
+            }
+            // The page over the mail keeps the focus.
+            false if none_left && self.one_pane => self.reading = false,
+            _ => {}
+        }
         if collapsing {
             self.collapse = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(thread_list::COLLAPSE * 2).await;
@@ -779,33 +809,106 @@ impl Inbox {
     }
 
     /// What `listing` shows while it has no rows: loading rows while sync fetches a mailbox it
-    /// lists, inbox zero in an Inbox, one sentence anywhere else.
+    /// lists, else what holds no mail.
     fn empty(&self, listing: &Listing, cx: &App) -> Empty {
-        let syncing = self
-            .mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .any(|state| self.fetches_listed(listing, state));
-        let (role, label) = match listing {
-            Listing::Place(Place::Unified(role)) => (Some(*role), String::new()),
-            Listing::Place(Place::Mailbox(id)) => self
-                .account_of(*id)
-                .map_or_default(|mailbox| (mailbox.role, mailbox.label())),
-            _ if syncing => return Empty::Loading,
-            _ => return Empty::Folder("No mailboxes yet".into()),
+        let mail = self.mail.read(cx);
+        let accounts = mail.accounts();
+        let place = match listing {
+            Listing::Snoozed => return Empty::Quiet(Quiet::Snoozed),
+            Listing::Scheduled => return Empty::Quiet(Quiet::Scheduled),
+            _ if accounts.iter().any(|state| self.fetches_listed(listing, state)) => return Empty::Loading,
+            Listing::Place(place) => *place,
+            Listing::Nothing | Listing::Search(_) => return Empty::Quiet(Quiet::NoFolders),
         };
-        match (syncing, role) {
-            (true, _) => Empty::Loading,
-            (false, Some(MailboxRole::Inbox)) => Empty::Zero,
-            (false, role) => Empty::Folder(empty_sentence(role, &label).into()),
+        let listed = || self.mailboxes.iter().filter(move |mailbox| place.lists(mailbox));
+        // A POP3 account's mailboxes are local, and one still unfetched once sync has caught up
+        // can't hold mail.
+        let unfetched = |mailbox: &MailboxEntry| {
+            mailbox.uid_validity.is_none()
+                && accounts.iter().any(|state| {
+                    state.account.id == mailbox.account
+                        && state.account.protocol == Protocol::Imap
+                        && state.status != Status::UpToDate
+                })
+        };
+        if listed().any(unfetched) {
+            return Empty::Quiet(Quiet::Unfetched);
+        }
+        let kept = || {
+            self.mailboxes
+                .iter()
+                .filter(|kept| kept.role == Some(MailboxRole::Archive))
+                .filter(|kept| listed().any(|mailbox| mailbox.account == kept.account))
+                .any(|kept| mail.store().message_count(kept.id).is_ok_and(|count| count > 0))
+        };
+        let quiet = listed().next().map_or(Quiet::NoFolders, |mailbox| {
+            let kept = mailbox.role == Some(MailboxRole::Inbox) && kept();
+            Quiet::mailbox(&mailbox.label(), mailbox.role, kept)
+        });
+        Empty::Quiet(quiet)
+    }
+
+    /// The folder shown, when it holds no mail. A search that finds none is not a folder.
+    fn quiet(&self, cx: &App) -> Option<Quiet> {
+        let list = self.list.read(cx).delegate();
+        match &list.empty {
+            Empty::Quiet(quiet) if list.len() == 0 && !list.searching() => Some(quiet.clone()),
+            _ => None,
         }
     }
 
-    /// The first account listed whose sync is offline or whose password the server refused.
+    /// How far the first fetch of the mailbox shown is, in words and percent: only that one, as
+    /// the few new letters of a later sync would make the list jump.
+    fn first_fetch(&self, cx: &App) -> Option<(String, f32)> {
+        let Listing::Place(place) = self.listing else {
+            return None;
+        };
+        let accounts = self.mail.read(cx).accounts();
+        let state = accounts
+            .iter()
+            .find(|state| self.fetches_listed(&self.listing, state))?;
+        let loading = self.row_count(cx) == 0;
+        let Some(progress) = &state.progress else {
+            return loading.then(|| (state.status_line().unwrap_or_default(), 0.));
+        };
+        let first = self.mailboxes.iter().any(|mailbox| {
+            place.lists(mailbox)
+                && mailbox.account == state.account.id
+                && mailbox.name == progress.mailbox
+                && (mailbox.history_left || mailbox.uid_validity.is_none())
+        });
+        match (loading, first) {
+            (true, _) => Some((progress.line(), progress.percent())),
+            (false, true) => Some((progress.readable(), progress.percent())),
+            (false, false) => None,
+        }
+    }
+
+    /// Whether `account` connects again because the user asked.
+    fn tries_again(&self, account: AccountId) -> bool {
+        self.retrying
+            .as_ref()
+            .is_some_and(|(retried, _)| *retried == account)
+    }
+
+    /// Has `account`'s sync connect again now, which its strip then says.
+    fn retry(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let accounts = self.mail.read(cx).accounts();
+        let state = accounts.iter().find(|state| state.account.id == account);
+        self.retrying = state
+            .filter(|state| matches!(state.status, Status::Offline | Status::Untrusted))
+            .map(|state| (account, state.status.clone()));
+        self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
+    }
+
+    /// The first account listed whose sync is offline, or trying again after it was, whose
+    /// server can't prove who it is, or whose password the server refused.
     fn troubled_account<'a>(&self, cx: &'a App) -> Option<&'a AccountState> {
         self.mail.read(cx).accounts().iter().find(|state| {
-            matches!(state.status, Status::Offline | Status::LoginRefused)
+            (matches!(
+                state.status,
+                Status::Offline | Status::Untrusted | Status::LoginRefused
+            ) || self.tries_again(state.account.id))
                 && self.lists_account(&self.listing, state.account.id)
         })
     }
@@ -1105,7 +1208,8 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings = None;
+        self.leave_settings(cx);
+        self.awaited_inbox = None;
         self.local = view;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -1132,90 +1236,60 @@ impl Inbox {
         cx.notify();
     }
 
-    fn open_setup(&mut self, cancellable: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mail = self.mail.clone();
-        let setup = cx.new(|cx| AccountSetup::new(mail, cancellable, window, cx));
-        self.show_setup(setup, window, cx);
-    }
-
-    /// Opens the account form as a dialog over the settings: for `account`, or a new one.
-    fn open_setup_dialog(&mut self, account: Option<AccountId>, window: &mut Window, cx: &mut Context<Self>) {
-        let mail = self.mail.clone();
-        let account = match account {
-            None => None,
-            Some(id) => {
-                let Some(state) = mail
-                    .read(cx)
-                    .accounts()
-                    .iter()
-                    .find(|state| state.account.id == id)
-                else {
-                    return;
-                };
-                Some(state.account.clone())
-            }
+    /// Shows the page for `purpose` on the sheet. Those that change an account belong to
+    /// Settings › Accounts and lead back there.
+    fn open_account_page(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        if purpose != Purpose::Add {
+            self.show_settings_at(Area::Accounts, window, cx);
+        }
+        let from = match self.settings {
+            Some(_) => "Accounts",
+            None => "Mail",
         };
-        let title = match account {
-            Some(_) => "Edit account",
-            None => "Add a mail account",
+        let Some(page) = AccountPage::new(self.mail.clone(), purpose, from, window, cx) else {
+            return;
         };
-        let setup = cx.new(|cx| {
-            match &account {
-                Some(account) => AccountSetup::edit(mail, account, window, cx),
-                None => AccountSetup::new(mail, true, window, cx),
+        let events = cx.subscribe_in(&page, window, |this, _, event: &AccountPageEvent, window, cx| {
+            this.setup = None;
+            match *event {
+                AccountPageEvent::Closed => this.focus_main(window, cx),
+                AccountPageEvent::OpenInbox(account) => {
+                    this.leave_settings(cx);
+                    this.focus_main(window, cx);
+                    this.show_inbox_of(account, window, cx);
+                }
+                AccountPageEvent::ImportKey => this.show_settings_at(Area::Encryption, window, cx),
             }
-            .in_dialog()
+            cx.notify();
         });
-        self._subscriptions.push(cx.subscribe_in(
-            &setup,
-            window,
-            |this, _, event: &SetupEvent, window, cx| {
-                window.close_dialog(cx);
-                if *event == SetupEvent::Added {
-                    this.reload(window, cx);
-                }
-                this.focus_main(window, cx);
-                cx.notify();
-            },
-        ));
-        self.setup_dialog = setup.downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let space = cx.theme().spacing_tokens();
-            let width = theme::welcome_card_width().to_pixels(window.rem_size()) + space.xl * 2.;
-            let closable = !setup.read(cx).checking();
-            dialog
-                .title(title)
-                .w(width)
-                .keyboard(closable)
-                .overlay_closable(closable)
-                .close_button(closable)
-                .child(setup.clone())
-                .footer(setup.update(cx, |setup, cx| setup.buttons(cx)))
-        });
-    }
-
-    fn show_setup(&mut self, setup: Entity<AccountSetup>, window: &mut Window, cx: &mut Context<Self>) {
-        self._subscriptions.push(cx.subscribe_in(
-            &setup,
-            window,
-            |this, setup, event: &SetupEvent, window, cx| {
-                if this.setup.as_ref() != Some(setup) {
-                    return;
-                }
-                this.setup = None;
-                if *event == SetupEvent::Added {
-                    this.reload(window, cx);
-                }
-                this.focus_main(window, cx);
-                cx.notify();
-            },
-        ));
-        self.setup = Some(setup);
+        page.focus_handle(cx).focus(window, cx);
+        // An etching that faded in stays put on the way back.
+        self.emptied = false;
+        self.setup = Some((page, events));
         cx.notify();
     }
 
-    /// Focuses the settings when they are open, else the message list.
+    /// Does what ends `account`'s trouble: connects again, or asks for its password.
+    pub(crate) fn fix_account(
+        &mut self,
+        account: AccountId,
+        fix: Fix,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match fix {
+            Fix::TryAgain => self.retry(account, cx),
+            Fix::UpdatePassword | Fix::SignInAgain => {
+                self.open_account_page(Purpose::Renew(account), window, cx);
+            }
+        }
+    }
+
+    /// Focuses the account page or the settings when they are open, else the message list.
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.setup() {
+            return page.focus_handle(cx).focus(window, cx);
+        }
         match (&self.settings, &self.onboarding) {
             (Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
             (None, Some(onboarding)) => onboarding.focus_handle(cx).focus(window, cx),
@@ -1228,6 +1302,7 @@ impl Inbox {
     }
 
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = None;
         if self.settings.is_some() {
             return;
         }
@@ -1238,8 +1313,11 @@ impl Inbox {
             window,
             |this, _, event: &SettingsEvent, window, cx| match *event {
                 SettingsEvent::Close => this.close_settings(window, cx),
-                SettingsEvent::AddAccount => this.open_setup_dialog(None, window, cx),
-                SettingsEvent::EditAccount(account) => this.open_setup_dialog(Some(account), window, cx),
+                SettingsEvent::AddAccount => this.add_account(&AddAccount, window, cx),
+                SettingsEvent::EditAccount(account) => {
+                    this.open_account_page(Purpose::Edit(account), window, cx);
+                }
+                SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
             },
         ));
         self.settings = Some(settings);
@@ -1254,8 +1332,18 @@ impl Inbox {
         }
     }
 
+    /// Drops Settings and the account page, and has the draft under them look at the keys again.
+    fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        self.setup = None;
+        if self.settings.take().is_some()
+            && let Some(compose) = &self.compose
+        {
+            compose.update(cx, Compose::refresh_keys);
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
+        self.leave_settings(cx);
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -1295,12 +1383,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListEvent::Select(index) => {
-                self.list
-                    .update(cx, |list, _| list.delegate_mut().anchor = Some(index.row));
-                self.show_selected(cx);
-                self.mark_shown_read_soon(window, cx);
-            }
+            ListEvent::Select(index) => self.picked(index.row, window, cx),
             ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
                 self.edit_scheduled(window, cx);
             }
@@ -1324,6 +1407,35 @@ impl Inbox {
         }
     }
 
+    /// Opens the list row after the selected one, or with `next` false the one before it, leaving
+    /// the focus in the reader. Stops at both ends.
+    fn step(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.read(cx);
+        let Some(at) = list.selected_index() else {
+            return;
+        };
+        let row = if next {
+            at.row.checked_add(1)
+        } else {
+            at.row.checked_sub(1)
+        };
+        let Some(row) = row.filter(|&row| row < list.delegate().len()) else {
+            return;
+        };
+        self.list.update(cx, |list, cx| {
+            list.set_selected_index(Some(IndexPath::new(row)), window, cx);
+            list.scroll_to_selected_item(window, cx);
+        });
+        self.picked(row, window, cx);
+    }
+
+    fn picked(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.list
+            .update(cx, |list, _| list.delegate_mut().anchor = Some(row));
+        self.show_selected(cx);
+        self.mark_shown_read_soon(window, cx);
+    }
+
     fn on_search_event(
         &mut self,
         _: &Entity<InputState>,
@@ -1333,10 +1445,10 @@ impl Inbox {
     ) {
         match event {
             InputEvent::Change => {
-                self.settings = None;
+                self.leave_settings(cx);
                 self.refresh(window, cx);
             }
-            InputEvent::PressEnter { .. } if self.settings.is_some() => {}
+            InputEvent::PressEnter { .. } if !self.shows_mail() => {}
             InputEvent::PressEnter { secondary: true, .. } => self.search_on_server(window, cx),
             InputEvent::PressEnter { .. } => self.open_first_result(window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
@@ -1365,6 +1477,7 @@ impl Inbox {
                 self.show_selected(cx);
                 self.mark_shown_read(window, cx);
             }
+            &ReaderEvent::Step { next } => self.step(next, window, cx),
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
                 let saved = self
                     .mail
@@ -1514,7 +1627,7 @@ impl Inbox {
         closing
     }
 
-    /// The list column's width in pixels as saved, as dragged or saved.
+    /// The list column's width in pixels, as dragged or else as saved.
     pub fn list_width(&self, cx: &App) -> u32 {
         self.dragging_list
             .unwrap_or_else(|| self.mail.read(cx).settings().list_width)
@@ -1530,6 +1643,11 @@ impl Inbox {
             log::warn!("can't save the list width: {error}");
         }
         cx.notify();
+    }
+
+    /// Whether the sheet shows the list and the reader, which settings and the account page hide.
+    fn shows_mail(&self) -> bool {
+        self.settings.is_none() && self.setup.is_none()
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2399,10 +2517,10 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
-            let draft = mail_mime::Draft {
-                rich,
-                ..draft.with_quoted_images(&original, &raw)
-            };
+            let mut draft = mail_mime::Draft { rich, ..draft };
+            if rich {
+                draft = draft.with_quoted_images(&original, &raw);
+            }
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2530,6 +2648,9 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
                 this.on_sent(*sent, window, cx);
             }),
+            cx.subscribe_in(&compose, window, |this, _, _: &OpenKeySettings, window, cx| {
+                this.show_settings_at(Area::Encryption, window, cx);
+            }),
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
                 this.compose_events.clear();
@@ -2576,8 +2697,13 @@ impl Inbox {
     }
 
     fn add_account(&mut self, _: &AddAccount, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setup.is_none() {
-            self.open_setup(true, window, cx);
+        // The first launch asks for the address itself.
+        if self.mail.read(cx).accounts().is_empty() {
+            return self.close_settings(window, cx);
+        }
+        let adding = |page: &Entity<AccountPage>| page.read(cx).adds();
+        if !self.setup().is_some_and(adding) {
+            self.open_account_page(Purpose::Add, window, cx);
         }
     }
 
@@ -2770,9 +2896,9 @@ impl Inbox {
             return;
         }
         let several_accounts = self.mail.read(cx).accounts().len() > 1;
-        let mut entries = match self.settings {
-            Some(_) => Vec::new(),
-            None => self.mail_entries(),
+        let mut entries = match self.shows_mail() {
+            false => Vec::new(),
+            true => self.mail_entries(),
         };
         entries.push(Entry::action("Search", FocusSearch));
         entries.push(Entry::action("Add an account", AddAccount));
@@ -2808,9 +2934,10 @@ impl Inbox {
                 run: Run::Go(Place::Mailbox(mailbox.id)),
             }
         }));
-        let target = match &self.settings {
-            Some(settings) => settings.read(cx).focus_handle(cx),
-            None => self.list.read(cx).focus_handle(cx),
+        let target = match (self.setup(), &self.settings) {
+            (Some(page), _) => page.focus_handle(cx),
+            (None, Some(settings)) => settings.read(cx).focus_handle(cx),
+            (None, None) => self.list.read(cx).focus_handle(cx),
         };
         palette::open(
             "Type a command or a mailbox",
@@ -2896,10 +3023,10 @@ impl Inbox {
         sidebar_count(role, unread, total)
     }
 
-    fn local_row(&self, view: LocalView, searching: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
+    fn local_row(&self, view: LocalView, elsewhere: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
         MailboxRow::new(view.label(), view.icon())
             .id(SharedString::from(format!("local/{}", view.label())))
-            .active(!searching && self.local == Some(view))
+            .active(!elsewhere && self.local == Some(view))
             .item(cx)
             .on_click(cx.listener(move |this, _, window, cx| this.show_local(Some(view), window, cx)))
     }
@@ -2907,11 +3034,11 @@ impl Inbox {
     /// The Compose button, the folders (Snoozed and Scheduled after the first Inbox) under their
     /// account's name and sync state, and Settings at the bottom (docs/DESIGN.md, "Shell").
     fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = self.list.read(cx).delegate().searching();
-        let shown = |place| !searching && self.local.is_none() && self.current == Some(place);
+        let elsewhere = self.list.read(cx).delegate().searching() || self.setup().is_some();
+        let shown = |place| !elsewhere && self.local.is_none() && self.current == Some(place);
         let mut local = vec![
-            self.local_row(LocalView::Snoozed, searching, cx),
-            self.local_row(LocalView::Scheduled, searching, cx),
+            self.local_row(LocalView::Snoozed, elsewhere, cx),
+            self.local_row(LocalView::Scheduled, elsewhere, cx),
         ];
         let mut with_local = |mut rows: Vec<SidebarMenuItem>, inbox: Option<usize>| {
             let after_inbox = inbox.map_or(0, |inbox| inbox + 1).min(rows.len());
@@ -3075,14 +3202,13 @@ impl Inbox {
         let rows: Vec<_> = Area::ALL
             .iter()
             .map(|&area| {
-                let settings = settings.clone();
                 MailboxRow::new(area.label(), area.icon())
                     .id(SharedString::from(format!("settings/{}", area.label())))
                     .active(area == shown)
                     .item(cx)
-                    .on_click(move |_, window, cx| {
-                        settings.update(cx, |settings, cx| settings.show(area, window, cx));
-                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_settings_at(area, window, cx);
+                    }))
             })
             .collect();
         let back = Button::new("settings-back")
@@ -3105,6 +3231,8 @@ impl Inbox {
     }
 
     fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let strip = self.render_sync_strip(cx);
+        let fetch = self.first_fetch(cx).filter(|_| strip.is_none());
         let searching = self.list.read(cx).delegate().searching();
         let in_mailbox = matches!(self.listing, Listing::Place(_));
         let title = match (self.local, self.current) {
@@ -3205,9 +3333,12 @@ impl Inbox {
                                 .test_support(),
                         )
                     })
-                    .when(searching, |header| header.child(self.render_server_search(cx))),
+                    .when(searching && rows > 0, |header| {
+                        header.child(self.render_server_search(cx))
+                    }),
             )
-            .children(self.render_sync_strip(cx))
+            .children(fetch.map(|(line, percent)| FetchLine::new(line, percent)))
+            .children(strip)
             .child(
                 div()
                     .key_context(LIST_KEY_CONTEXT)
@@ -3221,63 +3352,107 @@ impl Inbox {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .child(List::new(&self.list).scrollbar_visible(rows > 0).size_full()),
+                    .map(|body| match self.quiet(cx).filter(|_| one_pane) {
+                        Some(quiet) => body
+                            .track_focus(&self.list.focus_handle(cx))
+                            .child(QuietPage::new(quiet, theme::quiet_inbox(true)).arrives(self.emptied)),
+                        None if searching && rows == 0 => body
+                            .track_focus(&self.list.focus_handle(cx))
+                            .child(self.render_no_match(cx)),
+                        None => body.child(List::new(&self.list).scrollbar_visible(rows > 0).size_full()),
+                    }),
             )
     }
 
-    /// The thin, neutral strip under the list header while an account listed is offline, with
-    /// Retry, or its password was refused, with a button to the account dialog (docs/DESIGN.md,
-    /// "States"). The element `sync-strip`, labelled with its sentence.
-    fn render_sync_strip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (account, offline, sentence, (id, label)) = self.troubled_account(cx).map(|state| {
-            let offline = state.status == Status::Offline;
-            let (sentence, button) = match (offline, state.account.oauth) {
-                (true, _) => (
-                    format!("Offline · changes will sync when {} is back", state.account.host),
-                    ("retry-sync", "Retry"),
-                ),
-                (false, Some(provider)) => (
-                    format!("{} refused the sign-in", provider.name()),
-                    ("update-password", "Sign in again"),
-                ),
-                (false, None) => (
-                    "The server refused the password".to_owned(),
-                    ("update-password", "Update password"),
-                ),
-            };
-            (state.account.id, offline, SharedString::from(sentence), button)
-        })?;
-        let on_click = cx.listener(move |this, _, window, cx| match offline {
-            true => this.mail.update(cx, |mail, cx| mail.retry_sync(account, cx)),
-            false => this.open_setup_dialog(Some(account), window, cx),
-        });
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        Some(
-            h_flex()
-                .id("sync-strip")
-                .test_support()
-                .aria_label(sentence.clone())
-                .flex_shrink_0()
-                .px(space.md)
-                .py(space.xs)
-                .gap(space.sm)
-                .bg(theme.muted)
-                .border_y_1()
-                .border_color(theme.border)
-                .text_role(TextRole::Chrome)
-                .text_color(theme.muted_foreground)
-                .child(div().min_w_0().child(sentence))
-                .child(div().flex_shrink_0().child("·"))
-                .child(
-                    Button::new(id)
-                        .ghost()
-                        .xsmall()
-                        .flex_shrink_0()
-                        .label(label)
-                        .on_click(on_click),
-                ),
+    /// A folder that holds no mail, over the whole sheet. The list isn't drawn, so its focus is
+    /// kept here for the keys to work.
+    fn render_quiet_folder(&self, quiet: Quiet, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (corner, width) = theme::quiet_strip_bounds();
+        div()
+            .id("quiet-folder")
+            .test_support()
+            .key_context(LIST_KEY_CONTEXT)
+            .track_focus(&self.list.focus_handle(cx))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(QuietPage::new(quiet, theme::quiet_sheet(one_pane)).arrives(self.emptied))
+            .children(self.render_sync_strip(cx).map(|strip| {
+                div()
+                    .absolute()
+                    .left(corner.x)
+                    .top(corner.y)
+                    .w(width)
+                    .child(strip)
+            }))
+    }
+
+    fn render_no_match(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let done = self
+            .server
+            .as_ref()
+            .is_some_and(|server| server.fetching.is_none() && !server.offline);
+        let line = match self.server_search_status() {
+            Some(_) if done => "The server has nothing for it either.",
+            Some(status) => status,
+            None => "Only mail on this computer was searched.",
+        };
+        let on_clear = cx.listener(|this, _, window, cx| this.clear_search(window, cx));
+        NoMatch::new(
+            self.search.read(cx).value().trim(),
+            line,
+            self.server_asked(),
+            on_clear,
         )
+    }
+
+    /// The strip while an account listed is offline, with Retry, or its password was refused, with a
+    /// button to the page for a new one (docs/DESIGN.md, "States"). It names the account or its server
+    /// when the list holds others' mail too.
+    fn render_sync_strip(&self, cx: &mut Context<Self>) -> Option<SyncStrip> {
+        let state = self.troubled_account(cx)?;
+        let (account, refused) = (state.account.id, state.status == Status::LoginRefused);
+        let detail = state.status_line();
+        let several = self
+            .mail
+            .read(cx)
+            .accounts()
+            .iter()
+            .filter(|state| self.lists_account(&self.listing, state.account.id))
+            .count()
+            > 1;
+        if refused {
+            let (sentence, label) = match (state.account.oauth, several) {
+                (Some(provider), _) => (
+                    format!("{} refused the sign-in", provider.name()),
+                    "Sign in again",
+                ),
+                (None, true) => (
+                    format!("{} refused the password", state.account.host),
+                    "Update password",
+                ),
+                (None, false) => ("The server refused the password".to_owned(), "Update password"),
+            };
+            let button = Button::new("update-password").label(label).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.open_account_page(Purpose::Renew(account), window, cx);
+                },
+            ));
+            return Some(SyncStrip::refused(sentence, button).detail(detail));
+        }
+        let trying = state.status == Status::Syncing;
+        let status = self.retrying.as_ref().filter(|_| trying);
+        let status = status.map_or(&state.status, |(_, status)| status);
+        let sentence = match (status, several) {
+            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
+            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
+            (_, false) => "Offline. Your changes are kept.".to_owned(),
+        };
+        let button = Button::new("retry-sync")
+            .label(if trying { "Trying\u{2026}" } else { "Retry" })
+            .disabled(trying)
+            .on_click(cx.listener(move |this, _, _, cx| this.retry(account, cx)));
+        Some(SyncStrip::offline(sentence, button).detail(detail))
     }
 
     /// Where "Search on server" stands for the search typed, unless it hasn't been asked for.
@@ -3294,10 +3469,14 @@ impl Inbox {
         }
     }
 
+    /// Why "Search on server" can't be pressed: it is under way or found all there is.
+    fn server_asked(&self) -> Option<&'static str> {
+        let offline = self.server.as_ref().is_some_and(|server| server.offline);
+        (self.server_search_status().is_some() && !offline).then_some("The server has been asked")
+    }
+
     fn render_server_search(&self, cx: &App) -> impl IntoElement {
         let status = self.server_search_status();
-        let searching_or_done =
-            status.is_some() && !self.server.as_ref().is_some_and(|server| server.offline);
         let theme = cx.theme();
         h_flex()
             .flex_wrap()
@@ -3310,7 +3489,7 @@ impl Inbox {
                     &SearchOnServer,
                     WINDOW_KEY_CONTEXT,
                 )
-                .disabled_because(searching_or_done.then_some("The server has been asked")),
+                .disabled_because(self.server_asked()),
             )
             .children(status.map(|status| {
                 div()
@@ -3325,13 +3504,7 @@ impl Inbox {
     /// The scheduled message selected: who it goes to, when, and its text, to edit or delete.
     fn render_scheduled(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((draft, at)) = self.selected_scheduled(cx) else {
-            return match self.row_count(cx) {
-                0 => EmptyState::empty(
-                    "Nothing is scheduled. Use Send later in a new message to schedule one.",
-                )
-                .into_any_element(),
-                _ => EmptyState::quiet(reader::KEY_HINT).into_any_element(),
-            };
+            return EmptyState::quiet(reader::KEY_HINT).into_any_element();
         };
         let when = dates::when(at, SystemTime::now(), &self.zone);
         let theme = cx.theme();
@@ -3621,12 +3794,9 @@ impl Inbox {
     }
 
     /// The send whose approval card is on screen: not while a message is being written, which
-    /// takes the card's place, nor behind the setup, settings or onboarding screen.
+    /// takes the card's place, nor behind the account page, settings or onboarding screen.
     fn shown_agent_send(&self, cx: &App) -> Option<u64> {
-        let covered = self.compose.is_some()
-            || self.setup.is_some()
-            || self.settings.is_some()
-            || self.onboarding.is_some();
+        let covered = self.compose.is_some() || !self.shows_mail() || self.onboarding.is_some();
         if covered {
             return None;
         }
@@ -3783,79 +3953,25 @@ impl Inbox {
         crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
-    /// The account button: the shown account's avatar, over a menu of the accounts, each by its
-    /// name, address and any trouble, and Add account. Picking one shows its Inbox.
+    /// The account button for the account whose mailbox shows.
     fn render_account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = match self.current {
             Some(Place::Mailbox(id)) => self.account_of(id).map(|mailbox| mailbox.account),
             _ => None,
         };
-        let accounts: Vec<AccountCard> = self
-            .mail
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|state| AccountCard {
-                id: state.account.id,
-                name: state
-                    .account
-                    .identities
-                    .default_identity()
-                    .name
-                    .unwrap_or_default()
-                    .into(),
-                label: state.label().into(),
-                email: state.email().into(),
-                trouble: trouble_glyph(&state.status)
-                    .and(state.status_line())
-                    .map(SharedString::from),
-            })
-            .collect();
-        let face = accounts
-            .iter()
-            .find(|account| Some(account.id) == shown)
-            .or(accounts.first());
-        let button = Button::new("account").ghost().accessibility_label("Accounts");
-        let button = match face {
-            Some(account) => button
-                .size(theme::control_height())
-                .p_0()
-                .rounded(cx.theme().radius_full())
-                .tooltip(account.email.clone())
-                .child(account.avatar().diameter(theme::account_avatar_size())),
-            None => button.icon(Icon::new(IconName::CircleUser)).tooltip("Accounts"),
-        };
-        let inbox = cx.weak_entity();
-        button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let menu = menu.min_w(theme::account_menu_width());
-            let menu = accounts.iter().fold(menu, |menu, account| {
-                let (inbox, id, card) = (inbox.clone(), account.id, account.clone());
-                menu.item(
-                    PopupMenuItem::element(move |_, cx| card.render(cx))
-                        .accessibility_label(account.spoken())
-                        .on_click(move |_, window, cx| {
-                            inbox
-                                .update(cx, |inbox, cx| inbox.show_inbox_of(id, window, cx))
-                                .ok();
-                        }),
-                )
-            });
-            menu.when(!accounts.is_empty(), PopupMenu::separator).item(
-                PopupMenuItem::new("Add account")
-                    .icon(Icon::new(IconName::Plus))
-                    .action(Box::new(AddAccount)),
-            )
-        })
+        account_button(self.mail.read(cx).accounts(), shown, cx.weak_entity(), cx)
     }
 
-    fn show_inbox_of(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows `account`'s Inbox, now or once the server has listed it.
+    pub(crate) fn show_inbox_of(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         let inbox = self
             .mailboxes
             .iter()
             .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
             .map(|mailbox| Place::Mailbox(mailbox.id));
-        if let Some(inbox) = inbox {
-            self.select(inbox, window, cx);
+        match inbox {
+            Some(inbox) => self.select(inbox, window, cx),
+            None => self.awaited_inbox = Some(account),
         }
     }
 
@@ -3934,31 +4050,32 @@ impl Render for Inbox {
         self.sync_agent_scroll(window, cx);
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
-        let onboarding = self.onboarding.clone().filter(|_| self.settings.is_none());
-        if self.setup.is_some() || onboarding.is_some() {
+        let onboarding = self.onboarding.clone().filter(|_| self.shows_mail());
+        if onboarding.is_some() {
             let strip = cfg!(target_os = "macos").then(|| {
                 let strip = div().id("title-strip").flex_shrink_0().h(theme::header_height());
                 crate::desktop::drag_area(strip, window, cx)
             });
-            let page = v_flex().size_full().bg(background).text_color(foreground);
-            return match &self.setup {
-                Some(setup) => page
-                    .children(strip)
-                    .child(div().flex_1().min_h_0().w_full().child(setup.clone())),
-                // Its etchings run under the title bar, and its controls stay clear of it.
-                None => page
-                    .relative()
-                    .children(onboarding)
-                    .children(strip.map(|strip| strip.absolute().top_0().left_0().w_full())),
-            }
-            .into_any_element();
+            // Its etchings run under the title bar, and its controls stay clear of it.
+            return v_flex()
+                .size_full()
+                .bg(background)
+                .text_color(foreground)
+                .relative()
+                .children(onboarding)
+                .children(strip.map(|strip| strip.absolute().top_0().left_0().w_full()))
+                .into_any_element();
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
-        let one_pane = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let one_pane = theme::one_pane(window);
         self.one_pane = one_pane;
-        let work_open =
-            self.reading || self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
+        let covered = self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
+        let work_open = self.reading || covered;
+        // The Inbox keeps its list and its reader: mail is about to land in them.
+        let quiet_folder = self
+            .quiet(cx)
+            .filter(|quiet| !covered && !matches!(quiet, Quiet::Inbox { .. }));
         let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
@@ -3967,6 +4084,9 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::add_account))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
+                if let Some(page) = this.setup().cloned() {
+                    return page.update(cx, |page, cx| page.leave(window, cx));
+                }
                 if this.settings.is_some() {
                     this.close_settings(window, cx);
                     return;
@@ -3979,8 +4099,20 @@ impl Render for Inbox {
                     list.focus(window, cx);
                 });
             }))
-            // Settings hides the list and the reader, so nothing may act on their selection.
+            // The sidebar still leads to these beside the account page.
             .when(self.settings.is_none(), |shell| {
+                shell
+                    .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
+                        this.show_local(Some(LocalView::Snoozed), window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ShowScheduled, window, cx| {
+                        this.show_local(Some(LocalView::Scheduled), window, cx);
+                    }))
+                    .on_action(cx.listener(Self::new_message))
+            })
+            // Settings and the account page hide the list and the reader, so nothing may act on
+            // their selection.
+            .when(self.shows_mail(), |shell| {
                 shell
                     .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
                         this.reader
@@ -4027,12 +4159,6 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(Self::snooze))
                     .on_action(cx.listener(Self::unsnooze))
-                    .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
-                        this.show_local(Some(LocalView::Snoozed), window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &ShowScheduled, window, cx| {
-                        this.show_local(Some(LocalView::Scheduled), window, cx);
-                    }))
                     .on_action(cx.listener(Self::toggle_flag))
                     .on_action(cx.listener(Self::toggle_read))
                     .on_action(cx.listener(Self::toggle_check))
@@ -4047,7 +4173,6 @@ impl Render for Inbox {
                     .on_action(
                         cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)),
                     )
-                    .on_action(cx.listener(Self::new_message))
                     .on_action(
                         cx.listener(|this, _: &Reply, window, cx| this.answer(Answer::Reply, window, cx)),
                     )
@@ -4107,9 +4232,13 @@ impl Render for Inbox {
                                     }
                                 }),
                             )
-                            .map(|sheet| match &self.settings {
-                                Some(settings) => sheet.child(settings.clone()),
-                                None => sheet
+                            .map(|sheet| match (self.setup(), &self.settings) {
+                                (Some(page), _) => sheet.child(page.clone()),
+                                (None, Some(settings)) => sheet.child(settings.clone()),
+                                (None, None) if let Some(quiet) = quiet_folder => {
+                                    sheet.child(self.render_quiet_folder(quiet, one_pane, cx))
+                                }
+                                (None, None) => sheet
                                     .when(!one_pane || !work_open, |sheet| {
                                         sheet.child(self.render_list_column(one_pane, cx))
                                     })
@@ -4138,6 +4267,10 @@ impl Inbox {
                 .min_w_0()
                 .child(self.render_toolbar(window, cx))
                 .child(self.render_scheduled(cx)),
+            (None, None) if let Some(quiet) = self.quiet(cx) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(QuietPage::new(quiet, theme::quiet_inbox(false)).arrives(self.emptied)),
             (None, None) => v_flex()
                 .flex_1()
                 .min_w_0()
@@ -4214,19 +4347,6 @@ fn undo_send_label(seconds: u32) -> String {
     format!("Undo send: {seconds} seconds")
 }
 
-/// What an empty mailbox with `role` says, or one of the user's own called `label`; an Inbox
-/// shows inbox zero instead.
-fn empty_sentence(role: Option<MailboxRole>, label: &str) -> String {
-    match role {
-        Some(MailboxRole::Drafts) => "No drafts".to_owned(),
-        Some(MailboxRole::Sent) => "Nothing sent yet".to_owned(),
-        Some(MailboxRole::Archive) => "Nothing archived".to_owned(),
-        Some(MailboxRole::Junk) => "No junk".to_owned(),
-        Some(MailboxRole::Trash) => "Trash is empty".to_owned(),
-        Some(MailboxRole::Inbox) | None => format!("No mail in {label}"),
-    }
-}
-
 pub(crate) fn role_name(role: MailboxRole) -> &'static str {
     match role {
         MailboxRole::Inbox => "Inbox",
@@ -4267,73 +4387,8 @@ fn trouble_glyph(status: &Status) -> Option<IconName> {
     match status {
         Status::UpToDate | Status::Syncing => None,
         Status::Offline => Some(IconName::CircleAlert),
-        Status::NoPassword | Status::LoginRefused => Some(IconName::TriangleAlert),
+        Status::NoPassword | Status::LoginRefused | Status::Untrusted => Some(IconName::TriangleAlert),
         Status::Stopped(_) => Some(IconName::CircleX),
-    }
-}
-
-/// An account in the account menu.
-#[derive(Clone)]
-struct AccountCard {
-    id: AccountId,
-    /// The name mail goes out with, or empty.
-    name: SharedString,
-    /// What the sidebar calls it.
-    label: SharedString,
-    email: SharedString,
-    trouble: Option<SharedString>,
-}
-
-impl AccountCard {
-    fn title(&self) -> &SharedString {
-        match self.label == self.email && !self.name.is_empty() {
-            true => &self.name,
-            false => &self.label,
-        }
-    }
-
-    fn avatar(&self) -> Avatar {
-        Avatar::new(self.title(), &self.email)
-    }
-
-    /// The address under the title, unless it is the title.
-    fn address(&self) -> Option<SharedString> {
-        (*self.title() != self.email).then(|| self.email.clone())
-    }
-
-    fn spoken(&self) -> SharedString {
-        [Some(self.title().clone()), self.address(), self.trouble.clone()]
-            .into_iter()
-            .flatten()
-            .map(String::from)
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into()
-    }
-
-    fn render(&self, cx: &App) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
-        let line = |text: SharedString| {
-            div()
-                .truncate()
-                .text_role(TextRole::Chrome)
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        h_flex().gap(space.md).py(space.sm).child(self.avatar()).child(
-            v_flex()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_role(TextRole::List)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.title().clone()),
-                )
-                .children(self.address().map(line))
-                .children(self.trouble.clone().map(line)),
-        )
     }
 }
 
@@ -4513,6 +4568,52 @@ mod tests {
         cx.update_window(demo.window, |_, window, cx| window.press(key, cx))
             .unwrap();
         cx.run_until_parked();
+    }
+
+    /// The images in the draft a reply to a message with a `cid:` banner opens with.
+    async fn images_in_a_reply(cx: &mut TestAppContext, compose_plain: bool) -> Vec<String> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        crate::demo::deliver(&mut store, crate::demo::PHOTOS).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.compose_plain = compose_plain, cx)
+        })
+        .unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, cx| {
+                    list.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                });
+                inbox.show_selected(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.answer(Answer::Reply, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let compose = view.read(cx).compose().expect("the compose pane is open");
+            let draft = compose.read(cx).draft(cx);
+            assert!(draft.quoted_html.contains("cid:banner@lisbon"));
+            draft.inline.into_iter().map(|image| image.content_id).collect()
+        })
     }
 
     #[gpui_kit::test]
@@ -5686,7 +5787,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_mailbox_with_no_rows_shows_loading_rows_only_while_sync_fetches_it(cx: &mut TestAppContext) {
+    async fn an_empty_folder_gives_way_to_loading_rows_only_while_sync_fetches_it(cx: &mut TestAppContext) {
         use gpui_kit::test::TestQueryExt as _;
 
         let demo = Demo::open(cx, 0).await;
@@ -5713,7 +5814,7 @@ mod tests {
                     .count();
                 let height =
                     theme::message_row_height(engine::Density::Comfortable).to_pixels(window.rem_size());
-                let empty = window.try_find_by_label("No drafts").is_some();
+                let empty = window.try_find_by_label("Nothing half-written.").is_some();
                 (rows, bars, height, empty)
             })
             .unwrap()
@@ -5827,9 +5928,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_offline_account_shows_a_strip_under_the_list_header_whose_retry_wakes_sync(
-        cx: &mut TestAppContext,
-    ) {
+    async fn an_offline_account_shows_a_strip_whose_retry_wakes_sync_and_says_so(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -5885,23 +5984,24 @@ mod tests {
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
                 let status = mail.read(cx).accounts()[0].status.clone();
-                (status, window.try_find("sync-strip").is_some())
+                (status, window.find("retry-sync").label().map(str::to_owned))
             })
             .unwrap();
         drop(silent);
-        assert_eq!(
-            strip.label(),
-            Some("Offline · changes will sync when 127.0.0.1 is back")
-        );
+        assert_eq!(strip.label(), Some("Offline. Your changes are kept."));
         assert!(
             strip.bounds().top() >= header.bottom(),
             "{strip:?} under {header:?}"
         );
-        assert_eq!((status, after), (Status::Syncing, false), "Retry wakes the sync");
+        assert_eq!(
+            (status, after.as_deref()),
+            (Status::Syncing, Some("Trying…")),
+            "Retry wakes the sync and says so"
+        );
     }
 
     #[gpui_kit::test]
-    async fn a_refused_password_shows_a_strip_whose_button_opens_the_account_dialog(cx: &mut TestAppContext) {
+    async fn a_refused_password_shows_a_strip_whose_button_asks_for_a_new_one(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         demo.mail.update(cx, |mail, cx| {
             let account = mail.accounts()[0].account.id;
@@ -5919,18 +6019,19 @@ mod tests {
         cx.update_window(demo.window, |_, window, cx| window.click("update-password", cx))
             .unwrap();
         cx.run_until_parked();
-        let (dialog, form) = cx
+        let title = cx
             .update_window(demo.window, |_, window, cx| {
                 window.render_frame(cx);
-                (
-                    window.has_active_dialog(cx),
-                    window.try_find("setup-form").is_some(),
-                )
+                window.try_find("page-title")
             })
             .unwrap();
+        let title = title.expect("the page for a new password");
         assert_eq!(
-            (strip.label(), dialog, form),
-            (Some("The server refused the password"), true, true)
+            (strip.label(), title.label()),
+            (
+                Some("The server refused the password"),
+                Some("Update the password")
+            )
         );
     }
 
@@ -6244,6 +6345,16 @@ mod tests {
             (draft.account, draft.from.email.as_str()),
             (AccountId(2), "lunch@example.org")
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_carries_the_images_its_quote_shows(cx: &mut TestAppContext) {
+        assert_eq!(images_in_a_reply(cx, false).await, ["banner@lisbon"]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_reply_carries_none_of_the_quoted_images(cx: &mut TestAppContext) {
+        assert!(images_in_a_reply(cx, true).await.is_empty());
     }
 
     #[gpui_kit::test]

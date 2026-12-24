@@ -11,15 +11,16 @@ use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
-use crate::components::{EmptyState, LoadingRows, MessageRow};
+use crate::components::{LoadingRows, MessageRow};
 use crate::mail::Mail;
+use crate::quiet::Quiet;
 use crate::{dates, labels, theme};
 
 const PAGE: usize = 50;
@@ -84,7 +85,6 @@ impl Render for DragPreview {
     }
 }
 
-type ClearSearch = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Fills the context menu of the rows it acts on: the one clicked, or every marked one when that
 /// is marked.
 type RowMenu = Rc<dyn Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu>;
@@ -107,10 +107,8 @@ pub(crate) enum Rows {
 pub(crate) enum Empty {
     /// Its rows are still to come: an account listed is syncing.
     Loading,
-    /// Inbox zero.
-    Zero,
-    /// Any other mailbox, in one sentence.
-    Folder(SharedString),
+    /// It holds no mail, which the inbox says in place of the reader or over the whole sheet.
+    Quiet(Quiet),
 }
 
 /// What a mark is kept under: the thread in a mailbox, whose newest message changes as mail
@@ -157,7 +155,6 @@ impl Rows {
 
 pub(crate) struct ThreadList {
     mail: Entity<Mail>,
-    clear_search: ClearSearch,
     row_menu: RowMenu,
     rows: Rows,
     /// What the mailbox listed shows while it has no rows.
@@ -180,12 +177,10 @@ pub(crate) struct ThreadList {
 impl ThreadList {
     pub(crate) fn new(
         mail: Entity<Mail>,
-        clear_search: impl Fn(&mut Window, &mut App) + 'static,
         row_menu: impl Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu + 'static,
     ) -> Self {
         Self {
             mail,
-            clear_search: Rc::new(clear_search),
             row_menu: Rc::new(row_menu),
             rows: Rows::Nothing,
             empty: Empty::Loading,
@@ -459,6 +454,15 @@ fn row_under(name: String, person: Option<&Address>, row: &ThreadRow, date: Stri
         .flagged(row.flagged)
 }
 
+/// `row`, `height` tall, with only `left` of it still showing as it closes.
+fn closing_row(row: MessageRow, left: Pixels, height: Pixels) -> Div {
+    div()
+        .w_full()
+        .h(left)
+        .overflow_hidden()
+        .child(div().h(height).flex_shrink_0().child(row))
+}
+
 impl ListDelegate for ThreadList {
     type Item = ListItem;
 
@@ -580,41 +584,39 @@ impl ListDelegate for ThreadList {
             .row
             .date
             .map_or_default(|date| dates::short(date, now, &zone));
-        let ghost = div()
-            .absolute()
-            .bottom(relative(1.))
-            .left_0()
-            .w_full()
-            .h(left)
-            .overflow_hidden()
-            .child(
-                div()
-                    .h(height)
-                    .flex_shrink_0()
-                    .child(self.listed_row(&leaving.row, date).density(density)),
-            );
-        Some(item.child(ghost))
+        let ghost = closing_row(self.listed_row(&leaving.row, date).density(density), left, height);
+        Some(item.child(ghost.absolute().bottom(relative(1.)).left_0()))
     }
 
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
-        let empty: AnyElement = match (&self.rows, &self.empty) {
-            (Rows::Snoozed(_), _) => {
-                EmptyState::empty("Nothing is snoozed. Press B to snooze a thread.").into_any_element()
-            }
-            (Rows::Scheduled(_), _) => EmptyState::empty("Nothing is scheduled.").into_any_element(),
-            (Rows::Found(..), _) => {
-                let clear_search = self.clear_search.clone();
-                EmptyState::empty("No messages match.")
-                    .action("clear-search", "Clear search", move |_, window, cx| {
-                        clear_search(window, cx);
-                    })
-                    .into_any_element()
-            }
-            (_, Empty::Loading) => LoadingRows::new(crate::settings::density(cx)).into_any_element(),
-            (_, Empty::Zero) => EmptyState::zero("Archived mail is in Archive").into_any_element(),
-            (_, Empty::Folder(sentence)) => EmptyState::empty(sentence.clone()).into_any_element(),
+    /// Loading rows, or nothing: the inbox says why there is no mail. The last row to leave closes
+    /// here when the pointer sent it away.
+    fn render_empty(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
+        if self.empty == Empty::Loading && !self.searching() {
+            return LoadingRows::new(crate::settings::density(cx)).into_any_element();
+        }
+        let Some(leaving) = self
+            .leaving
+            .as_ref()
+            .filter(|_| !window.last_input_was_keyboard())
+        else {
+            return div().into_any_element();
         };
-        empty
+        let elapsed = leaving.since.elapsed();
+        if elapsed < COLLAPSE {
+            window.request_animation_frame();
+        }
+        let density = crate::settings::density(cx);
+        let height = theme::message_row_height(density).to_pixels(window.rem_size());
+        let date = leaving
+            .row
+            .date
+            .map_or_default(|date| dates::short(date, self.now, &self.zone));
+        closing_row(
+            self.listed_row(&leaving.row, date).density(density),
+            height * collapse_left(elapsed, cx.reduce_motion()),
+            height,
+        )
+        .into_any_element()
     }
 
     fn set_selected_index(

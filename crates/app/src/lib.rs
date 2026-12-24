@@ -1,5 +1,8 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
+pub mod account_menu;
+pub mod account_page;
+pub mod account_trouble;
 pub mod agents;
 mod assets;
 mod attachments;
@@ -25,6 +28,7 @@ pub mod onboarding;
 pub mod openpgp;
 mod palette;
 pub mod profile;
+mod quiet;
 mod reader;
 mod recipients;
 pub mod settings;
@@ -66,6 +70,7 @@ pub fn init(cx: &mut App) {
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
+    account_page::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);

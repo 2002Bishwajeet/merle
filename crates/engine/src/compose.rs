@@ -35,7 +35,8 @@ pub struct InlineImage {
     pub content_id: String,
     pub name: String,
     pub content_type: String,
-    /// Shared, so the copies of the draft made to keep, save and send it don't copy the image.
+    /// Shared, so the copies of the draft made to keep, save and send it don't copy the image. A
+    /// UniFFI export maps it as a bytes custom type (ADR-0005).
     pub data: Arc<[u8]>,
 }
 

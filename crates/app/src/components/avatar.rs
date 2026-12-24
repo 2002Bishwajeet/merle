@@ -12,6 +12,7 @@ pub struct Avatar {
     initial: SharedString,
     tint: usize,
     diameter: Rems,
+    text: TextRole,
 }
 
 impl Avatar {
@@ -21,6 +22,7 @@ impl Avatar {
             initial: initial(name),
             tint: tint(address),
             diameter: theme::avatar_size(),
+            text: TextRole::Chrome,
         }
     }
 
@@ -28,6 +30,12 @@ impl Avatar {
     pub fn diameter(mut self, diameter: Rems) -> Self {
         self.diameter = diameter;
         self
+    }
+
+    /// Draws the avatar at `diameter` with its initial at `text`'s size, for a large one.
+    pub(crate) fn large(mut self, diameter: Rems, text: TextRole) -> Self {
+        self.text = text;
+        self.diameter(diameter)
     }
 }
 
@@ -61,7 +69,7 @@ impl RenderOnce for Avatar {
             .bg(theme::label_tint(theme, self.tint))
             .border_1()
             .border_color(theme.border)
-            .text_role(TextRole::Chrome)
+            .text_role(self.text)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)
             .child(self.initial)

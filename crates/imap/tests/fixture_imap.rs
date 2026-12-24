@@ -155,6 +155,21 @@ async fn sign_in_refuses_a_tls_mode_it_does_not_support() {
 }
 
 #[tokio::test]
+async fn a_server_whose_certificate_nobody_vouches_for_is_told_from_one_that_is_down() {
+    if !fresh_fixture() {
+        return;
+    }
+    let result = imap::sign_in(
+        &account(TlsMode::Implicit),
+        &password(fixture::ALICE.password),
+        imap::web_tls(),
+        SIGN_IN,
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Certificate(_))), "{:?}", result.err());
+}
+
+#[tokio::test]
 async fn sign_in_to_a_server_that_never_answers_times_out() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = engine::Account {

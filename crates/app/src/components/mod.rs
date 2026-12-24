@@ -1,24 +1,33 @@
 //! The mail components every screen composes, drawn from the product theme (#18).
 //! `gallery` shows each of them in each state.
 
+mod address;
 mod avatar;
 mod body_notice;
 mod empty_state;
 mod loading;
 mod mailbox_row;
 mod message_row;
+mod page;
 mod reader_header;
 mod step;
+mod sync_strip;
 mod toolbar_button;
 mod undo_toast;
 
+pub(crate) use address::{address_line, address_lines};
 pub use avatar::Avatar;
 pub use body_notice::BodyNotice;
 pub use empty_state::EmptyState;
 pub use loading::{LoadingRows, loading_bar};
 pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
+pub(crate) use page::{
+    choice, choices, error_line, labelled_field, note_card, page_button, page_cancel, page_field,
+    page_heading, small_button,
+};
 pub use reader_header::{ReaderHeader, Signature, Trust};
 pub(crate) use step::{muted_line, step_button, step_heading};
+pub(crate) use sync_strip::{FetchLine, SyncStrip};
 pub use toolbar_button::ToolbarButton;
 pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast};

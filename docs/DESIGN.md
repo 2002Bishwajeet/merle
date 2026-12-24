@@ -39,7 +39,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ```
 
 - **Frame.** The top bar and sidebar share one `frame` with no rule between them. The sheet butts against both and is inset 8 px from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow.
-- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button: the shown account's avatar (28 px). Its menu lists every account by avatar, name and address, with a line for any trouble; picking one shows its Inbox, and `Add account` follows. Settings is not in it: the sidebar has it. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
+- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button: the shown account's avatar (32 px) in a 40 px hit area, whose ring is `active` on hover. An 8 px `error` dot in a `frame` ring sits on it while that account needs the user (a refused password, sign-in or certificate, no password, sync stopped), never for a server out of reach; the tooltip says the address and what is wrong. Its menu (320 px) starts with that account: a 56 px avatar, the name at 16/24, the address, and any trouble in words with the button that ends it. The other accounts follow in 52 px rows with a 32 px avatar, their trouble in place of the address, and `Add account` comes last: the only place in the mail that adds one. Picking an account shows its Inbox. A long address is shortened before the @, never in its domain. Settings is not in the menu: the sidebar has it. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
 - **Sidebar (232 px).**
   - A `Compose` button (40 px, `C`) in `cta` with `cta-ink` at the top.
   - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
@@ -106,12 +106,24 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ## Settings
 
 - It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area**: Accounts, Appearance, Notifications, Compose, Encryption, Agents, About. The area's name is the view's title at 24/600, and Esc returns to the mail.
-- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below.
+- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below. Below 1000 px of window width the label sits over its panel, 12 px apart.
 - **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
-- **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
-- **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
+- **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a page with one Save.
+- **Accounts** has no label column: one column of at most 720 px, inset 56 px. Each account is a row of at least 72 px over a 1 px `line` rule: a 40 px avatar, the name and address, and under them when it was last updated, or what stops it in words with its fix as a small outline button on the same row (`Update password`, `Sign in again`, `Try again`). The `⋯` menu tests the connection, opens the account's form, renames it in its row (Return saves, Esc keeps the old name) and removes it. `Add account` is the last row. Then Downloads, and Junk mail: two switches, or a table of them once there are several accounts.
+- **Destruction** (Remove account) comes last in the account's `⋯` menu, apart and in `error`. It is confirmed by a dialog that names the object, with a solid `error` button.
 - Fingerprints and keys are in monospace.
 - **macOS app menu.** About Merle opens the system's About panel (icon, name, version, tagline, licence), never Settings. Check for Updates… answers in a system dialog. Both leave the window's screen as it is, so neither skips the onboarding (owner, 24 Dec 2026).
+
+## Adding another account
+
+Adding an account to those there is a page on the sheet, with the top bar and the sidebar kept, not a dialog (owner, 24 Dec 2026). It is a 440 px column, 56 px from the sheet's left and 80 px from its top, under a quiet way back that names where it leads ("Mail", "Accounts", "Address"); Esc goes the same way. Each page asks one thing, its title in `view title`. Beside it, from 1200 px wide, sits one small etching: the arches of Meryon's *Le Petit Pont* in `cta` ink, with no caption. A page with the server fields has no etching. Text fields are `field` with a 10 px radius and a 2 px edge, `cta` while typed in and `error` when wrong: 52 px where the page has one, 40 px in a form. Buttons are 40 px, 24 px below; a busy one turns `field` with `mute` text ("Looking up…").
+
+1. **Which address?** The field, "Merle looks up only the part after the @.", `Continue`. An address without an @ stays as typed, with what is missing under it.
+2. **Sign in to example.org.** The address with its avatar, the servers found and `Change`, which opens their fields; then the app password and `Sign in`. A refused password is kept and stays selected for typing over, with the server's name in the error. A server that can't be reached, or whose certificate doesn't pass the check, is said in a card above the password with `Details`, and the button becomes `Try again`; nothing skips the certificate check. Servers found over plain HTTP or guessed from DNS are listed in such a card with a checkbox to tick before anything is sent. When nothing was found, the page is a form: IMAP beside SMTP, an error under both columns.
+3. **Sign in with Google** (or Microsoft, in a build with its client). One paragraph and `Continue to Google`; while the browser is open, `Cancel` too.
+4. **ada@example.org is in Merle.** The first sync at its true ratio and `Open inbox`, focused. Under a rule, encrypted mail: `Create a key`, or `Use my own…` in Settings › Encryption.
+
+`Edit account` and `Update the password` are the same pages without the etching. They belong to Settings › Accounts and lead back there. A page can't be left while a password is being checked, only while the browser is open.
 
 ## Onboarding
 
@@ -205,14 +217,21 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 ## States
 
-- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader, and no toolbar, since there is no mail to act on.
-- **No selection.** The reader is blank apart from a `mute` key hint ("J K to move · Enter to open").
-- **Inbox zero.** "You're all caught up" at 16/500 and one `mute` line ("Archived mail is in Archive"). No illustration, no confetti.
-- **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line shows true counts ("Fetching Inbox · 3,120 of 5,040"). It is never "No messages here." while syncing.
+- **Empty folder** (owner, 24 Dec 2026). The page takes the whole sheet, without list, header or toolbar, since there is no mail to act on.
+  - The headline is `ViewTitle` at 56 px from the left and 64 px from the top ("Nothing half-written."). One `mute` line 8 px below says what lands there or how to put it there, at most 340 px wide and broken by hand.
+  - One object cut out of an etching by Meryon stands at the right, in `cta`: its middle 266 px from the right and 346 px from the top. Below 1000 px wide it draws at 85%, 206 and 350 px in. Snoozed and Scheduled share the clock tower; Sent has the bridge's arch, Drafts the unfinished tracery, Archive two towers, Junk the chimera, Trash the smoke (sources in `docs/brand/BRAND.md`).
+  - One of the user's own folders says "Nothing in Receipts." and has no line and no picture. So does a server folder called Outbox: it is not Merle's own send queue.
+  - A folder never fetched says "Not fetched yet.", not that it is empty.
+  - The words live in `crates/app/src/quiet.rs`. Each must stay true of what the app does.
+- **No selection.** The reader is blank apart from a `mute` key hint ("J and K move, Enter opens.").
+- **Empty Inbox.** The sidebar, list and reader stay as they are, as mail is about to land in them. "No mail waiting." sits where a subject would be in the reader, over "What you kept is in Archive." when Archive holds mail, with a small flock of birds below. With one pane the same goes under the list header. No confetti.
+- **Search without a match.** In place of the rows: "Nothing for “query”", where the search has looked, then `Search on server` and `Clear`.
+- **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line over a 2 px `cta` bar shows true counts ("Fetching Inbox · 3,120 of 5,040"). Once there are rows it says "3,120 of 5,040, you can start reading". Later syncs, which fetch a few letters, don't show it. It is never "No messages here." while syncing.
 - **Loading.** The final layout, with each value replaced by a flat `field` bar at its real size and rows at their real pitch. No shimmer, and no shift when the data lands.
 - **Error.** Inside the block that failed, never full-screen: one sentence saying what failed and when it was last good, and a `Retry` text button. `error` only on a small icon.
-- **Offline.** A thin, neutral strip under the list header ("Offline · changes will sync when mail.example.com is back · Retry") and a glyph on the account. Never red.
-- **Login refused.** The same strip, with `Update password` opening the account dialog.
+- **Offline.** A neutral strip under the list header, 36 px high on `field` with a 10 px radius ("Offline. Your changes are kept."), a `Retry` that says "Trying…" while it tries, and a glyph on the account. The strip's tooltip names the server; where several accounts are listed together the strip names the account. Over an empty folder it sits above the headline. Never red.
+- **Certificate refused.** The offline strip, saying "imap.example.com can't prove who it is", with `Retry`. Nothing is sent to such a server.
+- **Login refused.** The same strip with an `error` key, and `Update password` opening the page that asks for a new one.
 
 ## Motion
 
@@ -224,6 +243,7 @@ Allowed:
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).
 - **Overlays.** The palette, pickers and menus use a 100 ms fade and scale from 98%.
+- **The last letter leaving.** The empty folder's etching fades in (200 ms). A folder that was already empty shows it at once.
 - **Onboarding.** A step's content fades in rising 12 px (200 ms, ease-out); the art panel's print cross-fades into the next step's (450 ms).
 
 Banned:
