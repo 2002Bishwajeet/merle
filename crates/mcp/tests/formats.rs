@@ -563,7 +563,7 @@ async fn an_inline_image_goes_by_cid_however_its_address_is_written() {
 }
 
 #[tokio::test]
-async fn a_revision_that_leaves_an_image_unheld_or_unshown_is_refused() {
+async fn a_revision_that_leaves_an_image_unheld_is_refused() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let created = call(

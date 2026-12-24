@@ -299,11 +299,14 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     })
 }
 
-/// The demo send's body, as an agent writes it with format `markdown`.
+/// The demo send's body, as an agent writes it with format `markdown`: taller than its approval
+/// card at [`window_size`](crate::theme::window_size), so Approve waits until it is scrolled to its end.
 #[cfg(any(test, feature = "driver"))]
 const DEMO_NOTES: &str = "Hi Grace,\n\nHere are the notes from Tuesday's review:\n\n\
     - The release moves to the **14th**.\n\
-    - The migration guide needs *one more pass*.\n\n\
+    - The migration guide needs *one more pass*.\n\
+    - Ada writes the release notes.\n\
+    - Alan checks the installers.\n\n\
     The full list is on [the wiki](https://wiki.example.org/release).\n\nThanks,";
 
 /// A send an agent asks for, as the driver's `agent-send` command makes one: to grace@ from the
