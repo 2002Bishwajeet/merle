@@ -6914,15 +6914,9 @@ mod tests {
         assert_eq!(shown, (false, false));
     }
 
-    /// An inbox on a demo account whose server accepts connections and never answers.
-    async fn inbox_on_a_silent_server(
+    #[gpui_kit::test]
+    async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
         cx: &mut TestAppContext,
-    ) -> (
-        std::net::TcpListener,
-        tempfile::TempDir,
-        Entity<Mail>,
-        gpui_kit::AnyWindowHandle,
-        AccountId,
     ) {
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -6956,14 +6950,6 @@ mod tests {
             })
         });
         let (window, _) = opening.await.expect("open the inbox window");
-        (silent, directory, mail, window, id)
-    }
-
-    #[gpui_kit::test]
-    async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
-        cx: &mut TestAppContext,
-    ) {
-        let (silent, _directory, mail, window, id) = inbox_on_a_silent_server(cx).await;
         let offline = SyncEvent::Retrying {
             after: Duration::from_secs(60),
             error: Error::Network("connection refused".into()),
@@ -7108,7 +7094,38 @@ mod tests {
 
     #[gpui_kit::test]
     async fn the_strip_of_a_stopped_or_passwordless_account_leaves_once_it_syncs(cx: &mut TestAppContext) {
-        let (silent, _directory, mail, window, id) = inbox_on_a_silent_server(cx).await;
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let id = crate::demo::seed(&mut store, 3).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = silent.local_addr().unwrap().port();
+        store.save_account(&account).unwrap();
+        drop(store);
+        profile
+            .passwords
+            .set(&account.host, &account.username, "secret")
+            .unwrap();
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the inbox window");
         let report = |cx: &mut TestAppContext, status| {
             mail.update(cx, |mail, cx| {
                 mail.set_status(id, status);
