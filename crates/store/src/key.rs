@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -63,12 +63,9 @@ impl Key {
     pub(crate) fn pragma(&self) -> Zeroizing<String> {
         let mut sql = Zeroizing::new(String::with_capacity(2 * KEY_LEN + 32));
         sql.push_str("PRAGMA key = \"x'");
-        sql.extend(
-            self.0
-                .iter()
-                .flat_map(|byte| [byte >> 4, byte & 0xf])
-                .filter_map(|digit| char::from_digit(digit.into(), 16)),
-        );
+        for byte in &self.0 {
+            write!(sql, "{byte:02x}").expect("writing to a String never fails");
+        }
         sql.push_str("'\";");
         sql
     }
@@ -438,7 +435,7 @@ impl KeySource for TestKey {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::sealed::tests::Server;
+    use crate::sealed::tests::{Server, rotates_to};
 
     /// Runs `check` with passwords in a keyring, then with passwords sealed under a server's root key.
     fn on_each_backend(check: impl Fn(Passwords)) {
@@ -646,14 +643,10 @@ pub(crate) mod tests {
     #[test]
     fn an_oauth_account_signs_in_with_the_refresh_token_in_passwords_and_saves_a_rotated_one_there() {
         on_each_backend(|passwords| {
-            let endpoint = engine::testing::TokenEndpoint::start(vec![(
-                200,
-                engine::testing::TokenEndpoint::tokens("access", Some("rotated"), 3600),
-            )]);
+            let (endpoint, client) = rotates_to("rotated");
             passwords.set("imap.example.com", "ada", "first").unwrap();
             let mut account = account(1);
             account.oauth = Some(Provider::Google);
-            let client = engine::testing::test_client(&endpoint);
             let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
             else {
                 panic!("an OAuth account signs in with a grant");

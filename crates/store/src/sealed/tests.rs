@@ -123,7 +123,7 @@ fn swap_two_rows(store: &Store, passwords: &Passwords, ada: &str, grace: &str) {
 }
 
 /// The token endpoint of a provider that answers one refresh with `token`.
-fn rotates_to(token: &str) -> (TokenEndpoint, Client) {
+pub(crate) fn rotates_to(token: &str) -> (TokenEndpoint, Client) {
     let endpoint = TokenEndpoint::start(vec![(200, TokenEndpoint::tokens("access", Some(token), 3600))]);
     let client = test_client(&endpoint);
     (endpoint, client)
