@@ -59,10 +59,10 @@ use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
-    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NewestMessage,
+    NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread,
+    PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry,
+    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -190,6 +190,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
     ]);
 }
 
@@ -799,7 +800,6 @@ impl Inbox {
                 }
                 _ => None,
             };
-            let collapsing = gone.is_some();
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
@@ -816,6 +816,9 @@ impl Inbox {
                     .collect();
                 (first, rows)
             });
+            let offset_makes_up_for = |at| drawn.as_ref().is_some_and(|&(first, _)| at < first);
+            let gone = gone.filter(|&(at, _)| !offset_makes_up_for(at));
+            let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows, days);
             list.delegate_mut().empty = empty;
             list.delegate_mut().outgoing = outgoing;
@@ -1533,27 +1536,33 @@ impl Inbox {
     ) {
         match event {
             ListEvent::Select(_) => self.picked(window, cx),
-            ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
-                self.edit_scheduled(window, cx);
-            }
-            ListEvent::Confirm(_) => {
-                let marking = self.list.read(cx).delegate().checked_count() > 0;
-                if !marking {
-                    self.opened = None;
-                }
-                self.show_selected(cx);
-                if !marking && self.opens_as_draft(cx) {
-                    self.edit_draft(&EditDraft, window, cx);
-                    return;
-                }
-                if !marking {
-                    self.uncover_reader(window, cx);
-                }
-                self.open_reader(window, cx);
-                self.mark_shown_read(window, cx);
-            }
+            ListEvent::Confirm(_) => self.open_selected(window, cx),
             ListEvent::Cancel => self.show_selected(cx),
         }
+    }
+
+    /// Opens the selected row, as Enter or a click asks: a thread at its newest message, whatever
+    /// message of it was shown. A click with a modifier only marks rows, and leaves that message.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.edit_scheduled(window, cx);
+            return;
+        }
+        let modifiers = window.modifiers();
+        if !modifiers.shift && !modifiers.secondary(cx) {
+            self.opened = None;
+        }
+        self.show_selected(cx);
+        let marking = self.list.read(cx).delegate().checked_count() > 0;
+        if !marking && self.opens_as_draft(cx) {
+            self.edit_draft(&EditDraft, window, cx);
+            return;
+        }
+        if !marking {
+            self.uncover_reader(window, cx);
+        }
+        self.open_reader(window, cx);
+        self.mark_shown_read(window, cx);
     }
 
     /// Opens the list row after the selected one, or with `next` false the one before it, leaving
@@ -1629,6 +1638,7 @@ impl Inbox {
                 self.mark_shown_read(window, cx);
             }
             &ReaderEvent::Step { next } => self.step(next, window, cx),
+            ReaderEvent::Newest => self.open_selected(window, cx),
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
                 let saved = self
                     .mail
@@ -5322,13 +5332,17 @@ fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow,
 }
 
 /// Which row drawn holds the list in place, and where it is listed now, from where each row drawn is
-/// now: the first with another of them still right under it. One that moved alone, as a thread
-/// does when a reply arrives, has none.
+/// now: the first of the longest run still listed one right under another. Replies lift threads to
+/// the top, sometimes a few together, so of runs as long it is the one listed furthest down.
 fn steady_row(now: &[Option<usize>]) -> Option<(usize, usize)> {
-    let listed = || now.iter().enumerate().filter_map(|(at, row)| Some((at, (*row)?)));
-    listed()
-        .find(|&(at, row)| now[at..].contains(&Some(row + 1)))
-        .or_else(|| listed().next())
+    let run = |at: usize, first: usize| {
+        let rows = now[at..].iter().flatten();
+        rows.fold(first, |next, &row| if row == next { next + 1 } else { next }) - first
+    };
+    now.iter()
+        .enumerate()
+        .filter_map(|(at, row)| Some((at, (*row)?)))
+        .max_by_key(|&(at, row)| (run(at, row), row))
 }
 
 /// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
@@ -5352,7 +5366,7 @@ mod tests {
     use crate::onboarding::Step as OnboardingStep;
 
     #[test]
-    fn rows_gained_above_follow_the_rows_drawn_that_stayed_together() {
+    fn rows_gained_above_follow_the_longest_run_of_rows_drawn() {
         let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
         assert_eq!(
             (
@@ -5361,8 +5375,9 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0.)
         );
     }
 
@@ -5998,6 +6013,41 @@ mod tests {
                 email: "grace@example.org".into()
             }]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn open_settings_beside_a_lapsed_key_leads_to_encryption_and_a_new_key_clears_the_note(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 0).await;
+        let owner = demo.mail.update(cx, |mail, _| {
+            let owner = mail.accounts()[0].account.identities.default_identity().address();
+            mail_pgp::testing::TestKey::new(&[&owner.email])
+                .certify(1, Some(10))
+                .save(&mut crate::openpgp::Keys(mail.store_mut()));
+            owner
+        });
+        demo.press(cx, "c");
+        let state = |cx: &mut TestAppContext| {
+            let noted = cx
+                .update_window(demo.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("compose-key-note").is_some()
+                })
+                .unwrap();
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let area = inbox.settings().map(|settings| settings.read(cx).area());
+                (inbox.compose().map(Entity::entity_id), area, noted)
+            })
+        };
+        let (draft, _, lapsed) = state(cx);
+        click(&demo, cx, "compose-key-settings");
+        let (_, area, _) = state(cx);
+        demo.mail.update(cx, |mail, _| mail.generate_key(&owner).unwrap());
+        demo.press(cx, "escape");
+        assert_eq!((lapsed, area), (true, Some(Area::Encryption)));
+        assert_eq!((draft.is_some(), state(cx)), (true, (draft, None, false)));
     }
 
     #[gpui_kit::test]
