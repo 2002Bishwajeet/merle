@@ -2881,8 +2881,8 @@ mod tests {
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Entity, InputEvent as _, KeyContext, OperatingSystem, ScrollDelta, ScrollEvent, TestAppContext,
-        WindowBounds, WindowOptions, point,
+        AnyWindowHandle, Bounds, Entity, InputEvent as _, KeyContext, OperatingSystem, ScrollDelta,
+        ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point,
     };
 
     use super::*;
@@ -3424,7 +3424,10 @@ mod tests {
                 (
                     key.join("-"),
                     window.find(("truncated-notice", 1u64)).label().map(str::to_owned),
-                    window.find(("message-body", 1u64)).description().map(str::to_owned),
+                    window
+                        .find(("message-body", 1u64))
+                        .description()
+                        .map(str::to_owned),
                 )
             })
             .unwrap();
