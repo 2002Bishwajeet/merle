@@ -4306,7 +4306,10 @@ pub(crate) mod tests {
         server.change_uid_validity("INBOX").unwrap();
         let message = first_synced(&server, &mut store, account.id);
         server
-            .deliver("INBOX", b"From: <bob@example.org>\r\nSubject: Lunch\r\n\r\nLunch?")
+            .deliver(
+                "INBOX",
+                b"From: <bob@example.org>\r\nSubject: Lunch\r\n\r\nLunch?",
+            )
             .unwrap();
         first_synced(&server, &mut store, account.id);
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
