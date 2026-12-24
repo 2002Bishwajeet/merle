@@ -1052,7 +1052,6 @@ impl<C: Connect> MailServer<C> {
             forget(store, kept);
             return Err(why);
         }
-        // Saving it would put the clear text on the server.
         if draft.encrypt {
             store.delete_draft_saves(account.id, draft.id)
         } else {

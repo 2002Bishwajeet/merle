@@ -1642,14 +1642,13 @@ impl Mail {
         let accounts: Vec<_> = self.accounts.iter().map(|state| state.account.id).collect();
         for account in accounts {
             self.sync_now(account, Wake::Everything, cx);
-            self.show_checking_if(account, true);
+            self.show_checking(account);
         }
     }
 
-    /// Says `account` is looking for new mail, if `asked` and it is syncing.
-    fn show_checking_if(&mut self, account: AccountId, asked: bool) {
+    fn show_checking(&mut self, account: AccountId) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
-            state.checking = asked && state.status == Status::Syncing;
+            state.checking = state.status == Status::Syncing;
         }
     }
 
@@ -1697,14 +1696,13 @@ impl Mail {
         let state = &mut self.accounts[index];
         state.worker = None;
         let id = state.account.id;
-        let Account { host, username, .. } = state.account.clone();
+        let (host, username) = (state.account.host.clone(), state.account.username.clone());
         let passwords = self.profile.passwords.clone();
         self.set_status(id, Status::Syncing);
         let reading = cx.background_spawn(async move { passwords.get(&host, &username) });
         cx.spawn(async move |this, cx| {
             let password = reading.await;
             this.update(cx, |this, cx| {
-                // Removed, or started by an edit or a new sign-in, while the keyring was asked.
                 let Some(index) = this.accounts.iter().position(|state| {
                     state.account.id == id && state.status == Status::Syncing && state.worker.is_none()
                 }) else {
@@ -1714,7 +1712,9 @@ impl Mail {
                     Ok(Some(password)) => {
                         let checking = this.accounts[index].checking;
                         this.start(index, password);
-                        this.show_checking_if(id, checking);
+                        if checking {
+                            this.show_checking(id);
+                        }
                     }
                     Ok(None) => this.set_status(id, Status::NoPassword),
                     Err(error) => this.set_status(id, Status::Stopped(error.to_string())),
@@ -2244,7 +2244,7 @@ impl Mail {
                 Report::Checking(account) => {
                     changed = true;
                     self.set_status(account, Status::Syncing);
-                    self.show_checking_if(account, true);
+                    self.show_checking(account);
                 }
                 Report::Stopped(account, status) => {
                     changed = true;
