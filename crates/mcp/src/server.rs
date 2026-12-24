@@ -11,8 +11,8 @@ use engine::{
     LocalDraft, MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
 };
 use mail_mime::{
-    AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
-    parse, sanitize_agent_html, written_text,
+    AgentText, Draft, MAX_AGENT_HTML_BYTES, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address,
+    markdown_to_html, parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -1999,22 +1999,23 @@ fn written(
 }
 
 /// `html` sanitised, and the plain text of what is left of it, so neither part says what the
-/// other doesn't. Refused when it is too long for the reader to show whole.
+/// other doesn't. Refused when it is over [`MAX_AGENT_HTML_BYTES`], before it is cleaned, or when
+/// cleaning makes it too long for the reader to show whole.
 fn formatted(html: &str) -> Result<(String, Option<String>), String> {
-    check_html(html)?;
-    let clean = sanitize_agent_html(html);
-    check_html(&clean)?;
-    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
-}
-
-fn check_html(html: &str) -> Result<(), String> {
-    if html.len() > MAX_HTML_BYTES {
+    if html.len() > MAX_AGENT_HTML_BYTES {
         return Err(format!(
-            "The body may come to at most {} MB of HTML. Write less.",
+            "The body may come to at most {} KiB of HTML. Write less.",
+            MAX_AGENT_HTML_BYTES >> 10
+        ));
+    }
+    let clean = sanitize_agent_html(html);
+    if clean.len() > MAX_HTML_BYTES {
+        return Err(format!(
+            "The body, cleaned, comes to over {} MB of HTML. Write less.",
             MAX_HTML_BYTES >> 20
         ));
     }
-    Ok(())
+    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
 }
 
 fn check_body(body: &str) -> Result<(), String> {
@@ -2074,7 +2075,7 @@ mod tests {
         let quotes = "\"".repeat(DRAFT_BODY_MAX_CHARS);
         assert_eq!(
             written(Some(&quotes), Format::Markdown, None),
-            Err("The body may come to at most 2 MB of HTML. Write less.".to_owned())
+            Err("The body may come to at most 128 KiB of HTML. Write less.".to_owned())
         );
     }
 
