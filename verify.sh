@@ -40,7 +40,8 @@ dry=$(mktemp -d)
 mkdir "$dry/src"
 touch "$dry/src/lib.rs"
 printf '[package]\nname = "dry-run"\nversion = "0.0.0"\nedition = "2024"\nlicense = "MIT"\n[dependencies]\ntime = "=0.1.43"\n[workspace]\n' > "$dry/Cargo.toml"
-if cargo deny --manifest-path "$dry/Cargo.toml" --log-level error check --config "$PWD/deny.toml" > "$dry/log" 2>&1; then
+cp deny.toml "$dry/"
+if cargo deny --manifest-path "$dry/Cargo.toml" --log-level error check > "$dry/log" 2>&1; then
   echo "cargo deny passed a crate with a known vulnerability"; exit 1
 fi
 grep -qF RUSTSEC-2020-0071 "$dry/log" || { cat "$dry/log"; exit 1; }
@@ -53,12 +54,12 @@ has '## Fuzzing' '#377'
 # "Prompt injection: MCP output keeps the untrusted-content fencing and the ADR-0008 boundaries over HTTP; the doc
 # lists which boundary protects each tool."
 has '## Agents' 'Fencing'
-cargo nextest run -p mail-mcp --locked -E 'test(=the_server_threat_model_names_the_boundary_of_every_tool) | test(=a_refused_attachment_of_a_message_is_named_inside_the_fence) | test(=a_new_server_follows_the_agent_settings)'
+cargo nextest run -p mail-mcp --locked -E 'test(=the_server_threat_model_names_the_boundary_of_every_tool) | test(=a_refused_attachment_of_a_message_is_named_inside_the_fence) | test(=nothing_is_served_while_agent_access_is_off)'
 
 # "Audit log: every agent call and every client action (sign-in, read, change, send, approval) is recorded where neither
 # agents nor clients can edit it; the doc says where and how long it is kept."
 has '## Audit log' 'agent_log' 'client_log' '365 days'
-cargo nextest run -p mail-store --locked -E 'test(=a_logged_call_cannot_be_changed_or_deleted) | test(=a_call_logged_over_a_year_ago_can_be_deleted)'
+cargo nextest run -p mail-store --locked -E 'test(=a_logged_call_cannot_be_changed) | test(=only_calls_logged_over_a_year_ago_can_be_deleted)'
 cargo nextest run -p mail-mcp --locked -E 'test(=a_read_that_cannot_be_logged_returns_no_mail)'
 
 # "Secrets: requirement and test pattern for "no secret in logs": every exposing issue has a test that seeds a known

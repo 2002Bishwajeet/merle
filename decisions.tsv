@@ -1,3 +1,14 @@
 ts	phase	decision	why	evidence	result
 2026-12-24T21:46:42+05:30	start	New branch from origin/main	no earlier branch or trail for #378	f5400994	ok
 2026-12-24T21:46:42+05:30	plan	Written requirements plus five small fixes	no server code exists on main; the review found gaps in existing code	crates/mcp/src/server.rs, crates/store/src/key.rs	contract written
+2026-12-24T21:54:49+05:30	unit	agent_log append-only by trigger; deletes only past 365 days	ADR-0008 calls the log a boundary, nothing enforced it	crates/store/migrations/0040_agent_log_append_only.sql	2 tests red before, green after
+2026-12-24T21:54:49+05:30	unit	A lost store key is an error, never a new key	ADR-0009 section 2, fail closed; found in the #403 audit	crates/store/src/key.rs	96 store tests pass
+2026-12-24T21:58:40+05:30	unit	Refusals quoting a sender's attachment name are fenced	the name reached the agent as the tool's own words	crates/mcp/src/server.rs keep()	red before, green after
+2026-12-24T21:58:40+05:30	unit	A read that can't be logged returns nothing	ADR-0008: every call is logged; the mail was returned anyway	crates/mcp/src/server.rs call_tool()	214 MCP tests pass
+2026-12-24T21:58:40+05:30	unit	MailServer follows the agent settings unless a test opts out	the default showed everything; an HTTP listener that forgot the call would expose all mail	crates/mcp/src/server.rs new()	214 MCP tests pass
+2026-12-24T21:58:40+05:30	fork	verify.sh copies deny.toml into the throwaway crate	cargo-deny 0.20 has no check --config	.harness/verify.sh	same criterion
+2026-12-24T22:31:11+05:30	unit	docs/SECURITY-SERVER.md: numbered requirements, tool boundaries, checklist, map to issues	the issue's deliverable	docs/SECURITY-SERVER.md	unit in it scores 1.2, target 1.5
+2026-12-24T22:31:11+05:30	unit	cargo deny dry run with time 0.1.43	criterion 5	RUSTSEC-2020-0071	exit 1; workspace exit 0
+2026-12-24T22:31:11+05:30	unit	Trace logging of the HTTP client leaks tokens split over rows	shapes the log-grep test pattern	throwaway test in crates/engine, not committed	a plain grep missed the seeded token
+2026-12-24T22:31:11+05:30	unit	Unlogged-read and settings-default tests proven red	both fixes undone for one run, then restored	crates/mcp/tests/server.rs	2 failed without the fixes, pass with them
+2026-12-24T22:31:11+05:30	fork	Change tools have no scope in ADR-0009; listed as an open point for the owner	a gap, not a conflict, so no STOP	docs/SECURITY-SERVER.md Sign-off	remote grants refuse them until decided
