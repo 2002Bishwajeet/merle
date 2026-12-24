@@ -25,6 +25,8 @@ pub struct ThreadRow {
     /// `None` while a queued move has yet to put the newest message in the mailbox on the server.
     pub uid: Option<Uid>,
     pub from: Vec<Address>,
+    /// Who the newest message went to: its To, then its Cc.
+    pub to: Vec<Address>,
     pub subject: Option<String>,
     pub date: Option<SystemTime>,
     /// Messages of the thread in the mailbox.
@@ -44,7 +46,8 @@ fn rows_sql(threads: usize) -> String {
     // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
     format!(
         "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
-         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
+         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet,
+         m.recipients, m.cc
          FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
          WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
          GROUP BY m.thread_id"
@@ -119,6 +122,10 @@ impl Store {
                     .map(|uid| non_zero(Uid::new(uid)))
                     .transpose()?,
                 from: decode_addresses(&row.get::<_, String>(3)?),
+                to: [row.get::<_, String>(11)?, row.get(12)?]
+                    .iter()
+                    .flat_map(|field| decode_addresses(field))
+                    .collect(),
                 subject: row.get(4)?,
                 date: row
                     .get::<_, Option<u64>>(5)?

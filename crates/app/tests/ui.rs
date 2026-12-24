@@ -3104,3 +3104,23 @@ async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_setting
         .collect();
     assert_eq!(switches, [Some(true), Some(false)]);
 }
+
+#[gpui_kit::test]
+async fn sent_lists_who_each_message_went_to(cx: &mut TestAppContext) {
+    let opened = &open_two_accounts(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    let sent = mailbox(cx, inbox, MailboxRole::Sent);
+    let mut note = envelope("Lunch", SystemTime::now());
+    note.to = vec![Address {
+        name: Some("Grace Hopper".into()),
+        email: "grace@example.org".into(),
+    }];
+    sync(cx, opened, |store, _| {
+        store.add_messages(sent, &unread(vec![(1, note)])).unwrap();
+    });
+    click_mailbox(cx, opened, "demo1@example.org", "Sent");
+    let id = rows(cx, inbox, sent)[0].message.0;
+    let row = find_in(cx, *window, ("message", id)).expect("the sent message is listed");
+    let label = row.label().unwrap().to_owned();
+    assert!(label.contains("Grace Hopper"), "{label}");
+}
