@@ -21,6 +21,7 @@ mod thread;
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
@@ -123,6 +124,10 @@ const CONTACTS_BACKFILLED: usize = 9;
 /// Stores older than this schema version hold bodies stored before messages had a snippet.
 const SNIPPETS_BACKFILLED: usize = 27;
 
+/// SQLite counts itself as ready before it runs SQLCipher's own set-up, so a second thread opening its
+/// first database in that gap would have its key refused. The first open of a process does both here.
+static SQLCIPHER_SET_UP: Once = Once::new();
+
 /// One profile's database. Not `Sync`: give each thread its own `Store`.
 pub struct Store {
     conn: Connection,
@@ -139,6 +144,7 @@ impl Store {
     /// Opens or creates the database at `path`, encrypted with `key`, and brings its schema up to
     /// date.
     pub fn open(path: &Path, key: &Key) -> Result<Store> {
+        SQLCIPHER_SET_UP.call_once(|| drop(Connection::open_in_memory()));
         let conn = Connection::open(path)?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
             .map_err(|_| Error::Key("SQLCipher refused the key".into()))?;
