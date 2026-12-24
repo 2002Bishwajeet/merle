@@ -391,7 +391,6 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
 
 /// The key mail to `email` is encrypted to: the user's own when it is one of their
 /// addresses and they have a usable one, otherwise the one kept for it, if the user lets it be used.
-/// The kept one may have expired or been revoked: [`mail_pgp::protect`] refuses it then, saying why.
 fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<PublicKey> {
     own_encryption_key(own, email, SystemTime::now())
         .cloned()

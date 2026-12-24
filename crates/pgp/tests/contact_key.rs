@@ -17,7 +17,6 @@ fn bob() -> TestKey {
     TestKey::new(&[BOB])
 }
 
-/// Ann's message to Bob, encrypted with the keys she keeps for his address.
 fn ann_to_bob(protection: Protection, kept: &[PublicKey]) -> mail_pgp::Result<Vec<u8>> {
     let mut store = MemoryStore::default();
     let ann = address("Ann", ANN);
@@ -32,7 +31,6 @@ fn holding(key: &TestKey) -> MemoryStore {
     store
 }
 
-/// What comes of Ann's mail to Bob when `key` is the only one she keeps for him.
 fn refusals(key: &TestKey) -> [Option<Error>; 2] {
     [Protection::Encrypt, Protection::SignAndEncrypt]
         .map(|protection| ann_to_bob(protection, &[key.public_key()]).err())

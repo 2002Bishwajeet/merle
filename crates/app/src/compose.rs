@@ -1834,7 +1834,6 @@ mod tests {
         );
     }
 
-    /// Alan's key has expired.
     fn expired(missing: &[&str]) -> KeyStatus {
         KeyStatus {
             unusable: vec![("alan@example.org".into(), Unusable::Expired)],
