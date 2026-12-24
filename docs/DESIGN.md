@@ -64,6 +64,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 | Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 168 px) · subject — snippet · time |
 
 - **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
+- **Sent and Drafts** name who the message went to in place of the sender, with their avatar. Search results keep the sender.
 - **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the avatar lane's corner (comfortable) or in the dot lane (compact).
 - **Read.** The sender and subject are at 400 in `mute`, and the time is in `mute`.
 - **The snippet** is 13/400 `mute` on one line with an ellipsis.

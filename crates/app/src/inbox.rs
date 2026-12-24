@@ -652,6 +652,10 @@ impl Inbox {
             Listing::Nothing => Rows::Nothing,
         };
         let empty = self.empty(&listing, cx);
+        let outgoing = matches!(
+            self.role_of(&listing),
+            Some(MailboxRole::Sent | MailboxRole::Drafts)
+        );
         crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
@@ -671,6 +675,7 @@ impl Inbox {
             let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows);
             list.delegate_mut().empty = empty;
+            list.delegate_mut().outgoing = outgoing;
             list.delegate_mut().set_leaving(gone);
             let rows = list.delegate().len();
             let kept = selected
@@ -733,6 +738,15 @@ impl Inbox {
                     || mailbox.history_left
                     || fetching == Some(mailbox.name.as_str()))
         })
+    }
+
+    /// The role of the one mailbox, or of every mailbox, `listing` shows.
+    fn role_of(&self, listing: &Listing) -> Option<MailboxRole> {
+        match listing {
+            Listing::Place(Place::Unified(role)) => Some(*role),
+            Listing::Place(Place::Mailbox(id)) => self.account_of(*id)?.role,
+            _ => None,
+        }
     }
 
     /// What `listing` shows while it has no rows: loading rows while sync fetches a mailbox it
