@@ -62,11 +62,23 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
   fi
 fi
 # The branch's acceptance contract, when it has one: verify.sh on its trail ref, which the harness pushes before the
-# branch. It runs here, after the suite, with the test binaries built (gate.contract in .harness/config.toml).
-if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME:-}" != push ] &&
-  git fetch -q --depth 1 origin "refs/ergane/trail/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" 2>/dev/null &&
-  git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh 2>/dev/null; then
-  check verify bash .harness/gate/contract.sh
+# branch. It runs here, after the suite, with the test binaries built (gate.contract in .harness/config.toml). `ergane
+# ci-gate` compares the hash with the trail's and reads the output for blocks that ran no tests.
+contract=
+run_contract() {
+  git fetch -q --depth 1 origin "$1" || return 1
+  contract=$(git rev-parse -q --verify FETCH_HEAD:verify.sh) || return 0
+  git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh && bash .harness/gate/contract.sh
+}
+if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME:-}" != push ]; then
+  trail=refs/ergane/trail/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}
+  git ls-remote --exit-code origin "$trail" > /dev/null
+  case $? in
+    2) ;;   # no trail: not a harness branch
+    0) check verify run_contract "$trail" ;;
+    *) check verify bash -c 'echo "could not ask origin for the trail ref"; exit 1' ;;
+  esac
+  [ -n "$contract" ] && { echo contract-log-begin; cat .harness/gate/verify.log; echo contract-log-end; }
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
@@ -84,6 +96,6 @@ else
   check main-sync "${ergane[@]}" main-sync
   check diff-guard "${ergane[@]}" diff-guard
 fi
-printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
+printf '{"sha":"%s","pass":%s,"contract":"%s","checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$contract" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json
 exit $fail
