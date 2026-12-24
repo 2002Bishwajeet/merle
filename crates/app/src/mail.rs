@@ -110,6 +110,15 @@ impl SyncProgress {
         format!("Fetching {}", self.counts())
     }
 
+    /// "3,120 of 5,040, you can start reading", over the mail that is already here.
+    pub(crate) fn readable(&self) -> String {
+        format!(
+            "{} of {}, you can start reading",
+            grouped_digits(self.done),
+            grouped_digits(self.total)
+        )
+    }
+
     /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
     pub fn headers_line(&self) -> String {
         format!("{} headers", self.counts())

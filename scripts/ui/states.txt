@@ -2,9 +2,10 @@
 # account of one generated message under the five newsletters, and atop them a message whose body
 # isn't downloaded, so the reader can show it on its way (loading bars) and failed (the error state
 # with Retry). Then the strip under the list header while the account is offline and while the server
-# refuses its password; an empty folder, and the same folder while sync runs (loading rows, never
-# an empty state); inbox zero once all seven are archived, the reader blank beside it; last the
-# gallery's empty states, where the key hint of no selection shows.
+# refuses its password; an empty folder over the whole sheet, and the same folder while sync runs
+# (loading rows, never an empty state); the empty Inbox once all seven are archived; last the
+# gallery's empty states, where the key hint of no selection shows. The other empty folders are in
+# quiet.txt.
 seed 1
 resize 1280x800
 wait-idle
@@ -37,13 +38,13 @@ screenshot states-login-refused-light.png
 status no-password
 click demo1@example.org/Drafts
 wait-idle
-expect empty-state
+expect quiet
 screenshot states-empty-folder-light.png
 appearance dark
 screenshot states-empty-folder-dark.png
 progress Drafts 1 5
 expect loading-rows
-expect-gone empty-state
+expect-gone quiet
 screenshot states-loading-rows-dark.png
 appearance light
 screenshot states-loading-rows-light.png
@@ -65,7 +66,7 @@ wait 300
 key e
 # The undo toast leaves after five seconds.
 wait 5500
-expect empty-state
+expect quiet
 expect-gone undo
 screenshot states-inbox-zero-light.png
 appearance dark
