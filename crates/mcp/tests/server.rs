@@ -252,6 +252,87 @@ fn encrypting(setup: &Setup) -> MailServer<Fake> {
     sending(setup)
 }
 
+/// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
+fn meanwhile(
+    setup: &Setup,
+    stop: Arc<AtomicBool>,
+    mut step: impl FnMut(&mut Store, u64) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let mut store = setup.store();
+    std::thread::spawn(move || {
+        for n in (0..).take_while(|_| !stop.load(Ordering::Relaxed)) {
+            step(&mut store, n);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+/// Every step removes a hidden account and adds one under an id freed before, with a message. The
+/// long allowlist makes reading the settings slow, and the many accounts reading those, so steps
+/// land between the two reads in either order.
+#[tokio::test]
+async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
+    const ACCOUNTS: u64 = 800;
+    let setup = setup();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+        agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
+    }))
+    .await;
+    let hidden = |n: u64| Account {
+        id: AccountId(n % ACCOUNTS + 2),
+        ..account()
+    };
+    let mut store = setup.store();
+    for n in 0..ACCOUNTS {
+        store.save_account(&hidden(n)).unwrap();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sender, added) = std::sync::mpsc::channel();
+    let changing = meanwhile(&setup, stop.clone(), move |store, n| {
+        store.remove_account(hidden(n).id).unwrap();
+        let Some(freed) = n.checked_sub(20) else {
+            return;
+        };
+        let account = hidden(freed);
+        store.save_account(&account).unwrap();
+        let inbox = Mailbox {
+            name: "INBOX".into(),
+            delimiter: Some('/'),
+            role: Some(MailboxRole::Inbox),
+            sync: None,
+        };
+        let inbox = store.save_mailbox(account.id, &inbox).unwrap();
+        let new = message(1, "Just added", "new@example.com", None);
+        sender.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+    });
+    let first = added.recv().unwrap();
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
+    let next = added.try_iter().last().unwrap_or(first).0 + 5;
+    let read = call(&client, "read_message", json!({"id": next})).await;
+    let draft = json!({"to": ["1@example.com"], "subject": "s", "body": "b"});
+    let drafted = call(&client, "create_draft", draft.clone()).await;
+    let mut signed = draft;
+    signed["sign"] = json!(true);
+    let signed = call(&client, "create_draft", signed).await;
+    stop.store(true, Ordering::Relaxed);
+    changing.join().unwrap();
+    let no_account = "There is no such account. list_mailboxes shows them.";
+    assert_eq!(
+        (
+            listed["accounts"].as_array().unwrap().len(),
+            found.len(),
+            failed(&read),
+            text(&drafted),
+            text(&signed)
+        ),
+        (0, 0, true, no_account, no_account),
+        "accounts listed, messages found, the read refused, the drafts refused"
+    );
+}
+
 #[tokio::test]
 async fn offers_only_the_read_and_draft_tools() {
     let setup = setup();
@@ -1025,116 +1106,6 @@ async fn hidden_accounts_are_not_listed_found_read_or_drafted_into() {
             failed(&drafted)
         ),
         (0, 0, true, true)
-    );
-}
-
-/// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
-fn meanwhile(
-    setup: &Setup,
-    stop: Arc<AtomicBool>,
-    mut step: impl FnMut(&mut Store, u64) + Send + 'static,
-) -> std::thread::JoinHandle<()> {
-    let mut store = setup.store();
-    std::thread::spawn(move || {
-        for n in (0..).take_while(|_| !stop.load(Ordering::Relaxed)) {
-            step(&mut store, n);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    })
-}
-
-/// The long allowlist makes reading the settings slow, so accounts land between the reads.
-#[tokio::test]
-async fn an_account_added_while_a_tool_runs_is_not_listed_found_read_or_drafted_from() {
-    let setup = setup();
-    let client = connect(follow_settings(&setup, |agents| {
-        agents.enabled = true;
-        agents.show_account(AccountId(1), false);
-        agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
-    }))
-    .await;
-    let stop = Arc::new(AtomicBool::new(false));
-    let (sender, added) = std::sync::mpsc::channel();
-    let adding = meanwhile(&setup, stop.clone(), move |store, n| {
-        let id = AccountId(n + 2);
-        store.save_account(&Account { id, ..account() }).unwrap();
-        let inbox = Mailbox {
-            name: "INBOX".into(),
-            delimiter: Some('/'),
-            role: Some(MailboxRole::Inbox),
-            sync: None,
-        };
-        let inbox = store.save_mailbox(id, &inbox).unwrap();
-        let new = message(1, "Just added", "new@example.com", None);
-        sender.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
-    });
-    let first = added.recv().unwrap();
-    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
-    let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
-    let next = added.try_iter().last().unwrap_or(first).0 + 5;
-    let read = call(&client, "read_message", json!({"id": next})).await;
-    let drafted = call(
-        &client,
-        "create_draft",
-        json!({"to": ["1@example.com"], "subject": "s", "body": "b"}),
-    )
-    .await;
-    stop.store(true, Ordering::Relaxed);
-    adding.join().unwrap();
-    assert_eq!(
-        (
-            listed["accounts"].as_array().unwrap().len(),
-            found.len(),
-            failed(&read),
-            failed(&drafted)
-        ),
-        (0, 0, true, true),
-        "accounts listed, messages found, the read refused, the draft refused"
-    );
-}
-
-/// The many accounts make reading them slow, so some are gone before the settings are read. Each
-/// id removed comes back later as another account, as the store may give an id again.
-#[tokio::test]
-async fn a_hidden_account_removed_while_a_tool_runs_is_not_named() {
-    const ACCOUNTS: u64 = 800;
-    let setup = setup();
-    let client = connect(follow_settings(&setup, |agents| {
-        agents.enabled = true;
-        agents.show_account(AccountId(1), false);
-        agents.recipients = vec!["bob@example.com".into()];
-    }))
-    .await;
-    let hidden = |n: u64| Account {
-        id: AccountId(n % ACCOUNTS + 2),
-        ..account()
-    };
-    let mut store = setup.store();
-    for n in 0..ACCOUNTS {
-        store.save_account(&hidden(n)).unwrap();
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    let (sender, removed) = std::sync::mpsc::channel();
-    let removing = meanwhile(&setup, stop.clone(), move |store, n| {
-        store.remove_account(hidden(n).id).unwrap();
-        if let Some(back) = n.checked_sub(20) {
-            store.save_account(&hidden(back)).unwrap();
-        }
-        sender.send(()).ok();
-    });
-    removed.recv().unwrap();
-    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
-    let drafted = call(
-        &client,
-        "create_draft",
-        json!({"to": ["bob@example.com"], "subject": "s", "body": "b", "sign": true}),
-    )
-    .await;
-    stop.store(true, Ordering::Relaxed);
-    removing.join().unwrap();
-    assert_eq!(
-        (listed["accounts"].as_array().unwrap().len(), text(&drafted)),
-        (0, "There is no such account. list_mailboxes shows them.")
     );
 }
 
