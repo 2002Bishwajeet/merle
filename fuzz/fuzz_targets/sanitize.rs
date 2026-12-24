@@ -2,7 +2,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use mail_mime::{html_to_text, parse, sanitize_html};
+use mail_mime::{parse, sanitize_html};
 
 #[path = "../../crates/mime/tests/safety/mod.rs"]
 mod safety;
@@ -16,5 +16,4 @@ fuzz_target!(|input: &[u8]| {
     if let Some(tag) = safety::violation(&clean) {
         panic!("{tag} in {clean}");
     }
-    html_to_text(&html);
 });

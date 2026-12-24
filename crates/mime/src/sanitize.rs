@@ -40,6 +40,14 @@ const FLAT_WINDOW: usize = 32;
 /// Longest HTML body converted to text or Markdown, which would otherwise take seconds.
 pub const MAX_HTML_BYTES: usize = 2 << 20;
 
+/// Bytes of tree html5ever may build from a body of any size, plus those it may build for each of
+/// the body's bytes. A formatting element left open is opened again, attributes and all, in every
+/// block after it, so a few hundred of them would turn a hostile megabyte into gigabytes.
+const TREE_BYTES: usize = 256 << 10;
+const TREE_BYTES_PER_BYTE: usize = 8;
+/// What an element counts besides its attributes.
+const ELEMENT_BYTES: usize = 8;
+
 /// Levels a cut body keeps: [`flatten`] does not count the elements html5ever implies, such as
 /// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
 const FLAT_DEPTH: usize = MAX_DEPTH / 2;
@@ -139,9 +147,9 @@ pub(crate) fn cut_deep_nesting(html: &str) -> String {
     out
 }
 
-/// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`].
-/// html5ever is quadratic in nesting depth, so a hostile body would take minutes; a body the cut
-/// cannot make shallow keeps only its text.
+/// `html` cut to [`FLAT_DEPTH`], or `None` if html5ever nests it no deeper than [`MAX_DEPTH`] and
+/// builds no tree out of proportion to it ([`TREE_BYTES`]). html5ever is quadratic in nesting
+/// depth, so a hostile body would take minutes; a body the cut doesn't help keeps only its text.
 pub(crate) fn shallow(html: &str) -> Option<String> {
     if !may_nest_too_deep(html) {
         return None;
@@ -158,11 +166,12 @@ fn may_nest_too_deep(html: &str) -> bool {
     too_deep_after(html).is_some()
 }
 
-/// The bytes read by the time html5ever nested `html` deeper than [`MAX_DEPTH`], or `None` if it
-/// never does. Fed a piece at a time, so hostile nesting is caught within its first piece or two.
+/// The bytes read by the time html5ever nested `html` deeper than [`MAX_DEPTH`] or built more than
+/// its size allows, or `None` if it never does. Fed a piece at a time, so hostile nesting is
+/// caught within its first piece or two.
 fn too_deep_after(html: &str) -> Option<usize> {
     let tokenizer = Tokenizer::new(
-        TreeBuilder::new(Depth::new(), TreeBuilderOpts::default()),
+        TreeBuilder::new(Depth::new(html.len()), TreeBuilderOpts::default()),
         TokenizerOpts::default(),
     );
     let too_deep = || tokenizer.sink.sink.too_deep.get();
@@ -178,11 +187,15 @@ fn too_deep_after(html: &str) -> Option<usize> {
     too_deep().then_some(html.len() - rest.len())
 }
 
-/// A tree sink that keeps only each node's parent, to measure how deep html5ever nests a body.
+/// A tree sink that keeps only each node's parent, to measure how deep html5ever nests a body and
+/// how much it builds from it.
 struct Depth {
     document: Rc<Node>,
     /// The parent of each slot. A node's slot holds its children.
     parents: RefCell<Vec<Option<usize>>>,
+    /// Bytes of tree html5ever may still build.
+    left: Cell<usize>,
+    /// Nested deeper than [`MAX_DEPTH`], or nothing `left`.
     too_deep: Cell<bool>,
 }
 
@@ -203,10 +216,11 @@ impl Node {
 }
 
 impl Depth {
-    fn new() -> Self {
+    fn new(html_len: usize) -> Self {
         Self {
             document: Node::new(QualName::new(None, ns!(), local_name!("")), 0),
             parents: RefCell::new(vec![None]),
+            left: Cell::new(TREE_BYTES.saturating_add(html_len.saturating_mul(TREE_BYTES_PER_BYTE))),
             too_deep: Cell::new(false),
         }
     }
@@ -225,6 +239,9 @@ impl Depth {
         let NodeOrText::AppendNode(child) = child else {
             return;
         };
+        if self.too_deep.get() {
+            return;
+        }
         let mut parents = self.parents.borrow_mut();
         parents[child.slot.get()] = parent;
         let mut depth = 0;
@@ -258,7 +275,12 @@ impl TreeSink for Depth {
         &target.name
     }
 
-    fn create_element(&self, name: QualName, _: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
+    fn create_element(&self, name: QualName, attributes: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
+        let values: usize = attributes.iter().map(|attribute| attribute.value.len()).sum();
+        match self.left.get().checked_sub(ELEMENT_BYTES + values) {
+            Some(left) => self.left.set(left),
+            None => self.too_deep.set(true),
+        }
         let slot = self.slot(None);
         let template_contents = (name.ns == ns!(html) && name.local == local_name!("template"))
             .then(|| Node::new(QualName::new(None, ns!(), local_name!("")), self.slot(Some(slot))));
@@ -665,6 +687,26 @@ mod tests {
         let depth = 100_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
         assert_eq!(too_deep_after(&body), Some(DEPTH_PIECE));
+    }
+
+    /// HTML that opens `formatting` elements inside a `<div>`, which html5ever opens again in each
+    /// of the `paragraphs` after it.
+    fn reopening(formatting: &str, paragraphs: usize) -> String {
+        format!("<div>{formatting}</div>{}", "<p>x</p>".repeat(paragraphs))
+    }
+
+    #[test]
+    fn elements_html5ever_opens_again_do_not_multiply_a_body() {
+        let many: String = (0..200).map(|i| format!("<b id={i}>")).collect();
+        let long = format!("<b title=\"{}\">", "y".repeat(10_000));
+        for formatting in [many, long] {
+            let body = reopening(&formatting, 2_000);
+            let html = clean(&body).html;
+            assert!(html.contains('x'));
+            assert!(html.len() < TREE_BYTES + TREE_BYTES_PER_BYTE * body.len(), "{}", html.len());
+        }
+        let ordinary = clean(&reopening("<font color=\"red\"><i>", 500)).html;
+        assert_eq!(ordinary.matches("<font color=\"red\"><i>x</i></font>").count(), 500);
     }
 
     #[test]
