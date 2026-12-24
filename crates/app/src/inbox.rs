@@ -69,8 +69,10 @@ actions!(
     [
         /// Moves the selected thread to the account's Archive mailbox.
         Archive,
-        /// Moves the selected thread to the account's Trash mailbox.
+        /// Moves the selected thread to the account's Trash mailbox, or deletes it for good there.
         Delete,
+        /// Deletes everything in Trash for good.
+        EmptyTrash,
         /// Marks the selected thread as junk and moves it to the Junk mailbox.
         Junk,
         /// Marks the selected thread as not junk, and moves it from Junk to the Inbox.
@@ -343,6 +345,8 @@ pub struct Inbox {
     /// the thread, until the user opens another.
     opened: Option<MessageId>,
     marking_read: Option<Task<()>>,
+    /// The user moved mail away, so the message the next refresh shows in its place is read.
+    moved_on: bool,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
@@ -445,6 +449,7 @@ impl Inbox {
             parsing: None,
             opened: None,
             marking_read: None,
+            moved_on: false,
             compose: None,
             agent_scroll: ScrollHandle::new(),
             agent_scroll_for: None,
@@ -699,7 +704,11 @@ impl Inbox {
                 .ok();
             }));
         }
+        let before = self.reader.read(cx).shown();
         self.show_selected(cx);
+        if std::mem::take(&mut self.moved_on) && self.reader.read(cx).shown() != before {
+            self.mark_shown_read_soon(window, cx);
+        }
         cx.notify();
     }
 
@@ -855,6 +864,7 @@ impl Inbox {
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
             junk,
+            draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
@@ -1043,6 +1053,8 @@ impl Inbox {
             list.scroll_to_selected_item(window, cx);
         });
         self.show_selected(cx);
+        self.uncover_reader(window, cx);
+        self.open_reader(window, cx);
         self.mark_shown_read(window, cx);
     }
 
@@ -1259,8 +1271,16 @@ impl Inbox {
                 self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
-                self.open_reader(window, cx);
                 self.show_selected(cx);
+                let marking = self.list.read(cx).delegate().checked_count() > 0;
+                if !marking && self.opens_as_draft(cx) {
+                    self.edit_draft(&EditDraft, window, cx);
+                    return;
+                }
+                if !marking {
+                    self.uncover_reader(window, cx);
+                }
+                self.open_reader(window, cx);
                 self.mark_shown_read(window, cx);
             }
             ListEvent::Cancel => self.show_selected(cx),
@@ -1486,15 +1506,21 @@ impl Inbox {
         self.list.update(cx, |list, cx| list.focus(window, cx));
     }
 
-    /// The marked threads, or the selected one, with the messages of each in its mailbox.
-    fn targets(&mut self, cx: &mut Context<Self>) -> Vec<Target> {
+    /// The marked threads, or the selected one, with the messages of each in its mailbox. Says so
+    /// when none of them can be acted on yet.
+    fn targets(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Target> {
         let mut rows = self
             .list
             .update(cx, |list, cx| list.delegate_mut().checked_rows(cx));
         if rows.is_empty() {
             rows.extend(self.selected(cx));
         }
-        self.targets_of(rows, cx)
+        let picked = !rows.is_empty();
+        let targets = self.targets_of(rows, cx);
+        if picked && targets.is_empty() {
+            window.push_notification(STILL_MOVING, cx);
+        }
+        targets
     }
 
     fn targets_of(&self, rows: Vec<ThreadRow>, cx: &App) -> Vec<Target> {
@@ -1574,16 +1600,21 @@ impl Inbox {
         );
         let mut problems: Vec<String> = Vec::new();
         let mut moves = Vec::new();
+        let mut already = None;
         for (account, messages) in batches {
             match destination(self, account) {
-                Ok(to) if to == messages.mailbox => {}
+                Ok(to) if to == messages.mailbox => already = Some(to),
                 Ok(to) => moves.push((account, MailAction::Move { messages, to })),
                 Err(problem) if problems.contains(&problem) => {}
                 Err(problem) => problems.push(problem),
             }
         }
         let moving = !moves.is_empty();
+        self.moved_on = moving;
         self.queue_all(moves, &done, window, cx);
+        if let (Some(mailbox), false) = (already, moving) {
+            problems.push(format!("Already in {mailbox}."));
+        }
         for problem in problems {
             window.push_notification(problem, cx);
         }
@@ -1720,7 +1751,7 @@ impl Inbox {
 
     /// Moves the marked threads, or the selected one, to `to`.
     pub(crate) fn move_selection_to(&mut self, to: MailboxId, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         self.move_to_mailbox(targets, to, window, cx);
     }
 
@@ -1756,7 +1787,7 @@ impl Inbox {
         if window.has_active_dialog(cx) {
             return;
         }
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         let Some((first, account, _)) = targets.first() else {
             return;
         };
@@ -1829,7 +1860,7 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         let mode = mode(&targets);
         let subject = subject_of(&targets);
         let read: Vec<MailKey> = targets
@@ -1861,7 +1892,7 @@ impl Inbox {
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         self.move_to(targets, MailboxRole::Archive, window, cx);
     }
 
@@ -1870,8 +1901,107 @@ impl Inbox {
             self.delete_scheduled(window, cx);
             return;
         }
-        let targets = self.targets(cx);
-        self.move_to(targets, MailboxRole::Trash, window, cx);
+        let targets = self.targets(window, cx);
+        self.delete_targets(targets, window, cx);
+    }
+
+    /// Moves `targets` to Trash, or deletes them for good, after asking, when they are all there.
+    fn delete_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        if targets.is_empty() || !targets.iter().all(|(row, ..)| self.is_trash(row.mailbox)) {
+            self.move_to(targets, MailboxRole::Trash, window, cx);
+            return;
+        }
+        let doomed = bulk::grouped(
+            targets
+                .into_iter()
+                .map(|(_, account, messages)| (account, messages)),
+        );
+        self.delete_for_good(doomed, "Delete forever", window, cx);
+    }
+
+    fn empty_trash(&mut self, _: &EmptyTrash, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = self
+            .trash_listed()
+            .into_iter()
+            .filter_map(|mailbox| {
+                let uids = self.mail.read(cx).store().uids(mailbox).unwrap_or_default();
+                self.messages(mailbox, uids)
+            })
+            .collect();
+        self.delete_for_good(doomed, "Empty Trash", window, cx);
+    }
+
+    /// Deletes `doomed` from the server and here, once the user agrees to `verb`.
+    fn delete_for_good(
+        &mut self,
+        doomed: Vec<(AccountId, Messages)>,
+        verb: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let count: usize = doomed.iter().map(|(_, messages)| messages.uids.len()).sum();
+        if count == 0 {
+            window.push_notification(STILL_MOVING, cx);
+            return;
+        }
+        let messages = match count {
+            1 => "1 message".to_owned(),
+            count => format!("{count} messages"),
+        };
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
+            alert
+                .title(format!("{verb}?"))
+                .description(format!(
+                    "{messages} will be deleted from the server and from this computer. This can't be undone."
+                ))
+                .ok_text(verb)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| {
+                            let mut queued = false;
+                            for (account, messages) in doomed {
+                                let delete = MailAction::Delete { messages };
+                                queued |= this.queue(account, &delete, window, cx).is_some();
+                            }
+                            if queued {
+                                push_status(window, format!("Deleted {messages}"), cx);
+                                this.close_reader(window, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                    true
+                })
+        });
+    }
+
+    fn in_drafts(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Drafts))
+    }
+
+    fn is_trash(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Trash))
+    }
+
+    /// The Trash mailboxes the list shows, or none when it shows anything else.
+    fn trash_listed(&self) -> Vec<MailboxId> {
+        let Listing::Place(place) = self.listing else {
+            return Vec::new();
+        };
+        let mut listed: Vec<_> = self.listed_mailboxes(place).into_iter().collect();
+        listed.retain(|&mailbox| self.is_trash(mailbox));
+        listed
     }
 
     /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
@@ -1943,17 +2073,20 @@ impl Inbox {
             |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Archive, window, cx),
         ))
         .item(item(
-            "Delete",
+            match rows.iter().all(|row| inbox.read(cx).is_trash(row.mailbox)) {
+                true => "Delete forever",
+                false => "Delete",
+            },
             IconName::Trash,
             Box::new(Delete),
-            |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Trash, window, cx),
+            Inbox::delete_targets,
         ))
         .item(junk)
     }
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
     fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.targets(cx);
+        let selected = self.targets(window, cx);
         let subject = subject_of(&selected);
         let targets: Vec<_> = selected
             .into_iter()
@@ -2019,7 +2152,7 @@ impl Inbox {
         if self.listing != Listing::Snoozed {
             return;
         }
-        for (row, account, _) in self.targets(cx) {
+        for (row, account, _) in self.targets(window, cx) {
             let unsnoozed = self
                 .mail
                 .update(cx, |mail, cx| mail.unsnooze(account, row.mailbox, row.thread, cx));
@@ -2138,7 +2271,7 @@ impl Inbox {
 
     fn mark_shown_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
-        let Some(key) = self.reader.read(cx).key() else {
+        let Some(key) = self.reader.read(cx).key().filter(|_| !self.reader_hidden(cx)) else {
             return;
         };
         crate::desktop::read(&[key], cx);
@@ -2302,11 +2435,46 @@ impl Inbox {
                             Err(problem) => window.push_notification(problem, cx),
                         }
                     }
-                    Err(problem) => window.push_notification(problem, cx),
+                    Err(problem) => {
+                        this.open_reader(window, cx);
+                        window.push_notification(problem, cx);
+                    }
                 }
             })
             .ok();
         }));
+    }
+
+    /// Whether the message shown is in Drafts and is here to be written on.
+    fn opens_as_draft(&self, cx: &mut Context<Self>) -> bool {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return false;
+        };
+        self.in_drafts(key.mailbox)
+            && self.mail.update(cx, |mail, _| {
+                matches!(mail.in_drafts(key), Some(InDrafts::Kept(_)))
+                    || matches!(mail.body(key.account, message), BodyState::Downloaded)
+            })
+    }
+
+    /// Whether something else is on screen in the reader's place: a message being written, unless
+    /// it answers the one shown, an agent's send to approve, or the list of a one-pane window.
+    fn reader_hidden(&self, cx: &App) -> bool {
+        if let Some(compose) = &self.compose {
+            let shown = self.reader.read(cx).shown().map(|(_, message)| message);
+            return shown.is_none() || compose.read(cx).answers() != shown;
+        }
+        self.mail.read(cx).pending_agent_send().is_some() || self.one_pane && !self.reading
+    }
+
+    /// Closes a compose pane that hides the message shown, keeping its draft.
+    fn uncover_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compose.is_some() && self.reader_hidden(cx) {
+            self.compose_events.clear();
+            self.close_compose(cx);
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
     }
 
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
@@ -2658,6 +2826,9 @@ impl Inbox {
             entries.push(Entry::action("Rename this folder", RenameFolder));
             entries.push(Entry::action("Delete this folder", DeleteFolder));
         }
+        if !self.trash_listed().is_empty() {
+            entries.push(Entry::action("Empty Trash", EmptyTrash));
+        }
         entries
     }
 
@@ -2973,6 +3144,18 @@ impl Inbox {
                                     .child(count),
                             )
                             .child(div().flex_1())
+                            .when(!self.trash_listed().is_empty(), |header| {
+                                header.child(
+                                    ToolbarButton::new(
+                                        "empty-trash",
+                                        IconName::Trash,
+                                        "Empty Trash",
+                                        &EmptyTrash,
+                                        WINDOW_KEY_CONTEXT,
+                                    )
+                                    .disabled_because((rows == 0).then_some("Trash is empty")),
+                                )
+                            })
                             .when(in_mailbox, |header| {
                                 header.child(
                                     ToolbarButton::new(
@@ -3592,6 +3775,7 @@ impl Inbox {
         let row = self.selected(cx);
         let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
         let in_junk = row.as_ref().is_some_and(|row| self.holds_junk(row.mailbox));
+        let in_trash = row.as_ref().is_some_and(|row| self.is_trash(row.mailbox));
         let unread = row.is_some_and(|row| row.unread);
         let icon_only =
             window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
@@ -3610,6 +3794,10 @@ impl Inbox {
         let junk = match in_junk {
             true => button("not-junk", IconName::Inbox, "Not junk", &NotJunk),
             false => button("junk", IconName::OctagonAlert, "Junk", &Junk),
+        };
+        let delete = match in_trash {
+            true => "Delete forever",
+            false => "Delete",
         };
         let read = match unread {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
@@ -3639,7 +3827,7 @@ impl Inbox {
             .when(on_threads, |toolbar| {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
-                    .child(button("delete", IconName::Trash, "Delete", &Delete))
+                    .child(button("delete", IconName::Trash, delete, &Delete))
                     .child(junk.icon_only(true))
                     .child(rule())
                     .child(snooze)
@@ -3737,12 +3925,13 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(Self::archive))
                     .on_action(cx.listener(Self::delete))
+                    .on_action(cx.listener(Self::empty_trash))
                     .on_action(cx.listener(|this, _: &Junk, window, cx| {
-                        let targets = this.targets(cx);
+                        let targets = this.targets(window, cx);
                         this.mark_junk(targets, true, window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &NotJunk, window, cx| {
-                        let targets = this.targets(cx);
+                        let targets = this.targets(window, cx);
                         this.mark_junk(targets, false, window, cx);
                     }))
                     .on_action(cx.listener(Self::snooze))
@@ -3893,6 +4082,9 @@ fn subject_of(targets: &[Target]) -> Option<String> {
         _ => None,
     }
 }
+
+/// Mail moved here a moment ago has no UID until the mailbox syncs, so nothing can act on it yet.
+const STILL_MOVING: &str = "This mail is still being moved. Try again in a moment.";
 
 const QUEUED: &str = "Queued, will send when online";
 
@@ -5616,12 +5808,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_until_undone(cx: &mut TestAppContext) {
+    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_and_undo_brings_it_back(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let listed = demo.run(cx, &select_first);
         let in_inbox = demo.run(cx, &|inbox, window, cx| {
             let targets = inbox
-                .targets(cx)
+                .targets(window, cx)
                 .into_iter()
                 .map(|(row, account, _)| (account, row.mailbox, row.thread))
                 .collect();

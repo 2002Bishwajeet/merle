@@ -267,6 +267,8 @@ pub struct OpenMessage {
     pub loads_remote_content: bool,
     /// It is in Junk or marked junk: its remote content never loads, and a banner says so.
     pub junk: bool,
+    /// It is in Drafts: it is edited, not answered.
+    pub draft: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Read with the body, so empty until it is.
     pub attachments: Attachments,
@@ -1996,9 +1998,9 @@ impl Reader {
         )
     }
 
-    /// Reply, Reply all and Forward under the body (docs/DESIGN.md, "Reply"), each dispatching the
-    /// window's action so its key shows in the tooltip.
-    fn render_reply(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// Reply, Reply all and Forward under the body, or Edit under a draft (docs/DESIGN.md, "Reply"),
+    /// each dispatching the window's action so its key shows in the tooltip.
+    fn render_reply(&self, draft: bool, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let button =
             |id: &'static str, icon: IconName, label: &'static str, action: &dyn gpui_kit::Action| {
@@ -2010,11 +2012,18 @@ impl Reader {
                     .tooltip_with_action(label, action.as_ref(), Some(crate::inbox::WINDOW_KEY_CONTEXT))
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             };
-        column().flex_shrink_0().pt(space.lg).pb(space.xl).child(
-            h_flex()
-                .id("reply-actions")
-                .test_support()
-                .gap(space.sm)
+        let row = h_flex().id("reply-actions").test_support().gap(space.sm);
+        let row = match draft {
+            true => row.child(
+                button(
+                    "edit-draft",
+                    IconName::SquarePen,
+                    "Edit draft",
+                    &crate::inbox::EditDraft,
+                )
+                .outline(),
+            ),
+            false => row
                 .child(button("reply", IconName::Reply, "Reply", &crate::inbox::Reply).outline())
                 .child(
                     button(
@@ -2026,7 +2035,8 @@ impl Reader {
                     .ghost(),
                 )
                 .child(button("forward", IconName::Forward, "Forward", &crate::inbox::Forward).ghost()),
-        )
+        };
+        column().flex_shrink_0().pt(space.lg).pb(space.xl).child(row)
     }
 
     fn render_body(&self, message: &OpenMessage, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -2251,7 +2261,7 @@ impl Render for Reader {
                         frame.vertical_scrollbar(&self.scroll)
                     }),
             )
-            .child(self.render_reply(cx))
+            .child(self.render_reply(message.draft, cx))
             .children(self.render_collapsed(&message, false, cx))
     }
 }
@@ -2589,7 +2599,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
+    async fn switching_appearance_draws_the_open_message_again(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let reader = reader_showing(cx, "<p>Hello</p>");
         let light = painted_on(cx, &reader);
@@ -2629,6 +2639,7 @@ mod tests {
             sender_email: Some("news@example.com".into()),
             loads_remote_content: false,
             junk: false,
+            draft: false,
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
