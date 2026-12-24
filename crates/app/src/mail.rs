@@ -2397,7 +2397,14 @@ async fn run(
     };
     tokio::join!(
         sync,
-        filter_inbox(account, &login, (&database, &key), changed, &wake, &reports),
+        filter_inbox(
+            account,
+            || login.connect(),
+            (&database, &key),
+            changed,
+            &wake,
+            &reports
+        ),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
@@ -2409,9 +2416,9 @@ async fn run(
 /// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
 /// can't be judged now, as when offline, is passed on and judged when more arrives. What an
 /// earlier run of the app left is judged before any change.
-async fn filter_inbox(
+async fn filter_inbox<S: ImapSession, C: Future<Output = engine::Result<S>>>(
     account: AccountId,
-    login: &Login,
+    connect: impl Fn() -> C,
     (database, key): (&Path, &Key),
     mut changes: UnboundedReceiver<InboxChange>,
     wake: &Notify,
@@ -2427,7 +2434,7 @@ async fn filter_inbox(
                 if store.junk_wanted(account)?.is_empty() {
                     return Ok(());
                 }
-                filter_junk(&mut login.connect().await?, store, account, &mut moved).await
+                filter_junk(&mut connect().await?, store, account, &mut moved).await
             };
             if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
                 log::warn!("new mail wasn't checked for junk: {error}");
@@ -2437,7 +2444,7 @@ async fn filter_inbox(
             wake.notify_one();
             drop(reports.send(Report::Filtered));
         }
-        if let Some(change) = change.and_then(|change| without(change, &moved)) {
+        if let Some(change) = change.and_then(|change| still_in_inbox(change, store.as_ref())) {
             drop(reports.send(Report::Inbox(change)));
         }
         change = changes.recv().await;
@@ -2447,11 +2454,14 @@ async fn filter_inbox(
     }
 }
 
-/// `change` without the arrivals among `moved`; `None` when nothing is left of it.
-fn without(change: InboxChange, moved: &[MailKey]) -> Option<InboxChange> {
+/// `change` without the arrivals `store` no longer has where they arrived; `None` when nothing is
+/// left of it. The filter may have moved one while an earlier change was judged.
+fn still_in_inbox(change: InboxChange, store: Option<&Store>) -> Option<InboxChange> {
     match change {
         InboxChange::Arrived(mut mail) => {
-            mail.retain(|mail| !moved.contains(&mail.key));
+            if let Some(store) = store {
+                mail.retain(|mail| !matches!(store.message_at(mail.key.mailbox, mail.key.uid), Ok(None)));
+            }
             (!mail.is_empty()).then_some(InboxChange::Arrived(mail))
         }
         gone @ InboxChange::Gone(_) => Some(gone),
@@ -3165,32 +3175,90 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn mail_moved_to_junk_is_left_out_of_what_arrived() {
-        let mailbox = MailboxId(1);
-        let mail = |uid| engine::NewMail {
-            key: MailKey {
-                account: AccountId(1),
-                mailbox,
-                uid: engine::Uid::new(uid).unwrap(),
-            },
-            from: None,
-            subject: None,
-            seen: false,
+    /// What [`filter_inbox`] reports of a good message and one the trusted server calls junk that
+    /// arrive after the first sync: the subjects announced, how often it reported mail filtered, and
+    /// whether it woke the replay, with what Junk then holds.
+    fn filtered(online: bool) -> (Vec<String>, usize, bool, usize) {
+        let (_directory, profile, mut store, submission) = handed_over();
+        let account = submission.account.id;
+        let mut settings = store.settings().unwrap();
+        settings.junk.trust_server(account, true);
+        store.save_settings(&settings).unwrap();
+        let server = FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Junk", Some(MailboxRole::Junk));
+        let connect = async || -> engine::Result<FakeSession> {
+            let mut imap = server.session();
+            imap.login("demo1@example.org", "secret").await?;
+            Ok(imap)
         };
-        let uids = |change: Option<InboxChange>| -> Vec<u32> {
-            match change {
-                Some(InboxChange::Arrived(mail)) => mail.iter().map(|mail| mail.key.uid.get()).collect(),
-                _ => Vec::new(),
+        let (changes, changed) = unbounded_channel();
+        let (reports, mut reported) = unbounded_channel();
+        let wake = Notify::new();
+        let woken = runtime().block_on(async {
+            let mut imap = connect().await.unwrap();
+            let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
+            engine::sync_account(&mut imap, &mut store, account, |_| {})
+                .await
+                .unwrap();
+            for (subject, spam) in [("Lunch", "NO"), ("Won", "YES")] {
+                let raw = format!(
+                    "X-Spam-Flag: {spam}\r\nFrom: <erin@example.net>\r\nSubject: {subject}\r\n\
+                     Message-ID: <{subject}@example.net>\r\n\r\nHello\r\n"
+                );
+                server.deliver("INBOX", raw.as_bytes()).unwrap();
             }
-        };
-        let moved = [mail(2).key];
+            engine::sync_account(&mut imap, &mut store, account, |_| {})
+                .await
+                .unwrap();
+            drop(store);
+            drop(changes);
+            filter_inbox(
+                account,
+                async || match online {
+                    true => connect().await,
+                    false => Err(Error::Network("offline".into())),
+                },
+                (&profile.database, &profile.key),
+                changed,
+                &wake,
+                &reports,
+            )
+            .await;
+            tokio::time::timeout(Duration::ZERO, wake.notified())
+                .await
+                .is_ok()
+        });
+        drop(reports);
+        let (mut announced, mut filtered) = (Vec::new(), 0);
+        while let Some(report) = reported.blocking_recv() {
+            match report {
+                Report::Inbox(InboxChange::Arrived(mail)) => {
+                    announced.extend(mail.into_iter().filter_map(|mail| mail.subject));
+                }
+                Report::Filtered => filtered += 1,
+                _ => {}
+            }
+        }
+        let store = Store::open(&profile.database, &profile.key).unwrap();
+        let junk = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Junk))
+            .map(|(id, _)| store.threads(id).unwrap().len());
+        (announced, filtered, woken, junk.unwrap())
+    }
+
+    #[test]
+    fn filter_inbox_moves_junk_wakes_the_replay_and_reports_only_good_mail() {
+        assert_eq!(filtered(true), (vec!["Lunch".to_owned()], 1, true, 1));
+    }
+
+    #[test]
+    fn filter_inbox_passes_mail_on_when_it_cannot_connect() {
         assert_eq!(
-            (
-                uids(without(InboxChange::Arrived(vec![mail(1), mail(2)]), &moved)),
-                without(InboxChange::Arrived(vec![mail(2)]), &moved).is_none(),
-            ),
-            (vec![1], true)
+            filtered(false),
+            (vec!["Lunch".to_owned(), "Won".to_owned()], 0, false, 0)
         );
     }
 

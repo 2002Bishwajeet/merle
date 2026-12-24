@@ -758,18 +758,17 @@ impl SettingsScreen {
         sections
     }
 
-    /// How each account tells junk from good mail. A POP3 account has no junk filter.
+    /// How each account tells junk from good mail. A POP3 account has no junk filter, and says so.
     fn junk(&self, cx: &Context<Self>) -> Option<Section> {
         let mail = self.mail.read(cx);
         let junk = &mail.settings().junk;
-        let filtered: Vec<_> = mail
-            .accounts()
-            .iter()
-            .filter(|state| matches!(state.account.protocol, Protocol::Imap))
-            .collect();
-        if filtered.is_empty() {
+        if mail.accounts().is_empty() {
             return None;
         }
+        let (filtered, unfiltered): (Vec<_>, Vec<_>) = mail
+            .accounts()
+            .iter()
+            .partition(|state| matches!(state.account.protocol, Protocol::Imap));
         let several = mail.accounts().len() > 1;
         let fields = filtered.into_iter().flat_map(|state| {
             let id = state.account.id;
@@ -802,7 +801,15 @@ impl SettingsScreen {
             .description(format!(
                 "Merle learns on this computer, once you have marked {LEARN_FROM} messages as junk and {LEARN_FROM} as not junk. Mail from people you wrote to never moves.",
             ))
-            .children(fields);
+            .children(fields)
+            .children((!unfiltered.is_empty()).then(|| {
+                let names: Vec<_> = unfiltered.iter().map(|state| state.label()).collect();
+                Field::new(format!("No filter for {}", names.join(", "))).description(
+                    div().id("junk-pop3").test_support().child(
+                        "Merle doesn't move new mail of POP3 accounts to Junk. You can still mark it yourself.",
+                    ),
+                )
+            }));
         Some(section)
     }
 
@@ -2277,6 +2284,45 @@ mod tests {
             accounts.map(|account| (kept.filters(account), kept.trusts_server(account))),
             [(true, false), (false, true)]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_junk_settings_say_pop3_accounts_are_not_filtered(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let mut said = Vec::new();
+        for pop3 in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = crate::Profile::scratch(directory.path());
+            let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+            crate::demo::seed(&mut store, 0).unwrap();
+            if pop3 {
+                let mut account = store.accounts().unwrap().remove(0);
+                account.protocol = Protocol::Pop3 {
+                    delete_after_days: None,
+                };
+                store.save_account(&account).unwrap();
+            }
+            drop(store);
+            let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| SettingsScreen::new(mail, window, cx))
+                })
+            });
+            let (window, _) = opening.await.expect("open the settings window");
+            let mut tall = crate::theme::window_size();
+            tall.height *= 4.;
+            cx.simulate_window_resize(window, tall);
+            let found = cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("junk-pop3").is_some()
+            });
+            said.push(found.unwrap());
+        }
+        assert_eq!(said, [false, true]);
     }
 
     /// `scripts/ui/settings.txt` names its screenshots `settings-<step>-<area>-<appearance>.png`.
