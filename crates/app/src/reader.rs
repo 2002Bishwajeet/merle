@@ -1067,10 +1067,10 @@ impl Reader {
         if let Some(plain_text) = &self.plain_text {
             let list = &plain_text.list;
             let last = list.item_count().saturating_sub(1);
-            let bottom = list.viewport_bounds().bottom() + px(0.5);
+            let bottom = list.viewport_bounds().bottom();
             return list
                 .bounds_for_item(last)
-                .is_some_and(|item| item.bottom() <= bottom);
+                .is_some_and(|item| f32::from(item.bottom() - bottom) <= 0.5);
         }
         let range = self.scroll.max_offset().y;
         if let Some(page) = self.page.as_ref().filter(|_| self.shows_page())

@@ -1915,7 +1915,14 @@ async fn j_and_k_typed_into_find_in_message_do_not_leave_the_message(cx: &mut Te
     let typed = cx
         .update_window(*window, |_, window, _| window.find("find-result").visible())
         .unwrap();
-    assert_eq!((typed, selected_row(cx, inbox)), (true, Some(0)));
+    let while_typing = selected_row(cx, inbox);
+    press(cx, *window, "escape");
+    press(cx, *window, "j");
+    settle(cx, *window);
+    assert_eq!(
+        (typed, while_typing, selected_row(cx, inbox)),
+        (true, Some(0), Some(1))
+    );
 }
 
 /// A plain-text message of 400 lines, newest in the Inbox, above another.
@@ -2047,13 +2054,29 @@ async fn the_arrow_keys_scroll_the_reader_a_line_and_the_page_keys_a_page(cx: &m
 
 #[gpui_kit::test]
 async fn the_page_keys_scroll_a_plain_text_body(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_with(cx, seed_long).await;
+    let mut added = Vec::new();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        added = seed_with(
+            store,
+            vec![(100, envelope("Long", SystemTime::now() + Duration::from_secs(60)))],
+        );
+        let long = "A line of the message\r\n".repeat(400);
+        let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
+        store.save_body(added[0], raw.as_bytes()).unwrap();
+    })
+    .await;
     press(cx, *window, "enter");
     settle(cx, *window);
-    let before = piece_top(cx, *window).unwrap();
+    let text_top = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, _| {
+            f32::from(window.find(("text-piece", 0usize)).bounds().top())
+        })
+        .unwrap()
+    };
+    let before = text_top(cx);
     press(cx, *window, "pagedown");
     settle(cx, *window);
-    assert!(piece_top(cx, *window).unwrap() < before);
+    assert!(text_top(cx) < before);
 }
 
 #[gpui_kit::test]
