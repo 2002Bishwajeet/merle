@@ -2906,10 +2906,9 @@ impl Inbox {
             self.edit_handed_over(id, window, cx);
             return;
         }
-        // Closing the pane may keep newer typing in this very draft.
         self.close_compose(cx);
-        let kept = self.mail.read(cx).store().draft(id).ok().flatten();
-        match kept.filter(|draft| !draft.sending) {
+        let latest = self.mail.read(cx).store().draft(id).ok().flatten();
+        match latest.filter(|draft| !draft.sending) {
             Some(draft) => self.open_compose(draft, window, cx),
             None => self.refresh(window, cx),
         }
