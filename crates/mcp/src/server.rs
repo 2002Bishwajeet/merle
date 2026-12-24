@@ -1029,7 +1029,8 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// Saves `draft`, written by `client`, in the store and queues saving it in the account's
-    /// Drafts mailbox, which the app's outbox does once it reaches the server. The files `kept`
+    /// Drafts mailbox, which the app's outbox does once it reaches the server. A draft to be
+    /// encrypted stays in the store, and the saves made before it was are deleted. The files `kept`
     /// for it are forgotten when it can't be saved.
     fn save_version(
         &self,
@@ -1051,9 +1052,15 @@ impl<C: Connect> MailServer<C> {
             forget(store, kept);
             return Err(why);
         }
-        store
-            .queue_draft_written(account.id, draft.id, |out, kept| message.write_to(out, kept))
-            .map_err(store_failed)?;
+        // Saving it would put the clear text on the server.
+        if draft.encrypt {
+            store.delete_draft_saves(account.id, draft.id)
+        } else {
+            store
+                .queue_draft_written(account.id, draft.id, |out, kept| message.write_to(out, kept))
+                .map(drop)
+        }
+        .map_err(store_failed)?;
         touched(Touched {
             account: Some(account.id),
             draft: Some(draft.id),
@@ -1454,7 +1461,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Saves an email to the account's Drafts mailbox, with Bcc if given. body is plain text, or Markdown with format \"markdown\"; or give html instead (a small sanitised subset). Either of those goes out as HTML with a plain-text part. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. An image attachment with a content_id is shown inline where the HTML or Markdown names it as cid:<content_id>. sign and encrypt ask for OpenPGP with the user's own keys, which you never see: encrypt is refused, naming them, when a To or Cc recipient has no key the user kept, and with Bcc. Returns the draft and its message_id, for revise_draft and discard_draft.",
+        description = "Saves an email to the account's Drafts mailbox, with Bcc if given. body is plain text, or Markdown with format \"markdown\"; or give html instead (a small sanitised subset). Either of those goes out as HTML with a plain-text part. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. An image attachment with a content_id is shown inline where the HTML or Markdown names it as cid:<content_id>. A draft to be encrypted is kept on the user's computer, not in the Drafts mailbox. sign and encrypt ask for OpenPGP with the user's own keys, which you never see: encrypt is refused, naming them, when a To or Cc recipient has no key the user kept, and with Bcc. Returns the draft and its message_id, for revise_draft and discard_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

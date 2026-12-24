@@ -23,11 +23,8 @@ pub const UNDO_SEND_MAX: u32 = 30;
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
-/// The drafts of account `?1` that only this computer has. An agent's encrypted draft can have a
-/// save on its way to the server, one the Drafts mailbox lists already or will at its next sync, or
-/// one on its way to Trash or back. Every version an agent writes is queued as a save, so unless
-/// the server refused it, one with no version under Drafts' current UIDVALIDITY is there too: the
-/// server didn't say its UID, or renumbered since.
+/// The drafts of account `?1` that only this computer has: those to be encrypted with no save on
+/// its way to the server or listed by the Drafts mailbox, and not on their way to Trash or back.
 const KEPT_HERE: &str = "account_id = ?1 AND sending = 0 AND encrypt = 1
     AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
     AND id NOT IN (SELECT draft FROM trashed_drafts)
@@ -37,13 +34,7 @@ const KEPT_HERE: &str = "account_id = ?1 AND sending = 0 AND encrypt = 1
         JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
         LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
         WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
-        AND (c.uid IS NOT NULL OR v.uid >= b.uid_next))
-    AND (id NOT IN (SELECT draft FROM agent_drafts)
-        OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
-            AND o.action = 'draft' AND o.draft = drafts.id AND o.failed IS NOT NULL)
-        OR EXISTS (SELECT 1 FROM draft_versions v
-            JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
-            WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'))";
+        AND (c.uid IS NOT NULL OR v.uid >= b.uid_next))";
 
 /// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
 pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
@@ -702,35 +693,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_agents_draft_the_server_saved_without_saying_its_uid_is_not_kept_here() {
+    fn an_agents_encrypted_draft_with_no_save_is_kept_here() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
         let mut written = draft(0, None);
         store
             .put_agent_draft(&mut written, "claude-code", "a@example.org")
             .unwrap();
-        let save = |store: &mut Store| {
-            let message = b"Subject: x\r\n\r\nx".to_vec();
-            let save = engine::Action::AppendDraft {
-                draft: written.id,
-                message,
-                replaces: Vec::new(),
-            };
-            store.queue(AccountId(1), &save).unwrap();
-            store.next_action(AccountId(1)).unwrap().unwrap().id
-        };
-        let id = save(&mut store);
-        store.draft_saved(AccountId(1), id, written.id, &[]).unwrap();
-        let saved = kept_here(&store);
-        let id = save(&mut store);
-        store.give_up(id, "refused").unwrap();
-        let refused = kept_here(&store);
-        store.cancel_draft(AccountId(1), written.id).unwrap();
-        store.put_draft(&written).unwrap();
-        assert_eq!(
-            (saved, refused, kept_here(&store)),
-            (vec![], vec![written.id], vec![written.id])
-        );
+        assert_eq!(kept_here(&store), vec![written.id]);
     }
 
     #[test]

@@ -1642,13 +1642,14 @@ impl Mail {
         let accounts: Vec<_> = self.accounts.iter().map(|state| state.account.id).collect();
         for account in accounts {
             self.sync_now(account, Wake::Everything, cx);
-            self.show_checking(account);
+            self.show_checking_if(account, true);
         }
     }
 
-    fn show_checking(&mut self, account: AccountId) {
+    /// Says `account` is looking for new mail, if `asked` and it is syncing.
+    fn show_checking_if(&mut self, account: AccountId, asked: bool) {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
-            state.checking = state.status == Status::Syncing;
+            state.checking = asked && state.status == Status::Syncing;
         }
     }
 
@@ -1678,14 +1679,7 @@ impl Mail {
         };
         let state = &self.accounts[index];
         match (&state.status, &state.worker) {
-            (Status::Stopped(_), _) => {
-                let Account { host, username, .. } = &state.account;
-                match self.profile.passwords.get(host, username) {
-                    Ok(Some(password)) => self.start(index, password),
-                    Ok(None) => self.set_status(account, Status::NoPassword),
-                    Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
-                }
-            }
+            (Status::Stopped(_), _) => self.restart(index, cx),
             // Its sync ended, and only a new sign-in starts another.
             (Status::LoginRefused, _) | (_, None) => return,
             (_, Some(worker)) => {
@@ -1695,6 +1689,41 @@ impl Mail {
         }
         cx.emit(MailEvent::Changed);
         cx.notify();
+    }
+
+    /// Starts the stopped account at `index` again once the keyring, read off the UI thread, gives
+    /// its password. Until then it shows as syncing with no worker, so another try does nothing.
+    fn restart(&mut self, index: usize, cx: &mut Context<Self>) {
+        let state = &mut self.accounts[index];
+        state.worker = None;
+        let id = state.account.id;
+        let Account { host, username, .. } = state.account.clone();
+        let passwords = self.profile.passwords.clone();
+        self.set_status(id, Status::Syncing);
+        let reading = cx.background_spawn(async move { passwords.get(&host, &username) });
+        cx.spawn(async move |this, cx| {
+            let password = reading.await;
+            this.update(cx, |this, cx| {
+                // Removed, or started by an edit or a new sign-in, while the keyring was asked.
+                let Some(index) = this.accounts.iter().position(|state| {
+                    state.account.id == id && state.status == Status::Syncing && state.worker.is_none()
+                }) else {
+                    return;
+                };
+                match password {
+                    Ok(Some(password)) => {
+                        let checking = this.accounts[index].checking;
+                        this.start(index, password);
+                        this.show_checking_if(id, checking);
+                    }
+                    Ok(None) => this.set_status(id, Status::NoPassword),
+                    Err(error) => this.set_status(id, Status::Stopped(error.to_string())),
+                }
+                cx.emit(MailEvent::Changed);
+                cx.notify();
+            })
+        })
+        .detach();
     }
 
     /// The next page of `search`, `account`'s "Search on server", on a connection of its own.
@@ -2215,7 +2244,7 @@ impl Mail {
                 Report::Checking(account) => {
                     changed = true;
                     self.set_status(account, Status::Syncing);
-                    self.show_checking(account);
+                    self.show_checking_if(account, true);
                 }
                 Report::Stopped(account, status) => {
                     changed = true;
@@ -3222,6 +3251,62 @@ pub(crate) mod tests {
             (mail.accounts()[0].status.clone(), woken)
         });
         assert_eq!((status, woken), (Status::Syncing, true));
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn retrying_a_stopped_sync_reads_the_keyring_off_the_ui_thread(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let pressed = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.accounts[0].worker = None;
+            mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.profile.passwords.fail_next(&account.host, &account.username);
+            mail.retry_sync(account.id, cx);
+            let state = &mail.accounts()[0];
+            (state.status.clone(), state.worker.is_some())
+        });
+        cx.run_until_parked();
+        let failed = mail.read_with(cx, |mail, _| mail.accounts()[0].status.clone());
+        mail.update(cx, |mail, cx| {
+            mail.check_mail(cx);
+            mail.check_mail(cx);
+        });
+        cx.run_until_parked();
+        let started = mail.read_with(cx, |mail, _| {
+            let state = &mail.accounts()[0];
+            (state.sync_line(), state.worker.is_some())
+        });
+        assert_eq!(
+            (pressed, failed, started),
+            (
+                (Status::Syncing, false),
+                Status::Stopped("The keyring didn't read the password: Platform failure: locked".into()),
+                (Some("Checking for new mail…".to_owned()), true)
+            )
+        );
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_removed_while_retry_reads_the_keyring_is_not_started(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let removing = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.set_status(account.id, Status::Stopped("disk full".into()));
+            mail.retry_sync(account.id, cx);
+            mail.remove_account(account.id, cx)
+        });
+        removing.await;
+        cx.run_until_parked();
+        assert_eq!(mail.read_with(cx, |mail, _| mail.accounts().len()), 0);
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }

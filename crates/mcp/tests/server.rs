@@ -1704,9 +1704,8 @@ async fn revise_draft_keeps_the_drafts_attachment() {
     );
 }
 
-#[tokio::test]
-async fn discard_draft_removes_the_agents_draft() {
-    let setup = setup();
+/// Records the server's Drafts mailbox in the store, as the app's sync does.
+async fn synced_drafts(setup: &Setup) {
     let mut session = setup.imap.session();
     session.login("ada", "secret").await.unwrap();
     let drafts = Mailbox {
@@ -1717,6 +1716,12 @@ async fn discard_draft_removes_the_agents_draft() {
         sync: Some(session.select("Drafts").await.unwrap()),
     };
     setup.store().save_mailbox(AccountId(1), &drafts).unwrap();
+}
+
+#[tokio::test]
+async fn discard_draft_removes_the_agents_draft() {
+    let setup = setup();
+    synced_drafts(&setup).await;
     let client = connect(setup.server()).await;
     let created = reply(&call(&client, "create_draft", lunch()).await);
     setup.drafts().await;
@@ -2067,6 +2072,51 @@ async fn revise_draft_changes_the_sign_and_encrypt_requests() {
     .await;
     let kept = setup.store().agent_draft(id).unwrap().unwrap().1;
     assert_eq!((kept.sign, kept.encrypt), (true, true), "{}", text(&revised));
+}
+
+fn kept_on_this_computer(setup: &Setup) -> Vec<u64> {
+    let kept = setup.store().drafts_kept_here(AccountId(1)).unwrap();
+    kept.into_iter().map(|(draft, _)| draft.id).collect()
+}
+
+#[tokio::test]
+async fn an_encrypted_draft_is_kept_here_and_never_saved_to_drafts() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args).await;
+    let id = unfenced_draft(&drafted);
+    let saved = setup.drafts().await;
+    assert_eq!(
+        (saved, kept_on_this_computer(&setup)),
+        (Vec::new(), vec![id]),
+        "{}",
+        text(&drafted)
+    );
+}
+
+#[tokio::test]
+async fn revising_a_draft_to_be_encrypted_deletes_its_clear_copy_from_drafts() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    synced_drafts(&setup).await;
+    let client = connect(encrypting(&setup)).await;
+    let id = unfenced_draft(&call(&client, "create_draft", lunch()).await);
+    let clear = setup.drafts().await.len();
+    let revised = call(&client, "revise_draft", json!({"draft": id, "encrypt": true})).await;
+    let encrypted = (setup.drafts().await, kept_on_this_computer(&setup));
+    call(&client, "revise_draft", json!({"draft": id, "encrypt": false})).await;
+    let plain_again = (setup.drafts().await.len(), kept_on_this_computer(&setup));
+    assert_eq!(
+        (clear, encrypted, plain_again),
+        (1, (Vec::new(), vec![id]), (1, Vec::new())),
+        "{}",
+        text(&revised)
+    );
 }
 
 #[tokio::test]
