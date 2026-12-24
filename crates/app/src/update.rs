@@ -611,7 +611,8 @@ fn tell(window: &mut Window, cx: &mut App) {
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
                 cx.update(|cx| {
-                    cx.global_mut::<Updates>().asked = true;
+                    let updates = cx.global_mut::<Updates>();
+                    updates.asked |= matches!(updates.state, State::Ready(_));
                     restart(cx);
                 });
             }
