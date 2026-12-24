@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, Junk, KeyOrigin, MAX_LIST_WIDTH,
-    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
+    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Categories, Category, Density, Junk,
+    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -21,6 +21,7 @@ const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const UPDATE_CHANNEL: &str = "update_channel";
 const LIST_WIDTH: &str = "list_width";
+pub(crate) const CATEGORIES_ON_SERVER: &str = "categories_on_server";
 pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 const AGENTS_EXECUTABLES: &str = "agents_executables";
@@ -48,6 +49,11 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
             pending: row.get(4)?,
         },
     ))
+}
+
+/// The settings that turn `category` off and name it.
+fn category_settings(category: Category) -> [String; 2] {
+    ["category_off", "category_name"].map(|setting| format!("{setting}_{}", category.key()))
 }
 
 impl Store {
@@ -93,6 +99,15 @@ impl Store {
             let (account, filter, trusted) = row?;
             junk.set_filter(account, filter);
             junk.trust_server(account, trusted);
+        }
+        let mut categories = Categories {
+            on_server: flag(CATEGORIES_ON_SERVER, defaults.categories.on_server),
+            ..Categories::default()
+        };
+        for &category in Category::ALL {
+            let [off, name] = category_settings(category);
+            categories.turn_on(category, !flag(&off, false));
+            categories.rename(category, value(&name).unwrap_or_default());
         }
         let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
@@ -141,6 +156,7 @@ impl Store {
                     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
                 }),
             junk,
+            categories,
             agents,
         })
     }
@@ -173,7 +189,16 @@ impl Store {
             .list_width
             .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
             .to_string();
-        for (name, value) in [
+        let categories = &settings.categories;
+        let by_category = Category::ALL.iter().flat_map(|&category| {
+            let [off, name] = category_settings(category);
+            let renamed = categories.names.iter().find(|(named, _)| *named == category);
+            [
+                (off, flag(!categories.is_on(category))),
+                (name, renamed.map_or("", |(_, name)| name)),
+            ]
+        });
+        let values = [
             (APPEARANCE, settings.appearance.key()),
             (DENSITY, settings.density.key()),
             (ACCENT, settings.accent.key()),
@@ -190,7 +215,10 @@ impl Store {
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
             (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
-        ] {
+            (CATEGORIES_ON_SERVER, flag(categories.on_server)),
+        ];
+        let values = values.map(|(name, value)| (name.to_owned(), value));
+        for (name, value) in values.into_iter().chain(by_category) {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",

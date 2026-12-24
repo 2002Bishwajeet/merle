@@ -3,8 +3,10 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
-use gpui_kit::{Anchor, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    Anchor, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+};
 
 use crate::theme::{self, StyledText as _, TextRole};
 
@@ -69,14 +71,42 @@ pub fn status_toast(window: &Window, message: impl Into<SharedString>) -> Notifi
         .placement(Anchor::BottomLeft)
         .left(theme::toast_left(window))
         .h(theme::toast_height())
-        .content(move |_, _, _| {
-            div()
-                .text_role(TextRole::List)
-                .truncate()
-                .child(message.clone())
-                .into_any_element()
-        })
+        .content(move |_, _, _| sentence(&message).into_any_element())
         .autohide(true)
+}
+
+/// `toast`, which says `message`, grown by a button under the message for one more thing to do:
+/// its label, which the toast's width may cut, and its tooltip.
+pub fn with_offer(
+    toast: Notification,
+    message: impl Into<SharedString>,
+    (offer, hint): (impl Into<SharedString>, impl Into<SharedString>),
+    on_accept: impl Fn(&mut Window, &mut App) + 'static,
+) -> Notification {
+    let (message, on_accept) = (message.into(), Rc::new(on_accept));
+    let (offer, hint) = (offer.into(), hint.into());
+    toast.h_auto().content(move |_, _, cx| {
+        let on_accept = on_accept.clone();
+        v_flex()
+            .gap(cx.theme().spacing_tokens().sm)
+            .child(sentence(&message))
+            .child(
+                h_flex().child(
+                    Button::new("toast-offer")
+                        .outline()
+                        .small()
+                        .max_w_full()
+                        .label(offer.clone())
+                        .tooltip(hint.clone())
+                        .on_click(move |_, window, cx| on_accept(window, cx)),
+                ),
+            )
+            .into_any_element()
+    })
+}
+
+fn sentence(message: &SharedString) -> Div {
+    div().text_role(TextRole::List).truncate().child(message.clone())
 }
 
 /// Closes the undo toast, once what it offers to undo was undone or can no longer be.

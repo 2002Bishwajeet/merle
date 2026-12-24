@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Address, Mailbox, MailboxId, MessageId, ThreadId, Uid};
-use rusqlite::params_from_iter;
+use engine::{AccountId, Address, Category, Mailbox, MailboxId, MessageId, ThreadId, Uid};
+use rusqlite::{OptionalExtension as _, Rows, Statement, params, params_from_iter};
 
 use crate::messages::{FLAGGED, MAILBOX_COLUMNS, SEEN, decode_addresses, non_zero, stored_mailbox};
 use crate::{Result, Store};
@@ -14,6 +14,22 @@ pub(crate) const SNOOZED: &str =
 /// `mailbox_threads_newest` index alone.
 const NEWEST_THREADS: &str = "SELECT thread_id, newest_date, newest_id FROM mailbox_threads
      WHERE mailbox_id = ?1 ORDER BY newest_date DESC, newest_id DESC";
+
+/// [`NEWEST_THREADS`] of one category, from the `mailbox_threads_by_category` index alone.
+const NEWEST_IN_CATEGORY: &str = "SELECT thread_id, newest_date, newest_id FROM mailbox_threads
+     WHERE mailbox_id = ?1 AND category = ?2 ORDER BY newest_date DESC, newest_id DESC";
+
+/// The rows of `all` ([`NEWEST_THREADS`]) or `filed` ([`NEWEST_IN_CATEGORY`]) for one list.
+fn newest<'s>(
+    all: &'s mut Statement,
+    filed: &'s mut Statement,
+    (mailbox, category): (MailboxId, Option<Category>),
+) -> rusqlite::Result<Rows<'s>> {
+    match category {
+        Some(category) => filed.query(params![mailbox.0, category.key()]),
+        None => all.query([mailbox.0]),
+    }
+}
 
 /// A thread and the mailbox it is listed in, with the date of its newest message there.
 pub type DatedThread = ((MailboxId, ThreadId), Option<SystemTime>);
@@ -81,11 +97,45 @@ impl Store {
 
     /// [`Store::threads_in`], each thread with the date of its newest message there.
     pub fn dated_threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<DatedThread>> {
-        let mut stmt = self.conn.prepare_cached(NEWEST_THREADS)?;
-        // One mailbox comes in order from the index: reading only it keeps a 60,000-message inbox
-        // within 10 ms.
-        if let [mailbox] = *mailboxes {
-            let mut rows = stmt.query([mailbox.0])?;
+        let lists: Vec<_> = mailboxes.iter().map(|&mailbox| (mailbox, None)).collect();
+        self.merged(&lists)
+    }
+
+    /// [`Store::dated_threads_in`], of the threads filed under any of `categories`: a thread goes by
+    /// its newest message in the mailbox.
+    pub fn threads_filed(
+        &self,
+        mailboxes: &[MailboxId],
+        categories: &[Category],
+    ) -> Result<Vec<DatedThread>> {
+        let lists: Vec<_> = mailboxes
+            .iter()
+            .flat_map(|&mailbox| categories.iter().map(move |&category| (mailbox, Some(category))))
+            .collect();
+        self.merged(&lists)
+    }
+
+    /// The category `mailbox` lists `thread` under.
+    pub fn thread_category(&self, mailbox: MailboxId, thread: ThreadId) -> Result<Category> {
+        let category: Option<String> = self
+            .conn
+            .prepare_cached("SELECT category FROM mailbox_threads WHERE mailbox_id = ?1 AND thread_id = ?2")?
+            .query_row([mailbox.0, thread.0], |row| row.get(0))
+            .optional()?;
+        Ok(category
+            .as_deref()
+            .and_then(Category::from_key)
+            .unwrap_or_default())
+    }
+
+    /// The threads of `lists`, each a mailbox or one category of it, as one list.
+    fn merged(&self, lists: &[(MailboxId, Option<Category>)]) -> Result<Vec<DatedThread>> {
+        let mut all = self.conn.prepare_cached(NEWEST_THREADS)?;
+        let mut filed = self.conn.prepare_cached(NEWEST_IN_CATEGORY)?;
+        // One list comes in order from its index: reading only it keeps a 60,000-message
+        // inbox within 10 ms.
+        if let [list @ (mailbox, _)] = *lists {
+            let mut rows = newest(&mut all, &mut filed, list)?;
             let mut threads = Vec::new();
             while let Some(row) = rows.next()? {
                 threads.push(((mailbox, ThreadId(row.get(0)?)), sent(row.get(1)?)));
@@ -93,11 +143,12 @@ impl Store {
             return Ok(threads);
         }
         let mut listed = Vec::new();
-        for (i, &mailbox) in mailboxes.iter().enumerate() {
-            if mailboxes[..i].contains(&mailbox) {
+        for (i, &list) in lists.iter().enumerate() {
+            if lists[..i].contains(&list) {
                 continue;
             }
-            let mut rows = stmt.query([mailbox.0])?;
+            let (mailbox, _) = list;
+            let mut rows = newest(&mut all, &mut filed, list)?;
             while let Some(row) = rows.next()? {
                 let newest: (i64, u64, u64) = (row.get(1)?, row.get(2)?, mailbox.0);
                 listed.push((newest, (mailbox, ThreadId(row.get(0)?))));
@@ -166,6 +217,20 @@ impl Store {
              WHERE mailbox_id = ?1 AND uid IS NOT NULL AND flags & {SEEN} = 0 ORDER BY uid"
         ))?;
         let rows = stmt.query_map([mailbox.0], |row| non_zero(Uid::new(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The UIDs of the unread messages in `mailbox` whose threads are filed under `category`.
+    pub fn unread_uids_filed(&self, mailbox: MailboxId, category: Category) -> Result<Vec<Uid>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT c.uid FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             JOIN mailbox_threads t ON t.mailbox_id = c.mailbox_id AND t.thread_id = m.thread_id
+             WHERE c.mailbox_id = ?1 AND c.uid IS NOT NULL AND c.flags & {SEEN} = 0 AND NOT {SNOOZED}
+             AND t.category = ?2 ORDER BY c.uid"
+        ))?;
+        let rows = stmt.query_map(params![mailbox.0, category.key()], |row| {
+            non_zero(Uid::new(row.get(0)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -263,6 +328,17 @@ mod tests {
             .unwrap()
     }
 
+    /// How many threads are under a category that no newest message of theirs has.
+    fn misfiled(store: &Store) -> usize {
+        let sql = format!(
+            "SELECT count(*) FROM mailbox_threads t WHERE NOT EXISTS (
+                 SELECT 1 FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+                 WHERE c.mailbox_id = t.mailbox_id AND m.thread_id = t.thread_id AND NOT {SNOOZED}
+                 AND coalesce(m.date, -1) = t.newest_date AND m.category = t.category)"
+        );
+        store.conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+    }
+
     fn message_id(n: u8) -> String {
         format!("{n}@example.com")
     }
@@ -311,6 +387,10 @@ mod tests {
             message: u8,
         },
         Wake,
+        File {
+            message: u8,
+            category: Category,
+        },
         RemoveMessage {
             message: u8,
         },
@@ -347,6 +427,8 @@ mod tests {
                 .prop_map(|(mailbox, message, early)| Op::Snooze { mailbox, message, early }),
             1 => (mailbox.clone(), message.clone()).prop_map(|(mailbox, message)| Op::Unsnooze { mailbox, message }),
             1 => Just(Op::Wake),
+            2 => (message.clone(), prop::sample::select(Category::ALL))
+                .prop_map(|(message, category)| Op::File { message, category }),
             1 => message.prop_map(|message| Op::RemoveMessage { message }),
             1 => mailbox.prop_map(|mailbox| Op::RemoveMailbox { mailbox }),
         ]
@@ -416,6 +498,11 @@ mod tests {
             Op::Wake => {
                 store.wake_snoozed(at(2)).unwrap();
             }
+            Op::File { message, category } => {
+                if let Some((id, _)) = stored(store, message) {
+                    store.move_to_category(&[id], category).unwrap();
+                }
+            }
             Op::RemoveMessage { message } => {
                 if let Some((id, _)) = stored(store, message) {
                     store.remove_message(id).unwrap();
@@ -435,6 +522,7 @@ mod tests {
             for op in &ops {
                 apply(&mut store, op, &mut next_uid);
                 prop_assert_eq!(table(&store), recounted(&store), "after {:?}", op);
+                prop_assert_eq!(misfiled(&store), 0, "after {:?}", op);
             }
         }
 
@@ -482,6 +570,17 @@ mod tests {
         assert_eq!(
             query_plan(&store, NEWEST_THREADS, [1]),
             ["SEARCH mailbox_threads USING COVERING INDEX mailbox_threads_newest (mailbox_id=?)"]
+        );
+    }
+
+    #[test]
+    fn listing_a_category_reads_only_the_thread_tables_index() {
+        let (_dir, store) = store();
+        assert_eq!(
+            query_plan(&store, NEWEST_IN_CATEGORY, ["1", "social"]),
+            [
+                "SEARCH mailbox_threads USING COVERING INDEX mailbox_threads_by_category (mailbox_id=? AND category=?)"
+            ]
         );
     }
 

@@ -215,8 +215,75 @@ pub struct Envelope {
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
-    /// Sent to a mailing list or in bulk rather than by a person: see [`sent_in_bulk`].
+    pub marks: HeaderMarks,
+}
+
+/// What a message's header says of how it was sent, without a word the sender chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeaderMarks {
+    /// Posted to a list people write to: a List-Post address, the fields Discourse, GitHub or
+    /// Google Groups add, or a List-Id (RFC 2919) that isn't a campaign's.
+    pub discussion: bool,
+    /// Has a List-Unsubscribe field (RFC 2369).
+    pub unsubscribe: bool,
+    /// Precedence `bulk`, `list` or `junk`.
     pub bulk: bool,
+    /// Auto-Submitted, other than `no` (RFC 3834).
+    pub automatic: bool,
+    /// Has a field that services for sending campaigns add, such as Feedback-ID.
+    pub campaign: bool,
+}
+
+/// The fields that name a discussion's software: GitHub's, Discourse's and Google Groups'.
+const DISCUSSION_FIELDS: [&str; 3] = ["X-GitHub-Reason", "X-Discourse-Topic-Id", "X-Google-Group-Id"];
+/// The fields Mailchimp, SendGrid and SparkPost add; Braze sends through the last two. Feedback-ID
+/// is what Gmail asks of every bulk sender.
+const CAMPAIGN_FIELDS: [&str; 4] = ["Feedback-ID", "X-MC-User", "X-SG-EID", "X-MSFBL"];
+
+impl HeaderMarks {
+    /// The header fields [`HeaderMarks::of`] reads.
+    pub fn fields() -> Vec<&'static str> {
+        [
+            "List-Id",
+            "List-Post",
+            "List-Unsubscribe",
+            "Precedence",
+            "Auto-Submitted",
+        ]
+        .into_iter()
+        .chain(DISCUSSION_FIELDS)
+        .chain(CAMPAIGN_FIELDS)
+        .collect()
+    }
+
+    /// What header `fields` say.
+    pub fn of(fields: &[(String, String)]) -> Self {
+        let value = |wanted: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.to_ascii_lowercase())
+        };
+        let has_any = |names: &[&str]| names.iter().any(|name| value(name).is_some());
+        let unsubscribe = value("List-Unsubscribe").is_some();
+        let campaign = has_any(&CAMPAIGN_FIELDS);
+        Self {
+            discussion: has_any(&DISCUSSION_FIELDS)
+                || value("List-Post").is_some_and(|address| address != "no")
+                || (value("List-Id").is_some() && !(campaign && unsubscribe)),
+            unsubscribe,
+            bulk: value("Precedence").is_some_and(|value| matches!(value.as_str(), "bulk" | "list" | "junk")),
+            automatic: value("Auto-Submitted").is_some_and(|value| !value.is_empty() && value != "no"),
+            campaign,
+        }
+    }
+
+    /// Whether the message went to a mailing list or out in bulk rather than from a person.
+    /// `campaign` alone doesn't say so: a server that relays through such a service adds its
+    /// field to personal mail too.
+    pub fn sent_in_bulk(self) -> bool {
+        self.discussion || self.unsubscribe || self.bulk || self.automatic
+    }
 }
 
 /// The fields of a raw message header, unfolded (RFC 5322 §2.2.3), as name and value pairs in
@@ -244,21 +311,6 @@ pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
         }
     }
     fields
-}
-
-/// Whether header `fields` say the message went to a mailing list or out in bulk: a List-Id or
-/// List-Unsubscribe field (RFC 2919, RFC 2369), Precedence `bulk`, `list` or `junk`, or an
-/// Auto-Submitted other than `no` (RFC 3834).
-pub fn sent_in_bulk(fields: &[(String, String)]) -> bool {
-    fields.iter().any(|(name, value)| {
-        let value = value.to_ascii_lowercase();
-        match name.to_ascii_lowercase().as_str() {
-            "list-id" | "list-unsubscribe" => true,
-            "precedence" => matches!(value.as_str(), "bulk" | "list" | "junk"),
-            "auto-submitted" => !value.is_empty() && value != "no",
-            _ => false,
-        }
-    })
 }
 
 /// IMAP system flags plus keywords. Keywords compare case-insensitively (RFC 9051 §2.3.2).
@@ -597,13 +649,16 @@ mod tests {
             "Precedence: Bulk",
             "Auto-Submitted: auto-generated",
         ] {
-            assert!(sent_in_bulk(&header_fields(field.as_bytes())), "{field}");
+            assert!(
+                HeaderMarks::of(&header_fields(field.as_bytes())).sent_in_bulk(),
+                "{field}"
+            );
         }
     }
 
     #[test]
     fn personal_mail_is_not_sent_in_bulk() {
         let raw = b"From: ada@example.org\r\nPrecedence: first-class\r\nAuto-Submitted: no\r\n";
-        assert!(!sent_in_bulk(&header_fields(raw)));
+        assert!(!HeaderMarks::of(&header_fields(raw)).sent_in_bulk());
     }
 }

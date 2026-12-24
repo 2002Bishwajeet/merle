@@ -3,6 +3,7 @@
 mod accounts;
 mod agent_changes;
 mod agent_log;
+mod categories;
 mod contacts;
 mod drafts;
 mod files;
@@ -36,6 +37,7 @@ pub use agent_log::{
     AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR, AgentCall, AgentDraft, AgentSend,
     AgentSendState, SendRefused,
 };
+pub use categories::FormerCategory;
 pub use drafts::{UNDO_SEND_MAX, UNDO_SEND_MIN, UNDO_SEND_SECONDS};
 pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
@@ -131,6 +133,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0036_named_text_charsets.sql"),
     include_str!("../migrations/0037_junk_undo.sql"),
     include_str!("../migrations/0038_account_photo.sql"),
+    include_str!("../migrations/0039_categories.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -672,7 +675,10 @@ mod tests {
                     email: "rust-users@lists.example.org".into(),
                 }],
                 message_id: Some("list@example.org".into()),
-                bulk: true,
+                marks: engine::HeaderMarks {
+                    discussion: true,
+                    ..engine::HeaderMarks::default()
+                },
                 ..engine::Envelope::default()
             },
             modseq: None,

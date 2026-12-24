@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
-    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
+    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, HeaderMarks, Identities, Identity,
+    Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer,
+    StoreMode, SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -44,7 +44,7 @@ pub fn bodies_loaded() -> usize {
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs, m.snippet";
+    m.in_reply_to, m.refs, m.snippet, m.header_marks";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
@@ -1005,7 +1005,7 @@ pub(crate) fn remove_orphan(tx: &Transaction, message: u64) -> Result<()> {
 fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result<u64> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO messages (account_id, sender, recipients, cc, subject, date, message_id,
-         in_reply_to, refs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
+         in_reply_to, refs, header_marks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
     )?;
     Ok(stmt.query_row(
         params![
@@ -1021,6 +1021,7 @@ fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> 
             envelope.message_id,
             envelope.in_reply_to,
             envelope.references.join(" "),
+            mark_bits(envelope.marks),
         ],
         |row| row.get(0),
     )?)
@@ -1085,7 +1086,7 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             message_id: row.get(13)?,
             in_reply_to: row.get(14)?,
             references: refs.split_whitespace().map(String::from).collect(),
-            bulk: false,
+            marks: row.get::<_, Option<u8>>(17)?.map_or_default(marks_from),
         },
         snippet: row.get(16)?,
     })
@@ -1166,6 +1167,31 @@ pub(crate) fn flag_bits(flags: &Flags) -> u8 {
     .into_iter()
     .filter(|&(set, _)| set)
     .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// `header_marks` as bits, in the order of the fields.
+pub(crate) fn mark_bits(marks: HeaderMarks) -> u8 {
+    [
+        marks.discussion,
+        marks.unsubscribe,
+        marks.bulk,
+        marks.automatic,
+        marks.campaign,
+    ]
+    .into_iter()
+    .rev()
+    .fold(0, |bits, set| bits << 1 | u8::from(set))
+}
+
+fn marks_from(bits: u8) -> HeaderMarks {
+    let set = |at: u8| bits >> at & 1 == 1;
+    HeaderMarks {
+        discussion: set(0),
+        unsubscribe: set(1),
+        bulk: set(2),
+        automatic: set(3),
+        campaign: set(4),
+    }
 }
 
 pub(crate) const FIELD: char = '\u{1f}';

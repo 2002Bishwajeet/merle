@@ -33,4 +33,4 @@ pub use reader_header::{ReaderHeader, Signature, Trust};
 pub(crate) use step::{muted_line, step_button, step_heading};
 pub(crate) use sync_strip::{FetchLine, SyncStrip};
 pub use toolbar_button::ToolbarButton;
-pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast};
+pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast, with_offer};

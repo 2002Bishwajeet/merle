@@ -12,13 +12,13 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, Density, Settings, UpdateChannel,
-    is_valid_email,
+    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, Category, Density, Settings,
+    UpdateChannel, is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -201,6 +201,7 @@ pub struct SettingsScreen {
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
     allow: Entity<InputState>,
+    category_names: Vec<(Category, Entity<InputState>)>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -217,6 +218,23 @@ impl SettingsScreen {
         focus.focus(window, cx);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let categories = mail.read(cx).settings().categories.clone();
+        let mut category_names = Vec::new();
+        for &category in Category::ALL {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(category.label())
+                    .default_value(categories.name(category).to_owned())
+            });
+            cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let name = input.read(cx).value().to_string();
+                    this.save(|settings| settings.categories.rename(category, &name), cx);
+                }
+            })
+            .detach();
+            category_names.push((category, input));
+        }
         let mut screen = Self {
             mail,
             focus,
@@ -236,6 +254,7 @@ impl SettingsScreen {
             find,
             finding: None,
             allow,
+            category_names,
         };
         screen.reload_keys(cx);
         screen
@@ -1893,6 +1912,7 @@ impl Render for SettingsScreen {
         let last = sections.len().saturating_sub(1);
         v_flex()
             .id(SharedString::from(format!("settings-view/{title}")))
+            .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))
@@ -2041,6 +2061,48 @@ mod tests {
         assert_eq!(
             accounts.map(|account| (kept.filters(account), kept.trusts_server(account))),
             [(true, false), (false, true)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn categories_are_renamed_and_turned_off_in_settings(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            let mail = mail.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the settings window");
+        let mut tall = crate::theme::window_size();
+        tall.height *= 4.;
+        cx.simulate_window_resize(window, tall);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("category-on-social", cx);
+            window.click("category-name-forums", cx);
+            window.render_frame(cx);
+            window.input(" and lists", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let kept = cx.update(|cx| mail.read(cx).store().settings().unwrap().categories);
+        assert_eq!(
+            (
+                kept.off.clone(),
+                kept.name(Category::Forums),
+                kept.name(Category::Social)
+            ),
+            (vec![Category::Social], "Forums and lists", "Social")
         );
     }
 

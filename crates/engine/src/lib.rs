@@ -3,6 +3,7 @@
 mod actions;
 pub mod autoconfig;
 mod bodies;
+mod category;
 mod compose;
 mod drafts;
 mod error;
@@ -27,6 +28,10 @@ pub use bodies::{
     ByteBudget, DEFAULT_MAX_BODY, Reservation, fetch_bodies, fetch_body, fetch_body_up_to, fetch_part,
     fetch_source,
 };
+pub use category::{
+    Category, CategoryStore, Filed, Lacking, category_by_model, category_by_rules, category_model_is_ready,
+    category_tokens, fallback_category, file_lacking,
+};
 pub use compose::{
     Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email,
     mentions_attachment, parse_address, parse_addresses, split_typed,
@@ -50,14 +55,15 @@ pub use search::{Day, Query, Searchable, Term};
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{
-    Accent, Acceptance, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk, KeyOrigin,
-    MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
+    Accent, Acceptance, AgentTool, Agents, Appearance, Categories, DEFAULT_LIST_WIDTH, Density, Junk,
+    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};
 pub use types::{
-    Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, Mailbox, MailboxId, MailboxRole,
-    MessageId, MessageStructure, MessageSummary, ModSeq, Protocol, Section, SmtpServer, StoreMode, SyncState,
-    ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields, is_format_char, sent_in_bulk,
+    Account, AccountId, Address, BodyPart, Envelope, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxId,
+    MailboxRole, MessageId, MessageStructure, MessageSummary, ModSeq, Protocol, Section, SmtpServer,
+    StoreMode, SyncState, ThreadId, TlsMode, Uid, UidRange, UidValidity, WantedBody, header_fields,
+    is_format_char,
 };
 
 pub const fn version() -> &'static str {

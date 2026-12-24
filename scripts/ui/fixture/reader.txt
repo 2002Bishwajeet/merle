@@ -1,13 +1,15 @@
 # Against the local mail fixture, after alice.txt added alice's account to this profile: the
-# seeded newsletter (the Inbox's last row, reached by wrapping up from the top) with its remote
-# image blocked behind the quiet bar, its Unsubscribe confirmation and Ctrl-F finding text on the
-# page; then the "Lisbon in March?" thread above it, open as a conversation with its earlier
-# messages collapsed above the newest and the quoted history folded away until Q shows it (#55).
-# Light and dark at each step. Nothing here loads remote content.
+# seeded newsletter (the last row under Updates, reached by wrapping up from the top) with its
+# remote image blocked behind the quiet bar, its Unsubscribe confirmation and Ctrl-F finding text
+# on the page; then the "Lisbon in March?" thread (the last row under Primary), open as a
+# conversation with its earlier messages collapsed above the newest and the quoted history folded
+# away until Q shows it (#55). Light and dark at each step. Nothing here loads remote content.
 wait-idle 60000
 key ctrl-k
 type alice
 key enter
+wait-idle 60000
+click category-updates
 wait-idle 60000
 key k
 wait-idle 60000
@@ -35,6 +37,8 @@ appearance dark
 screenshot reader-55-03-find-dark.png
 key escape
 key escape
+click category-primary
+wait-idle 60000
 key k
 wait-idle 60000
 expect-label message-body Lisbon in March

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, Action, AgentTool, Agents, Connect, Flags, MailboxRole, Messages, SNOOZED, StoreMode,
-    holds_junk,
+    AccountId, Action, AgentTool, Agents, Category, Connect, Flags, MailboxRole, Messages, SNOOZED,
+    StoreMode, holds_junk,
 };
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Store, Undone,
@@ -168,13 +168,18 @@ fn check_keyword(keyword: &str) -> Result<(), String> {
             "A keyword is at most 64 ASCII letters, digits or punctuation, without spaces or ( ) { } % * \" \\ ].",
         ));
     }
-    if RESERVED_KEYWORDS
+    let of_a_category = Category::ALL
         .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(keyword))
+        .filter_map(|category| category.keyword())
+        .any(|reserved| reserved.eq_ignore_ascii_case(keyword));
+    if of_a_category
+        || RESERVED_KEYWORDS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(keyword))
     {
         return Err(refused(
             "reserved_keyword",
-            "Agents may not set or clear junk keywords or the snooze keyword.",
+            "Agents may not set or clear junk keywords, the snooze keyword or a category's.",
         ));
     }
     Ok(())

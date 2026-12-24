@@ -15,17 +15,18 @@ use std::time::{Duration, SystemTime};
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
-    Acceptance, Account, AccountId, Action, Address, Credential, Delivery, Error, Identities, Identity,
-    ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft, MailboxId, MailboxRole, MessageId,
-    Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent,
-    ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to, fetch_part, filter_junk, watch_inbox,
+    Acceptance, Account, AccountId, Action, Address, Category, CategoryStore as _, Credential, Delivery,
+    Error, Filed, Identities, Identity, ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft,
+    MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit,
+    ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to,
+    fetch_part, file_lacking, filter_junk, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
 use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{AgentSend, Holder, Key, PasswordError, Store, SyncLock};
+use mail_store::{AgentSend, FormerCategory, Holder, Key, PasswordError, Store, SyncLock};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
@@ -64,6 +65,9 @@ const SNIPPETS_PER_BATCH: usize = 50;
 /// How long [`Mail::fill_owed_snippets`] leaves the store alone after each batch: longer than
 /// the 100 ms SQLite's busy handler sleeps at most, so a write waiting for the lock gets it.
 const SNIPPETS_PAUSE: Duration = Duration::from_millis(250);
+/// How many messages [`file_inbox`] files between its writes to the store, [`SNIPPETS_PAUSE`]
+/// apart.
+const FILED_PER_BATCH: usize = 50;
 /// The longest snoozed or scheduled mail waits before the clock is read again.
 const WAKE_CHECK: Duration = Duration::from_secs(60);
 /// How often the store is checked for what agents did over MCP, which runs in its own process.
@@ -364,7 +368,7 @@ enum Report {
     Stopped(AccountId, Status),
     Body(AccountId, MessageId, engine::Result<()>),
     Inbox(InboxChange),
-    /// The junk filter moved new mail to Junk.
+    /// The junk filter moved new mail to Junk, or mail was filed under categories.
     Filtered,
     /// A newer request came in before the download started, so it never did.
     Skipped(MessageId),
@@ -641,6 +645,9 @@ impl Mail {
             .map_err(|error| error.to_string())?;
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
+        }
+        if settings.categories != self.settings.categories {
+            cx.emit(MailEvent::Changed);
         }
         self.settings = settings;
         crate::settings::publish(&self.settings, cx);
@@ -1316,6 +1323,49 @@ impl Mail {
         cx.emit(MailEvent::Changed);
         cx.notify();
         Ok(())
+    }
+
+    /// Moves `messages` of `account` to `category`, and returns where they were for
+    /// [`Mail::undo_category_move`].
+    pub fn move_to_category(
+        &mut self,
+        account: AccountId,
+        messages: &[MessageId],
+        category: Category,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<FormerCategory>, String> {
+        let former = self
+            .store
+            .move_to_category(messages, category)
+            .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        Ok(former)
+    }
+
+    /// Takes back a move [`Mail::move_to_category`] made.
+    pub fn undo_category_move(
+        &mut self,
+        account: AccountId,
+        former: &[FormerCategory],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.store
+            .undo_category_move(former)
+            .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        Ok(())
+    }
+
+    /// Files the mail that comes from `email` from now on under `category`, or with `None` as any
+    /// other. Returns what it was set to before.
+    pub fn always_file(
+        &mut self,
+        email: &str,
+        category: Option<Category>,
+    ) -> Result<Option<Category>, String> {
+        self.store
+            .always_file(email, category)
+            .map_err(|error| error.to_string())
     }
 
     /// Snoozes `thread`'s messages in `mailbox`, of `account`, until `until`, when they come back
@@ -2536,6 +2586,7 @@ async fn run(
 ) {
     let account = submission.account.id;
     let (changes, changed) = unbounded_channel();
+    let due = Notify::new();
     let sync = async {
         let store = match Store::open(&database, &key) {
             Ok(store) => store,
@@ -2559,7 +2610,10 @@ async fn run(
             &mut pacing,
             &mut store,
             account,
-            |event| drop(reports.send(Report::Sync(account, event))),
+            |event| {
+                due.notify_one();
+                drop(reports.send(Report::Sync(account, event)));
+            },
         )
         .await;
         drop(reports.send(Report::Stopped(account, stopped(&error, &pacing))));
@@ -2574,6 +2628,7 @@ async fn run(
             &wake,
             &reports
         ),
+        file_inbox(account, &login, (&database, &key), &due, &wake, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
@@ -2634,6 +2689,64 @@ fn still_in_inbox(change: InboxChange, store: Option<&Store>) -> Option<InboxCha
             (!mail.is_empty()).then_some(InboxChange::Arrived(mail))
         }
         gone @ InboxChange::Gone(_) => Some(gone),
+    }
+}
+
+/// Files the mail in the Inbox under categories whenever sync says some may be `due`, the mail
+/// stored before there were any too. Mail that can't be filed now, as when offline, stays due, and
+/// what was filed before that is reported all the same. A round that files nothing wakes nobody:
+/// a sync woken while offline fails, says mail may be due and would start the next round at once.
+async fn file_inbox(
+    account: AccountId,
+    login: &Login,
+    (database, key): (&Path, &Key),
+    due: &Notify,
+    wake: &Notify,
+    reports: &UnboundedSender<Report>,
+) {
+    let mut store = None;
+    loop {
+        let filing =
+            async { file_due(account, login, opened(&mut store, database, key)?, wake, reports).await };
+        if let Err(error) = filing.await {
+            log::warn!("mail wasn't filed under a category yet: {error}");
+        }
+        due.notified().await;
+    }
+}
+
+async fn file_due(
+    account: AccountId,
+    login: &Login,
+    store: &mut Store,
+    wake: &Notify,
+    reports: &UnboundedSender<Report>,
+) -> engine::Result<()> {
+    let mut session = None;
+    loop {
+        let batch = store.file_due(account, FILED_PER_BATCH)?;
+        if batch == Filed::default() {
+            return Ok(());
+        }
+        let mut fetched = Ok(());
+        if !batch.lacking.is_empty() {
+            let fetching = async {
+                let imap = match &mut session {
+                    Some(imap) => imap,
+                    None => session.insert(login.connect().await?),
+                };
+                file_lacking(imap, store, batch.lacking).await
+            };
+            fetched = answer_within(FILTER_TIMEOUT, fetching).await;
+        }
+        if batch.filed > 0 || fetched.is_ok() {
+            if store.next_action(account)?.is_some() {
+                wake.notify_one();
+            }
+            drop(reports.send(Report::Filtered));
+        }
+        fetched?;
+        tokio::time::sleep(SNIPPETS_PAUSE).await;
     }
 }
 
@@ -4163,31 +4276,137 @@ pub(crate) mod tests {
         --m\r\nContent-Type: image/png; name=\"2.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\n\
         bG9nbzI=\r\n--m--\r\n";
 
+    #[test]
+    fn new_mail_is_filed_in_the_background_and_reported() {
+        let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
+        let (_directory, profile, mut store, server, _) = synced_with(list);
+        let account = store.accounts().unwrap().remove(0);
+        let message = synced_over_demo_mail(&server, &mut store, account.id);
+        let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
+        let (reports, mut reported) = unbounded_channel();
+        runtime()
+            .block_on(file_due(account.id, &login, &mut store, &Notify::new(), &reports))
+            .unwrap();
+        assert_eq!(
+            (
+                store.category(message).unwrap(),
+                matches!(reported.try_recv(), Ok(Report::Filtered))
+            ),
+            (Some(Category::Forums), true)
+        );
+    }
+
+    #[test]
+    fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
+        let (_directory, mut store, message, login) = offline_with_one_message_to_fetch();
+        let round = filing_round(&mut store, &login);
+        assert_eq!(
+            (round, store.category(message).unwrap()),
+            (
+                Round {
+                    failed: true,
+                    reported: true,
+                    woken: true
+                },
+                Some(Category::Forums)
+            )
+        );
+    }
+
+    #[test]
+    fn a_round_that_files_nothing_wakes_no_sync_though_an_action_is_queued() {
+        let (_directory, mut store, _, login) = offline_with_one_message_to_fetch();
+        filing_round(&mut store, &login);
+        let account = store.accounts().unwrap().remove(0).id;
+        assert!(store.next_action(account).unwrap().is_some());
+        assert_eq!(
+            filing_round(&mut store, &login),
+            Round {
+                failed: true,
+                reported: false,
+                woken: false
+            }
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Round {
+        failed: bool,
+        reported: bool,
+        woken: bool,
+    }
+
+    fn filing_round(store: &mut Store, login: &Login) -> Round {
+        let account = store.accounts().unwrap().remove(0).id;
+        let (reports, mut reported) = unbounded_channel();
+        let wake = Notify::new();
+        runtime().block_on(async {
+            Round {
+                failed: file_due(account, login, store, &wake, &reports).await.is_err(),
+                reported: matches!(reported.try_recv(), Ok(Report::Filtered)),
+                woken: tokio::time::timeout(Duration::ZERO, wake.notified())
+                    .await
+                    .is_ok(),
+            }
+        })
+    }
+
+    /// A store that writes categories to the server, whose Inbox holds the returned message, ready
+    /// to file, and one that needs its body fetched first, with a login no server answers.
+    fn offline_with_one_message_to_fetch() -> (tempfile::TempDir, Store, MessageId, Login) {
+        let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
+        let (directory, profile, mut store, server, _) = synced_with(list);
+        let mut settings = store.settings().unwrap();
+        settings.categories.on_server = true;
+        store.save_settings(&settings).unwrap();
+        let mut account = store.accounts().unwrap().remove(0);
+        let message = synced_over_demo_mail(&server, &mut store, account.id);
+        server
+            .deliver(
+                "INBOX",
+                b"From: <bob@example.org>\r\nSubject: Lunch\r\n\r\nLunch?",
+            )
+            .unwrap();
+        first_synced(&server, &mut store, account.id);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = closed.local_addr().unwrap().port();
+        let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
+        (directory, store, message, login)
+    }
+
+    /// [`first_synced`], dropping the demo mail stored at the same UIDs, which sync would keep.
+    fn synced_over_demo_mail(server: &FakeServer, store: &mut Store, account: AccountId) -> MessageId {
+        server.change_uid_validity("INBOX").unwrap();
+        first_synced(server, store, account)
+    }
+
     /// A profile's store synced with a server whose Inbox holds only `raw`, and its message id.
     fn synced_with(raw: &[u8]) -> (tempfile::TempDir, crate::Profile, Store, FakeServer, MessageId) {
         let (directory, profile, mut store, submission) = handed_over();
         let server = FakeServer::new("demo1@example.org", "secret");
         server.deliver("INBOX", raw).unwrap();
-        let account = submission.account.id;
-        runtime().block_on(async {
-            let mut imap = server.session();
-            imap.login("demo1@example.org", "secret").await.unwrap();
-            engine::sync_account(&mut imap, &mut store, account, |_| {})
-                .await
-                .unwrap();
-        });
+        let message = first_synced(&server, &mut store, submission.account.id);
+        (directory, profile, store, server, message)
+    }
+
+    /// Syncs `account` with `server`; the message at UID 1 of its Inbox.
+    fn first_synced(server: &FakeServer, store: &mut Store, account: AccountId) -> MessageId {
+        on_server(server, async |imap| {
+            engine::sync_account(imap, store, account, |_| {}).await
+        })
+        .unwrap();
         let (inbox, _) = store
             .mailboxes(account)
             .unwrap()
             .into_iter()
             .find(|(_, mailbox)| mailbox.name == "INBOX")
             .unwrap();
-        let message = store
+        store
             .message_at(inbox, engine::Uid::new(1).unwrap())
             .unwrap()
             .unwrap()
-            .id;
-        (directory, profile, store, server, message)
+            .id
     }
 
     fn on_server<T>(server: &FakeServer, work: impl AsyncFnOnce(&mut FakeSession) -> T) -> T {

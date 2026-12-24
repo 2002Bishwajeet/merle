@@ -32,7 +32,7 @@ const STRONGEST: usize = 150;
 const MAX_TOKENS: usize = 1000;
 const TOKEN_CHARS: std::ops::RangeInclusive<usize> = 3..=20;
 /// A message that must be fetched whole to be read, and is over this, isn't judged.
-const JUDGE_UP_TO: u64 = 2 * 1024 * 1024;
+pub(crate) const JUDGE_UP_TO: u64 = 2 * 1024 * 1024;
 
 /// How often something was learned from junk and from good mail.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

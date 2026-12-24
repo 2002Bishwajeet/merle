@@ -696,6 +696,17 @@ async fn an_empty_inbox_says_so_beside_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn an_empty_category_names_itself_and_keeps_its_tabs(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    click(cx, *window, "category-social");
+    settle(cx, *window);
+    let (named, _) = shown_with_hint(cx, *window, "Nothing in Social.");
+    let (no_mail, _) = shown_with_hint(cx, *window, "No mail waiting.");
+    let tabs = is_shown(cx, *window, "category-primary");
+    assert_eq!((named, no_mail, tabs), (true, false, true));
+}
+
+#[gpui_kit::test]
 async fn an_empty_folder_says_so_over_the_whole_sheet(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     cx.update_window(opened.window, |_, window, cx| {

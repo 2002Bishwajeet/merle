@@ -3,9 +3,9 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, Mailbox, MailboxRole, MessageStructure,
-    MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange, UidValidity,
-    header_fields, sent_in_bulk,
+    Address, BodyPart, Day, Envelope, Error, FlagUpdate, Flags, HeaderMarks, Mailbox, MailboxRole,
+    MessageStructure, MessageSummary, ModSeq, Query, Result, Section, SyncState, Term, Uid, UidRange,
+    UidValidity, header_fields,
 };
 use io_imap::rfc3501::select::ImapMailboxSelectData;
 use io_imap::types::body::{BodyStructure, SpecificFields};
@@ -318,7 +318,7 @@ impl<'a> Fetched<'a> {
     }
 
     /// The body item, when fetched as `BODY.PEEK[HEADER.FIELDS (...)]` of
-    /// [`SUMMARY_FIELDS`], holds the References header and those that mark bulk mail.
+    /// [`summary_fields`], holds the References header and those of [`HeaderMarks`].
     pub fn summary(self) -> Option<MessageSummary> {
         Some(MessageSummary {
             uid: self.uid?,
@@ -353,15 +353,11 @@ impl<'a> Fetched<'a> {
     }
 }
 
-/// The header fields a summary fetches besides the ENVELOPE: References, and those that mark
-/// mail sent to a list or in bulk ([`sent_in_bulk`]).
-pub(crate) const SUMMARY_FIELDS: [&str; 5] = [
-    "REFERENCES",
-    "LIST-ID",
-    "LIST-UNSUBSCRIBE",
-    "PRECEDENCE",
-    "AUTO-SUBMITTED",
-];
+/// The header fields a summary fetches besides the ENVELOPE: References, and those that say how
+/// the message was sent.
+pub(crate) fn summary_fields() -> impl Iterator<Item = &'static str> {
+    ["References"].into_iter().chain(HeaderMarks::fields())
+}
 
 pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> Envelope {
     let fields = header.map_or_default(header_fields);
@@ -378,7 +374,7 @@ pub(crate) fn envelope(envelope: &ImapEnvelope<'_>, header: Option<&[u8]>) -> En
             .filter(|(name, _)| name.eq_ignore_ascii_case("references"))
             .flat_map(|(_, ids)| message_ids(ids))
             .collect(),
-        bulk: sent_in_bulk(&fields),
+        marks: HeaderMarks::of(&fields),
     }
 }
 
@@ -682,7 +678,7 @@ mod tests {
         );
         let envelope = Fetched::new(&fetch_items(&line)).summary().unwrap().envelope;
         assert_eq!(
-            (envelope.references, envelope.bulk),
+            (envelope.references, envelope.marks.sent_in_bulk()),
             (vec!["<30@corpus.rust-mail.test>".to_owned()], true)
         );
     }

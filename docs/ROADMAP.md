@@ -37,7 +37,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Junk / Not junk, and a local filter that learns from them (per account; can follow the server's `X-Spam-*` verdict) | Thunderbird, Apple Mail | ✓ (#164) |
 | Templates / snippets | Superhuman, Spark | ✓ |
 | Read later / pin / mute thread | Spark, Gmail | ✓ |
-| Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (local heuristics, no cloud) |
+| Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (#175: five local categories, no cloud) |
 | Unsubscribe button (List-Unsubscribe, RFC 8058 one-click) | Gmail, Apple Mail | ✓ |
 | Calendar invite (iCalendar) display + accept/decline | all | ✓ |
 | Autocrypt headers and key gossip | Thunderbird, Delta Chat | ✓ |

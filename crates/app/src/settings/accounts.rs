@@ -1,10 +1,10 @@
 //! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
-//! its fix, then what is downloaded and how junk is told from good mail.
+//! its fix, then what is downloaded, the categories of Inbox mail and how junk is told from good mail.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use engine::{AccountId, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
+use engine::{AccountId, Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -46,6 +46,7 @@ impl SettingsScreen {
             .gap(space.xxl + space.sm)
             .child(v_flex().w_full().children(rows).child(Self::add_row(cx)))
             .child(self.downloads(cx))
+            .child(self.categories(window, cx))
             .children(self.junk(cx))
             .into_any_element()
     }
@@ -376,6 +377,67 @@ impl SettingsScreen {
                 "Largest message to download",
                 "A bigger one waits in the reader until you ask for it.",
                 picker,
+                cx,
+            ))
+    }
+
+    /// The categories of Inbox mail: what each is called and whether it has a tab.
+    fn categories(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let categories = &self.mail.read(cx).settings().categories;
+        let rows = self.category_names.iter().map(|&(category, ref name)| {
+            let key = category.key();
+            let label = category.label();
+            let field = page_field(name, false, false, window, cx)
+                .rounded(theme::accounts::small_radius())
+                .px(space.sm)
+                .aria_label(format!("Name of {label}"));
+            let shown = self
+                .toggle(
+                    format!("category-on-{key}"),
+                    categories.is_on(category),
+                    category != Category::Primary,
+                    move |settings, on| settings.categories.turn_on(category, on),
+                    cx,
+                )
+                .accessibility_label(format!("Show {label}"));
+            h_flex()
+                .w_full()
+                .gap(space.md)
+                .child(div().flex_1().min_w_0().text_role(TextRole::List).child(label))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("category-name-{key}")))
+                        .test_support()
+                        .w(theme::category_name_width())
+                        .child(gpui_kit::Styled::h(field, theme::control_height())),
+                )
+                .child(shown)
+        });
+        v_flex()
+            .w_full()
+            .gap(space.md)
+            .child(heading("Inbox categories"))
+            .child(
+                muted_line(
+                    "Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category \
+                     you turn off is listed in Primary.",
+                    cx,
+                )
+                .max_w(theme::accounts::settings_note_width()),
+            )
+            .child(v_flex().w_full().gap(space.sm).children(rows))
+            .child(setting(
+                "Write categories to the server",
+                "Adds a keyword such as $RM-Promotions to mail it sorts from now on, for your other mail apps.",
+                self.toggle(
+                    "categories-on-server",
+                    categories.on_server,
+                    true,
+                    |settings, on| settings.categories.on_server = on,
+                    cx,
+                )
+                .accessibility_label("Write categories to the server"),
                 cx,
             ))
     }

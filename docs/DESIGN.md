@@ -50,7 +50,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **List column.**
   - A 64 px header holds the title (16/600) over one `mute` 13 px line: "10 unread, updated 08:52", "All read", or how many a search found. On the right, `⋯` opens the row density, `Select all`, `Mark all as read` and `Check for new mail`. A 1 px `line` shows under it only while the list is scrolled.
   - With rows checked the line reads "3 selected, Esc clears" and an ✕ takes the place of `⋯`. Where one pane is shown, the toolbar's buttons sit beside it.
-  - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
+  - Tabs over an Inbox's list, one per category (#175): Primary / Updates / Promotions / Social / Forums, or what the user calls them. 14/500 labels, with the active tab at 600 in `ink` over the kit's 2 px `cta` underline. A category turned off has no tab, and with only Primary left there are none.
   - Width: preferred 392 px, min 308 px, max 504 px, resizable at its right edge, with no rule there, and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
 - **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the frame; Enter or a click puts the sheet with the reader in its place, with a button back that names the list, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
@@ -115,7 +115,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below. Below 1000 px of window width the label sits over its panel, 12 px apart.
 - **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a page with one Save.
-- **Accounts** has no label column: one column of at most 720 px, inset 56 px. Each account is a row of at least 72 px over a 1 px `line` rule: a 40 px avatar, the name and address, and under them when it was last updated, or what stops it and since when ("Can't reach imap.example.net since 07:40", "The server refused the password on Wednesday", a date before that) with its fix as a small outline button on the same row (`Update password`, `Sign in again`, `Try again`). The `⋯` menu tests the connection, opens the account's form, renames it in its row (Return saves, Esc keeps the old name), chooses or removes its photo, and removes it. A file that can't be a photo is refused in the row. `Add account` is the last row. Then Downloads, and Junk mail: two switches, or a table of them once there are several accounts.
+- **Accounts** has no label column: one column of at most 720 px, inset 56 px. Each account is a row of at least 72 px over a 1 px `line` rule: a 40 px avatar, the name and address, and under them when it was last updated, or what stops it and since when ("Can't reach imap.example.net since 07:40", "The server refused the password on Wednesday", a date before that) with its fix as a small outline button on the same row (`Update password`, `Sign in again`, `Try again`). The `⋯` menu tests the connection, opens the account's form, renames it in its row (Return saves, Esc keeps the old name), chooses or removes its photo, and removes it. A file that can't be a photo is refused in the row. `Add account` is the last row. Then Downloads, Inbox categories (a row for each with its name to type over and a switch, then the one that writes them to the server), and Junk mail: two switches, or a table of them once there are several accounts.
 - **Destruction** (Remove account) comes last in the account's `⋯` menu, apart and in `error`. It is confirmed by a dialog that names the object, with a solid `error` button.
 - Fingerprints and keys are in monospace.
 - **macOS app menu.** About Merle opens the system's About panel (icon, name, version, tagline, licence), never Settings. Check for Updates… answers in a system dialog. Both leave the window's screen as it is, so neither skips the onboarding (owner, 24 Dec 2026).
@@ -164,13 +164,13 @@ Code and issues use **role names only**. A palette is one table of values for th
 | `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
 | `field` | inputs, the search field, settings panels, the junk banner, segmented controls, loading bars | `#edf1f6` | `#1a1c20` |
 | `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
-| `ink` | primary text, unread rows, the active tab underline | `#19202a` | `#ececee` |
+| `ink` | primary text, unread rows | `#19202a` | `#ececee` |
 | `mute` | secondary text: snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
 | `selected` | checked rows (multi-select), the active nav pill | `#e3ecf6` | `#1a1e25` |
 | `active` | hover, pressed | `#e9eef4` | `#1b1d21` |
 | `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding; equals `field`, whose GPUI Kit key it shares | `#edf1f6` | `#1a1c20` |
 | `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
-| `cta` / `cta-ink` | the one filled button per screen (Send, Sign in), toggles on, the focus ring and edges, the icons of Compose and the shown folder, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `cta` / `cta-ink` | the one filled button per screen (Send, Sign in), toggles on, the focus ring and edges, the active tab underline, the icons of Compose and the shown folder, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
 | `label-1…4` | user label colours | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |
@@ -233,6 +233,7 @@ Code and issues use **role names only**. A palette is one table of values for th
   - The words live in `crates/app/src/quiet.rs`. Each must stay true of what the app does.
 - **No selection.** The reader is blank apart from a `mute` key hint ("J and K move, Enter opens.").
 - **Empty Inbox.** The sidebar, list and reader stay as they are, as mail is about to land in them. "No mail waiting." sits where a subject would be in the reader, over "What you kept is in Archive." when Archive holds mail, with a small flock of birds below. With one pane the same goes under the list header. No confetti.
+  - A category without mail, while others in the Inbox hold some, says "Nothing in Promotions." in the same place, with no line and no picture. Its tabs stay.
 - **Search without a match.** In place of the rows: "Nothing for “query”", where the search has looked, then `Search on server` and `Clear`.
 - **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line over a 2 px `cta` bar shows true counts ("Fetching Inbox · 3,120 of 5,040"). Once there are rows it says "3,120 of 5,040, you can start reading". Later syncs, which fetch a few letters, don't show it. It is never "No messages here." while syncing.
 - **Loading.** The final layout, with each value replaced by a flat `field` bar at its real size and rows at their real pitch. No shimmer, and no shift when the data lands.

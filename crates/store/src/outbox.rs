@@ -751,7 +751,7 @@ fn keyword_of(junk: bool) -> &'static str {
     if junk { JUNK } else { NOT_JUNK }
 }
 
-fn keywords(keyword: &str) -> Flags {
+pub(crate) fn keywords(keyword: &str) -> Flags {
     Flags {
         keywords: vec![keyword.to_owned()],
         ..Flags::default()

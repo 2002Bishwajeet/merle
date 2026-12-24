@@ -4,6 +4,7 @@ use engine::{
     AccountId, Action, Envelope, JUNK_ABOVE, JunkStore, Learned, MailKey, MailboxId, MessageId, Messages,
     NOT_JUNK, Uid, UidValidity, header_fields, holds_junk, junk_score, junk_tokens, server_verdict,
 };
+use mail_mime::ParsedMessage;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::messages::{flags_from, in_junk, inflated_body, load, non_zero, parse_role};
@@ -13,7 +14,23 @@ use crate::{Error, Result, Store};
 /// Past this many words an account forgets those it saw least: at about 40 bytes each, 2 MB.
 const MAX_TOKENS: usize = 50_000;
 /// The word that counts messages rather than a word in them.
-const MESSAGES: &str = "";
+pub(crate) const MESSAGES: &str = "";
+
+/// What the user marks messages, for a filter to learn from.
+pub(crate) struct Lessons {
+    /// The table of what each message was `marked`, what was `learned` from it so far, and the
+    /// `tokens` counted for that.
+    pub(crate) marks: &'static str,
+    /// The column of `junk_tokens` that counts the words of messages with a mark.
+    pub(crate) column: fn(&str) -> Option<&'static str>,
+    pub(crate) tokens: fn(&Envelope, &str) -> Vec<String>,
+}
+
+const JUNK_LESSONS: Lessons = Lessons {
+    marks: "junk_marks",
+    column: |mark| Some(if mark == "1" { "junk" } else { "good" }),
+    tokens: junk_tokens,
+};
 
 impl JunkStore for Store {
     fn junk_wanted(&mut self, account: AccountId) -> engine::Result<Vec<MessageId>> {
@@ -169,7 +186,7 @@ fn is_junk(conn: &Connection, account: AccountId, message: MessageId) -> Result<
     if !judge.filters {
         return Ok(false);
     }
-    let words: Vec<Learned> = junk_tokens(&stored.envelope, &readable(&raw))
+    let words: Vec<Learned> = junk_tokens(&stored.envelope, &readable(&mail_mime::parse(&raw)))
         .iter()
         .map(|token| learned(conn, account, token))
         .collect::<Result<_>>()?;
@@ -198,7 +215,7 @@ fn junk_copy(conn: &Connection, message: MessageId) -> Result<Option<Messages>> 
 
 /// Whether the user ever wrote to the sender. Being in the contacts isn't enough: whoever writes
 /// to the user is.
-fn wrote_to_sender(conn: &Connection, envelope: &Envelope) -> Result<bool> {
+pub(crate) fn wrote_to_sender(conn: &Connection, envelope: &Envelope) -> Result<bool> {
     let mut written_to =
         conn.prepare_cached("SELECT 1 FROM contacts WHERE address = ?1 AND sent_count > 0")?;
     for sender in &envelope.from {
@@ -248,69 +265,104 @@ impl Store {
     /// back, since it last did. Reads their bodies, so call it off the UI thread; judging new mail
     /// does it too.
     pub fn learn_junk_marks(&mut self, account: AccountId) -> Result<()> {
-        let pending: Vec<u64> = self
+        JUNK_LESSONS.learn(self, account)
+    }
+}
+
+impl Lessons {
+    pub(crate) fn note(&self, tx: &Transaction, message: u64, mark: Option<&str>) -> Result<()> {
+        let marks = self.marks;
+        if mark.is_some() {
+            tx.prepare_cached(&format!(
+                "INSERT INTO {marks} (message_id, marked) VALUES (?1, ?2)
+                 ON CONFLICT (message_id) DO UPDATE SET marked = ?2"
+            ))?
+            .execute(params![message, mark])?;
+        } else {
+            tx.execute(
+                &format!("DELETE FROM {marks} WHERE message_id = ?1 AND learned IS NULL"),
+                [message],
+            )?;
+            tx.execute(
+                &format!("UPDATE {marks} SET marked = NULL WHERE message_id = ?1"),
+                [message],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Learns from the marks on messages of `account` noted since it last did.
+    pub(crate) fn learn(&self, store: &mut Store, account: AccountId) -> Result<()> {
+        let pending: Vec<u64> = store
             .conn
-            .prepare_cached(
-                "SELECT k.message_id FROM junk_marks k JOIN messages m ON m.id = k.message_id
+            .prepare_cached(&format!(
+                "SELECT k.message_id FROM {} k JOIN messages m ON m.id = k.message_id
                  WHERE k.marked IS NOT k.learned AND m.account_id = ?1",
-            )?
+                self.marks
+            ))?
             .query_map([account.0], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for message in pending {
-            let words = words_of(&self.conn, MessageId(message))?;
-            let tx = self.write()?;
-            learn(&tx, account, message, &words)?;
+            let words = self.words_of(&store.conn, MessageId(message))?;
+            let tx = store.write()?;
+            self.learn_from(&tx, account, message, &words)?;
             forget_rare(&tx, account, MAX_TOKENS)?;
             tx.commit()?;
         }
         Ok(())
     }
-}
 
-/// The words the filter learns of `message`: read before the write lock is taken, which the UI
-/// thread waits for.
-fn words_of(conn: &Connection, message: MessageId) -> Result<Vec<String>> {
-    let Some(stored) = load(conn, message)? else {
-        return Ok(Vec::new());
-    };
-    let text = inflated_body(conn, message)?.map_or_default(|raw| readable(&raw));
-    Ok(junk_tokens(&stored.envelope, &text))
-}
-
-/// Counts the `words` of `message` as it is marked now, and no longer as it was learned before.
-fn learn(tx: &Transaction, account: AccountId, message: u64, words: &[String]) -> Result<()> {
-    let mark: Option<(Option<bool>, Option<bool>, String)> = tx
-        .query_row(
-            "SELECT marked, learned, tokens FROM junk_marks WHERE message_id = ?1",
-            [message],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((marked, learned, tokens)) = mark.filter(|(marked, learned, _)| marked != learned) else {
-        return Ok(());
-    };
-    if let Some(junk) = learned {
-        uncount(tx, account, junk, tokens.lines())?;
+    /// Counts the `words` of `message` as it is marked now, and no longer as it was learned before.
+    fn learn_from(&self, tx: &Transaction, account: AccountId, message: u64, words: &[String]) -> Result<()> {
+        let marks = self.marks;
+        let mark: Option<(Option<String>, Option<String>, String)> = tx
+            .query_row(
+                &format!(
+                    "SELECT CAST(marked AS TEXT), CAST(learned AS TEXT), tokens FROM {marks}
+                     WHERE message_id = ?1 AND marked IS NOT learned"
+                ),
+                [message],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((marked, learned, tokens)) = mark else {
+            return Ok(());
+        };
+        let column = |mark: Option<String>| mark.and_then(|mark| (self.column)(&mark));
+        // A message deleted here and fetched again comes back without its words, so its lesson stays.
+        if let Some(column) = column(learned).filter(|_| !tokens.is_empty()) {
+            uncount(tx, account, column, tokens.lines())?;
+        }
+        let Some(column) = column(marked) else {
+            tx.execute(&format!("DELETE FROM {marks} WHERE message_id = ?1"), [message])?;
+            return Ok(());
+        };
+        count(tx, account, column, words.iter().map(String::as_str))?;
+        tx.execute(
+            &format!("UPDATE {marks} SET learned = marked, tokens = ?2 WHERE message_id = ?1"),
+            params![message, words.join("\n")],
+        )?;
+        Ok(())
     }
-    let Some(junk) = marked else {
-        tx.execute("DELETE FROM junk_marks WHERE message_id = ?1", [message])?;
-        return Ok(());
-    };
-    count(tx, account, junk, words.iter().map(String::as_str))?;
-    tx.execute(
-        "UPDATE junk_marks SET learned = marked, tokens = ?2 WHERE message_id = ?1",
-        params![message, words.join("\n")],
-    )?;
-    Ok(())
+
+    /// The words learned of `message`: read before the write lock is taken, which the UI thread
+    /// waits for.
+    fn words_of(&self, conn: &Connection, message: MessageId) -> Result<Vec<String>> {
+        let Some(stored) = load(conn, message)? else {
+            return Ok(Vec::new());
+        };
+        let raw = inflated_body(conn, message)?;
+        let text = raw.map_or_default(|raw| readable(&mail_mime::parse(&raw)));
+        Ok((self.tokens)(&stored.envelope, &text))
+    }
 }
 
 fn uncount<'a>(
     tx: &Transaction,
     account: AccountId,
-    junk: bool,
+    column: &str,
     tokens: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
-    let column = column(junk);
     let mut uncount = tx.prepare_cached(&format!(
         "UPDATE junk_tokens SET {column} = {column} - 1 WHERE account_id = ?1 AND token = ?2 AND {column} > 0"
     ))?;
@@ -323,10 +375,9 @@ fn uncount<'a>(
 fn count<'a>(
     tx: &Transaction,
     account: AccountId,
-    junk: bool,
+    column: &str,
     tokens: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
-    let column = column(junk);
     let mut count = tx.prepare_cached(&format!(
         "INSERT INTO junk_tokens (account_id, token, {column}) VALUES (?1, ?2, 1)
          ON CONFLICT (account_id, token) DO UPDATE SET {column} = {column} + 1"
@@ -335,10 +386,6 @@ fn count<'a>(
         count.execute(params![account.0, token])?;
     }
     Ok(())
-}
-
-fn column(junk: bool) -> &'static str {
-    if junk { "junk" } else { "good" }
 }
 
 /// Once an account knows over `limit` words, forgets those it saw least until half are left.
@@ -354,7 +401,8 @@ fn forget_rare(tx: &Transaction, account: AccountId, limit: usize) -> Result<()>
     let mut seen = 1;
     while known()? > limit / 2 {
         tx.execute(
-            "DELETE FROM junk_tokens WHERE account_id = ?1 AND token != ?2 AND junk + good <= ?3",
+            "DELETE FROM junk_tokens WHERE account_id = ?1 AND token != ?2 AND
+             junk + good + in_primary + in_updates + in_promotions + in_social + in_forums <= ?3",
             params![account.0, MESSAGES, seen],
         )?;
         seen += 1;
@@ -376,8 +424,7 @@ fn learned(conn: &Connection, account: AccountId, token: &str) -> Result<Learned
 }
 
 /// The text the filter reads of a message: none of an encrypted one, whose cipher says nothing.
-fn readable(raw: &[u8]) -> String {
-    let parsed = mail_mime::parse(raw);
+pub(crate) fn readable(parsed: &ParsedMessage) -> String {
     if parsed.is_encrypted() {
         return String::new();
     }
@@ -447,7 +494,7 @@ mod tests {
             .unwrap();
         let tx = store.write().unwrap();
         for word in ["often", "often", "often", "once", "never again", "just now"] {
-            count(&tx, account, true, [word].into_iter()).unwrap();
+            count(&tx, account, "junk", [word].into_iter()).unwrap();
         }
         forget_rare(&tx, account, 4).unwrap();
         assert_eq!(
