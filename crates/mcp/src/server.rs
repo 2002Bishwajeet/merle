@@ -1151,7 +1151,8 @@ impl<C: Connect> MailServer<C> {
     }
 
     /// The name, type and bytes of the attachment `forwarded` names, of a message agents may
-    /// read, refused past `room` bytes. Only that attachment is read, never the whole message.
+    /// read, refused past `room` bytes. Of the message only that attachment is read, except to tell
+    /// whether an S/MIME object is the message's encryption.
     async fn forwarded(&self, forwarded: &Forwarded, room: u64) -> Result<(String, String, Vec<u8>), String> {
         let id = forwarded.from_message;
         let (_, places) = self.readable(id).await?;
@@ -1169,7 +1170,6 @@ impl<C: Connect> MailServer<C> {
                     message: id,
                     index: forwarded.index,
                 })?;
-            // The store marks only OpenPGP parts as sealed.
             let smime = place.content_type.ends_with("pkcs7-mime")
                 && parse(&store.body(message.id).map_err(store_failed)?.unwrap_or_default()).smime_encrypted;
             if place.sealed || smime {

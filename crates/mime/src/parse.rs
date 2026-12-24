@@ -410,20 +410,19 @@ fn protected_part(part: MessagePart<'_>) -> Option<ProtectedPart> {
 /// (RFC 8551 §3.2.2) its CMS content tells, and it is taken as encrypted unless that says signed:
 /// a large message is stored without it.
 fn smime_message_encrypted(root: &MessagePart<'_>) -> bool {
-    /// The object identifier of CMS signed data (RFC 5652 §5.1).
-    const SIGNED_DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
     let declared = root.content_type().and_then(|ct| ct.attribute("smime-type"));
-    smime_enveloped(root)
-        || smime_opaque(root) && declared.is_none() && {
-            let der = root.decoded();
-            // Past the tag and length of the outer ContentInfo sequence.
-            let header = match der.get(1) {
-                Some(&length) if length > 0x80 => 2 + usize::from(length & 0x7f),
-                _ => 2,
-            };
-            !der.get(header..)
-                .is_some_and(|rest| rest.starts_with(SIGNED_DATA))
-        }
+    smime_enveloped(root) || smime_opaque(root) && declared.is_none() && !cms_signed_data(&root.decoded())
+}
+
+/// Whether the content type of the CMS `ContentInfo` in `der` is signed data (RFC 5652 §3, §5.1).
+fn cms_signed_data(der: &[u8]) -> bool {
+    const SIGNED_DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    let sequence_header = match der.get(1) {
+        Some(&length) if length > 0x80 => 2 + usize::from(length & 0x7f),
+        _ => 2,
+    };
+    der.get(sequence_header..)
+        .is_some_and(|rest| rest.starts_with(SIGNED_DATA))
 }
 
 /// An opaque S/MIME part whose `smime-type` says it is encrypted. A signed `.p7m` attachment,
