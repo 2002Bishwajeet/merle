@@ -555,12 +555,19 @@ impl AccountSetup {
                 labelled_field(
                     "Server",
                     true,
-                    field("setup-smtp-host", &self.smtp_host, false),
+                    field(
+                        "setup-smtp-host",
+                        &self.smtp_host,
+                        wrong(AccountField::SmtpHost) || wrong(AccountField::SmtpUnreachable),
+                    ),
                     cx,
                 ),
             ))
             .children(self.page_error(AccountField::ImapHost, cx))
             .children(self.page_error(AccountField::Certificate, cx))
+            .children(self.page_error(AccountField::SmtpHost, cx))
+            .children(self.page_error(AccountField::SmtpUnreachable, cx))
+            .children(self.anyway_button(cx))
             .child(pair(
                 port(
                     "setup-port",
@@ -588,10 +595,15 @@ impl AccountSetup {
                 labelled_field(
                     "Username",
                     true,
-                    field("setup-smtp-username", &self.smtp_username, false),
+                    field(
+                        "setup-smtp-username",
+                        &self.smtp_username,
+                        wrong(AccountField::SmtpUsername),
+                    ),
                     cx,
                 ),
             ))
+            .children(self.page_error(AccountField::SmtpUsername, cx))
     }
 
     fn security_choice(&self, smtp: bool, cx: &Context<Self>) -> Div {

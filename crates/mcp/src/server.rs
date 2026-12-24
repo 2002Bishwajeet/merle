@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -8,13 +7,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
-    LocalDraft, Mailbox, MailboxId, MessageId, PartBytes, Query, is_format_char,
+    LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
 };
 use mail_mime::{
-    AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
-    parse, sanitize_agent_html, written_text,
+    AgentText, Draft, MAX_AGENT_HTML_BYTES, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address,
+    markdown_to_html, parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
+use mail_service::NotFetched;
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -880,8 +880,8 @@ impl<C: Connect> MailServer<C> {
         room: u64,
     ) -> Result<Vec<u8>, Unfetched> {
         let mut data = Vec::new();
-        let mut decoder = TransferDecoder::new(place.encoding);
         if let Some(range) = &place.body {
+            let mut decoder = TransferDecoder::new(place.encoding);
             let found = self.store().stored_content(message, range.clone(), |chunk| {
                 decoder.decode(chunk, &mut data);
                 within(&data, room)
@@ -908,11 +908,9 @@ impl<C: Connect> MailServer<C> {
         let mut store = self.store.clone();
         let fetched = tokio::time::timeout(IMAP_WORK, async {
             let mut session = self.connect.connect(account).await?;
-            engine::fetch_part(&mut session, &mut store, message, &place.part, |chunk, bytes| {
-                match bytes {
-                    PartBytes::Decoded => data.extend_from_slice(chunk),
-                    PartBytes::Encoded => decoder.decode(chunk, &mut data),
-                }
+            let part = (place.part.as_slice(), place.encoding);
+            mail_service::stream_part(&mut session, &mut store, message, part, |decoded| {
+                data.extend_from_slice(decoded);
                 within(&data, room)
             })
             .await
@@ -1366,40 +1364,27 @@ impl<C: Connect> MailServer<C> {
         }
         let accounts = self.store().accounts().map_err(store_failed)?;
         let _slot = self.imap_slot().await?;
-        tokio::time::timeout(IMAP_WORK, async {
-            let mut sessions: HashMap<AccountId, C::Session> = HashMap::new();
-            let mut skipped = Skipped::new();
-            for (id, account) in missing {
-                let Some(account) = accounts.iter().find(|a| a.id == account) else {
-                    continue;
+        let mut store = self.store.clone();
+        let fetching =
+            mail_service::fetch_missing(&self.connect, &mut store, &accounts, missing, WHOLE_MESSAGE_MAX);
+        let not_fetched = tokio::time::timeout(IMAP_WORK, fetching)
+            .await
+            .map_err(|_| FETCH_TIMED_OUT.to_owned())?
+            .map_err(|error| match error {
+                engine::Error::Store(_) => STORE_FAILED.into(),
+                other => fetch_failed(other),
+            })?;
+        Ok(not_fetched
+            .into_iter()
+            .map(|(message, why)| {
+                let why = match why {
+                    NotFetched::Gone => SKIPPED_GONE,
+                    NotFetched::TooLarge => SKIPPED_TOO_LARGE,
+                    NotFetched::Rebuilt => SKIPPED_REBUILT,
                 };
-                let session = match sessions.entry(account.id) {
-                    Entry::Occupied(open) => open.into_mut(),
-                    Entry::Vacant(slot) => slot.insert(self.connect.connect(account).await?),
-                };
-                let mut store = self.store.clone();
-                match engine::fetch_body_up_to(session, &mut store, id, WHOLE_MESSAGE_MAX).await {
-                    Ok(_) => {}
-                    Err(engine::Error::Gone | engine::Error::NotFound(_)) => {
-                        skipped.insert(id.0, SKIPPED_GONE.into());
-                    }
-                    Err(engine::Error::TooLarge) => {
-                        skipped.insert(id.0, SKIPPED_TOO_LARGE.into());
-                    }
-                    Err(engine::Error::UidValidityChanged { .. }) => {
-                        skipped.insert(id.0, SKIPPED_REBUILT.into());
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok::<Skipped, engine::Error>(skipped)
-        })
-        .await
-        .map_err(|_| FETCH_TIMED_OUT.to_owned())?
-        .map_err(|error| match error {
-            engine::Error::Store(_) => STORE_FAILED.into(),
-            other => fetch_failed(other),
-        })
+                (message.0, why.to_owned())
+            })
+            .collect())
     }
 
     async fn imap_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
@@ -2016,22 +2001,23 @@ fn written(
 }
 
 /// `html` sanitised, and the plain text of what is left of it, so neither part says what the
-/// other doesn't. Refused when it is too long for the reader to show whole.
+/// other doesn't. Refused when it is over [`MAX_AGENT_HTML_BYTES`], before it is cleaned, or when
+/// cleaning makes it too long for the reader to show whole.
 fn formatted(html: &str) -> Result<(String, Option<String>), String> {
-    check_html(html)?;
-    let clean = sanitize_agent_html(html);
-    check_html(&clean)?;
-    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
-}
-
-fn check_html(html: &str) -> Result<(), String> {
-    if html.len() > MAX_HTML_BYTES {
+    if html.len() > MAX_AGENT_HTML_BYTES {
         return Err(format!(
-            "The body may come to at most {} MB of HTML. Write less.",
+            "The body may come to at most {} KiB of HTML. Write less.",
+            MAX_AGENT_HTML_BYTES >> 10
+        ));
+    }
+    let clean = sanitize_agent_html(html);
+    if clean.len() > MAX_HTML_BYTES {
+        return Err(format!(
+            "The body, cleaned, comes to over {} MB of HTML. Write less.",
             MAX_HTML_BYTES >> 20
         ));
     }
-    Ok(())
+    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
 }
 
 fn check_body(body: &str) -> Result<(), String> {
@@ -2091,7 +2077,7 @@ mod tests {
         let quotes = "\"".repeat(DRAFT_BODY_MAX_CHARS);
         assert_eq!(
             written(Some(&quotes), Format::Markdown, None),
-            Err("The body may come to at most 2 MB of HTML. Write less.".to_owned())
+            Err("The body may come to at most 128 KiB of HTML. Write less.".to_owned())
         );
     }
 
