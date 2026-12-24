@@ -17,3 +17,4 @@ ts	phase	decision	why	evidence	result
 2026-12-24T23:01:12+05:30	fix	NET-1 drops the flag for other addresses	ADR-0009 section 4 says localhost only; the mismatch with #379 is listed under Sign-off	5a473694 docs/SECURITY-SERVER.md	review note settled
 2026-12-24T23:01:12+05:30	fix	client_log is added by the first issue that records a client action (#376 or #379)	#376, #379 and #380 come before #388	5a473694 docs/SECURITY-SERVER.md	rows of #376, #379, #380 updated
 2026-12-24T23:01:12+05:30	fix	Form-mode approval of #384 listed as an open point	ADR-0009 section 5 allows URL mode only; found while fixing the blocker	5a473694 docs/SECURITY-SERVER.md	sign-off point 5
+2026-12-24T23:01:35+05:30	fix	Requirement comments on #376, #379, #380, #384 updated	they must match the table in the page	docs/SECURITY-SERVER.md Who must meet what	4 comments edited
