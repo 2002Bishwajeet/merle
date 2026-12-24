@@ -25,7 +25,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &About, cx| {
         cx.spawn(async |_| crate::desktop::show_about_panel()).detach();
     });
-    cx.on_action(|_: &CheckForUpdates, cx| crate::check_for_updates(cx));
+    // Deferred: GPUI runs this inside an update of the active window, which can't be updated again
+    // until that ends.
+    cx.on_action(|_: &CheckForUpdates, cx| cx.defer(crate::check_for_updates));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Quit, cx| cx.quit());
     if cfg!(target_os = "macos") {
@@ -96,6 +98,9 @@ mod tests {
     #[gpui_kit::test]
     fn check_for_updates_answers_over_the_first_launch(cx: &mut TestAppContext) {
         let _directory = start(cx, true);
+        cx.update(|cx| crate::open_inbox(None, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.active_window()).is_some());
         cx.update(|cx| cx.dispatch_action(&CheckForUpdates));
         cx.run_until_parked();
         assert_eq!((shown(cx), first_launch(cx)), ((1, None), true));

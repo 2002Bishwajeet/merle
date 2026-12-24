@@ -341,6 +341,7 @@ pub(crate) enum State {
     Available(String),
     Installing(String),
     Failed,
+    InstallFailed(String),
 }
 
 impl State {
@@ -351,11 +352,11 @@ impl State {
         )
     }
 
-    /// Whether a check has ended with an answer.
+    /// Whether a check or an install has ended with something to tell.
     fn found_out(&self) -> bool {
         matches!(
             self,
-            Self::UpToDate | Self::Ready(_) | Self::Available(_) | Self::Failed
+            Self::UpToDate | Self::Ready(_) | Self::Available(_) | Self::Failed | Self::InstallFailed(_)
         )
     }
 }
@@ -372,6 +373,7 @@ fn headline(state: Option<&State>) -> String {
         Some(State::Available(version)) => format!("Merle {version} is out"),
         Some(State::Installing(version)) => format!("Installing Merle {version}…"),
         Some(State::Failed) => "Couldn't check for updates".to_owned(),
+        Some(State::InstallFailed(version)) => format!("Merle {version} didn't install"),
     }
 }
 
@@ -399,8 +401,8 @@ pub(crate) struct Updates {
     state: State,
     requests: async_channel::Sender<Request>,
     toasted: bool,
-    /// The window to tell what the check finds, once the user asked from the menu.
-    asked: Option<AnyWindowHandle>,
+    /// The user asked from the menu, so the next answer is told in a dialog.
+    asked: bool,
 }
 
 impl Global for Updates {}
@@ -411,7 +413,7 @@ impl Updates {
             state: State::Idle,
             requests,
             toasted: false,
-            asked: None,
+            asked: false,
         }
     }
 }
@@ -459,14 +461,14 @@ fn schedule(requests: async_channel::Sender<Request>, cx: &App) {
 }
 
 fn wanted(request: Request, mail: &WeakEntity<Mail>, cx: &App) -> bool {
-    let idle = cx
-        .try_global::<Updates>()
-        .is_some_and(|updates| !updates.state.busy());
+    let Some(updates) = cx.try_global::<Updates>() else {
+        return false;
+    };
     let automatic = || {
         mail.upgrade()
             .is_some_and(|mail| mail.read(cx).settings().check_updates)
     };
-    idle && (request == Request::Now || automatic())
+    !updates.state.busy() && (request == Request::Now || updates.asked || automatic())
 }
 
 /// Checks once. What it finds is dropped when the user switched channels meanwhile.
@@ -527,7 +529,8 @@ fn set_state(state: State, cx: &mut App) {
     let updates = cx.global_mut::<Updates>();
     updates.state = state;
     if updates.state.found_out()
-        && let Some(window) = updates.asked.take()
+        && std::mem::take(&mut updates.asked)
+        && let Some(window) = front_window(cx)
         && window.update(cx, |_, window, cx| tell(window, cx)).is_ok()
     {
         cx.refresh_windows();
@@ -550,10 +553,14 @@ struct UpdateToast;
 
 /// Shows `text` in the active window, or the first, at the bottom left like the undo toast.
 fn show_toast(text: String, cx: &mut App) {
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+    let Some(window) = front_window(cx) else {
         return;
     };
     let _ = window.update(cx, |_, window, cx| window.push_notification(toast(text), cx));
+}
+
+fn front_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.active_window().or_else(|| cx.windows().first().copied())
 }
 
 fn toast(text: String) -> Notification {
@@ -564,8 +571,8 @@ fn toast(text: String) -> Notification {
         .autohide(true)
 }
 
-/// Checks now and says in a dialog of `window` what it found. The dialog can also restart into an
-/// update, as Settings is out of reach until an account is added.
+/// Checks now and says what it found in a dialog, at once when an update is ready. The dialog can
+/// also restart into the update, as Settings is out of reach until an account is added.
 pub(crate) fn check_and_tell(window: &mut Window, cx: &mut App) {
     let state = cx.try_global::<Updates>().map(|updates| &updates.state);
     if matches!(state, None | Some(State::Ready(_))) {
@@ -574,7 +581,7 @@ pub(crate) fn check_and_tell(window: &mut Window, cx: &mut App) {
     }
     let under_way = state.filter(|state| state.busy()).unwrap_or(&State::Checking);
     let text = headline(Some(under_way));
-    cx.global_mut::<Updates>().asked = Some(window.window_handle());
+    cx.global_mut::<Updates>().asked = true;
     window.push_notification(toast(text), cx);
     check_now(cx);
 }
@@ -589,6 +596,7 @@ fn tell(window: &mut Window, cx: &mut App) {
         Some(State::Ready(_)) => "Merle restarts to install it.".to_owned(),
         Some(State::Available(_)) => format!("{PACKAGE_MANAGER}."),
         Some(State::Failed) => "Check your internet connection and try again.".to_owned(),
+        Some(State::InstallFailed(_)) => "Check for updates to download it again.".to_owned(),
         Some(_) => format!("You have version {}.", env!("CARGO_PKG_VERSION")),
     };
     let answers = if ready {
@@ -602,7 +610,10 @@ fn tell(window: &mut Window, cx: &mut App) {
     if ready {
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
-                cx.update(restart);
+                cx.update(|cx| {
+                    cx.global_mut::<Updates>().asked = true;
+                    restart(cx);
+                });
             }
         })
         .detach();
@@ -671,7 +682,8 @@ fn restart(cx: &mut App) {
             return;
         }
     };
-    updates.state = State::Installing(ready.update.version.clone());
+    let version = ready.update.version.clone();
+    updates.state = State::Installing(version.clone());
     cx.refresh_windows();
     cx.spawn(async move |cx| {
         let installed = cx
@@ -687,7 +699,7 @@ fn restart(cx: &mut App) {
             }
             Err(error) => {
                 log::warn!("the update didn't install: {error}");
-                set_state(State::Failed, cx);
+                set_state(State::InstallFailed(version), cx);
             }
         });
     })
@@ -1608,7 +1620,7 @@ mod tests {
         let signer = Signer::new();
         let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
         let ready = fetch(&server, &signer).unwrap();
-        // The install refuses it, so choosing the restart ends in `Failed` and restarts nothing.
+        // The install refuses it, so choosing the restart installs nothing.
         std::fs::write(ready.package.path(), b"changed").unwrap();
         ask_and_end(cx, window, State::Ready(Box::new(ready)));
         let offered = cx.pending_prompt().map(|(message, _)| message);
@@ -1619,10 +1631,40 @@ mod tests {
             .unwrap();
         cx.simulate_prompt_answer(RESTART);
         cx.run_until_parked();
-        let tried = cx.update(|cx| matches!(cx.global::<Updates>().state, State::Failed));
+        let told = cx.pending_prompt().map(|(message, _)| message);
         assert_eq!(
-            (offered.as_deref(), waits, tried),
-            (Some("Merle 0.4.0 is ready"), true, true)
+            (offered.as_deref(), waits, told.as_deref()),
+            (
+                Some("Merle 0.4.0 is ready"),
+                true,
+                Some("Merle 0.4.0 didn't install")
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_check_the_user_asked_for_survives_a_channel_switch_with_automatic_checks_off(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, window, mail, received) = open_settings(cx).await;
+        click(cx, window, "check-updates");
+        ask_and_end(cx, window, State::Checking);
+        let asked = received.try_recv().ok();
+        let other = match cx.update(|cx| channel(cx)) {
+            UpdateChannel::Stable => "update-channel-alpha",
+            UpdateChannel::Alpha => "update-channel-stable",
+        };
+        click(cx, window, other);
+        cx.update(|cx| set_state(State::Idle, cx));
+        let next = received.try_recv().unwrap();
+        let mail = mail.downgrade();
+        let runs = cx.update(|cx| wanted(next, &mail, cx));
+        cx.update(|cx| set_state(State::UpToDate, cx));
+        let told = cx.has_pending_prompt();
+        let runs_unasked = cx.update(|cx| wanted(next, &mail, cx));
+        assert_eq!(
+            (asked, next, runs, told, runs_unasked),
+            (Some(Request::Now), Request::Scheduled, true, true, false)
         );
     }
 }
