@@ -84,6 +84,11 @@ pub enum Refused {
          in a body with format markdown."
     )]
     NotShown(String),
+    #[error(
+        "The body shows an image {0:?} that the message doesn't hold: attach it with that content_id, or \
+         leave it out."
+    )]
+    NotHeld(String),
     #[error("{0:?} is shown inline, so it must be a PNG, JPEG, GIF or WebP image.")]
     NotAnImage(String),
 }
@@ -91,8 +96,10 @@ pub enum Refused {
 const CONTENT_ID_MAX: usize = 100;
 
 /// Refuses inline images of `given` whose content_id is malformed, repeated, taken by an image
-/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none.
+/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none. Then
+/// refuses HTML that shows an image neither holds, whose name the owner would send unseen.
 pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {
+    let shown = mail_mime::image_content_ids(&draft.written_html);
     let mut seen: Vec<&str> = draft
         .inline
         .iter()
@@ -110,12 +117,15 @@ pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refu
         if seen.contains(&id) {
             return Err(Refused::ContentIdTwice(id.to_owned()));
         }
-        if !draft.written_html.contains(&format!("cid:{id}")) {
+        if !shown.iter().any(|shown| shown == id) {
             return Err(Refused::NotShown(id.to_owned()));
         }
         seen.push(id);
     }
-    Ok(())
+    match shown.iter().find(|shown| !seen.contains(&shown.as_str())) {
+        Some(missing) => Err(Refused::NotHeld(missing.clone())),
+        None => Ok(()),
+    }
 }
 
 impl From<Refused> for String {
@@ -269,7 +279,7 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_need_it_shown() {
         assert_eq!(
-            check_inline(&[inline("chart@x")], &draft("<p>no image</p>")),
+            check_inline(&[inline("chart@x")], &draft("<p>no image, but cid:chart@x</p>")),
             Err(Refused::NotShown("chart@x".into()))
         );
     }
@@ -285,7 +295,7 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_catch_a_repeated_content_id() {
         assert_eq!(
-            check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
+            check_inline(&[inline("a"), inline("a")], &draft("<img src=\"cid:a\">")),
             Err(Refused::ContentIdTwice("a".into()))
         );
     }

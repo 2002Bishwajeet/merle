@@ -1225,10 +1225,10 @@ impl<C: Connect> MailServer<C> {
                 draft.plain = html.is_none();
                 draft.written_html = html.unwrap_or_default();
             }
-            if let Some(given) = &args.attachments {
+            if args.attachments.is_some() {
                 draft.inline.retain(|image| image.shown_in(&draft.quoted_html));
-                check_inline(given, &draft)?;
             }
+            check_inline(args.attachments.as_deref().unwrap_or_default(), &draft)?;
             let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
             self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
             if let Some(sign) = args.sign {

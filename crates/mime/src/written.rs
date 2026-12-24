@@ -3,14 +3,16 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use ammonia::{Builder, UrlRelative};
 
 use crate::MAX_HTML_BYTES;
 use crate::rich::escape_html;
-use crate::sanitize::{cut_deep_nesting, shallow};
+use crate::sanitize::{cut_deep_nesting, shallow, tag_len};
 
-const TAGS: &[&str] = &[
+/// The elements [`sanitize_agent_html`] keeps. The approval card must paint the text of each.
+pub const TAGS: &[&str] = &[
     "h1",
     "h2",
     "h3",
@@ -52,21 +54,52 @@ const DROPPED: &[&str] = &[
     "textarea", "select",
 ];
 
-/// The CSS properties a `style` keeps: alignment and emphasis. None sets a colour, a length or an
-/// offset, so a `style` can't hide text from the owner who approves the message or move it out of
-/// sight.
-const STYLES: &[&str] = &[
-    "text-align",
-    "vertical-align",
-    "font-weight",
-    "font-style",
-    "text-decoration",
-    "border-collapse",
+/// The CSS properties a `style` keeps, each with the values it takes: alignment and emphasis. None
+/// sets a colour, a length or an offset, so a `style` can't hide text from the owner who approves
+/// the message or move it out of sight, and none takes text of the agent's own, which would go out
+/// unseen.
+const STYLES: &[(&str, &[&str])] = &[
+    (
+        "text-align",
+        &["left", "right", "center", "justify", "start", "end"],
+    ),
+    (
+        "vertical-align",
+        &[
+            "baseline",
+            "top",
+            "middle",
+            "bottom",
+            "sub",
+            "super",
+            "text-top",
+            "text-bottom",
+        ],
+    ),
+    (
+        "font-weight",
+        &[
+            "normal", "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800",
+            "900",
+        ],
+    ),
+    ("font-style", &["normal", "italic", "oblique"]),
+    (
+        "text-decoration",
+        &["none", "underline", "overline", "line-through"],
+    ),
+    ("border-collapse", &["collapse", "separate"]),
 ];
+
+/// The numbers a list may start at, and the columns or rows a cell may span: Blitz draws these,
+/// and draws a list from 0 or a cell over none otherwise than a mail program does.
+const LIST_START: RangeInclusive<u16> = 1..=9999;
+const CELL_SPAN: RangeInclusive<u16> = 1..=100;
 
 /// `html` with only [`TAGS`], links to the web or a mail address, images from the message's own
 /// parts (`cid:`), and `style`s of [`STYLES`]. A link whose text isn't its address is followed by
-/// the address, so the reader sees where it goes.
+/// the address, so the reader sees where it goes, and an image left without a source is its `alt`
+/// text.
 pub fn sanitize_agent_html(html: &str) -> String {
     let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
     let shallow = shallow(html);
@@ -82,51 +115,75 @@ pub fn sanitize_agent_html(html: &str) -> String {
             ("td", attributes(&["colspan", "rowspan"])),
             ("th", attributes(&["colspan", "rowspan"])),
         ]))
-        .filter_style_properties(attributes(STYLES))
+        .filter_style_properties(STYLES.iter().map(|&(name, _)| name).collect())
         .url_schemes(attributes(&["http", "https", "mailto", "cid"]))
         .url_relative(UrlRelative::Deny)
         .link_rel(None)
         .attribute_filter(allowed)
         .clean(shallow.as_deref().unwrap_or(html))
         .to_string();
-    show_link_addresses(&cut_deep_nesting(&clean))
+    show_link_addresses(&without_missing_images(&cut_deep_nesting(&clean)))
 }
 
 fn allowed<'v>(element: &str, attribute: &str, value: &'v str) -> Option<Cow<'v, str>> {
-    let cid = value
-        .trim_start()
-        .get(..4)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("cid:"));
-    let keep = match (element, attribute) {
-        ("img", "src") => cid,
-        ("a", "href") => !cid,
-        (_, "style") => return kept_style(value).map(Cow::Owned),
-        _ => true,
-    };
-    keep.then_some(Cow::Borrowed(value))
+    let content_id = value
+        .trim()
+        .split_at_checked("cid:".len())
+        .and_then(|(scheme, id)| scheme.eq_ignore_ascii_case("cid:").then_some(id));
+    match (element, attribute) {
+        ("img", "src") => content_id
+            .filter(|id| !id.is_empty())
+            .map(|id| Cow::Owned(format!("cid:{id}"))),
+        ("a", "href") => content_id.is_none().then_some(Cow::Borrowed(value)),
+        ("ol", "start") => number(value, &LIST_START),
+        ("td" | "th", "colspan" | "rowspan") => number(value, &CELL_SPAN),
+        (_, "style") => kept_style(value).map(Cow::Owned),
+        _ => Some(Cow::Borrowed(value)),
+    }
 }
 
-/// The declarations of `style` whose property is one of [`STYLES`] and whose value holds no
-/// number but a font weight, or `None` if none are left or it tries to load or escape anything.
+/// `value` as a plain number in `range`, without the zeros or sign it may lead with.
+fn number(value: &str, range: &RangeInclusive<u16>) -> Option<Cow<'static, str>> {
+    let number = value
+        .trim()
+        .parse()
+        .ok()
+        .filter(|number| range.contains(number))?;
+    Some(Cow::Owned(number.to_string()))
+}
+
+/// The declarations of `style` with a property of [`STYLES`] and one of its values, or `None` if
+/// none are left.
 fn kept_style(style: &str) -> Option<String> {
-    let lower = style.to_ascii_lowercase();
-    if ["url(", "expression", "/*", "\\"]
-        .iter()
-        .any(|bad| lower.contains(bad))
-    {
-        return None;
-    }
-    let kept: Vec<String> = lower
+    let kept: Vec<String> = style
+        .to_ascii_lowercase()
         .split(';')
         .filter_map(|declaration| {
             let (name, value) = declaration.split_once(':')?;
             let (name, value) = (name.trim(), value.trim());
-            let keep = STYLES.contains(&name)
-                && (name == "font-weight" || !value.contains(|c: char| c.is_ascii_digit()));
-            keep.then(|| format!("{name}:{value}"))
+            let (_, values) = STYLES.iter().find(|&&(property, _)| property == name)?;
+            values.contains(&value).then(|| format!("{name}:{value}"))
         })
         .collect();
     (!kept.is_empty()).then(|| kept.join(";"))
+}
+
+/// `html` as ammonia writes it, with each image left without a `src` replaced by its `alt` text:
+/// a mail program would show a broken image, and the approval card none.
+fn without_missing_images(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<img") {
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        out.push_str(&rest[..start]);
+        out.push_str(match attribute(tag, "src") {
+            Some(_) => tag,
+            None => attribute(tag, "alt").unwrap_or_default(),
+        });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `html` as ammonia writes it, with each link whose text isn't its address followed by
@@ -372,6 +429,54 @@ mod tests {
             .filter(|html| html != "<p>secret</p>")
             .collect();
         assert_eq!(kept, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agent_html_keeps_no_free_text_in_an_attribute() {
+        let given = [
+            "<p style=\"text-align:the wifi password is hunter-two\">Hi</p>",
+            "<p style=\"font-weight:door code 4711\">Hi</p>",
+            "<p style=\"font-weight:4711\">Hi</p>",
+            "<p style=\"text-decoration:underline wavy hunter\">Hi</p>",
+            "<p style=\"vertical-align:'hunter'\">Hi</p>",
+            "<p style=\"text-align:left/*hunter*/\">Hi</p>",
+            "<ol start=\"door code 4711\"><li>Hi</li></ol>",
+            "<ol start=\"-4711\"><li>Hi</li></ol>",
+            "<ol start=\"0\"><li>Hi</li></ol>",
+            "<ol start=\"47110815\"><li>Hi</li></ol>",
+            "<table><tr><td colspan=\"hunter\" rowspan=\"4711\">Hi</td></tr></table>",
+            "<table><tr><th colspan=\"0\" rowspan=\"two\">Hi</th></tr></table>",
+        ];
+        let kept: Vec<String> = given
+            .iter()
+            .map(|html| sanitize_agent_html(html))
+            .filter(|html| html.contains('='))
+            .collect();
+        assert_eq!(kept, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agent_html_keeps_the_values_the_card_draws() {
+        assert_eq!(
+            sanitize_agent_html(
+                "<p style=\"text-align:CENTER;font-weight:600;text-decoration:line-through\">a</p>\
+                 <ol start=\" 0012\"><li>b</li></ol><table><tr><td colspan=\"+2\" rowspan=\"3\">c</td></tr></table>"
+            ),
+            "<p style=\"text-align:center;font-weight:600;text-decoration:line-through\">a</p>\
+             <ol start=\"12\"><li>b</li></ol>\
+             <table><tbody><tr><td colspan=\"2\" rowspan=\"3\">c</td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn agent_html_has_the_text_of_an_image_without_a_source_in_its_place() {
+        assert_eq!(
+            sanitize_agent_html(
+                "<p>Hi <img src=\"https://tracker.test/x.png\" alt=\"a &lt;b&gt; > c\"><img src=\"cid:\">\
+                 <img alt=\" \"></p><a href=\"https://evil.test/\"><img alt=\"bank\"></a>"
+            ),
+            "<p>Hi a &lt;b&gt; &gt; c </p><a href=\"https://evil.test/\">bank</a> (https://evil.test/)"
+        );
     }
 
     #[test]

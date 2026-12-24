@@ -480,6 +480,75 @@ async fn an_inline_image_the_body_does_not_show_is_refused() {
     );
 }
 
+#[tokio::test]
+async fn an_image_the_message_does_not_hold_is_refused() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let bodies = [
+        json!({"body": "Hi ![the wifi password is hunter-two](cid:nope)", "format": "markdown"}),
+        json!({"html": "<p>Hi</p><img src=\"cid:door-code-is-4711\">"}),
+        json!({"html": "<img src=\"cid:chart2\">", "attachments": [chart(Some("chart"))]}),
+        json!({"html": "<img src=\"cid:chart\"><img src=\"CID:other\">", "attachments": [chart(Some("chart"))]}),
+    ];
+    let mut refusals = Vec::new();
+    for body in bodies {
+        let refused = call(&client, "create_draft", lunch(body)).await;
+        assert!(failed(&refused), "{}", text(&refused));
+        refusals.push(text(&refused).split(':').next().unwrap().to_owned());
+    }
+    assert_eq!(
+        refusals,
+        [
+            "The body shows an image \"nope\" that the message doesn't hold",
+            "The body shows an image \"door-code-is-4711\" that the message doesn't hold",
+            "The inline image \"chart\" is not shown",
+            "The body shows an image \"other\" that the message doesn't hold",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_inline_image_goes_by_cid_however_its_address_is_written() {
+    let setup = setup();
+    let raw = setup
+        .drafted(lunch(json!({
+            "html": "<img src=\" CID:chart \">",
+            "attachments": [chart(Some("chart"))],
+        })))
+        .await;
+    let (html, _) = parts(&raw);
+    assert_eq!(
+        (html.contains("<img src=\"cid:chart\">"), images(&raw)),
+        (true, vec![("chart".to_owned(), PNG.to_vec())])
+    );
+}
+
+#[tokio::test]
+async fn a_revision_that_leaves_an_image_unheld_is_refused() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(json!({"html": "<img src=\"cid:chart\">", "attachments": [chart(Some("chart"))]})),
+    )
+    .await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let mut refusals = Vec::new();
+    for change in [
+        json!({"html": "<img src=\"cid:secret\">"}),
+        json!({"attachments": []}),
+    ] {
+        let mut args = change;
+        args["draft"] = id["draft"].clone();
+        refusals.push(failed(&call(&client, "revise_draft", args).await));
+    }
+    let mut both = json!({"html": "<p>No chart.</p>", "attachments": []});
+    both["draft"] = id["draft"].clone();
+    let without = call(&client, "revise_draft", both).await;
+    assert_eq!((refusals, failed(&without)), (vec![true, true], false));
+}
+
 /// The Content-ID and bytes of each image `raw` carries.
 fn images(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
     parse(raw)

@@ -122,11 +122,23 @@ pub(crate) fn show_missing_images(html: &str) -> String {
 /// The `alt` text of every image of `html` as [`sanitize_agent_html`](crate::sanitize_agent_html)
 /// writes it: a mail program reads it out, and shows it when it doesn't show the image.
 pub fn image_texts(html: &str) -> Vec<String> {
-    html.match_indices("<img ")
-        .filter_map(|(start, _)| attribute(&html[start..start + tag_len(&html[start..])], "alt"))
-        .map(unescape)
+    image_attributes(html, "alt")
         .filter(|alt| !alt.trim().is_empty())
         .collect()
+}
+
+/// The Content-ID of every image of `html` as [`sanitize_agent_html`](crate::sanitize_agent_html)
+/// writes it.
+pub fn image_content_ids(html: &str) -> Vec<String> {
+    image_attributes(html, "src")
+        .filter_map(|src| src.strip_prefix("cid:").map(str::to_owned))
+        .collect()
+}
+
+fn image_attributes<'h>(html: &'h str, name: &'h str) -> impl Iterator<Item = String> + 'h {
+    html.match_indices("<img ")
+        .filter_map(move |(start, _)| attribute(&html[start..start + tag_len(&html[start..])], name))
+        .map(unescape)
 }
 
 #[cfg(test)]
