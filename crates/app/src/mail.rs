@@ -90,6 +90,8 @@ pub enum Status {
     UpToDate,
     /// The server can't be reached; sync tries again by itself.
     Offline,
+    /// The server's certificate didn't pass the check; sync tries again by itself.
+    Untrusted,
     /// The server refused the password; sync stopped so as not to lock the account.
     LoginRefused,
     /// Sync stopped for another reason, such as the database failing.
@@ -124,6 +126,16 @@ impl SyncProgress {
         format!("{} headers", self.counts())
     }
 
+    /// "3,120 of 5,040 messages in Inbox are here", as the page of an added account says it.
+    pub fn arrived_line(&self) -> String {
+        format!(
+            "{} of {} messages in {} are here",
+            grouped_digits(self.done),
+            grouped_digits(self.total),
+            self.mailbox_name()
+        )
+    }
+
     /// How much of the fetch is stored, from 0 to 100 in tenths, as a progress bar takes it.
     pub fn percent(&self) -> f32 {
         let permille = match self.total {
@@ -135,15 +147,19 @@ impl SyncProgress {
 
     /// The mailbox and how far through it: "Inbox · 3,120 of 5,040".
     pub fn counts(&self) -> String {
-        let mailbox = match self.mailbox.eq_ignore_ascii_case("INBOX") {
-            true => "Inbox",
-            false => &self.mailbox,
-        };
         format!(
-            "{mailbox} · {} of {}",
+            "{} · {} of {}",
+            self.mailbox_name(),
             grouped_digits(self.done),
             grouped_digits(self.total)
         )
+    }
+
+    fn mailbox_name(&self) -> &str {
+        match self.mailbox.eq_ignore_ascii_case("INBOX") {
+            true => "Inbox",
+            false => &self.mailbox,
+        }
     }
 }
 
@@ -181,6 +197,15 @@ impl AccountState {
         self.account.name.clone().unwrap_or_else(|| self.email())
     }
 
+    /// Who the account is: the name the user gave it, else the one its mail goes out with, else its
+    /// address.
+    pub fn title(&self) -> String {
+        let sender = self.account.identities.default_identity().name;
+        let name = self.account.name.clone().or(sender);
+        name.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.email())
+    }
+
     /// A short sentence on the sync, or `None` when it is up to date.
     pub fn status_line(&self) -> Option<String> {
         match &self.status {
@@ -189,17 +214,24 @@ impl AccountState {
                 || format!("Connecting to {}…", self.account.host),
                 SyncProgress::line,
             )),
-            Status::NoPassword => Some("No password saved. Edit the account in Settings to sync it.".into()),
+            Status::NoPassword => Some(match self.account.oauth {
+                Some(provider) => format!("Not signed in at {}, so nothing syncs.", provider.name()),
+                None => "No password saved, so nothing syncs.".into(),
+            }),
             Status::Offline => Some(format!(
                 "Can't reach {}. Working offline; changes will sync when it's back.",
                 self.account.host
             )),
+            Status::Untrusted => Some(format!(
+                "Can't verify the certificate of {}, so nothing syncs.",
+                self.account.host
+            )),
             Status::LoginRefused => Some(match self.account.oauth {
                 Some(provider) => format!(
-                    "{} refused the sign-in. Edit the account in Settings to sign in again.",
+                    "{} refused the sign-in. Sign in again to go on syncing.",
                     provider.name()
                 ),
-                None => "The server refused the password. Edit the account in Settings.".into(),
+                None => "The server refused the password. Enter a new one to go on syncing.".into(),
             }),
             Status::Stopped(error) => Some(format!("Sync stopped: {error}")),
         }
@@ -428,6 +460,8 @@ pub enum AccountField {
     ImapHost,
     ImapPort,
     ImapSecurity,
+    /// The IMAP server, whose certificate didn't pass the check.
+    Certificate,
     SmtpPort,
     /// The confirmation that untrusted servers were checked.
     Trust,
@@ -1669,8 +1703,24 @@ impl Mail {
     }
 
     /// Wakes `account`'s sync to connect again now rather than after its pause, and shows it
-    /// connecting. After a network failure the worker skips the rest of the pause.
+    /// connecting. After a network failure the worker skips the rest of the pause. A sync that
+    /// stopped starts afresh with the saved password.
     pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let stopped = self
+            .accounts
+            .iter()
+            .position(|state| state.account.id == account && matches!(state.status, Status::Stopped(_)));
+        if let Some(index) = stopped {
+            let account = &self.accounts[index].account;
+            match self.profile.passwords.get(&account.host, &account.username) {
+                Ok(Some(password)) => self.start(index, password),
+                Ok(None) => self.accounts[index].status = Status::NoPassword,
+                Err(error) => self.accounts[index].status = Status::Stopped(error.to_string()),
+            }
+            cx.emit(MailEvent::Changed);
+            cx.notify();
+            return;
+        }
         let Some(worker) = self.worker(account) else {
             return;
         };
@@ -2071,6 +2121,10 @@ impl Mail {
                             Status::Syncing
                         }
                         SyncEvent::Watching => Status::UpToDate,
+                        SyncEvent::Retrying {
+                            error: Error::Certificate(_),
+                            ..
+                        } => Status::Untrusted,
                         SyncEvent::Retrying { .. } => Status::Offline,
                         SyncEvent::Refused { action, error, .. } => {
                             cx.emit(MailEvent::Problem(refusal(&action, &error)));
@@ -2266,6 +2320,15 @@ fn explain(error: &Error, account: &Account) -> AccountError {
             format!(
                 "Can't reach {}:{}. Check the server and port.",
                 account.host, account.port
+            ),
+            Some(detail.clone()),
+        ),
+        (Error::Certificate(detail), _) => (
+            AccountField::Certificate,
+            format!(
+                "{} can't prove who it is: its certificate didn't pass the check, so Merle stopped before \
+                 signing in.",
+                account.host
             ),
             Some(detail.clone()),
         ),
@@ -4639,7 +4702,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_revoked_oauth_grant_stops_the_sync_worker_and_asks_to_sign_in_again(cx: &mut TestAppContext) {
+    async fn a_revoked_oauth_grant_stops_syncing_until_the_user_signs_in_again(cx: &mut TestAppContext) {
         if !fixture::start() {
             return;
         }
@@ -4692,7 +4755,7 @@ pub(crate) mod tests {
             (
                 Err("Google refused the sign-in. Sign in again.".to_owned()),
                 Some(Status::LoginRefused),
-                Some("Google refused the sign-in. Edit the account in Settings to sign in again.".to_owned()),
+                Some("Google refused the sign-in. Sign in again to go on syncing.".to_owned()),
                 true
             )
         );

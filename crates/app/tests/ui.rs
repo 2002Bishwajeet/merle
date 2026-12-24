@@ -1027,26 +1027,26 @@ async fn the_sidebar_lists_compose_the_folders_with_snoozed_and_scheduled_and_se
 }
 
 #[gpui_kit::test]
-async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_picked(cx: &mut TestAppContext) {
+async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_of_the_one_picked(
+    cx: &mut TestAppContext,
+) {
     let Opened { window, inbox, .. } = &open_two_accounts(cx).await;
     let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
     click(cx, *window, "account");
     let items = menu_items(cx, *window);
-    let trouble = cx.update(|cx| {
-        let accounts = inbox.read(cx).mail().read(cx).accounts();
-        accounts[0].status_line().expect("a demo account can't sync")
-    });
-    press(cx, *window, "down");
-    press(cx, *window, "down");
+    for _ in 0..3 {
+        press(cx, *window, "down");
+    }
     press(cx, *window, "enter");
     settle(cx, *window);
     let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
     assert_eq!(
         items,
         [
-            format!("Ada Lovelace, demo1@example.org, {trouble}"),
-            format!("Ada Lovelace, demo2@example.org, {trouble}"),
-            "Add account".to_owned(),
+            "Ada Lovelace, demo1@example.org, No password saved",
+            "Update password",
+            "Ada Lovelace, demo2@example.org, No password saved",
+            "Add account",
         ]
     );
     assert_eq!(shown, Some(second));
@@ -1806,45 +1806,36 @@ async fn enter_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut TestAppContext) {
+async fn settings_add_account_opens_a_page_that_leads_back_to_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "settings-add-account");
-    let (welcome, screen, settings) = cx.update(|cx| {
+    let title = page_title(cx, *window);
+    press(cx, *window, "escape");
+    let (page, settings) = cx.update(|cx| {
         let inbox = inbox.read(cx);
-        (
-            inbox.onboarding().is_some(),
-            inbox.setup().is_some(),
-            inbox.settings().is_some(),
-        )
+        (inbox.setup().is_some(), inbox.settings().is_some())
     });
-    let (dialog, form, save) = cx
-        .update_window(*window, |_, window, cx| {
-            (
-                window.has_active_dialog(cx),
-                window.try_find("setup-form").is_some(),
-                window
-                    .try_find("add-account")
-                    .and_then(|button| button.label().map(str::to_owned)),
-            )
-        })
-        .unwrap();
-    click(cx, *window, "cancel-setup");
-    let closed = cx
-        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
-        .unwrap();
     assert_eq!(
-        (welcome, screen, settings, dialog, form, save, closed),
-        (false, false, true, true, true, Some("Sign in".to_owned()), false)
+        (title.as_deref(), page, settings),
+        (Some("Which address?"), false, true)
     );
 }
 
+fn page_title(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("page-title")?.label().map(str::to_owned)
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
-async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+async fn an_account_being_checked_is_not_left_halfway(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
-    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+    let Opened { window, .. } = &open_with(cx, |store| {
         let id = app::demo::seed(store, GENERATED).unwrap();
         let mut account = store
             .accounts()
@@ -1858,55 +1849,26 @@ async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: 
     })
     .await;
     press(cx, *window, "ctrl-,");
-    let id = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].account.id);
-    for item in ["account-menu", "edit-account"] {
-        cx.update_window(*window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click(ElementId::Name(format!("{item}-{}", id.0).into()), cx);
-        })
-        .unwrap();
-        settle(cx, *window);
+    for item in ["account-menu-1", "edit-account-1", "setup-password"] {
+        click(cx, *window, item);
     }
-    let (screen, settings) = cx.update(|cx| {
-        let inbox = inbox.read(cx);
-        (inbox.setup().is_some(), inbox.settings().is_some())
-    });
-    let (dialog, closable, imap, smtp, save) = cx
-        .update_window(*window, |_, window, cx| {
-            (
-                window.has_active_dialog(cx),
-                window.try_find("close").is_some(),
-                window.try_find("setup-host").is_some(),
-                window.try_find("setup-smtp-host").is_some(),
-                window
-                    .try_find("add-account")
-                    .and_then(|button| button.label().map(str::to_owned)),
-            )
-        })
-        .unwrap();
-    click(cx, *window, "setup-password");
     type_text(cx, *window, "app-password");
     click(cx, *window, "add-account");
     press(cx, *window, "escape");
-    let (open_while_saving, closable_while_saving, saving) = cx
-        .update_window(*window, |_, window, cx| {
-            window.render_frame(cx);
+    let title = page_title(cx, *window);
+    let (saving, back) = cx
+        .update_window(*window, |_, window, _| {
             (
-                window.has_active_dialog(cx),
-                window.try_find("close").is_some(),
                 window.find("add-account").disabled(),
+                window.find("page-back").disabled(),
             )
         })
         .unwrap();
     drop(silent);
     assert_eq!(
-        (screen, settings, dialog, closable, imap, smtp, save),
-        (false, true, true, true, true, true, Some("Save".to_owned()))
-    );
-    assert_eq!(
-        (open_while_saving, closable_while_saving, saving),
-        (true, false, Some(true)),
-        "a dialog closed mid-check would drop it between keeping the password and saving"
+        (title.as_deref(), saving, back),
+        (Some("Edit account"), Some(true), Some(true)),
+        "leaving mid-check would part the password kept from the account saved"
     );
 }
 
@@ -2412,28 +2374,23 @@ fn dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Option<String>, 
 }
 
 #[gpui_kit::test]
-async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) {
+async fn an_account_is_renamed_in_its_row_and_escape_keeps_the_old_name(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let name = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "account-menu-1");
-    click(cx, *window, "rename-account-1");
-    let asked = dialog(cx, *window);
-    type_in_focus(cx, *window, "Work");
-    click(cx, *window, "ok");
-    let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
-    cx.executor().advance_clock(Duration::from_millis(300));
-    settle(cx, *window);
-    press(cx, *window, "escape");
+    let field = |cx: &mut TestAppContext| find_in(cx, *window, "account-name").is_some();
+    let mut steps = Vec::new();
+    for (typed, key) in [("Work", "enter"), ("Play", "escape")] {
+        click(cx, *window, "account-menu-1");
+        click(cx, *window, "rename-account-1");
+        press(cx, *window, "ctrl-a");
+        let asked = field(cx);
+        type_text(cx, *window, typed);
+        press(cx, *window, key);
+        steps.push((asked, field(cx), name(cx)));
+    }
     let open = cx.update(|cx| inbox.read(cx).settings().is_some());
-    assert_eq!(
-        (asked, label, open),
-        (
-            (Some("Rename account".to_owned()), Some("Save".to_owned())),
-            "Work".to_owned(),
-            false
-        ),
-        "Esc after the dialog closes returns to the mail"
-    );
+    assert_eq!((steps, open), (vec![(true, false, "Work".to_owned()); 2], true));
 }
 
 #[gpui_kit::test]
@@ -2452,8 +2409,8 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
             true,
             [
                 "Test connection",
-                "Edit servers\u{2026}",
-                "Rename\u{2026}",
+                "Edit account\u{2026}",
+                "Rename",
                 "Remove account\u{2026}"
             ]
             .map(str::to_owned)

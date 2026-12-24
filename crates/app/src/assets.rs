@@ -53,8 +53,8 @@ impl Print {
     }
 }
 
-/// Single objects cut out of Meryon's plates, one for each folder that says it is empty (public
-/// domain; credits in `docs/brand/BRAND.md`). Each ships once, as the darkness of its ink, and takes
+/// Pieces cut out of Meryon's plates, one for each folder that says it is empty and one for the
+/// pages that add an account (public domain; credits in `docs/brand/BRAND.md`). Each ships once, as the darkness of its ink, and takes
 /// the theme's colour when it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Etching {
@@ -72,6 +72,8 @@ pub(crate) enum Etching {
     Stryge,
     /// A plume of smoke, from Le Pont-au-Change: Trash.
     Smoke,
+    /// The arches of Le Petit Pont: beside the pages that add an account.
+    Bridge,
 }
 
 impl Etching {
@@ -85,6 +87,7 @@ impl Etching {
             Self::Towers => include_bytes!("../assets/quiet/towers.webp"),
             Self::Stryge => include_bytes!("../assets/quiet/stryge.webp"),
             Self::Smoke => include_bytes!("../assets/quiet/smoke.webp"),
+            Self::Bridge => include_bytes!("../assets/accounts/bridge.webp"),
         }
     }
 }
@@ -136,7 +139,11 @@ icon_assets!(
         List,
         ListOrdered,
         CloudOff,
-        KeyRound
+        KeyRound,
+        WifiOff,
+        Plug,
+        Server,
+        Pencil
     ]
 );
 
