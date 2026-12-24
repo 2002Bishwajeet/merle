@@ -26,6 +26,10 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
 /// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
 pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
 
+/// `drafts.owed` of a draft back from Trash whose latest version no save was queued for, until it is
+/// kept again. A draft kept since its last save has 1.
+pub(crate) const OWED_SINCE_TRASH: u8 = 2;
+
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
     /// agent's draft is no longer the agent's to change.
@@ -53,11 +57,21 @@ impl Store {
     /// that may go there: not those to be encrypted, or whose copy there is on its way to Trash or
     /// back.
     pub fn drafts_owed(&self) -> Result<Vec<LocalDraft>> {
+        self.owed_from(1)
+    }
+
+    /// Those of [`Store::drafts_owed`] that came back from Trash and weren't kept again since, so
+    /// that no editor is about to save them.
+    pub fn drafts_owed_since_trash(&self) -> Result<Vec<LocalDraft>> {
+        self.owed_from(OWED_SINCE_TRASH)
+    }
+
+    fn owed_from(&self, least: u8) -> Result<Vec<LocalDraft>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed = 1 AND sending = 0 AND encrypt = 0
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed >= ?1 AND sending = 0 AND encrypt = 0
              AND id NOT IN (SELECT draft FROM trashed_drafts) ORDER BY id"
         ))?;
-        let drafts = stmt.query_map([], draft)?;
+        let drafts = stmt.query_map([least], draft)?;
         let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
         self.all_with_images(drafts)
     }
@@ -308,11 +322,15 @@ impl Store {
         Ok(())
     }
 
-    /// Removes for good the drafts [`Store::trash_drafts`] kept for undo, once none is on offer.
+    /// Removes for good the drafts [`Store::trash_drafts`] kept for undo, once none is on offer. Their ids
+    /// stay taken, as a cancelled draft's does: a reused one would be an agent's to change.
     pub fn forget_trashed_drafts(&mut self) -> Result<()> {
         let tx = self.write()?;
         tx.execute_batch(
-            "DELETE FROM draft_versions WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+            "INSERT OR IGNORE INTO draft_cancelled (account_id, draft)
+                 SELECT account_id, id FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+             DELETE FROM agent_drafts WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+             DELETE FROM draft_versions WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
              DELETE FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);",
         )?;
         tx.commit()?;

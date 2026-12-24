@@ -9,6 +9,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::agent_log::AGENT_DRAFTS;
+use crate::drafts::OWED_SINCE_TRASH;
 use crate::junk::{note_mark, note_swapped, take_back_mark};
 use crate::messages::{
     empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
@@ -432,12 +433,21 @@ fn settle_trashed_drafts(tx: &Transaction) -> Result<()> {
          WHERE b.role = 'drafts' AND b.uid_validity IS NOT NULL AND c.uid IS NOT NULL",
         [],
     )?;
-    tx.execute(
-        "DELETE FROM trashed_drafts WHERE coalesce(
-             (SELECT max(c.uid IS NOT NULL) FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
-              WHERE c.message_id = trashed_drafts.message AND b.role = 'drafts'), restored)",
-        [],
-    )?;
+    let back = tx
+        .prepare_cached(
+            "DELETE FROM trashed_drafts WHERE coalesce(
+                 (SELECT max(c.uid IS NOT NULL) FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+                  WHERE c.message_id = trashed_drafts.message AND b.role = 'drafts'), restored)
+             RETURNING draft",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<u64>>>()?;
+    for draft in back {
+        tx.execute(
+            "UPDATE drafts SET owed = ?2 WHERE id = ?1 AND owed > 0",
+            params![draft, OWED_SINCE_TRASH],
+        )?;
+    }
     Ok(())
 }
 

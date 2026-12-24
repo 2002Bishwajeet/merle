@@ -1105,7 +1105,7 @@ impl Mail {
     /// if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
         self.store.undo(undo).map_err(|error| error.to_string())?;
-        self.save_owed_drafts(cx);
+        self.save_drafts_back_from_trash(cx);
         self.changed(undo.account, cx);
         Ok(())
     }
@@ -1285,9 +1285,19 @@ impl Mail {
     }
 
     /// Saves to the server the drafts kept since their last save there was queued, as when the
-    /// app quit or stopped before it could queue one, or moving the draft to Trash dropped it.
+    /// app quit or stopped before it could queue one.
     fn save_owed_drafts(&mut self, cx: &mut Context<Self>) {
-        match self.store.drafts_owed() {
+        self.save_drafts(self.store.drafts_owed(), cx);
+    }
+
+    /// Saves to the server the drafts back from Trash whose save the move there dropped. It leaves
+    /// out the draft being written, which the compose pane saves once the typing pauses.
+    fn save_drafts_back_from_trash(&mut self, cx: &mut Context<Self>) {
+        self.save_drafts(self.store.drafts_owed_since_trash(), cx);
+    }
+
+    fn save_drafts(&mut self, owed: mail_store::Result<Vec<LocalDraft>>, cx: &mut Context<Self>) {
+        match owed {
             Ok(owed) => {
                 for draft in owed {
                     self.save_draft_to_server(draft, cx);
@@ -2277,6 +2287,7 @@ impl Mail {
                     let caught_up = status == Status::UpToDate;
                     if caught_up {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
+                        self.save_drafts_back_from_trash(cx);
                     }
                     self.set_status(account, status);
                     if progress.is_some() {
@@ -6197,6 +6208,75 @@ pub(crate) mod tests {
                 .map(|queued| matches!(queued.action, Action::AppendDraft { draft: 41, .. }))
         });
         assert_eq!(queued, Some(true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_save_dropped_by_moving_its_draft_to_trash_is_queued_once_the_undone_copy_is_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let server = FakeServer::new("demo1@example.org", "secret");
+        server.add_mailbox("Drafts", Some(MailboxRole::Drafts));
+        server.add_mailbox("Trash", Some(MailboxRole::Trash));
+        let save = |mail: &mut Mail, account, subject: &str| {
+            let draft = LocalDraft {
+                subject: subject.into(),
+                ..local_draft(account, "demo1@example.org", Vec::new())
+            };
+            mail.keep_draft(&draft).unwrap();
+            let message = format!("Message-ID: <{subject}@example.org>\r\nSubject: {subject}\r\n\r\nHi\r\n");
+            let save = Action::AppendDraft {
+                draft: draft.id,
+                message: message.into_bytes(),
+                replaces: Vec::new(),
+            };
+            mail.store.queue(account, &save).unwrap();
+            mail.store.draft_queued_for_server(&draft).unwrap();
+        };
+        let replay = |mail: &mut Mail, account| {
+            on_server(&server, async |imap| {
+                engine::replay(imap, &mut mail.store, account).await;
+            });
+        };
+        let sync = |mail: &mut Mail, account| {
+            on_server(&server, async |imap| {
+                engine::sync_account(imap, &mut mail.store, account, |_| {}).await
+            })
+            .unwrap();
+        };
+        let queued = |mail: &Mail, account| {
+            let next = mail.store.next_action(account).unwrap();
+            next.map(|next| matches!(next.action, Action::AppendDraft { draft: 41, .. }))
+        };
+        let account = mail.update(cx, |mail, cx| {
+            let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
+            mail.reload(cx);
+            sync(mail, account);
+            save(mail, account, "first");
+            replay(mail, account);
+            sync(mail, account);
+            save(mail, account, "second");
+            let copy = Messages {
+                mailbox: "Drafts".into(),
+                uid_validity: UidValidity::new(1).unwrap(),
+                uids: vec![engine::Uid::new(1).unwrap()],
+            };
+            let undo = mail.trash_drafts(account, &copy, "Trash", None, cx).unwrap();
+            replay(mail, account);
+            mail.undo(&undo, cx).unwrap();
+            account
+        });
+        cx.run_until_parked();
+        let undone = mail.update(cx, |mail, cx| {
+            let undone = queued(mail, account);
+            replay(mail, account);
+            sync(mail, account);
+            mail.report_sync(account, SyncEvent::Watching, cx);
+            undone
+        });
+        cx.run_until_parked();
+        let caught_up = mail.update(cx, |mail, _| queued(mail, account));
+        assert_eq!((undone, caught_up), (Some(false), Some(true)));
     }
 
     #[gpui_kit::test]

@@ -4403,23 +4403,33 @@ async fn a_draft_whose_move_to_trash_the_server_refuses_is_back() {
 }
 
 #[tokio::test]
-async fn a_save_still_queued_when_its_draft_is_trashed_is_dropped_and_owed_again_once_undone() {
-    let (server, mut store) = draft_saved_to_the_server().await;
-    keep_and_save(&mut store, 2);
-    let undo = trash_first_draft(&mut store, None);
-    let owed = |store: &Store| store.drafts_owed().unwrap().len();
-    let trashed = owed(&store);
-    store.undo(&undo).unwrap();
-    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
-    assert_eq!(
-        (
-            trashed,
+async fn a_save_dropped_by_trashing_its_draft_is_owed_again_once_the_undone_copy_is_back() {
+    let owed = |store: &Store| store.drafts_owed_since_trash().unwrap().len();
+    for (replayed, once_undone) in [(false, 1), (true, 0)] {
+        let (server, mut store) = draft_saved_to_the_server().await;
+        keep_and_save(&mut store, 2);
+        let undo = trash_first_draft(&mut store, None);
+        if replayed {
+            replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        }
+        let trashed = store.drafts_owed().unwrap().len();
+        store.undo(&undo).unwrap();
+        let undone = owed(&store);
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        sync(&server, &mut store).await;
+        let back = (
             owed(&store),
             being_written(&store),
-            drafts_on_server(&server).await
-        ),
-        (0, 1, Some("Message 2".to_owned()), vec![raw(1)])
-    );
+            drafts_on_server(&server).await,
+        );
+        let draft = store.draft(1).unwrap().unwrap();
+        store.put_draft(&draft).unwrap();
+        assert_eq!(
+            (trashed, undone, back, owed(&store)),
+            (0, once_undone, (1, Some("Message 2".to_owned()), vec![raw(1)]), 0),
+            "undone after the server moved it: {replayed}"
+        );
+    }
 }
 
 #[tokio::test]

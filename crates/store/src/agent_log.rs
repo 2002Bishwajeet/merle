@@ -232,6 +232,7 @@ impl Store {
         }
         draft.id = first_free_in(&tx, AGENT_DRAFTS, DRAFT_IDS_END)?;
         draft.sending = false;
+        tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
         write_draft(&tx, draft)?;
         tx.execute(
             "INSERT INTO agent_sends (draft, account_id, client, asked_at) VALUES (?1, ?2, ?3, ?4)",

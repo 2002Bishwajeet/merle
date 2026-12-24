@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{address, open};
-use engine::{AccountId, Action, LocalDraft, SavedDraft, Uid, UidValidity};
+use engine::{AccountId, Action, LocalDraft, MailboxRole, Messages, SavedDraft, SyncState, Uid, UidValidity};
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR,
     AgentCall, AgentChange, AgentSendState, ChangeRefused, SendRefused, Store,
@@ -190,6 +190,58 @@ fn agent_drafts_are_not_offered_to_the_compose_pane() {
         .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
         .unwrap();
     assert_eq!(fixture.store.draft_for(ADA, None).unwrap(), None);
+}
+
+#[test]
+fn a_send_after_a_trashed_agent_draft_is_forgotten_is_not_the_agents_to_change() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    let saved = SavedDraft {
+        uid_validity: UidValidity::new(1).unwrap(),
+        uid: Uid::new(7).unwrap(),
+    };
+    let mut drafts = common::mailbox("Drafts");
+    drafts.role = Some(MailboxRole::Drafts);
+    drafts.sync = Some(SyncState {
+        uid_validity: saved.uid_validity,
+        uid_next: Uid::new(8).unwrap(),
+        message_count: 1,
+        highest_modseq: None,
+    });
+    let drafts = store.save_mailbox(ADA, &drafts).unwrap();
+    store.save_mailbox(ADA, &common::mailbox("Trash")).unwrap();
+    store
+        .add_messages(drafts, &[common::message(7, "Lunch?")])
+        .unwrap();
+    let mut draft = message("Lunch?");
+    store
+        .put_agent_draft(&mut draft, "claude-code", "m1@example.com")
+        .unwrap();
+    store.draft_saved(ADA, 0, draft.id, &[saved]).unwrap();
+    let copy = Messages {
+        mailbox: "Drafts".into(),
+        uid_validity: saved.uid_validity,
+        uids: vec![saved.uid],
+    };
+    store.trash_drafts(ADA, &copy, "Trash", None).unwrap();
+    store.forget_trashed_drafts().unwrap();
+    ask(store, SystemTime::now()).unwrap();
+    let (waiting, _) = store.pending_agent_send().unwrap().unwrap();
+    let mut changed = LocalDraft {
+        id: waiting.draft,
+        ..message("Dinner?")
+    };
+    assert_eq!(
+        (
+            waiting.draft > draft.id,
+            store.agent_draft(draft.id).unwrap(),
+            store.agent_draft(waiting.draft).unwrap(),
+            store
+                .put_agent_draft(&mut changed, "claude-code", "m2@example.com")
+                .unwrap()
+        ),
+        (true, None, None, false)
+    );
 }
 
 #[test]
