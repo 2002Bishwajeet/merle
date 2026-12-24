@@ -1,4 +1,4 @@
-run	kind	issue	pr	rounds	attempts	wall_min	published	stalls	false_rejections	idle_lane_min	out_tokens	withdrawn_unchanged	attempted	review_partial	ci_wait_lane_min	parked
+run	kind	issue	pr	rounds	attempts	wall_min	published	stalls	false_rejections	idle_lane_min	out_tokens	withdrawn_unchanged	attempted	review_partial	ci_wait_lane_min	parked	notes_fixed	notes_dropped	notes_filed	sweep_min
 2026-12-21T13:00:00+01:00	pr	227	235	3	1	147					
 2026-12-21T13:00:00+01:00	wave						1	0	3	0	978679
 2026-12-21T18:00:00+01:00	pr	128	237	1	1	86								
@@ -83,3 +83,18 @@ run	kind	issue	pr	rounds	attempts	wall_min	published	stalls	false_rejections	idl
 2026-12-24T20:43:34+05:30	pr	135	610	3	1	92										
 2026-12-24T20:43:34+05:30	pr	543	612	4	1	298										
 2026-12-24T20:43:34+05:30	wave						20	0	0	771	5709471	0	22	2	19	1
+2026-12-25T07:30:00+05:30	pr	583	623	1	1	65											1	0	0	23.7
+2026-12-25T07:30:00+05:30	pr	576	624	2	1	93											1	0	0	11.6
+2026-12-25T07:30:00+05:30	pr	615	625	2	1	100											1	0	0	0
+2026-12-25T07:30:00+05:30	pr	321	628	1	1	103											1	0	0	11.8
+2026-12-25T07:30:00+05:30	pr	585	629	2	1	93											1	0	1	0.8
+2026-12-25T07:30:00+05:30	pr	581	630	2	1	87											2	0	0	1.7
+2026-12-25T07:30:00+05:30	pr	582	631	2	1	114											3	0	0	4.5
+2026-12-25T07:30:00+05:30	pr	620	633	1	2	112											0	0	0	0
+2026-12-25T07:30:00+05:30	pr	378	634	4	1	140											8	0	0	1.1
+2026-12-25T07:30:00+05:30	pr	584	636	2	1	39											0	0	0	0
+2026-12-25T07:30:00+05:30	pr	577	639	3	1	88											4	0	0	0
+2026-12-25T07:30:00+05:30	pr	579	642	2	1	58											0	0	0	0
+2026-12-25T07:30:00+05:30	pr	578	643	4	1	142											2	1	1	0.1
+2026-12-25T07:30:00+05:30	pr	580	644	2	1	79											2	0	0	3
+2026-12-25T07:30:00+05:30	wave						23	0	0	1287	3177249	0	26	0	1	0				
