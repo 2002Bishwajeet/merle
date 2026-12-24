@@ -593,6 +593,11 @@ pub fn compose_row_height() -> Rems {
     rems(40. / REM_SIZE)
 }
 
+/// The least of the approval card the HTML an agent asks to send gets: past it the card scrolls.
+pub fn agent_preview_min_height() -> Rems {
+    rems(280. / REM_SIZE)
+}
+
 /// The tallest the quoted message below a draft's text grows before it scrolls.
 pub fn quote_height() -> Rems {
     rems(196. / REM_SIZE)

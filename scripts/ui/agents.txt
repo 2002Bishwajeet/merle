@@ -1,5 +1,6 @@
 # Agents (#27) on a demo account, which never syncs: an agent asks to send an email over MCP, and
-# its approval card takes the reader's place with the whole message, Cc included. Reject it and
+# its approval card takes the reader's place with the whole message, Cc included, its Markdown
+# laid out as HTML by a reader of its own (#417). Reject it and
 # the reader comes back. The agent asks again; approve it and the undo-send toast shows. Then
 # Settings, Agents lists every call agents made, each with its send. Light and dark at each step.
 seed 30

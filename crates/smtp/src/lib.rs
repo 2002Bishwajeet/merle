@@ -398,6 +398,7 @@ mod tests {
             reply_to: None,
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             attachments: vec![NewAttachment {
                 name: "notes.txt".into(),
