@@ -82,7 +82,7 @@ const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
     Message-ID: <gift-card@prizes.example>\r\n\
     Content-Type: text/html; charset=utf-8\r\n\r\n\
     <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
-    <img src=\"https://prizes.example/seen.png\" width=\"1\" height=\"1\">\r\n";
+    <img src=\"https://prizes.example/banner.png\" width=\"480\" height=\"120\">\r\n";
 
 const MINUTES_BETWEEN_MESSAGES: u64 = 37;
 /// Every tenth generated message answers the one before it, so some threads hold two.
