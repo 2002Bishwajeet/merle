@@ -7,7 +7,8 @@ stdin. Start the app and add an account first: the server refuses to create a st
 
 Agent access is off until you turn it on in the app's Settings. Until then every tool answers
 that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
-hidden by default); the server reads them on every call.
+hidden by default); the server reads them on every call. An account added while agent access is
+on starts hidden from agents, until you turn on "Visible to agents" for it in Settings, Agents.
 
 Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment`,
 `create_draft`, `revise_draft`, `discard_draft`, `send_email` while Settings lets agents ask to
