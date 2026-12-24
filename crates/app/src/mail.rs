@@ -3982,7 +3982,6 @@ pub(crate) mod tests {
         --m\r\nContent-Type: image/png; name=\"2.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\n\
         bG9nbzI=\r\n--m--\r\n";
 
-    /// A profile's store synced with a server whose Inbox holds only `raw`, and its message id.
     #[test]
     fn new_mail_is_filed_in_the_background_and_reported() {
         let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
@@ -4002,6 +4001,7 @@ pub(crate) mod tests {
         );
     }
 
+    /// A profile's store synced with a server whose Inbox holds only `raw`, and its message id.
     fn synced_with(raw: &[u8]) -> (tempfile::TempDir, crate::Profile, Store, FakeServer, MessageId) {
         let (directory, profile, mut store, submission) = handed_over();
         let server = FakeServer::new("demo1@example.org", "secret");

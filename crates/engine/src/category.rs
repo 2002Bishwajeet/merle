@@ -240,8 +240,8 @@ pub trait CategoryStore: LocalStore {
 type Copies = Vec<(Uid, MessageId)>;
 
 /// Fetches what each of `lacking` lacks and files it. One the server doesn't give it for is filed
-/// by what is stored. All are messages of the account `imap` is logged in to. Only a lost connection, a refused login, a busy server or a store error
-/// stops it, leaving the rest due.
+/// by what is stored. All are messages of the account `imap` is logged in to. Only a lost
+/// connection, a refused login, a busy server or a store error stops it, leaving the rest due.
 pub async fn file_lacking(
     imap: &mut impl ImapSession,
     store: &mut impl CategoryStore,
