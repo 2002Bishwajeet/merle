@@ -72,6 +72,7 @@ auto          = true
 max_ci_rounds = 2   # lander.sh MAX_CI_ROUNDS
 delete_branch = true
 owner_checks  = ["cla"]  # #220: rerun once, then report; never a fix round
+resolve_conflicts = true   # the supervisor timer resolves conflicts on harness PRs, with or without a run
 
 [commit]
 attribution = "none"   # CLAUDE.md: no Co-Authored-By, no "Generated with Claude Code", no session links
