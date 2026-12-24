@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Writes the manifest Merle's updater reads (crates/app/src/update.rs) from the update packages in a directory:
-# latest-alpha.json for a tag with a pre-release part (v0.3.0-alpha.1), latest.json for a plain one. For each package it
+# latest-alpha.json for an alpha's tag, latest-beta.json for a beta's, latest.json for a plain one. For each package it
 # has the URL on the release, the minisign signature cargo-packager writes beside it as <package>.sig when
 # CARGO_PACKAGER_SIGN_PRIVATE_KEY is set, and the format. The manifest is then signed with the same key as
 # <manifest>.sig, which the app checks before it trusts the version (docs/RELEASING.md, "Signing updates").
-#   scripts/release/manifest.sh <dir> <tag>    writes <dir>/latest[-alpha].json and its .sig
+#   scripts/release/manifest.sh <dir> <tag>    writes <dir>/latest[-alpha|-beta].json and its .sig
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: scripts/release/manifest.sh <dir> <tag>" >&2; exit 2; }
 dir=$1 tag=$2
-case $tag in *-*) manifest=$dir/latest-alpha.json ;; *) manifest=$dir/latest.json ;; esac
+case $tag in
+  *-beta.*) manifest=$dir/latest-beta.json ;;
+  *-*) manifest=$dir/latest-alpha.json ;;
+  *) manifest=$dir/latest.json ;;
+esac
 base="https://github.com/${GITHUB_REPOSITORY:-2002Bishwajeet/merle}/releases/download/$tag"
 platforms='{}'
 # add <platform> <format> <glob>: the macOS runner is Apple silicon, so its .app is aarch64.
