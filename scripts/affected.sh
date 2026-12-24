@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base=$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)
 files=$( { git diff --name-only "$base" HEAD; git diff --name-only HEAD; git ls-files -o --exclude-standard; } | sort -u)
-if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|\.github/workflows/ci\.yml|scripts/(gate|affected)\.sh)$' <<<"$files"; then
+if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|deny\.toml|clippy\.toml|rustfmt\.toml|\.config/nextest\.toml|\.github/workflows/ci\.yml|scripts/(gate|affected)\.sh)$' <<<"$files"; then
   echo ALL; exit 0
 fi
 dirs=$(sed -nE 's#^crates/([^/]+)/.*#\1#p' <<<"$files" | sort -u)
