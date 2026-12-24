@@ -162,7 +162,7 @@ jobs:
           else echo "::warning::no update-signing key: publishing $TAG without $latest"; fi
           cd dist
           shopt -s nullglob
-          files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
+          files=(merle_* Merle_* Merle.app.tar.gz*)
           [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
           sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.

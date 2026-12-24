@@ -19,7 +19,7 @@ Download the latest build from [Releases](https://github.com/2002Bishwajeet/merl
 
 - **macOS** (Apple silicon): `Merle_…_aarch64.dmg`. Open it and drag Merle to Applications. Signed with Developer ID and notarised by Apple.
 - **Linux** (x86_64): `merle_…_x86_64.AppImage` (make it executable and run it) or `merle_…_amd64.deb` (`sudo apt install ./merle_…_amd64.deb`).
-- **Windows**: `merle_…_x64-setup.exe`, experimental until the Windows port lands; it is attached when it builds.
+- **Windows**: `merle_…_x64-setup.exe`, experimental: run it to install Merle. It isn't signed with a Windows certificate, so SmartScreen warns first.
 
 Each release lists what changed. Automatic updates are on the way.
 
