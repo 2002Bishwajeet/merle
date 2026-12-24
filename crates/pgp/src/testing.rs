@@ -183,6 +183,18 @@ impl TestKey {
         self.sign_subkey(subkey, SignatureType::SubkeyBinding, on, says)
     }
 
+    /// Signed on day `on`: a new encryption subkey valid for ever, which later calls that name
+    /// [`Subkey::Encryption`] mean. The one before it stays as it was.
+    #[must_use]
+    pub fn renew_encryption_subkey(mut self, on: u32) -> TestKey {
+        let subkeys = &mut self.0.secret_subkeys;
+        subkeys.extend(TestKey::new(&["spare@example.org"]).0.secret_subkeys);
+        let new = subkeys.len() - 1;
+        subkeys[new].signatures.clear();
+        subkeys.swap(Subkey::Encryption as usize, new);
+        self.bind(Subkey::Encryption, on, None)
+    }
+
     /// Revoked on day `on`: the whole key.
     #[must_use]
     pub fn revoke(mut self, on: u32) -> TestKey {

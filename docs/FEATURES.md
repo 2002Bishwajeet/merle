@@ -75,7 +75,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Key generation and import** — generate or import an armored secret key, list public keys — `crates/pgp/src/keys.rs` `generate_key` `import_secret_key` `public_keys`, `crates/app/src/settings.rs` — `crates/pgp/tests/roundtrip.rs`, `crates/pgp/tests/gnupg.rs` `imports_*` — `settings.txt`
 - **Decrypt and verify on read** — PGP/MIME and inline; lock and signature status in the reader header — `crates/pgp/src/open.rs` `open` `SignatureStatus`, `crates/app/src/components/reader_header.rs` `ReaderHeader` `Trust` — `crates/pgp/tests/gnupg.rs`, `reader_header.rs` tests
-- **Sign and encrypt (engine)** — protects outgoing mail; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`
+- **Sign and encrypt (engine)** — protects outgoing mail, never encrypting to a contact's key that is expired, revoked or without a usable encryption subkey; no compose UI yet — `crates/pgp/src/protect.rs` `protect` `Protection`, `crates/pgp/src/keys.rs` `check_encrypts_for`, `crates/mime/src/build.rs` `build_signed` `build_encrypted` — `crates/pgp/tests/roundtrip.rs`, `crates/pgp/tests/contact_key.rs`
 - **WKD lookup** — finds recipient keys over HTTPS — `crates/pgp/src/wkd.rs` `wkd_lookup` `HttpsWkd` — `wkd.rs` unit tests
 
 ## Encryption (S/MIME)

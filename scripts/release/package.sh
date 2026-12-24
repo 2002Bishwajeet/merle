@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Merle in release and packages it for the host OS with cargo-packager: an AppImage and a .deb on Linux,
-# a .app and a .dmg on macOS, an NSIS installer on Windows. The config is [package.metadata.packager] in
+# a .app and a .dmg (by dmgbuild) on macOS, an NSIS installer on Windows. The config is [package.metadata.packager] in
 # crates/app/Cargo.toml, with the workspace version. On macOS it signs with APPLE_SIGNING_IDENTITY and notarises
 # when the APPLE_* variables in docs/RELEASING.md are set, and builds unsigned when they are not.
 #   scripts/release/package.sh [out-dir]    default dist/
@@ -10,7 +10,7 @@ out=${1:-dist}
 os=$(uname -s)
 case $os in
   Linux) formats=deb,appimage ;;
-  Darwin) formats=app,dmg ;;
+  Darwin) formats=app ;;
   MINGW* | MSYS* | CYGWIN*)
     formats=nsis
     # openssl-src configures with Git Bash's own perl otherwise, which lacks modules it needs (#271).
@@ -47,13 +47,26 @@ fi
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-cd crates/app
-# hdiutil sometimes fails with "Resource busy" on CI's Macs, which left v0.2.0-alpha.2 without a .dmg.
-tries=1
-[ "$os" = Darwin ] && tries=3
-until cargo packager --config "$config" --formats "$formats" --out-dir "$out"; do
+(cd crates/app && cargo packager --config "$config" --formats "$formats" --out-dir "$out")
+[ "$os" = Darwin ] || exit 0
+
+# cargo-packager lays its .dmg's window out by scripting Finder, which it skips on CI, so dmgbuild makes the .dmg: it
+# writes the layout itself. It needs none of the signing secrets, so it and pip run without the environment.
+venv=$(mktemp -d)
+trap 'rm -rf "$venv"' EXIT
+clean() { env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 "$@"; }
+clean python3 -m venv "$venv"
+clean "$venv/bin/pip" install -q --disable-pip-version-check --only-binary :all: --require-hashes \
+  -r scripts/release/dmg-requirements.txt
+arch=$(uname -m)
+dmg=$out/Merle_$(jq -r .version <<<"$config")_${arch/arm64/aarch64}.dmg
+# Disk images sometimes fail with "Resource busy" on CI's Macs, which left v0.2.0-alpha.2 without a .dmg.
+tries=3
+until rm -f "$dmg" && clean "$venv/bin/dmgbuild" -s packaging/macos/dmg.py -D app="$out/Merle.app" \
+  -D background=packaging/macos/dmg-background.png -D icon=packaging/icons/merle.icns Merle "$dmg"; do
   tries=$((tries - 1))
   [ "$tries" -gt 0 ] || exit 1
-  echo "package.sh: packaging failed, trying again" >&2
+  echo "package.sh: the disk image failed, trying again" >&2
   sleep 10
 done
+[ -z "${APPLE_SIGNING_IDENTITY:-}" ] || codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"

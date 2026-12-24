@@ -257,20 +257,29 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     let without_keys: Vec<&str> = keys
         .missing
         .iter()
-        .filter(|email| !keys.unaccepted.contains(email))
+        .filter(|email| {
+            !keys.unaccepted.contains(email) && !keys.unusable.iter().any(|(unusable, _)| unusable == *email)
+        })
         .map(String::as_str)
         .collect();
-    let lacking = match (without_keys.is_empty(), unaccepted.is_empty()) {
-        (_, true) => format!("No {key} for {missing}."),
-        (true, false) => format!("The key found for {unaccepted} isn't accepted yet."),
-        (false, false) => format!(
-            "No key for {}, and the key found for {unaccepted} isn't accepted yet.",
-            without_keys.join(", ")
-        ),
-    };
+    let mut lacking = Vec::new();
+    if !without_keys.is_empty() {
+        lacking.push(format!("No {key} for {}.", without_keys.join(", ")));
+    }
+    if !unaccepted.is_empty() {
+        lacking.push(format!("The key found for {unaccepted} isn't accepted yet."));
+    }
+    lacking.extend(
+        keys.unusable
+            .iter()
+            .map(|(email, why)| format!("The key for {email} {why}.")),
+    );
+    let lacking = lacking.join(" ");
     if draft.encrypt && !keys.missing.is_empty() {
         let fix = if keys.smime {
             "Ask them to send you signed mail, or turn off Encrypt."
+        } else if !keys.unusable.is_empty() {
+            "Import a new one in Settings or turn off Encrypt."
         } else if unaccepted.is_empty() {
             "Import it in Settings or turn off Encrypt."
         } else {
@@ -289,7 +298,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
     if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys {
-        let note = if unaccepted.is_empty() {
+        let note = if unaccepted.is_empty() && keys.unusable.is_empty() {
             format!("Won't be encrypted: there's no {key} for {missing}.")
         } else {
             format!("Won't be encrypted. {lacking}")
@@ -1624,6 +1633,7 @@ mod tests {
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
+    use mail_pgp::Unusable;
 
     use super::*;
     use crate::keys::PLAIN_TEXT as PLAIN_TEXT_KEY;
@@ -1821,6 +1831,51 @@ mod tests {
                     .into(),
                 true
             ))
+        );
+    }
+
+    fn expired(missing: &[&str]) -> KeyStatus {
+        KeyStatus {
+            unusable: vec![("alan@example.org".into(), Unusable::Expired)],
+            ..keys(true, missing)
+        }
+    }
+
+    #[test]
+    fn a_contact_s_unusable_key_keeps_a_draft_to_be_encrypted_from_being_sent_and_says_why() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..grace_alan_and_barbara()
+        };
+        assert_eq!(
+            [
+                key_note(&encrypted, &expired(&["alan@example.org"])),
+                key_note(&encrypted, &expired(&["alan@example.org", "barbara@example.org"])),
+            ],
+            [
+                "The key for alan@example.org has expired. Import a new one in Settings or turn off Encrypt.",
+                "No key for barbara@example.org. The key for alan@example.org has expired. \
+                 Import a new one in Settings or turn off Encrypt.",
+            ]
+            .map(|note| Some((note.to_owned(), true)))
+        );
+    }
+
+    #[test]
+    fn a_contact_s_unusable_key_says_why_a_draft_goes_out_unencrypted() {
+        let status = expired(&["alan@example.org"]);
+        assert_eq!(
+            (
+                key_note(&grace_and_alan(), &status),
+                protected_by_default(&status, &grace_and_alan(), true)
+            ),
+            (
+                Some((
+                    "Won't be encrypted. The key for alan@example.org has expired.".into(),
+                    false
+                )),
+                false
+            )
         );
     }
 
