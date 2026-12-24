@@ -28,6 +28,17 @@ It writes its result to `.harness/gate.json`.
 - On a PR or a harness run, CI's `test` job also runs the branch's acceptance contract after the suite, as the check `verify`: `verify.sh` from the branch's trail ref, `refs/ergane/trail/<branch>`.
 - Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory. A second slot takes clippy and non-GUI test runs when 9 GB or more is free, so iterate with those (`cargo nextest run -p <crate> -E 'test(<name>)'`) and run the full gate once, at the end.
 
+## Fuzzing
+
+`scripts/fuzz.sh [seconds] [target…]` fuzzes the parsers that read what a server or a sender wrote, 60 seconds each by default:
+- `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
+- `mime`: a raw message through `crates/mime`'s parser and decoders;
+- `sanitize`: HTML through the sanitiser. Its output, parsed again, must hold no script, event handler or fetchable URL.
+
+It starts from the fixture corpus, the MIME test corpus and `fuzz/seeds/`. A crash fails the run and leaves its input in `fuzz/artifacts/<target>/`; replay it with `cargo +nightly fuzz run <target> <file>`, fix it, and add the input to a regression test.
+
+It needs nightly Rust and cargo-fuzz: `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. `fuzz/` is outside the workspace, so the gate and `cargo deny` don't see it, and the pinned toolchain stays as it is. Locally, run it as `scripts/harness/serial.sh scripts/fuzz.sh`. No workflow runs it yet: to schedule it, add a job on a GitHub-hosted runner with the two installs and `scripts/fuzz.sh 600`, uploading `fuzz/artifacts` when it fails.
+
 ## UI verification
 
 UI changes are verified headlessly:

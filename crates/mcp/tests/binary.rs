@@ -9,7 +9,7 @@ use engine::{
 };
 use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
-use mail_store::{KeySource, Store, TestKey};
+use mail_store::{Holder, KeySource, Store, SyncLock, TestKey};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use tempfile::TempDir;
@@ -82,6 +82,19 @@ async fn refuses_to_start_without_a_store() {
             String::from_utf8_lossy(&output.stderr).contains("no mail store")
         ),
         (false, true)
+    );
+}
+
+#[tokio::test]
+async fn works_on_a_store_the_app_is_syncing() {
+    let data_home = TempDir::new().unwrap();
+    store_with_encrypted_message(data_home.path(), true);
+    let _app = SyncLock::take(&data_home.path().join("mail.db"), Holder::App).unwrap();
+    let text = read_encrypted_message(data_home.path()).await;
+    let tools = merle_mcp(data_home.path(), &["tools", "on", "1", "mark_read"]).await;
+    assert!(
+        text.contains(SECRET) && tools.status.success(),
+        "{text} {tools:?}"
     );
 }
 

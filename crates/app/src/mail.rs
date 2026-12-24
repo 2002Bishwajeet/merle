@@ -6,7 +6,7 @@
 //! hears about changes as [`MailEvent`]s.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Seek as _, Write as _};
+use std::io::{Seek as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +25,7 @@ use imap::Session;
 use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{AgentSend, Key, PasswordError, Store};
+use mail_store::{AgentSend, Holder, Key, PasswordError, Store, SyncLock};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
@@ -107,6 +107,15 @@ impl SyncProgress {
     /// "Fetching Inbox · 3,120 of 5,040".
     pub fn line(&self) -> String {
         format!("Fetching {}", self.counts())
+    }
+
+    /// "3,120 of 5,040, you can start reading", over the mail that is already here.
+    pub(crate) fn readable(&self) -> String {
+        format!(
+            "{} of {}, you can start reading",
+            grouped_digits(self.done),
+            grouped_digits(self.total)
+        )
     }
 
     /// "Inbox · 3,120 of 5,040 headers", as the first sync step says it.
@@ -491,13 +500,16 @@ pub struct Mail {
     pending_files: Option<Vec<ApprovalFile>>,
     loading_files: Option<Task<()>>,
     _watching_agents: Task<()>,
+    _syncing: SyncLock,
 }
 
 impl EventEmitter<MailEvent> for Mail {}
 
 impl Mail {
-    /// Opens the profile's store and starts syncing every account that has a password.
+    /// Opens the profile's store and starts syncing every account that has a password. Fails
+    /// while another process syncs the profile.
     pub fn open(profile: Profile, cx: &mut App) -> Result<Entity<Mail>, String> {
+        let syncing = SyncLock::take(&profile.database, Holder::App).map_err(|error| error.to_string())?;
         let store = Store::open(&profile.database, &profile.key).map_err(|error| error.to_string())?;
         let settings = store.settings().map_err(|error| error.to_string())?;
         crate::settings::publish(&settings, cx);
@@ -546,6 +558,7 @@ impl Mail {
                 pending_files: None,
                 loading_files: None,
                 _watching_agents: watching,
+                _syncing: syncing,
             };
             mail.load_accounts();
             mail.fill_owed_snippets(cx);
@@ -2591,6 +2604,26 @@ async fn stream_to_file(
     .await
 }
 
+/// Writes `bytes` to `file`. When that fails, as on a full disk, drops the `spare` copy, whose
+/// space that frees, and carries on from where it stopped.
+fn write_over_spare<T>(
+    file: &mut impl Write,
+    mut bytes: &[u8],
+    spare: &mut Option<T>,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match file.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                spare.take().ok_or(error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// [`stream_to_file`] with the way to keep the copy given: once the file is in place it gets
 /// the bytes streamed, from an unnamed file of their own beside it, unless they are more than
 /// the store keeps. The saved file is never read back: the user may change it at once.
@@ -2604,7 +2637,7 @@ async fn stream_then_keep(
     let mut copy = tempfile::tempfile_in(folder_of(&download.to)).ok();
     let transfer = &download.transfer;
     let write = |decoded: &[u8]| {
-        file.write_all(decoded).map_err(unwritten)?;
+        write_over_spare(&mut file, decoded, &mut copy).map_err(unwritten)?;
         transfer.wrote(decoded.len());
         if transfer.written() > mail_store::KEPT_PARTS_LIMIT
             || copy.as_mut().is_some_and(|copy| copy.write_all(decoded).is_err())
@@ -3183,6 +3216,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// A file on a disk with room for `room` bytes, and for as many again once `spare` is dropped.
+    struct FullDisk {
+        written: Vec<u8>,
+        room: usize,
+        spare: std::rc::Weak<()>,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let room = if self.spare.strong_count() == 0 {
+                2 * self.room
+            } else {
+                self.room
+            };
+            let fits = bytes.len().min(room - self.written.len());
+            if fits == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.written.extend_from_slice(&bytes[..fits]);
+            Ok(fits)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// What [`filter_inbox`] reports of a good message and one the trusted server calls junk that
     /// arrive after the first sync: the subjects announced, how often it reported mail filtered, and
     /// whether it woke the replay, with what Junk then holds.
@@ -3465,6 +3525,20 @@ pub(crate) mod tests {
         let profile = Profile::scratch(directory.path());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         (directory, mail)
+    }
+
+    #[gpui_kit::test]
+    async fn a_profile_the_server_syncs_is_not_opened_and_says_who_has_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let database = profile.database.clone();
+        let _server = SyncLock::take(&database, Holder::Server).unwrap();
+        let refused = cx.update(|cx| Mail::open(profile, cx)).err();
+        let said = format!(
+            "this profile is open in Merle server (pid {}). Stop it or use another profile.",
+            std::process::id()
+        );
+        assert_eq!((refused, database.exists()), (Some(said), false));
     }
 
     /// [`open`] in a build whose OAuth clients all trade their tokens at `endpoint`.
@@ -4048,6 +4122,32 @@ pub(crate) mod tests {
             (Ok(()), true, true, Ok(()))
         );
         assert!(kept(&mut store, message, &download.attachment.part) == Some(expected));
+    }
+
+    #[test]
+    fn a_full_disk_gives_up_the_kept_copy_before_the_download() {
+        let written_with_room_for = |room| {
+            let mut spare = Some(std::rc::Rc::new(()));
+            let mut disk = FullDisk {
+                written: Vec::new(),
+                room,
+                spare: spare.as_ref().map(std::rc::Rc::downgrade).unwrap(),
+            };
+            let result = write_over_spare(&mut disk, b"report", &mut spare);
+            (
+                result.map_err(|error| error.kind()),
+                disk.written,
+                spare.is_some(),
+            )
+        };
+        assert_eq!(
+            [6, 4, 2].map(written_with_room_for),
+            [
+                (Ok(()), b"report".to_vec(), true),
+                (Ok(()), b"report".to_vec(), false),
+                (Err(std::io::ErrorKind::StorageFull), b"repo".to_vec(), false),
+            ]
+        );
     }
 
     #[test]
@@ -5694,7 +5794,7 @@ pub(crate) mod tests {
                 .unwrap();
             account
         });
-        drop(mail);
+        cx.update(|_| drop(mail));
         cx.run_until_parked();
         let restarted = cx
             .update(|cx| Mail::open(Profile::scratch(directory.path()), cx))

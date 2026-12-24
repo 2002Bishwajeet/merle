@@ -570,7 +570,7 @@ fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str
 }
 
 #[gpui_kit::test]
-async fn an_empty_inbox_says_you_are_all_caught_up(cx: &mut TestAppContext) {
+async fn an_empty_inbox_says_so_beside_the_list(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
         app::demo::seed(store, 0).unwrap();
     })
@@ -580,12 +580,13 @@ async fn an_empty_inbox_says_you_are_all_caught_up(cx: &mut TestAppContext) {
     }
     settle(cx, *window);
     let rows = cx.update(|cx| inbox.read(cx).row_count(cx));
-    let (zero, hint) = shown_with_hint(cx, *window, "You're all caught up");
-    assert_eq!((rows, zero, hint), (0, true, false));
+    let (quiet, hint) = shown_with_hint(cx, *window, "No mail waiting.");
+    let list = is_shown(cx, *window, "list-column");
+    assert_eq!((rows, quiet, hint, list), (0, true, false, true));
 }
 
 #[gpui_kit::test]
-async fn an_empty_folder_says_so_in_one_sentence_and_the_reader_stays_blank(cx: &mut TestAppContext) {
+async fn an_empty_folder_says_so_over_the_whole_sheet(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     cx.update_window(opened.window, |_, window, cx| {
         let (row, _) = sidebar_item(window, "demo1@example.org", "Drafts");
@@ -593,10 +594,47 @@ async fn an_empty_folder_says_so_in_one_sentence_and_the_reader_stays_blank(cx: 
     })
     .unwrap();
     settle(cx, opened.window);
-    let reader = reader(cx, &opened.inbox);
-    let (drafts, hint) = shown_with_hint(cx, opened.window, "No drafts");
-    let notice = cx.update(|cx| reader.read(cx).notice());
-    assert_eq!((drafts, hint, notice), (true, false, None));
+    let (drafts, hint) = shown_with_hint(cx, opened.window, "Nothing half-written.");
+    let list = is_shown(cx, opened.window, "list-column");
+    assert_eq!((drafts, hint, list), (true, false, false));
+}
+
+#[gpui_kit::test]
+async fn the_keys_still_work_once_the_last_letter_leaves_a_folder(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "Go to Junk");
+    press(cx, *window, "#");
+    settle(cx, *window);
+    let (emptied, _) = shown_with_hint(cx, *window, "Nothing caught.");
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    press(cx, *window, undo);
+    settle(cx, *window);
+    let back = (row_count(cx, inbox), is_shown(cx, *window, "quiet"));
+    assert_eq!((emptied, back), (true, (1, false)));
+}
+
+#[gpui_kit::test]
+async fn a_folder_never_fetched_does_not_say_it_is_empty(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        let account = app::demo::seed(store, GENERATED).unwrap();
+        let lists = engine::Mailbox {
+            name: "Lists".into(),
+            delimiter: Some('/'),
+            role: None,
+            sync: None,
+        };
+        store.save_mailbox(account, &lists).unwrap();
+    })
+    .await;
+    ask(cx, *window, "Go to Lists");
+    settle(cx, *window);
+    let (unfetched, _) = shown_with_hint(cx, *window, "Not fetched yet.");
+    let (empty, _) = shown_with_hint(cx, *window, "Nothing in Lists.");
+    assert_eq!((unfetched, empty), (true, false));
 }
 
 #[gpui_kit::test]
@@ -1382,6 +1420,17 @@ async fn the_button_under_a_search_that_finds_nothing_clears_it(cx: &mut TestApp
     .unwrap();
     cx.run_until_parked();
     assert_eq!((found, row_count(cx, inbox)), (0, everything));
+}
+
+#[gpui_kit::test]
+async fn a_search_that_finds_nothing_offers_the_server(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "quarterly zebra");
+    let (nothing, _) = shown_with_hint(cx, *window, "Nothing for “quarterly zebra”");
+    click(cx, *window, "search-on-server");
+    let (asked, _) = shown_with_hint(cx, *window, "Server search needs a connection.");
+    assert_eq!((nothing, asked), (true, true));
 }
 
 fn shown_message(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<MessageId> {
@@ -2293,6 +2342,20 @@ async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppCon
             (true, Some(Role::Button)),
         )
     );
+}
+
+#[gpui_kit::test]
+async fn settings_sections_stack_the_label_over_the_panel_in_a_narrow_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Notifications");
+    resize(cx, *window, 900., 700.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    let label = bounds_of(cx, *window, "label/Desktop");
+    let panel = bounds_of(cx, *window, "panel/Desktop");
+    assert!(panel.top() >= label.bottom(), "{panel:?} under {label:?}");
+    assert_eq!((panel.left(), panel.size.width), (label.left(), px(640.)));
 }
 
 #[gpui_kit::test]

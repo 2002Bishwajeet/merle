@@ -719,7 +719,8 @@ pub(crate) fn list_attachments(
     attachments: &[Attachment],
     sealed: bool,
 ) -> Result<()> {
-    tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id.0])?;
+    tx.prepare_cached("DELETE FROM attachments WHERE message_id = ?1")?
+        .execute([id.0])?;
     for (position, attachment) in (1..).zip(attachments) {
         let body = attachment.stored.then_some(&attachment.body);
         tx.execute(
@@ -865,17 +866,22 @@ pub(crate) fn write_body(
     complete: bool,
 ) -> Result<()> {
     let message = load(tx, id)?.ok_or(Error::NoSuchMessage(id.0))?;
-    let written = tx.execute(
-        "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, ?3)
-         ON CONFLICT (message_id) DO UPDATE SET raw = ?2, complete = ?3 WHERE ?3 OR NOT complete",
-        params![id.0, miniz_oxide::deflate::compress_to_vec(body, 6), complete],
-    )?;
+    let written = tx
+        .prepare_cached(
+            "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, ?3)
+             ON CONFLICT (message_id) DO UPDATE SET raw = ?2, complete = ?3 WHERE ?3 OR NOT complete",
+        )?
+        .execute(params![
+            id.0,
+            miniz_oxide::deflate::compress_to_vec(body, 6),
+            complete
+        ])?;
     if written > 0 {
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL,
              snippet = ?2 WHERE id = ?1",
-            params![id.0, snippet(text)],
-        )?;
+        )?
+        .execute(params![id.0, snippet(text)])?;
         index(tx, id.0, &message.envelope, text)?;
         list_attachments(tx, id, attachments, sealed)?;
     }

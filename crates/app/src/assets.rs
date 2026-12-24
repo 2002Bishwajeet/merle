@@ -53,6 +53,42 @@ impl Print {
     }
 }
 
+/// Single objects cut out of Meryon's plates, one for each folder that says it is empty (public
+/// domain; credits in `docs/brand/BRAND.md`). Each ships once, as the darkness of its ink, and takes
+/// the theme's colour when it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Etching {
+    /// Birds over the Seine, from Le Pont-au-Change: the Inbox.
+    Birds,
+    /// The bell tower of Saint-Étienne-du-Mont: Snoozed and Scheduled.
+    ClockTower,
+    /// An arch of the Pont-au-Change: Sent.
+    Arch,
+    /// Tracery half drawn, from La Galerie Notre-Dame: Drafts.
+    Tracery,
+    /// Two towers of the Conciergerie, from Le Pont-au-Change: Archive.
+    Towers,
+    /// The chimera of Le Stryge: Junk.
+    Stryge,
+    /// A plume of smoke, from Le Pont-au-Change: Trash.
+    Smoke,
+}
+
+impl Etching {
+    /// The ink as a grey WebP, white where it is darkest.
+    pub(crate) fn webp(self) -> &'static [u8] {
+        match self {
+            Self::Birds => include_bytes!("../assets/quiet/birds.webp"),
+            Self::ClockTower => include_bytes!("../assets/quiet/clock.webp"),
+            Self::Arch => include_bytes!("../assets/quiet/arch.webp"),
+            Self::Tracery => include_bytes!("../assets/quiet/tracery.webp"),
+            Self::Towers => include_bytes!("../assets/quiet/towers.webp"),
+            Self::Stryge => include_bytes!("../assets/quiet/stryge.webp"),
+            Self::Smoke => include_bytes!("../assets/quiet/smoke.webp"),
+        }
+    }
+}
+
 /// Registers the bundled faces with the text system. The system's faces stay loaded, so text in
 /// scripts Inter lacks (CJK, Arabic, Hebrew, Devanagari, Thai) falls back to them.
 pub fn load_fonts(cx: &App) -> Result<()> {
@@ -98,7 +134,9 @@ icon_assets!(
         Italic,
         Link,
         List,
-        ListOrdered
+        ListOrdered,
+        CloudOff,
+        KeyRound
     ]
 );
 

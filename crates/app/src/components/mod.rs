@@ -9,6 +9,7 @@ mod mailbox_row;
 mod message_row;
 mod reader_header;
 mod step;
+mod sync_strip;
 mod toolbar_button;
 mod undo_toast;
 
@@ -20,5 +21,6 @@ pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
 pub use reader_header::{ReaderHeader, Signature, Trust};
 pub(crate) use step::{muted_line, step_button, step_heading};
+pub(crate) use sync_strip::{FetchLine, SyncStrip};
 pub use toolbar_button::ToolbarButton;
 pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast};

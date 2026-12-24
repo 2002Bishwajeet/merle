@@ -192,7 +192,6 @@ impl Render for Panes {
         let states = [
             EmptyState::quiet(app::KEY_HINT),
             EmptyState::empty("No drafts"),
-            EmptyState::zero("Archived mail is in Archive"),
             EmptyState::error(NOT_SYNCED, "retry", move |_, _, _| retried.set(retried.get() + 1)),
         ];
         h_flex()
@@ -223,7 +222,7 @@ async fn open_panes(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<Cell<usize>
 #[gpui_kit::test]
 async fn each_empty_state_variant_is_centred_on_its_pane(cx: &mut TestAppContext) {
     let (window, _) = open_panes(cx).await;
-    let labels = [app::KEY_HINT, "No drafts", "You're all caught up", NOT_SYNCED];
+    let labels = ["J and K move, Enter opens.", "No drafts", NOT_SYNCED];
     let off_centre: Vec<(f32, f32)> = cx
         .update_window(window, |_, window, _| {
             labels
@@ -244,7 +243,7 @@ async fn each_empty_state_variant_is_centred_on_its_pane(cx: &mut TestAppContext
                 .collect()
         })
         .unwrap();
-    assert_eq!(off_centre, vec![(0., 0.); 4]);
+    assert_eq!(off_centre, vec![(0., 0.); 3]);
 }
 
 #[gpui_kit::test]

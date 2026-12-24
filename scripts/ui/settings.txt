@@ -151,6 +151,25 @@ click appearance-dark
 key escape
 wait-idle
 appearance light
+# The longest areas at 900x700.
+resize 900x700
+wait-idle
+key ctrl-,
+screenshot settings-900x700-accounts-light.png
+appearance dark
+screenshot settings-900x700-accounts-dark.png
+click settings/Encryption
+screenshot settings-900x700-encryption-dark.png
+appearance light
+screenshot settings-900x700-encryption-light.png
+click settings/Agents
+screenshot settings-900x700-agents-light.png
+appearance dark
+screenshot settings-900x700-agents-dark.png
+key escape
+resize 1280x800
+wait-idle
+appearance light
 # Removing the only account asks first, then leaves Settings with no account.
 key ctrl-,
 click account-menu-1

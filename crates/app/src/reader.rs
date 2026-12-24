@@ -85,7 +85,7 @@ const OVERSCAN_TILES: u32 = 1;
 const IDLE: Duration = Duration::from_secs(5);
 
 /// What the reader says with no message selected (docs/DESIGN.md, "States").
-pub const KEY_HINT: &str = "J K to move · Enter to open";
+pub const KEY_HINT: &str = "J and K move, Enter opens.";
 
 /// How much of the body's width each line's bar fills while it loads, a blank line between two
 /// paragraphs.
