@@ -160,7 +160,7 @@ the app makes it on the IMAP server once it is online. A POP3 account's mailboxe
 only the local copy changes. `move` takes a mailbox of each message's own account by name, as
 `list_mailboxes` shows it, or `archive` for the account's Archive mailbox; it moves only to
 mailboxes agents see, and never into Junk or Trash. `trash` moves messages to the account's
-Trash, and a message already there stays. Agents never delete: no tool expunges or sets
+Trash, even where agents don't see it, and a message already there stays. Agents never delete: no tool expunges or sets
 `\Deleted`. Only `\Seen`, `\Flagged` and user keywords change; a keyword is an IMAP atom of at most
 64 characters, and system flags, junk keywords (`$Junk`, `$NotJunk`, `Junk`, `NonJunk`,
 `NotJunk`, `$Phishing`), `$Snoozed` and the categories' keywords (`$RM-Promotions` and the like) are

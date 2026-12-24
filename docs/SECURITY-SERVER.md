@@ -206,7 +206,8 @@ The boundary that protects each tool. A test fails when the server offers a tool
 | `discard_draft` | Only the agent's own drafts, until the owner edits them; log | `draft` |
 | `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log. Not offered on the server before its approval page exists (AGENT-3) | `send` |
 | `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | See the open points |
-| `move`, `trash` | The same switch; only to mailboxes the agent sees, never into Junk; no tool deletes for good; limits; log, with undo | See the open points |
+| `move` | The same switch; only to mailboxes the agent sees, never into Junk or Trash; nothing is deleted for good; limits; log, with undo | See the open points |
+| `trash` | A switch of its own; only into the account's own Trash, even where the agent doesn't see it, and then the agent can't find or read the mail there; nothing is deleted for good; limits; log, with undo | See the open points |
 | `undo_action` | Only the agent's own changes, each once, and only while the change's own switch is still on; log | See the open points |
 
 ## Audit log
