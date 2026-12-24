@@ -16,10 +16,9 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Credential, Delivery, Error, Identities, Identity,
-    ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft, MailKey, MailboxId, MailboxRole,
-    MessageId, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode,
-    SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to, fetch_part, filter_junk,
-    watch_inbox,
+    ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft, MailboxId, MailboxRole, MessageId,
+    Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent,
+    ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to, fetch_part, filter_junk, watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;

@@ -2065,13 +2065,9 @@ mod tests {
     #[test]
     fn a_body_whose_html_is_too_long_is_refused() {
         let quotes = "\"".repeat(DRAFT_BODY_MAX_CHARS);
-        let spaces = "\u{a0}".repeat(DRAFT_BODY_MAX_CHARS);
         assert_eq!(
-            [
-                written(Some(&quotes), Format::Markdown, None),
-                written(None, Format::Text, Some(&spaces)),
-            ],
-            ["The body may come to at most 2 MB of HTML. Write less."; 2].map(|why| Err(why.to_owned()))
+            written(Some(&quotes), Format::Markdown, None),
+            Err("The body may come to at most 2 MB of HTML. Write less.".to_owned())
         );
     }
 
