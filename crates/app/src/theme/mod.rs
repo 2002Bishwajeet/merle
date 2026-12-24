@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
+    fn the_selected_row_differs_from_hover_in_every_theme() {
         let (light, dark, dusk) = themes();
         for (name, theme, roles) in [
             ("light", &light, PALETTE.light),
