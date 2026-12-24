@@ -104,25 +104,21 @@ struct Server<'a> {
 }
 
 impl AsyncRead for Server<'_> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        while self.unread.is_empty() && !self.replies.is_empty() {
-            let (mut reply, rest) = split_once(self.replies, END).unwrap_or((self.replies, b""));
-            self.replies = rest;
+    fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let server = self.get_mut();
+        while server.unread.is_empty() && !server.replies.is_empty() {
+            let (mut reply, rest) = split_once(server.replies, END).unwrap_or((server.replies, b""));
+            server.replies = rest;
             while let Some((before, after)) = split_once(reply, TAG) {
-                self.unread.extend_from_slice(before);
-                let tag = self.tag.clone();
-                self.unread.extend(tag);
+                server.unread.extend_from_slice(before);
+                server.unread.extend_from_slice(&server.tag);
                 reply = after;
             }
-            self.unread.extend_from_slice(reply);
+            server.unread.extend_from_slice(reply);
         }
-        let len = self.unread.len().min(self.read_size).min(buf.remaining());
-        buf.put_slice(&self.unread[..len]);
-        self.unread.drain(..len);
+        let len = server.unread.len().min(server.read_size).min(buf.remaining());
+        buf.put_slice(&server.unread[..len]);
+        server.unread.drain(..len);
         Poll::Ready(Ok(()))
     }
 }
