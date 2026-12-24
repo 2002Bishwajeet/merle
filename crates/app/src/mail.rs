@@ -1180,6 +1180,7 @@ impl Mail {
             worker.send_due();
             self.sending.insert(draft.id);
         }
+        cx.emit(MailEvent::Changed);
         cx.notify();
         Ok(hold)
     }
@@ -1468,6 +1469,7 @@ impl Mail {
         }
         self.sending.remove(&draft);
         self.announced_waiting.remove(&draft);
+        cx.emit(MailEvent::Changed);
         cx.notify();
         self.store.draft(draft).map_err(|error| error.to_string())
     }
@@ -2251,7 +2253,13 @@ impl Mail {
         cx.notify();
     }
 
-    fn sent_or_not(&mut self, account: AccountId, draft: u64, outcome: Sending, cx: &mut Context<Self>) {
+    pub(crate) fn sent_or_not(
+        &mut self,
+        account: AccountId,
+        draft: u64,
+        outcome: Sending,
+        cx: &mut Context<Self>,
+    ) {
         self.sending.remove(&draft);
         match outcome {
             Sending::Sent => {

@@ -2,6 +2,7 @@
 //! A mailbox's rows load from the store a page at a time as the list draws them, so only a few
 //! pages are ever in memory.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -21,7 +22,7 @@ use gpui_kit::{
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use mail_store::{Departure, StoredMessage, ThreadRow};
+use mail_store::{DatedThread, Departure, StoredMessage, ThreadRow};
 
 use crate::components::{LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
@@ -55,8 +56,8 @@ fn collapse_left(elapsed: Duration, reduce_motion: bool) -> f32 {
     (1. - done).powi(3)
 }
 
-/// Where the one thread that is in `old` and not in `new` was, if `new` is `old` without it.
-pub(crate) fn removed_index(old: &[(MailboxId, ThreadId)], new: &[(MailboxId, ThreadId)]) -> Option<usize> {
+/// Where the one row that is in `old` and not in `new` was, if `new` is `old` without it.
+fn removed_index<T: PartialEq>(old: &[T], new: &[T]) -> Option<usize> {
     if old.len() != new.len() + 1 {
         return None;
     }
@@ -162,11 +163,53 @@ impl RowButton {
     }
 }
 
+/// A row of a list of Drafts mailboxes.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DraftRow {
+    Saved(MailboxId, ThreadId),
+    /// A draft only this computer has, with when it was saved. It can't be marked.
+    KeptHere(Box<(LocalDraft, SystemTime)>),
+}
+
+/// The rows of `threads` and of the drafts `kept` only here, each with its date, newest first.
+pub(crate) fn draft_rows(
+    threads: Vec<DatedThread>,
+    kept: Vec<(LocalDraft, SystemTime)>,
+) -> Vec<(DraftRow, Option<SystemTime>)> {
+    let kept = kept.into_iter().map(|kept| {
+        let saved = kept.1;
+        (DraftRow::KeptHere(Box::new(kept)), Some(saved))
+    });
+    let threads = threads
+        .into_iter()
+        .map(|((mailbox, thread), date)| (DraftRow::Saved(mailbox, thread), date));
+    let mut rows: Vec<_> = kept.chain(threads).collect();
+    rows.sort_by_key(|&(_, date)| Reverse(date));
+    rows
+}
+
+/// Why a list of mail has a draft in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftState {
+    /// Handed over to be sent.
+    Goes(Departure),
+    /// Only this computer has it, saved at that time.
+    KeptHere(SystemTime),
+}
+
+/// What a row shows, to find it again once the list is loaded anew.
+pub(crate) enum Shown {
+    Message(ThreadRow),
+    Draft(u64),
+}
+
 pub(crate) enum Rows {
     /// No mailbox to show yet.
     Nothing,
     /// The threads of one or more mailboxes, each with the mailbox it is listed in, newest first.
     Threads(Vec<(MailboxId, ThreadId)>),
+    /// The threads of one or more Drafts mailboxes and the drafts kept only here, newest first.
+    Drafts(Vec<DraftRow>),
     /// Search results, best first, one message each, then those only a server search found.
     Found(Vec<ThreadRow>, Vec<ServerHit>),
     /// Snoozed threads, the soonest back first, each with when it is back.
@@ -194,10 +237,35 @@ enum Mark {
 }
 
 impl Rows {
+    fn len(&self) -> usize {
+        match self {
+            Rows::Nothing => 0,
+            Rows::Threads(threads) => threads.len(),
+            Rows::Drafts(rows) => rows.len(),
+            Rows::Found(rows, hits) => rows.len() + hits.len(),
+            Rows::Snoozed(rows) => rows.len(),
+            Rows::Scheduled(drafts) => drafts.len(),
+        }
+    }
+
+    /// The thread a mailbox's list has at `index`.
+    fn thread_at(&self, index: usize) -> Option<(MailboxId, ThreadId)> {
+        match self {
+            Rows::Threads(threads) => threads.get(index).copied(),
+            Rows::Drafts(rows) => match rows.get(index)? {
+                DraftRow::Saved(mailbox, thread) => Some((*mailbox, *thread)),
+                DraftRow::KeptHere(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     fn mark_at(&self, index: usize) -> Option<Mark> {
         match self {
             Rows::Nothing | Rows::Scheduled(_) => None,
-            Rows::Threads(threads) => threads.get(index).map(|&(_, thread)| Mark::Thread(thread)),
+            Rows::Threads(_) | Rows::Drafts(_) => {
+                self.thread_at(index).map(|(_, thread)| Mark::Thread(thread))
+            }
             Rows::Found(rows, _) => rows.get(index).map(|row| Mark::Message(row.message)),
             Rows::Snoozed(rows) => rows.get(index).map(|(row, _)| Mark::Thread(row.thread)),
         }
@@ -205,24 +273,21 @@ impl Rows {
 
     /// The marks of `checked` that are listed.
     fn listed(&self, checked: &HashSet<Mark>) -> HashSet<Mark> {
-        self.marks().filter(|mark| checked.contains(mark)).collect()
+        self.marks()
+            .map(|(_, mark)| mark)
+            .filter(|mark| checked.contains(mark))
+            .collect()
     }
 
-    fn marks(&self) -> Box<dyn Iterator<Item = Mark> + '_> {
-        match self {
-            Rows::Nothing | Rows::Scheduled(_) => Box::new(std::iter::empty()),
-            Rows::Threads(threads) => Box::new(threads.iter().map(|&(_, thread)| Mark::Thread(thread))),
-            Rows::Found(rows, _) => Box::new(rows.iter().map(|row| Mark::Message(row.message))),
-            Rows::Snoozed(rows) => Box::new(rows.iter().map(|(row, _)| Mark::Thread(row.thread))),
-        }
+    /// Every row that can be marked, with where it is.
+    fn marks(&self) -> impl Iterator<Item = (usize, Mark)> {
+        (0..self.len()).filter_map(|index| Some((index, self.mark_at(index)?)))
     }
 
     fn mark_of(&self, row: &ThreadRow) -> Mark {
         match self {
             Rows::Found(..) => Mark::Message(row.message),
-            Rows::Nothing | Rows::Threads(..) | Rows::Snoozed(_) | Rows::Scheduled(_) => {
-                Mark::Thread(row.thread)
-            }
+            _ => Mark::Thread(row.thread),
         }
     }
 }
@@ -279,11 +344,13 @@ impl ThreadList {
         }
     }
 
-    /// The threads listed, when this is a mailbox's list.
-    pub(crate) fn threads(&self) -> &[(MailboxId, ThreadId)] {
-        match &self.rows {
-            Rows::Threads(threads) => threads,
-            _ => &[],
+    /// Where the one row of a mailbox's list that isn't in `new` is, if `new` is the list without
+    /// it.
+    pub(crate) fn removed(&self, new: &Rows) -> Option<usize> {
+        match (&self.rows, new) {
+            (Rows::Threads(old), Rows::Threads(new)) => removed_index(old, new),
+            (Rows::Drafts(old), Rows::Drafts(new)) => removed_index(old, new),
+            _ => None,
         }
     }
 
@@ -368,7 +435,6 @@ impl ThreadList {
         }
         self.rows
             .marks()
-            .enumerate()
             .filter(|(_, mark)| self.checked.contains(mark))
             .map(|(index, _)| index)
             .collect()
@@ -393,7 +459,7 @@ impl ThreadList {
     }
 
     pub(crate) fn check_all(&mut self) {
-        self.checked = self.rows.marks().collect();
+        self.checked = self.rows.marks().map(|(_, mark)| mark).collect();
     }
 
     /// The place in the whole list of the row the cursor is on.
@@ -601,18 +667,16 @@ impl ThreadList {
         }
     }
 
-    /// The scheduled message at `index`, with when it goes.
-    pub(crate) fn scheduled(&self, index: usize) -> Option<&(LocalDraft, Departure)> {
+    /// The draft at `index`: a message handed over to be sent, or one kept only here.
+    pub(crate) fn draft(&self, index: usize) -> Option<(&LocalDraft, DraftState)> {
         match &self.rows {
-            Rows::Scheduled(drafts) => drafts.get(index),
-            _ => None,
-        }
-    }
-
-    /// Where the scheduled message `draft` is listed.
-    pub(crate) fn scheduled_index(&self, draft: u64) -> Option<usize> {
-        match &self.rows {
-            Rows::Scheduled(drafts) => drafts.iter().position(|(listed, _)| listed.id == draft),
+            Rows::Scheduled(drafts) => drafts
+                .get(index)
+                .map(|(draft, departure)| (draft, DraftState::Goes(*departure))),
+            Rows::Drafts(rows) => match rows.get(index)? {
+                DraftRow::KeptHere(kept) => Some((&kept.0, DraftState::KeptHere(kept.1))),
+                DraftRow::Saved(..) => None,
+            },
             _ => None,
         }
     }
@@ -626,27 +690,22 @@ impl ThreadList {
     }
 
     pub(crate) fn len(&self) -> usize {
-        match &self.rows {
-            Rows::Nothing => 0,
-            Rows::Threads(threads) => threads.len(),
-            Rows::Found(rows, hits) => rows.len() + hits.len(),
-            Rows::Snoozed(rows) => rows.len(),
-            Rows::Scheduled(drafts) => drafts.len(),
-        }
+        self.rows.len()
     }
 
     pub(crate) fn row(&mut self, index: usize, cx: &App) -> Option<&ThreadRow> {
-        let threads = match &self.rows {
-            Rows::Nothing | Rows::Scheduled(_) => return None,
+        match &self.rows {
             Rows::Found(rows, _) => return rows.get(index),
             Rows::Snoozed(rows) => return rows.get(index).map(|(row, _)| row),
-            Rows::Threads(threads) => threads,
+            _ => self.rows.thread_at(index)?,
         };
         let page = index / PAGE;
         if !self.pages.iter().any(|(loaded, _)| *loaded == page) {
-            let threads = threads.get(page * PAGE..threads.len().min((page + 1) * PAGE))?;
+            let listed = page * PAGE..self.len().min((page + 1) * PAGE);
+            let threads: Vec<_> = listed.map(|at| self.rows.thread_at(at)).collect();
             let store = self.mail.read(cx).store();
-            let mut mailboxes: Vec<MailboxId> = threads.iter().map(|&(mailbox, _)| mailbox).collect();
+            let mut mailboxes: Vec<MailboxId> =
+                threads.iter().flatten().map(|&(mailbox, _)| mailbox).collect();
             mailboxes.sort_unstable();
             mailboxes.dedup();
             let found: Vec<ThreadRow> = mailboxes
@@ -654,6 +713,7 @@ impl ThreadList {
                 .flat_map(|mailbox| {
                     let of_mailbox: Vec<ThreadId> = threads
                         .iter()
+                        .flatten()
                         .filter(|&&(listed, _)| listed == mailbox)
                         .map(|&(_, thread)| thread)
                         .collect();
@@ -662,7 +722,8 @@ impl ThreadList {
                 .collect();
             let rows = threads
                 .iter()
-                .map(|&(mailbox, thread)| {
+                .map(|&listed| {
+                    let (mailbox, thread) = listed?;
                     found
                         .iter()
                         .find(|row| row.mailbox == mailbox && row.thread == thread)
@@ -686,10 +747,45 @@ impl ThreadList {
     pub(crate) fn index_of(&self, row: &ThreadRow) -> Option<usize> {
         match &self.rows {
             Rows::Nothing | Rows::Scheduled(_) => None,
-            Rows::Threads(threads) => threads.iter().position(|&(_, thread)| thread == row.thread),
+            Rows::Threads(_) | Rows::Drafts(_) => (0..self.len()).find(|&index| {
+                let listed = self.rows.thread_at(index);
+                listed.is_some_and(|(_, thread)| thread == row.thread)
+            }),
             Rows::Found(rows, _) => rows.iter().position(|found| found.message == row.message),
             Rows::Snoozed(rows) => rows.iter().position(|(listed, _)| listed.thread == row.thread),
         }
+    }
+
+    pub(crate) fn shown(&mut self, index: usize, cx: &App) -> Option<Shown> {
+        if let Some((draft, _)) = self.draft(index) {
+            return Some(Shown::Draft(draft.id));
+        }
+        self.row(index, cx).cloned().map(Shown::Message)
+    }
+
+    /// Where `shown` is now.
+    pub(crate) fn place_of(&self, shown: &Shown) -> Option<usize> {
+        match shown {
+            Shown::Message(row) => self.index_of(row),
+            Shown::Draft(id) => {
+                (0..self.len()).find(|&index| self.draft(index).is_some_and(|(draft, _)| draft.id == *id))
+            }
+        }
+    }
+
+    /// `item`, the row at `at`, as far below its place as a row collapsing above it still is tall,
+    /// with that row over it when it is the next one.
+    fn slid(&self, item: ListItem, at: usize, window: &Window, cx: &App) -> ListItem {
+        let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
+            return item;
+        };
+        let left = self.collapse_offset(window, cx);
+        let item = item.relative().top(left);
+        if at != leaving.at || f32::from(left) <= 0. {
+            return item;
+        }
+        let ghost = self.closing_row(leaving, left, cx);
+        item.child(ghost.absolute().bottom(relative(1.)).left_0())
     }
 }
 
@@ -848,21 +944,35 @@ impl ListDelegate for ThreadList {
             .flagged(hit.summary.flags.flagged);
             return Some(placed(message).list_item(id, cx));
         }
-        if let Some((draft, departure)) = self.scheduled(at) {
-            let to = labels::recipients(
-                draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-                "(no recipients)",
-            );
+        if let Some((draft, state)) = self.draft(at) {
+            let to = || draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
+            let (id, date) = match state {
+                DraftState::KeptHere(saved) => ("kept-here", dates::time(saved, &zone)),
+                DraftState::Goes(departure) => {
+                    let goes = match departure {
+                        Departure::At(at) => dates::when(at, now, &zone),
+                        Departure::WhenOnline => "When online".to_owned(),
+                        Departure::OnItsWay => "Sending".to_owned(),
+                    };
+                    ("scheduled", goes)
+                }
+            };
             let message = MessageRow::new(
-                to,
+                labels::recipients(to(), "(no recipients)"),
                 labels::subject(Some(draft.subject.as_str())),
-                match departure {
-                    Departure::At(at) => dates::when(*at, now, &zone),
-                    Departure::WhenOnline => "When online".to_owned(),
-                    Departure::OnItsWay => "Sending".to_owned(),
-                },
-            );
-            return Some(placed(message).list_item(("scheduled", draft.id), cx));
+                date,
+            )
+            .address(to().next().map_or_default(|to| to.email.clone()))
+            .kept_here(matches!(state, DraftState::KeptHere(_)));
+            let on_click = cx.listener(|state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
+                let modifiers = event.modifiers();
+                if !modifiers.shift && !modifiers.secondary(cx) {
+                    state.delegate_mut().clear_checked();
+                    cx.notify();
+                }
+            });
+            let item = placed(message).list_item((id, draft.id), cx).on_click(on_click);
+            return Some(self.slid(item, at, window, cx));
         }
         let row = self.row(at, cx)?.clone();
         let checked = self.is_checked(&row);
@@ -880,7 +990,7 @@ impl ListDelegate for ThreadList {
             Rows::Snoozed(rows) => rows
                 .get(at)
                 .map_or_default(|(_, until)| dates::when(*until, now, &zone)),
-            Rows::Threads(_) => row.date.map_or_default(|date| dates::time(date, &zone)),
+            Rows::Threads(_) | Rows::Drafts(_) => row.date.map_or_default(|date| dates::time(date, &zone)),
             _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
@@ -912,16 +1022,7 @@ impl ListDelegate for ThreadList {
             })
             .child(self.context_menu(index, row.clone(), cx))
             .children(controls);
-        let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
-            return Some(item);
-        };
-        let left = self.collapse_offset(window, cx);
-        let item = item.relative().top(left);
-        if at != leaving.at || f32::from(left) <= 0. {
-            return Some(item);
-        }
-        let ghost = self.closing_row(leaving, left, cx);
-        Some(item.child(ghost.absolute().bottom(relative(1.)).left_0()))
+        Some(self.slid(item, at, window, cx))
     }
 
     /// Loading rows, or nothing: the inbox says why there is no mail. The last row to leave closes

@@ -147,6 +147,7 @@ icon_assets!(
         SquarePen,
         Lock,
         LockOpen,
+        Monitor,
         ShieldCheck,
         BadgeCheck,
         ShieldAlert,

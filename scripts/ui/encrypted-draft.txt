@@ -1,0 +1,79 @@
+# A draft to be encrypted, which only this computer has (#578), on a demo account, which never
+# syncs. Make a key, write to oneself so Encrypt turns on by itself, and close the pane: Drafts
+# lists it, marked. Beside the list it says why it is only here; # asks before deleting it, Return
+# opens it again, and Delete removes it. Comfortable and compact rows, light and
+# dark, and the list alone at 900x700, where one pane shows.
+seed 5
+resize 1280x800
+wait-idle
+appearance light
+click open-settings
+click settings/Encryption
+click generate-key-demo1@example.org
+wait-idle
+key escape
+key c
+wait-idle
+type demo1@example.org,
+click compose-subject
+type Lunch on Friday
+click compose-body
+type Shall we try the new place by the station at noon?
+wait-idle
+key escape
+wait-idle
+expect-gone compose
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-draft
+expect label-chip
+screenshot encrypted-draft-01-comfortable-light.png
+appearance dark
+screenshot encrypted-draft-01-comfortable-dark.png
+key ctrl-,
+click settings/Appearance
+click density-compact
+key escape
+wait-idle
+appearance dark
+expect kept-here-glyph
+screenshot encrypted-draft-02-compact-dark.png
+appearance light
+screenshot encrypted-draft-02-compact-light.png
+resize 900x700
+wait-idle
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-glyph
+expect-gone kept-here-draft
+screenshot encrypted-draft-02-compact-900x700-light.png
+appearance dark
+screenshot encrypted-draft-02-compact-900x700-dark.png
+appearance light
+resize 1280x800
+wait-idle
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-draft
+click delete-kept-here
+wait 500
+expect dialog
+screenshot encrypted-draft-03-delete-asks-light.png
+appearance dark
+screenshot encrypted-draft-03-delete-asks-dark.png
+key escape
+wait 500
+click edit-kept-here
+wait-idle
+expect compose
+screenshot encrypted-draft-04-resumed-dark.png
+key escape
+wait-idle
+expect-gone compose
+click delete-kept-here
+wait 500
+key enter
+wait-idle
+wait 500
+expect-label quiet Nothing half-written.
+screenshot encrypted-draft-05-gone-dark.png
