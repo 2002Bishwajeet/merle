@@ -538,6 +538,112 @@ async fn encrypted_message_stays_a_placeholder_when_settings_are_not_followed() 
     assert!(!text(&result).contains(SECRET) && body(&result).contains("encrypted"));
 }
 
+/// The CMS object of an S/MIME enveloped message, as far as its type: nothing here opens it.
+const CIPHERTEXT: &str = "MIAGCSqGSIb3DQEHA6CAMIACAQAxggFr";
+
+fn smime_encrypted() -> Vec<u8> {
+    format!(
+        "From: bob@example.com\r\nTo: ada@example.com\r\nSubject: Sealed\r\n\
+         Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\r\n\
+         Content-Disposition: attachment; filename=smime.p7m\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{CIPHERTEXT}\r\n"
+    )
+    .into_bytes()
+}
+
+/// A setup whose message 2 is `raw`.
+fn with_second_message(raw: &[u8]) -> Setup {
+    let setup = setup();
+    setup.store().save_body(MessageId(2), raw).unwrap();
+    setup
+}
+
+#[tokio::test]
+async fn an_smime_enveloped_message_is_encrypted_whatever_the_decryption_setting() {
+    let setup = with_second_message(&smime_encrypted());
+    save_keys(&setup);
+    let client = connect(follow_settings(&setup, |agents| agents.enabled = true)).await;
+    for allowed in [false, true] {
+        allow_decryption(&setup, allowed);
+        let message = unfenced(&call(&client, "read_message", json!({"id": 2})).await);
+        let body = message["body"].as_str().unwrap();
+        assert_eq!(
+            (
+                message["encrypted"].as_bool(),
+                message["encryption"].as_str(),
+                message["signature"].as_str(),
+                body.contains("S/MIME") && !body.contains("OpenPGP")
+            ),
+            (Some(true), Some("not_decrypted"), Some("unchecked"), true),
+            "allowed: {allowed}, {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_only_signed_with_smime_is_not_encrypted() {
+    let detached = "Subject: Signed\r\nContent-Type: multipart/signed; \
+        protocol=\"application/pkcs7-signature\"; boundary=b\r\n\r\n--b\r\n\
+        Content-Type: text/plain\r\n\r\nPay on Friday.\r\n--b\r\n\
+        Content-Type: application/pkcs7-signature\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+        AQID\r\n--b--\r\n";
+    let opaque = "Subject: Signed\r\n\
+        Content-Type: application/pkcs7-mime; smime-type=signed-data\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\nAQID\r\n";
+    let setup = with_second_message(detached.as_bytes());
+    let client = connect(setup.server()).await;
+    let read = || async { unfenced(&call(&client, "read_message", json!({"id": 2})).await) };
+    let message = read().await;
+    assert_eq!(
+        (
+            message["encrypted"].as_bool(),
+            message["body"].as_str().unwrap().trim_end()
+        ),
+        (Some(false), "Pay on Friday.")
+    );
+    setup.store().save_body(MessageId(2), opaque.as_bytes()).unwrap();
+    assert_eq!(read().await["encrypted"].as_bool(), Some(false));
+}
+
+#[tokio::test]
+async fn replying_to_or_forwarding_an_smime_encrypted_message_takes_nothing_from_it() {
+    let setup = with_second_message(&smime_encrypted());
+    let client = connect(setup.server()).await;
+    for original in ["in_reply_to", "forward"] {
+        let mut args = lunch();
+        args[original] = json!(2);
+        assert!(!failed(&call(&client, "create_draft", args).await));
+    }
+    let drafts = setup.drafts().await;
+    assert!(
+        drafts.len() == 2
+            && drafts
+                .iter()
+                .all(|draft| !draft.contains(CIPHERTEXT) && !draft.contains("pkcs7")),
+        "{drafts:?}"
+    );
+    let mut args = lunch();
+    args["attachments"] = json!([{"from_message": 2, "index": 0}]);
+    let refused = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("is encrypted"),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn no_text_of_the_server_calls_the_app_rust_mail() {
+    let setup = setup();
+    let client = connect(sending(&setup)).await;
+    let tools = serde_json::to_string(&client.list_all_tools().await.unwrap()).unwrap();
+    let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
+    assert!(
+        tools.contains("send_email") && !tools.contains("rust-mail") && !instructions.contains("rust-mail"),
+        "{tools}\n{instructions}"
+    );
+}
+
 #[tokio::test]
 async fn every_call_is_logged_with_its_outcome() {
     let setup = setup();
@@ -1381,9 +1487,10 @@ async fn send_email_waits_for_approval_and_says_it_was_approved() {
         (
             sent["approved"].as_bool(),
             sent["send"].as_u64(),
-            setup.store().agent_send(pending.id).unwrap().unwrap().state
+            setup.store().agent_send(pending.id).unwrap().unwrap().state,
+            sent["note"].as_str().unwrap().contains("Merle")
         ),
-        (Some(true), Some(pending.id), AgentSendState::Approved)
+        (Some(true), Some(pending.id), AgentSendState::Approved, true)
     );
 }
 

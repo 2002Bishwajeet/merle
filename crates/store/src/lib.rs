@@ -60,7 +60,7 @@ pub use writer::{Holder, SyncLock};
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("wrong database key, or not a rust-mail database")]
+    #[error("wrong database key, or not a Merle database")]
     WrongKey,
     #[error("database key: {0}")]
     Key(String),
