@@ -116,6 +116,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_attachment_charsets.sql"),
     include_str!("../migrations/0034_written_html.sql"),
     include_str!("../migrations/0035_junk.sql"),
+    include_str!("../migrations/0036_named_text_charsets.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -477,6 +478,40 @@ mod tests {
                 vec!["Older.".to_owned(), "Newer.".to_owned(), "Older.".to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn an_attachment_read_as_text_by_its_name_gets_its_charset_on_upgrade() {
+        let before = MIGRATIONS.iter().position(|sql| sql.contains("'%.csv'")).unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        let raw = b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nOne file.\r\n\
+            --b\r\nContent-Type: application/csv; charset=windows-1252; name=\"a.csv\"\r\n\
+            Content-Disposition: attachment\r\n\r\nM\xfcller\r\n--b--\r\n";
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');
+             INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding, body_start, body_end)
+             VALUES (1, '0', 'a.csv', 'application/csv', 6, '2', 'plain', 0, 6);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bodies (message_id, raw, complete) VALUES (1, ?1, 1)",
+            [miniz_oxide::deflate::compress_to_vec(raw, 6)],
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let place = store.attachment_place(engine::MessageId(1), 0).unwrap().unwrap();
+        assert_eq!(place.charset.as_deref(), Some("windows-1252"));
     }
 
     #[test]
