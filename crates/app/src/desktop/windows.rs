@@ -1,6 +1,7 @@
 //! Toasts over WinRT, the notification-area icon with tray-icon, and the pipe a second launch
 //! opens to bring up this instance's window.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Once};
 
@@ -34,6 +35,11 @@ const OPEN: &str = "open";
 const QUIET: &str = "quiet";
 const KEEP_RUNNING: &str = "keep-running";
 const QUIT: &str = "quit";
+
+/// `SECURITY_IDENTIFICATION` of `CreateFileW`, for [`OpenOptionsExt::security_qos_flags`].
+///
+/// [`OpenOptionsExt::security_qos_flags`]: std::os::windows::fs::OpenOptionsExt::security_qos_flags
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 static NEXT_TAG: AtomicU32 = AtomicU32::new(1);
 static REGISTERED: Once = Once::new();
@@ -134,7 +140,17 @@ fn pipe_name() -> String {
 
 /// Brings up the running instance's window by connecting to its pipe.
 pub(super) fn wake_running() -> bool {
-    std::fs::OpenOptions::new().write(true).open(pipe_name()).is_ok()
+    wake(&pipe_name())
+}
+
+/// Connects to the pipe `name`. Any account may have created it first, so its server gets to
+/// identify the user but not to act as them.
+fn wake(name: &str) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(name)
+        .is_ok()
 }
 
 /// Serves the pipe from a thread of its own: each connection asks for the window.
@@ -143,7 +159,7 @@ fn listen(requests: Sender<Request>) {
         .name("instance".into())
         .spawn(
             move || match tokio::runtime::Builder::new_current_thread().enable_io().build() {
-                Ok(runtime) => runtime.block_on(serve(&requests)),
+                Ok(runtime) => runtime.block_on(serve(&pipe_name(), &requests)),
                 Err(error) => log::warn!("a second launch can't reach this one: {error}"),
             },
         );
@@ -152,12 +168,11 @@ fn listen(requests: Sender<Request>) {
     }
 }
 
-async fn serve(requests: &Sender<Request>) {
-    let name = pipe_name();
+async fn serve(name: &str, requests: &Sender<Request>) {
     let mut options = ServerOptions::new();
     let mut first = true;
     loop {
-        let server = match options.first_pipe_instance(first).create(&name) {
+        let server = match options.first_pipe_instance(first).create(name) {
             Ok(server) => server,
             Err(error) => return log::warn!("a second launch can't reach this one: {error}"),
         };
@@ -269,5 +284,33 @@ fn spawn_tray(requests: Sender<Request>, cx: &mut App) {
             update_tray(cx);
         }
         Err(error) => log::warn!("no tray icon: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_second_launch_asks_the_running_one_for_its_window() {
+        let name = format!(r"\\.\pipe\merle-test-{}", std::process::id());
+        let (requests, received) = async_channel::unbounded();
+        let served = name.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .unwrap();
+            runtime.block_on(serve(&served, &requests));
+        });
+        for _ in 0..2 {
+            // The pipe is missing until the server starts, and between two connections.
+            let woken = (0..500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                wake(&name)
+            });
+            assert!(woken);
+            assert_eq!(received.recv_blocking(), Ok(Request::Open(None)));
+        }
     }
 }
