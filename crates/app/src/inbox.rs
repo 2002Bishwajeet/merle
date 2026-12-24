@@ -1468,6 +1468,7 @@ impl Inbox {
                     this.open_account_page(Purpose::Edit(account), window, cx);
                 }
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
+                SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
             },
         ));
         self.settings = Some(settings);
@@ -7717,6 +7718,20 @@ mod tests {
             reversed.is_empty(),
             "undo after these reversed the archive: {reversed:?}"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_an_account_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let demo = two_accounts(cx).await;
+        archive_everything(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.show_settings(window, cx));
+        click(&demo, cx, "account-menu-2");
+        click(&demo, cx, "remove-account-2");
+        demo.press(cx, "enter");
+        let accounts = cx.update(|cx| demo.mail.read(cx).accounts().len());
+        undo(&demo, cx);
+        assert_eq!((accounts, demo.held(cx, [MailboxRole::Inbox])), (1, [0]));
     }
 
     fn entry(name: &str, role: Option<MailboxRole>) -> MailboxEntry {
