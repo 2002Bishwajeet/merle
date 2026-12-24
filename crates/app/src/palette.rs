@@ -15,7 +15,8 @@ use gpui_kit::{
 use crate::inbox::{Inbox, Place, WINDOW_KEY_CONTEXT};
 
 pub(crate) enum Run {
-    /// Dispatched to the message list, as if its key were pressed there.
+    /// Dispatched to the message list, or Settings while they are open, as if its key were
+    /// pressed there.
     Action(Box<dyn Action>),
     Go(Place),
     /// Moves the selected threads there.
@@ -38,12 +39,13 @@ impl Entry {
     }
 }
 
-/// Opens the palette over the window. A chosen action goes to `list`, the message list's focus.
+/// Opens the palette over the window. A chosen action goes to `target`: the message list's focus,
+/// or Settings' while they are open.
 pub(crate) fn open(
     placeholder: &'static str,
     entries: Vec<Entry>,
     inbox: WeakEntity<Inbox>,
-    list: FocusHandle,
+    target: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -52,7 +54,7 @@ pub(crate) fn open(
     let palette = state.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let items: Vec<_> = entries.iter().map(item).collect();
-        let (entries, inbox, list) = (entries.clone(), inbox.clone(), list.clone());
+        let (entries, inbox, target) = (entries.clone(), inbox.clone(), target.clone());
         dialog.close_button(false).child(
             Command::new(&palette)
                 .items(items)
@@ -61,9 +63,9 @@ pub(crate) fn open(
                     window.close_dialog(cx);
                     match entries.get(index.row).map(|entry| &entry.run) {
                         Some(Run::Action(action)) => {
-                            let (action, list) = (action.boxed_clone(), list.clone());
+                            let (action, target) = (action.boxed_clone(), target.clone());
                             window.defer(cx, move |window, cx| {
-                                list.dispatch_action(action.as_ref(), window, cx);
+                                target.dispatch_action(action.as_ref(), window, cx);
                             });
                         }
                         Some(Run::Go(place)) => {

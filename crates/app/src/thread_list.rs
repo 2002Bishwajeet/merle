@@ -376,7 +376,7 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
         count: 1,
         unread: !message.flags.seen,
         flagged: message.flags.flagged,
-        snippet: String::new(),
+        snippet: message.snippet,
     }
 }
 
@@ -637,6 +637,22 @@ mod tests {
                 .snippet("Noon works.")
                 .unread(true)
         );
+    }
+
+    #[test]
+    fn found_rows_take_the_snippet_from_the_store() {
+        let message = StoredMessage {
+            id: MessageId(1),
+            mailbox: MailboxId(1),
+            uid: None,
+            thread: ThreadId(1),
+            body_fetched: true,
+            flags: engine::Flags::default(),
+            modseq: None,
+            envelope: engine::Envelope::default(),
+            snippet: "Noon works.".into(),
+        };
+        assert_eq!(found(message).snippet, "Noon works.");
     }
 
     #[test]

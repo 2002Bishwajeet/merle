@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{call, connect, connect_as, failed, text, unfenced};
@@ -251,6 +251,87 @@ fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
 fn encrypting(setup: &Setup) -> MailServer<Fake> {
     allow_decryption(setup, true);
     sending(setup)
+}
+
+/// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
+fn meanwhile(
+    setup: &Setup,
+    stop: Arc<AtomicBool>,
+    mut step: impl FnMut(&mut Store, u64) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let mut store = setup.store();
+    std::thread::spawn(move || {
+        for n in (0..).take_while(|_| !stop.load(Ordering::Relaxed)) {
+            step(&mut store, n);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+/// Every step removes a hidden account and adds one under an id freed before, with a message. The
+/// long allowlist makes reading the settings slow, and the many accounts reading those, so steps
+/// land between the two reads in either order.
+#[tokio::test]
+async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
+    const ACCOUNTS: u64 = 800;
+    let setup = setup();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+        agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
+    }))
+    .await;
+    let hidden = |n: u64| Account {
+        id: AccountId(n % ACCOUNTS + 2),
+        ..account()
+    };
+    let mut store = setup.store();
+    for n in 0..ACCOUNTS {
+        store.save_account(&hidden(n)).unwrap();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sender, added) = std::sync::mpsc::channel();
+    let changing = meanwhile(&setup, stop.clone(), move |store, n| {
+        store.remove_account(hidden(n).id).unwrap();
+        let Some(freed) = n.checked_sub(20) else {
+            return;
+        };
+        let account = hidden(freed);
+        store.save_account(&account).unwrap();
+        let inbox = Mailbox {
+            name: "INBOX".into(),
+            delimiter: Some('/'),
+            role: Some(MailboxRole::Inbox),
+            sync: None,
+        };
+        let inbox = store.save_mailbox(account.id, &inbox).unwrap();
+        let new = message(1, "Just added", "new@example.com", None);
+        sender.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+    });
+    let first = added.recv().unwrap();
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
+    let next = added.try_iter().last().unwrap_or(first).0 + 5;
+    let read = call(&client, "read_message", json!({"id": next})).await;
+    let draft = json!({"to": ["1@example.com"], "subject": "s", "body": "b"});
+    let drafted = call(&client, "create_draft", draft.clone()).await;
+    let mut signed = draft;
+    signed["sign"] = json!(true);
+    let signed = call(&client, "create_draft", signed).await;
+    stop.store(true, Ordering::Relaxed);
+    changing.join().unwrap();
+    let no_account = "There is no such account. list_mailboxes shows them.";
+    assert_eq!(
+        (
+            listed["accounts"].as_array().unwrap().len(),
+            found.len(),
+            failed(&read),
+            text(&drafted),
+            text(&signed)
+        ),
+        (0, 0, true, no_account, no_account),
+        "accounts listed, messages found, the read refused, the drafts refused"
+    );
 }
 
 #[tokio::test]

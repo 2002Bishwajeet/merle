@@ -148,6 +148,74 @@ async fn composing(cx: &mut TestAppContext) -> Opened {
     opened
 }
 
+/// Sends one pointer event to the window, as the platform would.
+fn pointer(cx: &mut TestAppContext, window: AnyWindowHandle, event: impl gpui_kit::InputEvent) {
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(event.to_platform_input(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn moved(cx: &mut TestAppContext, window: AnyWindowHandle, position: gpui_kit::Point<gpui_kit::Pixels>) {
+    pointer(
+        cx,
+        window,
+        gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui_kit::MouseButton::Left),
+            modifiers: Modifiers::default(),
+        },
+    );
+}
+
+fn button(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    down: bool,
+    click_count: usize,
+) {
+    let (button, modifiers) = (gpui_kit::MouseButton::Left, Modifiers::default());
+    match down {
+        true => pointer(
+            cx,
+            window,
+            gpui_kit::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            },
+        ),
+        false => pointer(
+            cx,
+            window,
+            gpui_kit::MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            },
+        ),
+    }
+}
+
+fn saved_list_width(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> u32 {
+    cx.update(|cx| {
+        inbox
+            .read(cx)
+            .mail()
+            .read(cx)
+            .store()
+            .settings()
+            .unwrap()
+            .list_width
+    })
+}
+
 #[gpui_kit::test]
 async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
     let opened = replying(cx).await;
@@ -2608,6 +2676,122 @@ async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
     assert!(
         !labels.is_empty() && labels.iter().all(|label| !label.is_empty()),
         "{labels:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_one_pane_reader_has_a_back_control_to_the_list_at_its_row(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 900., 700.);
+    let two_pane_back = is_shown(cx, *window, "back");
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    press(cx, *window, "enter");
+    let reading = (
+        is_shown(cx, *window, "list-column"),
+        is_shown(cx, *window, "back"),
+    );
+    click(cx, *window, "back");
+    assert_eq!(
+        (
+            two_pane_back,
+            reading,
+            is_shown(cx, *window, "list-column"),
+            is_shown(cx, *window, "back"),
+            selected_row(cx, inbox)
+        ),
+        (false, (false, true), true, false, Some(2))
+    );
+}
+
+#[gpui_kit::test]
+async fn archiving_or_deleting_the_thread_open_in_one_pane_shows_the_list(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let archive = mailbox(cx, inbox, MailboxRole::Archive);
+    resize(cx, *window, 900., 700.);
+    let shown_after = |cx: &mut TestAppContext, key: &str| {
+        press(cx, *window, "enter");
+        let reading = !is_shown(cx, *window, "list-column");
+        press(cx, *window, key);
+        settle(cx, *window);
+        (reading, is_shown(cx, *window, "list-column"))
+    };
+    let archived = shown_after(cx, "e");
+    let deleted = shown_after(cx, "#");
+    resize(cx, *window, 1280., 800.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    cx.update_window(*window, |_, window, cx| {
+        let (row, _) = sidebar_item(window, "demo1@example.org", "Archive");
+        window.click(row, cx);
+    })
+    .unwrap();
+    resize(cx, *window, 900., 700.);
+    let listed = cx.update(|cx| inbox.read(cx).current_mailbox());
+    let already_archived = shown_after(cx, "e");
+    assert_eq!(
+        (archived, deleted, listed, already_archived),
+        ((true, true), (true, true), Some(archive), (true, false))
+    );
+}
+
+#[gpui_kit::test]
+async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_resets(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
+    let (sheet, list) = (
+        bounds_of(cx, *window, "sheet"),
+        bounds_of(cx, *window, "list-column"),
+    );
+    // On the handle beside the list's header, clear of the list's scrollbar.
+    let handle = |cx: &mut TestAppContext| {
+        point(
+            bounds_of(cx, *window, "list-edge").center().x,
+            list.top() + px(16.),
+        )
+    };
+    let edge = handle(cx);
+    let at = |from_sheet: f32| point(sheet.left() + px(from_sheet), edge.y);
+    let default = width(cx);
+    button(cx, *window, edge, true, 1);
+    moved(cx, *window, point(edge.x + px(10.), edge.y));
+    moved(cx, *window, at(450.));
+    let followed = (width(cx), saved_list_width(cx, inbox));
+    moved(cx, *window, at(100.));
+    let narrowest = width(cx);
+    moved(cx, *window, at(900.));
+    let widest = width(cx);
+    let outside = point(sheet.left() + px(420.), sheet.top() - px(20.));
+    moved(cx, *window, outside);
+    button(cx, *window, outside, false, 1);
+    let dropped = (width(cx), saved_list_width(cx, inbox));
+    let edge = handle(cx);
+    for count in [1, 2] {
+        button(cx, *window, edge, true, count);
+        button(cx, *window, edge, false, count);
+    }
+    let reset = (width(cx), saved_list_width(cx, inbox));
+    let panes = |cx: &mut TestAppContext, width: f32| {
+        resize(cx, *window, width, 800.);
+        (
+            is_shown(cx, *window, "list-column"),
+            is_shown(cx, *window, "reader-toolbar"),
+        )
+    };
+    let breakpoint = (panes(cx, 999.), panes(cx, 1000.));
+    assert_eq!(
+        (default, followed, narrowest, widest, dropped, reset, breakpoint),
+        (
+            px(28. * 14.),
+            (px(450.), 28 * 14),
+            px(22. * 14.),
+            px(36. * 14.),
+            (px(420.), 420),
+            (px(28. * 14.), 28 * 14),
+            ((true, false), (true, true))
+        )
     );
 }
 
