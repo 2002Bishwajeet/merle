@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{call, connect, connect_as, failed, text, unfenced};
@@ -1025,6 +1025,72 @@ async fn hidden_accounts_are_not_listed_found_read_or_drafted_into() {
             failed(&drafted)
         ),
         (0, 0, true, true)
+    );
+}
+
+/// Adds an account with a message after another, on a connection of its own, until `stop` is set,
+/// sending each message's id.
+fn keep_adding_accounts(
+    setup: &Setup,
+    stop: Arc<AtomicBool>,
+) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<MessageId>) {
+    let mut store = setup.store();
+    let (added, ids) = std::sync::mpsc::channel();
+    let adding = std::thread::spawn(move || {
+        for id in (2..).map(AccountId) {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            store.save_account(&Account { id, ..account() }).unwrap();
+            let inbox = Mailbox {
+                name: "INBOX".into(),
+                delimiter: Some('/'),
+                role: Some(MailboxRole::Inbox),
+                sync: None,
+            };
+            let inbox = store.save_mailbox(id, &inbox).unwrap();
+            let new = message(1, "Just added", "new@example.com", None);
+            added.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    (adding, ids)
+}
+
+/// The long allowlist makes reading the settings slow, so accounts land between the reads.
+#[tokio::test]
+async fn an_account_added_while_a_tool_runs_is_not_listed_found_read_or_drafted_from() {
+    let setup = setup();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+        agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
+    }))
+    .await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (adding, added) = keep_adding_accounts(&setup, stop.clone());
+    added.recv().unwrap();
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
+    let next = added.try_iter().last().unwrap().0 + 5;
+    let read = call(&client, "read_message", json!({"id": next})).await;
+    let drafted = call(
+        &client,
+        "create_draft",
+        json!({"to": ["1@example.com"], "subject": "s", "body": "b"}),
+    )
+    .await;
+    stop.store(true, Ordering::Relaxed);
+    adding.join().unwrap();
+    assert_eq!(
+        (
+            listed["accounts"].as_array().unwrap().len(),
+            found.len(),
+            failed(&read),
+            failed(&drafted)
+        ),
+        (0, 0, true, true),
+        "accounts listed, messages found, the read refused, the draft refused"
     );
 }
 
