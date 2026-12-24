@@ -1880,31 +1880,26 @@ impl Mail {
     }
 
     fn sync_now(&mut self, account: AccountId, wake: Wake, cx: &mut Context<Self>) {
-        let stopped = self
-            .accounts
-            .iter()
-            .position(|state| state.account.id == account && matches!(state.status, Status::Stopped(_)));
-        if let Some(index) = stopped {
-            let Account { host, username, .. } = &self.accounts[index].account;
-            match self.profile.passwords.get(host, username) {
-                Ok(Some(password)) => self.start(index, password),
-                Ok(None) => self.set_status(account, Status::NoPassword),
-                Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
-            }
-            cx.emit(MailEvent::Changed);
-            cx.notify();
-            return;
-        }
-        // Its sync ended, and only a new sign-in starts another.
-        let refused = self
-            .accounts
-            .iter()
-            .any(|state| state.account.id == account && state.status == Status::LoginRefused);
-        let Some(worker) = self.worker(account).filter(|_| !refused) else {
+        let Some(index) = self.accounts.iter().position(|state| state.account.id == account) else {
             return;
         };
-        worker.wake.ask(wake);
-        self.set_status(account, Status::Syncing);
+        let state = &self.accounts[index];
+        match (&state.status, &state.worker) {
+            (Status::Stopped(_), _) => {
+                let Account { host, username, .. } = &state.account;
+                match self.profile.passwords.get(host, username) {
+                    Ok(Some(password)) => self.start(index, password),
+                    Ok(None) => self.set_status(account, Status::NoPassword),
+                    Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
+                }
+            }
+            // Its sync ended, and only a new sign-in starts another.
+            (Status::LoginRefused, _) | (_, None) => return,
+            (_, Some(worker)) => {
+                worker.wake.ask(wake);
+                self.set_status(account, Status::Syncing);
+            }
+        }
         cx.emit(MailEvent::Changed);
         cx.notify();
     }
