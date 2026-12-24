@@ -2229,11 +2229,10 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
-            let draft = if rich {
-                draft.with_quoted_images(&original, &raw)
-            } else {
-                mail_mime::Draft { rich, ..draft }
-            };
+            let mut draft = mail_mime::Draft { rich, ..draft };
+            if rich {
+                draft = draft.with_quoted_images(&original, &raw);
+            }
             Ok::<_, String>((draft, encrypted))
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {

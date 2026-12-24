@@ -36,9 +36,7 @@ const QUIET: &str = "quiet";
 const KEEP_RUNNING: &str = "keep-running";
 const QUIT: &str = "quit";
 
-/// `SECURITY_IDENTIFICATION` of `CreateFileW`, for [`OpenOptionsExt::security_qos_flags`].
-///
-/// [`OpenOptionsExt::security_qos_flags`]: std::os::windows::fs::OpenOptionsExt::security_qos_flags
+/// `SECURITY_IDENTIFICATION` of `CreateFileW`.
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 static NEXT_TAG: AtomicU32 = AtomicU32::new(1);
