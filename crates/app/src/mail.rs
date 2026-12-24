@@ -1601,13 +1601,16 @@ impl Mail {
     pub fn search_server(&mut self, account: AccountId, search: ServerSearch, cx: &App) -> Task<ServerPage> {
         #[cfg(test)]
         if let Some(server) = self.fake_imap.clone() {
-            let mut search = search;
-            let page = self.runtime.get_or_insert_with(runtime).block_on(async {
+            let connecting = async move {
                 let mut imap = server.session();
                 imap.login("ada", "secret").await?;
-                search.next_page(&mut imap).await
-            });
-            return Task::ready(Some((search, page)));
+                Ok(imap)
+            };
+            let page = self
+                .runtime
+                .get_or_insert_with(runtime)
+                .block_on(mail_service::next_page(search, connecting));
+            return Task::ready(Some(page));
         }
         let login = self
             .worker(account)

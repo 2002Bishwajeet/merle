@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use engine::{Error, Pacing};
+use engine::{Error, Pacing, Query, ServerSearch};
 
 use super::*;
 use crate::worker::{WAKE_CHECK, stopped};
@@ -54,4 +54,13 @@ fn a_stopped_worker_is_gone_and_answers_no_downloads() {
         downloads.file(download).await
     });
     assert!(answer.is_none(), "{answer:?}");
+}
+
+#[test]
+fn a_server_search_out_of_reach_ends_in_a_network_error() {
+    let (_directory, profile, _store, submission) = handed_over();
+    let login = login(&out_of_reach(submission.account), &profile);
+    let search = ServerSearch::new(login.account.id, &Query::parse("invoice"), &[]);
+    let (_search, page) = runtime().block_on(login.next_page(search));
+    assert!(matches!(page, Err(Error::Network(_))), "{page:?}");
 }

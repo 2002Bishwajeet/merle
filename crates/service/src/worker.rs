@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Credential, Error, InboxChange, InboxChanges, MessageId, Pacing, ServerHit,
-    ServerSearch, SyncEvent, Wake, watch_inbox,
+    Account, AccountId, Credential, Error, ImapSession, InboxChange, InboxChanges, MessageId, Pacing,
+    ServerHit, ServerSearch, SyncEvent, Wake, watch_inbox,
 };
 use imap::Session;
 use mail_store::{Key, Store};
@@ -101,17 +101,22 @@ impl Login {
     }
 
     /// The next page of `search` on a connection of its own, with the search to go on with.
-    pub async fn next_page(
-        &self,
-        mut search: ServerSearch,
-    ) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
-        let page = async {
-            let mut imap = self.connect().await?;
-            answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(&mut imap)).await
-        }
-        .await;
-        (search, page)
+    pub async fn next_page(&self, search: ServerSearch) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
+        Box::pin(next_page(search, self.connect())).await
     }
+}
+
+/// [`Login::next_page`] on the session `connecting` ends in.
+pub async fn next_page<S: ImapSession>(
+    mut search: ServerSearch,
+    connecting: impl Future<Output = engine::Result<S>>,
+) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
+    let page = async {
+        let mut imap = connecting.await?;
+        answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(&mut imap)).await
+    }
+    .await;
+    (search, page)
 }
 
 /// An account's worker, stopped when dropped. What becomes of the work asked for here comes back
