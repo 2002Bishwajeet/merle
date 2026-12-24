@@ -9,7 +9,7 @@ use gpui_kit::SharedString;
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus, own_encryption_key, own_signing_key,
+    SignatureStatus, Unusable, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 
@@ -198,10 +198,6 @@ impl Contact {
     }
 }
 
-fn found_online(origin: KeyOrigin) -> bool {
-    matches!(origin, KeyOrigin::Wkd | KeyOrigin::Keyserver)
-}
-
 /// Where a key came from, as the trust line and Settings say it.
 pub fn origin_label(origin: KeyOrigin) -> &'static str {
     match origin {
@@ -334,12 +330,14 @@ pub struct KeyStatus {
     pub own: bool,
     /// The sender's key can also encrypt, for the copy they keep.
     pub encrypts: bool,
-    /// The recipients without a key that can encrypt, by address.
+    /// The recipients without a key that can be encrypted to now, by address.
     pub missing: Vec<String>,
     /// The keys are S/MIME certificates: the sender has one and no OpenPGP key.
     pub smime: bool,
     /// Those of `missing` with a key found online that the user hasn't accepted yet.
     pub unaccepted: Vec<String>,
+    /// Those of `missing` whose kept key can't be encrypted to now, and why.
+    pub unusable: Vec<(String, Unusable)>,
     /// Those of `missing` with no key kept at all, to look up.
     pub unknown: Vec<String>,
     /// The recipients whose mail offered a different key than the one the user decided on.
@@ -372,15 +370,16 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         {
             status.pending.push(email.clone());
         }
-        if recipient_key(store, &own, email).is_some_and(|key| key.can_encrypt()) {
+        if recipient_key(store, &own, email).is_some_and(|key| key.encrypts_for(email, now)) {
             continue;
         }
         status.missing.push(email.clone());
         match contact_key(store, email) {
-            Some(contact) if contact.acceptance == Acceptance::Undecided && found_online(contact.origin) => {
-                status.unaccepted.push(email.clone());
-            }
-            Some(_) => {}
+            Some(contact) if contact.acceptance == Acceptance::Rejected => {}
+            Some(contact) => match contact.key.check_encrypts_for(email, now) {
+                Err(why) => status.unusable.push((email.clone(), why)),
+                Ok(()) => status.unaccepted.push(email.clone()),
+            },
             None if own.iter().any(|key| key.has_email(email)) => {}
             None => status.unknown.push(email.clone()),
         }
@@ -392,6 +391,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
 
 /// The key mail to `email` is encrypted to: the user's own when it is one of their
 /// addresses and they have a usable one, otherwise the one kept for it, if the user lets it be used.
+/// The kept one may have expired or been revoked: [`mail_pgp::protect`] refuses it then, saying why.
 fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<PublicKey> {
     own_encryption_key(own, email, SystemTime::now())
         .cloned()
@@ -472,7 +472,9 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
             .map(|key| (draft.from.email.clone(), key.clone()))
             .into_iter()
             .chain(draft.to.iter().chain(&draft.cc).filter_map(|address| {
-                Some((address.email.clone(), recipient_key(store, &own, &address.email)?))
+                let key = recipient_key(store, &own, &address.email)
+                    .filter(|key| key.encrypts_for(&address.email, now))?;
+                Some((address.email.clone(), key))
             }));
         let mut seen = Vec::new();
         for (email, key) in to {
@@ -845,6 +847,7 @@ mod tests {
                 missing: vec!["carol@example.org".into()],
                 smime: false,
                 unaccepted: Vec::new(),
+                unusable: Vec::new(),
                 unknown: vec!["carol@example.org".into()],
                 pending: Vec::new(),
             }
@@ -1222,6 +1225,49 @@ mod tests {
             ),
             (KeyStatus::default(), false)
         );
+    }
+
+    #[test]
+    fn a_contact_whose_key_expired_or_was_revoked_counts_as_without_one() {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let (_dir, mut store, own) = with_key(&ann());
+        let key = || TestKey::new(&["bob@example.org"]);
+        for (key, why, says) in [
+            (key().certify(1, Some(10)), Unusable::Expired, "has expired"),
+            (key().revoke(1), Unusable::Revoked, "has been revoked"),
+            (
+                key().bind(Subkey::Encryption, 1, Some(10)),
+                Unusable::NoEncryptionSubkey,
+                "can't encrypt",
+            ),
+        ] {
+            import_public_key(&mut store, &key.public_key().to_armored().unwrap()).unwrap();
+            let (built, local) = draft(ann(), bob(), true, true);
+            assert_eq!(
+                (
+                    key_status(&mut store, "ann@example.org", &[bob()]),
+                    outgoing(&mut store, &built, &local),
+                    protection_lines(&store, &local)
+                ),
+                (
+                    KeyStatus {
+                        own: true,
+                        encrypts: true,
+                        missing: vec!["bob@example.org".into()],
+                        unusable: vec![("bob@example.org".into(), why)],
+                        ..KeyStatus::default()
+                    },
+                    Err(format!("the key for bob@example.org {says}")),
+                    vec![
+                        ("Signed with", own.fingerprint().0),
+                        (
+                            "Encrypted to",
+                            format!("ann@example.org: {}", own.fingerprint().0)
+                        ),
+                    ]
+                )
+            );
+        }
     }
 
     #[test]
