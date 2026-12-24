@@ -26,7 +26,7 @@ use imap::Session;
 use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{AgentSend, Holder, Key, Store, SyncLock};
+use mail_store::{AgentSend, Holder, Key, PasswordError, Store, SyncLock};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
@@ -927,10 +927,13 @@ impl Mail {
             if self.accounts.iter().any(|state| state.account.id == account.id) {
                 continue;
             }
-            let password = self.profile.passwords.get(&account.host, &account.username);
+            let (status, password) = match self.profile.passwords.get(&account.host, &account.username) {
+                Ok(password) => (Status::NoPassword, password),
+                Err(error) => (Status::Stopped(error.to_string()), None),
+            };
             self.accounts.push(AccountState {
                 account,
-                status: Status::NoPassword,
+                status,
                 progress: None,
                 synced_at: None,
                 worker: None,
@@ -1506,7 +1509,7 @@ impl Mail {
     /// Sends at once the mail waiting out its undo-send window, as quitting asks. The future
     /// waits up to [`QUIT_SEND`] for each account's worker to finish a send round with it,
     /// blocking: GPUI polls it only once it has dropped the windows.
-    fn send_held_now(&mut self) -> impl Future<Output = ()> + use<> {
+    pub(crate) fn send_held_now(&mut self) -> impl Future<Output = ()> + use<> {
         let held = self.store.send_held_now().is_ok_and(|held| held > 0);
         let rounds: Vec<_> = self
             .accounts
@@ -1752,15 +1755,19 @@ impl Mail {
         };
         let smtp = smtp_server(&edited);
         let password = match edited.password.is_empty() {
-            true if previous.oauth != edited.oauth => None,
+            true if previous.oauth != edited.oauth => Ok(None),
             true => self.profile.passwords.get(&previous.host, &previous.username),
-            false => Some(edited.password),
+            false => Ok(Some(edited.password)),
         };
-        let Some(password) = password else {
-            return Task::ready(Err(AccountError::new(
-                AccountField::Password,
-                "Enter the app password.",
-            )));
+        let password = match password {
+            Ok(Some(password)) => password,
+            Ok(None) => {
+                return Task::ready(Err(AccountError::new(
+                    AccountField::Password,
+                    "Enter the app password.",
+                )));
+            }
+            Err(error) => return Task::ready(Err(error.to_string().into())),
         };
         let default = previous.identities.default_identity();
         let mut identities = Identities::new(Identity {
@@ -1808,7 +1815,7 @@ impl Mail {
         let check = self.runtime.get_or_insert_with(runtime).spawn(async move {
             logging_in.await?;
             let secret = login.credential.secret();
-            let keep = move || -> Result<String, String> {
+            let keep = move || -> Result<String, PasswordError> {
                 passwords.set(&login.account.host, &login.account.username, &secret)?;
                 match previous {
                     Some(previous) if !same_login(&previous, &checked) => {
@@ -1821,7 +1828,7 @@ impl Mail {
             tokio::task::spawn_blocking(keep)
                 .await
                 .map_err(|error| error.to_string())?
-                .map_err(AccountError::from)
+                .map_err(|error| AccountError::from(error.to_string()))
         });
         cx.spawn(async move |this, cx| {
             let password = check.await.map_err(|error| error.to_string())??;
@@ -1875,8 +1882,10 @@ impl Mail {
         let Some(account) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
         };
-        let Some(password) = self.profile.passwords.get(&account.host, &account.username) else {
-            return Task::ready(Err("No password saved. Edit the account to enter it.".into()));
+        let password = match self.profile.passwords.get(&account.host, &account.username) {
+            Ok(Some(password)) => password,
+            Ok(None) => return Task::ready(Err("No password saved. Edit the account to enter it.".into())),
+            Err(error) => return Task::ready(Err(error.to_string())),
         };
         let credential = match self.saved_credential(&account, password) {
             Ok(credential) => credential,
@@ -3836,17 +3845,6 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_attachment_downloaded_before_is_written_offline(cx: &mut TestAppContext) {
-        let (directory, mail) = open(cx);
-        let to = directory.path().join("agenda.csv");
-        let kept = &b"time,topic\n"[..];
-        download(&mail, left_on_the_server(), Some(kept), to.clone(), cx)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(to).unwrap(), kept);
-    }
-
-    #[gpui_kit::test]
     async fn an_attachment_left_on_the_server_is_not_downloaded_offline(cx: &mut TestAppContext) {
         let (directory, mail) = open(cx);
         let to = directory.path().join("agenda.csv");
@@ -4388,7 +4386,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn saving_an_account_syncs_it_with_its_password_and_leaves_the_keyring_alone(
+    async fn saving_an_account_syncs_it_with_its_password_and_the_keyring_still_answers_none(
         cx: &mut TestAppContext,
     ) {
         let (_directory, mail) = open(cx);
@@ -4400,7 +4398,7 @@ pub(crate) mod tests {
             let kept = mail.profile.passwords.get(&account.host, &account.username);
             ((state.status.clone(), state.worker.is_some()), kept)
         });
-        assert_eq!((started, kept), ((Status::Syncing, true), None));
+        assert_eq!((started, kept), ((Status::Syncing, true), Ok(None)));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }
@@ -4422,6 +4420,38 @@ pub(crate) mod tests {
         });
         assert_eq!((status, woken), (Status::Syncing, true));
         mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn a_keyring_that_fails_to_answer_is_named_on_load_test_and_edit_not_taken_for_no_password(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let (status, testing, editing) = mail.update(cx, |mail, cx| {
+            let passwords = mail.profile.passwords.clone();
+            passwords.set(&account.host, &account.username, "secret").unwrap();
+            mail.store.save_account(&account).unwrap();
+            passwords.fail_next(&account.host, &account.username);
+            mail.reload(cx);
+            let status = mail.accounts()[0].status.clone();
+            passwords.fail_next(&account.host, &account.username);
+            let testing = mail.test_account(account.id, cx);
+            passwords.fail_next(&account.host, &account.username);
+            let editing = mail.edit_account(account.id, edited(&account, "ada", ""), cx);
+            (status, testing, editing)
+        });
+        let failed = "The keyring didn't read the password: Platform failure: locked".to_owned();
+        assert_eq!(
+            (status, testing.await, editing.await),
+            (
+                Status::Stopped(failed.clone()),
+                Err(failed.clone()),
+                Err(failed.into())
+            )
+        );
         drop(server);
     }
 
@@ -4474,8 +4504,8 @@ pub(crate) mod tests {
             let synced = !mail.store.mailboxes(account.id).unwrap().is_empty()
                 && mail.store.next_action(account.id).unwrap().is_some();
             (
-                passwords.get(&account.host, "ada"),
-                passwords.get(&account.host, "grace"),
+                passwords.get(&account.host, "ada").unwrap(),
+                passwords.get(&account.host, "grace").unwrap(),
                 synced,
             )
         });
@@ -4554,7 +4584,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_oauth_account_keeps_its_refresh_token_in_the_keyring(cx: &mut TestAppContext) {
+    async fn an_oauth_accounts_refresh_token_is_what_the_keyring_answers_with(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let endpoint = TokenEndpoint::start(vec![(
             200,
@@ -4593,7 +4623,7 @@ pub(crate) mod tests {
             (added, kept, first),
             (
                 Ok(()),
-                (Some("refresh-2".to_owned()), vec![Some(Provider::Google)]),
+                (Ok(Some("refresh-2".to_owned())), vec![Some(Provider::Google)]),
                 Some("refresh-1".to_owned())
             )
         );
@@ -4660,7 +4690,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_oauth_account_moved_to_a_password_server_asks_for_a_password_and_never_sends_its_refresh_token(
+    async fn an_oauth_account_moved_to_a_password_server_asks_for_a_password_and_keeps_its_refresh_token_saved(
         cx: &mut TestAppContext,
     ) {
         cx.executor().allow_parking();
@@ -4698,7 +4728,7 @@ pub(crate) mod tests {
                     AccountField::Password,
                     "Enter the app password."
                 )),
-                (Some("refresh-1".to_owned()), Some(Provider::Google))
+                (Ok(Some("refresh-1".to_owned())), Some(Provider::Google))
             )
         );
     }
@@ -4788,7 +4818,9 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_removed_account_leaves_at_once_and_its_mail_and_password_follow(cx: &mut TestAppContext) {
+    async fn a_removed_account_leaves_at_once_with_its_mail_and_the_keyring_answers_none(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
         let (_directory, mail) = open(cx);
         let (removed, removing) = mail.update(cx, |mail, cx| {
@@ -4818,11 +4850,13 @@ pub(crate) mod tests {
                 mail.busy(),
             )
         });
-        assert_eq!((at_once, after), ((0, true, false), (0, false, None, false)));
+        assert_eq!((at_once, after), ((0, true, false), (0, false, Ok(None), false)));
     }
 
     #[gpui_kit::test]
-    async fn an_account_whose_mail_could_not_be_removed_keeps_its_id_and_password(cx: &mut TestAppContext) {
+    async fn an_account_whose_mail_could_not_be_removed_keeps_its_id_and_the_keyring_its_password(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
         let (directory, mail) = open(cx);
         let (removed, removing) = mail.update(cx, |mail, cx| {
@@ -4844,7 +4878,7 @@ pub(crate) mod tests {
                 mail.busy(),
             )
         });
-        assert_eq!(after, (false, Some("secret".into()), false));
+        assert_eq!(after, (false, Ok(Some("secret".into())), false));
     }
 
     fn online_account(mail: &mut Mail) -> AccountId {

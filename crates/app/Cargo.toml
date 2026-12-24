@@ -39,8 +39,6 @@ imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-keyring = "4"
-keyring-core = "1"
 log = "0.4"
 # The version cargo-packager-updater verifies with.
 minisign-verify = "0.2"
@@ -80,6 +78,12 @@ windows-registry = "0.6"
 # D-Bus on Linux, whose zbus 6 (the version GPUI already builds) also closes a notification by id;
 # the notification centre on macOS.
 notify-rust = "4.19"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system's About panel, with the AppKit bindings GPUI already builds.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }

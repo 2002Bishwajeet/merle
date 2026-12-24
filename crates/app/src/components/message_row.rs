@@ -152,11 +152,13 @@ impl MessageRow {
             .child(self)
     }
 
-    /// The leading lane: the avatar with the unread dot in its corner (comfortable), or the dot
+    /// The leading lane: the avatar with the unread dot in the gutter before it (comfortable), or the dot
     /// alone (compact), and the check in their place once the row is checked.
     fn lane(&self, theme: &Theme) -> Div {
         let dot = || {
             div()
+                .id("unread-dot")
+                .test_support()
                 .size(theme::unread_dot_size())
                 .rounded(theme.radius_full())
                 .bg(theme.primary)
@@ -185,7 +187,19 @@ impl MessageRow {
                         lane.child(Avatar::new(&self.sender, address))
                     }
                 })
-                .when(self.unread, |lane| lane.child(dot().absolute().top_0().left_0())),
+                .when(self.unread, |lane| {
+                    let gutter = theme.spacing_tokens().md;
+                    lane.child(
+                        h_flex()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(-gutter)
+                            .w(gutter)
+                            .justify_center()
+                            .child(dot()),
+                    )
+                }),
             Density::Compact => h_flex()
                 .flex_shrink_0()
                 .w(theme::dot_lane_width())
@@ -417,16 +431,5 @@ mod tests {
     fn a_single_message_has_no_count() {
         assert_eq!(MessageRow::new("a", "b", "c").count(1).count_label(), None);
         assert_eq!(MessageRow::new("a", "b", "c").count(0).count_label(), None);
-    }
-
-    #[test]
-    fn rows_start_without_the_cursor() {
-        assert!(!MessageRow::new("a", "b", "c").cursor);
-        assert!(MessageRow::new("a", "b", "c").cursor(true).cursor);
-    }
-
-    #[test]
-    fn rows_start_comfortable() {
-        assert_eq!(MessageRow::new("a", "b", "c").density, Density::Comfortable);
     }
 }

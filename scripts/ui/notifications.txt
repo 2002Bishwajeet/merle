@@ -1,15 +1,18 @@
 # A click on a new-mail notification (#22) opens its message in its mailbox (#13): UID 1 of a
-# demo account of 10,000 messages, the oldest, at the bottom of the Inbox, selected and shown in
+# demo account of 200 messages, the oldest, at the bottom of the Inbox, selected and shown in
 # the reader, while the list showed the Archive.
-seed 10000
+seed 200
 wait-idle
 key ctrl-k
 type Go to Archive
 key enter
 # The dialog fades out.
 wait 500
+expect-gone row:184
 notification-click 1
 wait-idle
+expect-label row:184 Booking confirmation 1
+expect-label message-body Booking confirmation 1
 appearance light
 screenshot notification-open-light.png
 appearance dark

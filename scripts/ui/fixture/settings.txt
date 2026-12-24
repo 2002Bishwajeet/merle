@@ -6,6 +6,7 @@ click open-settings
 click account-menu-2
 click test-account-2
 wait-idle 60000
+expect account-check-2
 appearance light
 screenshot settings-fixture-01-tested-light.png
 appearance dark
@@ -14,12 +15,16 @@ click account-menu-2
 click edit-account-2
 # The dialog fades in.
 wait 500
+expect dialog
 screenshot settings-fixture-02-edit-dark.png
 appearance light
 screenshot settings-fixture-02-edit-light.png
 click setup-password
 key enter
 wait-idle 60000
+# The dialog fades out.
+wait 500
+expect-gone dialog
 screenshot settings-fixture-03-saved-light.png
 appearance dark
 screenshot settings-fixture-03-saved-dark.png

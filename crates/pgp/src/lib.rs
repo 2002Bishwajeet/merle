@@ -11,8 +11,8 @@ mod wkd;
 
 pub use autocrypt::{autocrypt_header, autocrypt_key};
 pub use keys::{
-    Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, export_secret_key, generate_key, import_secret_key,
-    own_encryption_key, own_signing_key, public_keys,
+    Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, Unusable, export_secret_key, generate_key,
+    import_secret_key, own_encryption_key, own_signing_key, public_keys,
 };
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};
@@ -31,6 +31,8 @@ pub enum Error {
     NoSecretKey(String),
     #[error("no public key for {0}")]
     NoPublicKey(String),
+    #[error("the key for {0} {1}")]
+    UnusableKey(String, Unusable),
     #[error("key {0} cannot encrypt")]
     NoEncryptionSubkey(String),
     #[error("key store: {0}")]

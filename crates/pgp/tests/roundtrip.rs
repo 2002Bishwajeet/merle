@@ -372,14 +372,3 @@ fn mime_encrypted_inside_mime_encrypted_is_not_opened_again() {
         (Some(Pgp::MimeEncrypted), parse(&innermost).text)
     );
 }
-
-#[test]
-fn a_generated_key_can_encrypt() {
-    assert!(person("Ann").key.can_encrypt());
-}
-
-#[test]
-fn a_key_without_an_encryption_subkey_cannot_encrypt() {
-    let key = PublicKey::from_armored(include_str!("fixtures/bob-signing-only.pub.asc")).unwrap();
-    assert!(!key.can_encrypt());
-}

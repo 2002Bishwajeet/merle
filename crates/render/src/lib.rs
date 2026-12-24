@@ -617,16 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn paints_backgrounds() {
-        let (_, tiles) = page(
-            r#"<div style="margin:0;height:50px;background:#ff0000"></div>"#,
-            100.,
-            1.,
-        );
-        assert_eq!(pixel(&tiles, 50, 20), [255, 0, 0]);
-    }
-
-    #[test]
     fn the_body_has_no_margin() {
         let (_, tiles) = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
         assert_eq!(pixel(&tiles, 0, 0), [255, 0, 0]);

@@ -25,6 +25,8 @@ pub struct ThreadRow {
     /// `None` while a queued move has yet to put the newest message in the mailbox on the server.
     pub uid: Option<Uid>,
     pub from: Vec<Address>,
+    /// Who the newest message went to: its To, then its Cc.
+    pub to: Vec<Address>,
     pub subject: Option<String>,
     pub date: Option<SystemTime>,
     /// Messages of the thread in the mailbox.
@@ -44,7 +46,8 @@ fn rows_sql(threads: usize) -> String {
     // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
     format!(
         "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
-         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
+         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet,
+         m.recipients, m.cc
          FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
          WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
          GROUP BY m.thread_id"
@@ -119,6 +122,10 @@ impl Store {
                     .map(|uid| non_zero(Uid::new(uid)))
                     .transpose()?,
                 from: decode_addresses(&row.get::<_, String>(3)?),
+                to: [row.get::<_, String>(11)?, row.get(12)?]
+                    .iter()
+                    .flat_map(|field| decode_addresses(field))
+                    .collect(),
                 subject: row.get(4)?,
                 date: row
                     .get::<_, Option<u64>>(5)?
@@ -171,13 +178,13 @@ impl Store {
 mod tests {
     use engine::{Envelope, Flags, MessageSummary};
     use proptest::prelude::*;
-    use rusqlite::{Connection, OptionalExtension};
+    use rusqlite::OptionalExtension;
     use tempfile::TempDir;
 
     use super::*;
     use crate::messages::move_copies;
-    use crate::query_plan;
-    use crate::{KeySource, MIGRATIONS, TestKey};
+    use crate::tests::{migrations_before, old_profile};
+    use crate::{KeySource, TestKey, query_plan};
 
     const MAILBOXES: [MailboxId; 3] = [MailboxId(1), MailboxId(2), MailboxId(3)];
 
@@ -477,18 +484,10 @@ mod tests {
     }
 
     #[test]
-    fn an_upgraded_store_lists_the_threads_it_held() {
+    fn a_store_from_before_the_thread_table_lists_the_threads_it_held() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
-        let key = TestKey.key().unwrap();
-        let before = MIGRATIONS.len() - 1;
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, migrations_before("CREATE TABLE mailbox_threads"));
         conn.execute_batch(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
              INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
@@ -501,7 +500,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let store = Store::open(&path, &key).unwrap();
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
         assert_eq!(
             store.threads(MailboxId(1)).unwrap(),
             [ThreadId(1), ThreadId(3), ThreadId(4)]
