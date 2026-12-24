@@ -246,32 +246,33 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
                 false,
             ),
         });
-    }
-    if draft.encrypt && !keys.lapsed && !keys.own && !keys.encrypts {
-        notes.push((
-            format!(
-                "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
-                draft.from.email
-            ),
-            true,
-        ));
-    } else if draft.encrypt && !keys.lapsed && !keys.encrypts {
-        notes.push((
-            format!(
-                "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
-                draft.from.email
-            ),
-            true,
-        ));
-    }
-    if draft.sign && !keys.lapsed && !keys.own {
-        notes.push((
-            format!(
-                "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
-                draft.from.email
-            ),
-            true,
-        ));
+    } else {
+        if draft.encrypt && !keys.own && !keys.encrypts {
+            notes.push((
+                format!(
+                    "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        } else if draft.encrypt && !keys.encrypts {
+            notes.push((
+                format!(
+                    "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        }
+        if draft.sign && !keys.own {
+            notes.push((
+                format!(
+                    "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        }
     }
     if draft.encrypt && !draft.bcc.is_empty() {
         notes.push((
@@ -1440,8 +1441,7 @@ impl Compose {
         }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        // The note on a lapsed key is the first, and offers the way to make or import one.
-        let mut settings = self.keys.lapsed.then(|| {
+        let mut open_settings = self.keys.lapsed.then(|| {
             Button::new("compose-key-settings")
                 .ghost()
                 .small()
@@ -1461,7 +1461,7 @@ impl Compose {
                         .child(Icon::new(IconName::TriangleAlert).small()),
                 )
                 .child(div().flex_1().min_w_0().child(note))
-                .children(settings.take())
+                .children(open_settings.take())
         });
         Some(
             v_flex()
