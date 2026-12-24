@@ -1491,6 +1491,17 @@ mod tests {
         panic!("the lookup never finished");
     }
 
+    fn wait_for_check(cx: &mut TestAppContext, setup: &Entity<AccountSetup>) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| setup.read(cx).checking()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the check never finished");
+    }
+
     /// Submits the form; whether it went on to connect, the host it holds, and whether the
     /// checkbox for an unchecked server shows.
     fn submit(
@@ -1723,13 +1734,7 @@ mod tests {
         let waiting = cx.update(|cx| setup.read(cx).signing_in);
         let url = cx.opened_url().unwrap_or_default();
         let page = engine::testing::redirect_back(&url, "error=access_denied");
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if !cx.update(|cx| setup.read(cx).checking()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_check(cx, &setup);
         let error = cx.update(|cx| setup.read(cx).error.clone());
         assert_eq!(
             (
@@ -1871,13 +1876,7 @@ mod tests {
         type_in(cx, window, &setup, |setup| &setup.smtp_port, &refuses.to_string());
         let before = cx.update(|cx| setup.read(cx).servers_shown());
         submit(cx, window, &setup);
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if !cx.update(|cx| setup.read(cx).checking()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_check(cx, &setup);
         let under = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
