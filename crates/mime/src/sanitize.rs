@@ -45,8 +45,9 @@ pub const MAX_HTML_BYTES: usize = 2 << 20;
 /// block after it, so a few hundred of them would turn a hostile megabyte into gigabytes.
 const TREE_BYTES: usize = 256 << 10;
 const TREE_BYTES_PER_BYTE: usize = 8;
-/// What an element counts besides its attributes.
-const ELEMENT_BYTES: usize = 8;
+/// What an element counts besides its attributes: what the shortest tag, `<b>`, brings, so
+/// the elements a body writes out itself never use up what it may build.
+const ELEMENT_BYTES: usize = 3 * TREE_BYTES_PER_BYTE;
 
 /// Levels a cut body keeps: [`flatten`] does not count the elements html5ever implies, such as
 /// `<tbody>`, so this leaves room for them under [`MAX_DEPTH`].
@@ -276,8 +277,11 @@ impl TreeSink for Depth {
     }
 
     fn create_element(&self, name: QualName, attributes: Vec<Attribute>, _: ElementFlags) -> Rc<Node> {
-        let values: usize = attributes.iter().map(|attribute| attribute.value.len()).sum();
-        match self.left.get().checked_sub(ELEMENT_BYTES + values) {
+        let attribute_bytes: usize = attributes
+            .iter()
+            .map(|attribute| size_of::<Attribute>() + attribute.name.local.len() + attribute.value.len())
+            .sum();
+        match self.left.get().checked_sub(ELEMENT_BYTES + attribute_bytes) {
             Some(left) => self.left.set(left),
             None => self.too_deep.set(true),
         }
@@ -699,8 +703,13 @@ mod tests {
     fn elements_html5ever_opens_again_do_not_multiply_a_body() {
         let many: String = (0..200).map(|i| format!("<b id={i}>")).collect();
         let long = format!("<b title=\"{}\">", "y".repeat(10_000));
-        for formatting in [many, long] {
-            let body = reopening(&formatting, 2_000);
+        let valueless = "<b align valign bgcolor width height border cellpadding cellspacing dir color face \
+            size lang title>"
+            .to_owned();
+        let dropped: String = (0..2_000).map(|i| format!(" a{i}")).collect();
+        for formatting in [many, long, valueless, format!("<b{dropped}>")] {
+            let body = reopening(&formatting, 5_000);
+            assert!(shallow(&body).is_some(), "{}", &formatting[..20]);
             let html = clean(&body).html;
             assert!(html.contains('x'));
             assert!(
