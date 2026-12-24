@@ -87,7 +87,7 @@ appearance dark
 wait-idle
 wait 300
 screenshot quiet-strip-dark.png
-status no-password
+synced
 # Its one letter goes to Trash, which so comes before it.
 click demo1@example.org/Junk
 wait-idle
@@ -110,6 +110,7 @@ type Receipts
 key enter
 wait 500
 # Until sync has caught up the folder says it was never fetched.
+status no-password
 expect-label quiet Not fetched yet.
 synced
 wait 5500
@@ -122,7 +123,7 @@ appearance dark
 wait-idle
 wait 300
 screenshot quiet-own-dark.png
-status no-password
+synced
 click demo1@example.org/Inbox
 wait-idle
 key /
@@ -149,7 +150,6 @@ appearance dark
 wait 300
 screenshot quiet-first-sync-readable-dark.png
 synced
-status no-password
 key /
 key escape
 key e
@@ -183,7 +183,6 @@ appearance dark
 wait 300
 screenshot quiet-first-sync-loading-dark.png
 synced
-status no-password
 resize 900x700
 wait-idle
 expect-label quiet No mail waiting.
