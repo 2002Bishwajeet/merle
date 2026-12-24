@@ -118,7 +118,6 @@ impl AccountForm {
             username: username.to_owned(),
             smtp,
             oauth: self.oauth,
-            smtp_anyway: false,
         })
     }
 }
@@ -762,15 +761,15 @@ impl AccountSetup {
                 return self.focus_error(window, cx);
             }
         };
-        self.check(account, window, cx);
+        self.check(account, false, window, cx);
     }
 
-    /// Checks `account` and saves it, signing in at its provider in the browser first unless
-    /// that was just done.
-    fn check(&mut self, account: NewAccount, window: &mut Window, cx: &mut Context<Self>) {
+    /// Checks `account` and saves it, signing in at its provider in the browser first. With
+    /// `smtp_anyway` the browser sign-in was just done, and its SMTP server is left unchecked.
+    fn check(&mut self, account: NewAccount, smtp_anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.out_of_reach = None;
-        self.signing_in = account.oauth.filter(|_| !account.smtp_anyway);
+        self.signing_in = account.oauth.filter(|_| !smtp_anyway);
         let signing_in = self.signing_in.map(|provider| {
             self.mail
                 .read(cx)
@@ -790,6 +789,7 @@ impl AccountSetup {
                         let editing = this.editing;
                         let account = account.clone();
                         this.mail.update(cx, |mail, cx| match editing {
+                            _ if smtp_anyway => mail.save_anyway(editing, account, cx),
                             Some(id) => mail.edit_account(id, account, cx),
                             None => mail.add_account(account, cx),
                         })
@@ -840,11 +840,7 @@ impl AccountSetup {
                 .self_start()
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(account) = this.savable_anyway(cx).cloned() {
-                        let account = NewAccount {
-                            smtp_anyway: true,
-                            ..account
-                        };
-                        this.check(account, window, cx);
+                        this.check(account, true, window, cx);
                     }
                 })),
         )
@@ -1734,7 +1730,13 @@ mod tests {
         let waiting = cx.update(|cx| setup.read(cx).signing_in);
         let url = cx.opened_url().unwrap_or_default();
         let page = engine::testing::redirect_back(&url, "error=access_denied");
-        wait_for_check(cx, &setup);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !cx.update(|cx| setup.read(cx).checking()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let error = cx.update(|cx| setup.read(cx).error.clone());
         assert_eq!(
             (
@@ -2032,7 +2034,6 @@ mod tests {
                 username: "alice@example.org".into(),
                 smtp: Some(smtp),
                 oauth: None,
-                smtp_anyway: false,
             })
         );
     }

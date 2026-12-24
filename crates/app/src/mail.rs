@@ -457,8 +457,6 @@ pub struct NewAccount {
     pub smtp: Option<SmtpServer>,
     /// Signs in with this provider's OAuth grant, whose refresh token `password` then holds.
     pub oauth: Option<Provider>,
-    /// Save it without signing in to its SMTP server, which the user was told is out of reach.
-    pub smtp_anyway: bool,
 }
 
 /// The field of the account form a failed check concerns.
@@ -1843,6 +1841,29 @@ impl Mail {
     /// thread, then saves the account and starts syncing it. An account with the same login is
     /// updated in place, so adding it again fixes its password.
     pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), AccountError>> {
+        self.add(new, false, cx)
+    }
+
+    /// Adds `new`, or saves it over `editing`, without signing in to its SMTP server, which the
+    /// user was told is out of reach.
+    pub fn save_anyway(
+        &mut self,
+        editing: Option<AccountId>,
+        new: NewAccount,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        match editing {
+            Some(account) => self.edit(account, new, true, cx),
+            None => self.add(new, true, cx),
+        }
+    }
+
+    fn add(
+        &mut self,
+        new: NewAccount,
+        smtp_anyway: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
         let account = Account {
             id: self.next_account_id(),
             name: None,
@@ -1860,7 +1881,7 @@ impl Mail {
             }),
             oauth: new.oauth,
         };
-        self.check_and_save(account, new.password, new.smtp_anyway, None, cx)
+        self.check_and_save(account, new.password, smtp_anyway, None, cx)
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
@@ -1870,6 +1891,16 @@ impl Mail {
         &mut self,
         account: AccountId,
         edited: NewAccount,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        self.edit(account, edited, false, cx)
+    }
+
+    fn edit(
+        &mut self,
+        account: AccountId,
+        edited: NewAccount,
+        smtp_anyway: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let Some(previous) = self.account(account).cloned() else {
@@ -1913,7 +1944,7 @@ impl Mail {
             identities,
             oauth: edited.oauth,
         };
-        self.check_and_save(account, password, edited.smtp_anyway, Some(previous), cx)
+        self.check_and_save(account, password, smtp_anyway, Some(previous), cx)
     }
 
     fn check_and_save(
@@ -5358,7 +5389,6 @@ pub(crate) mod tests {
             username: username.into(),
             smtp: None,
             oauth: None,
-            smtp_anyway: false,
         }
     }
 

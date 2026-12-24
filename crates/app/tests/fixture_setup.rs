@@ -17,7 +17,6 @@ fn alice(password: &str) -> NewAccount {
         username: fixture::ALICE.email.into(),
         smtp: None,
         oauth: None,
-        smtp_anyway: false,
     }
 }
 
