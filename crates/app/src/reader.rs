@@ -4052,6 +4052,21 @@ mod tests {
         }
     }
 
+    /// `reader` alone in a window the app's size.
+    async fn open_pane(cx: &mut TestAppContext, reader: &Entity<Reader>) -> AnyWindowHandle {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Default::default(),
+                theme::window_size(),
+            ))),
+            ..Default::default()
+        };
+        let shown = reader.clone();
+        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(shown))));
+        let (window, _) = opening.await.expect("open the reader window");
+        window
+    }
+
     #[gpui_kit::test]
     async fn a_message_under_the_uid_of_the_last_one_opens_at_the_top(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -4068,16 +4083,7 @@ mod tests {
             reader.show(long(1, 1), cx);
             reader
         });
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                Default::default(),
-                theme::window_size(),
-            ))),
-            ..Default::default()
-        };
-        let shown = reader.clone();
-        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(shown))));
-        let (window, _) = opening.await.expect("open the reader window");
+        let window = open_pane(cx, &reader).await;
         let settle = |cx: &mut TestAppContext| {
             for _ in 0..3 {
                 cx.run_until_parked();
@@ -4123,16 +4129,7 @@ mod tests {
             reader.show(message(1, body), cx);
             reader
         });
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                Default::default(),
-                theme::window_size(),
-            ))),
-            ..Default::default()
-        };
-        let shown = reader.clone();
-        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(shown))));
-        let (window, _) = opening.await.expect("open the reader window");
+        let window = open_pane(cx, &reader).await;
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             reader.focus_handle(cx).focus(window, cx);
@@ -4203,15 +4200,7 @@ mod tests {
             reader
         });
         let pieces = cx.update(|cx| reader.read(cx).plain_text.as_ref().unwrap().pieces.len());
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                Default::default(),
-                theme::window_size(),
-            ))),
-            ..Default::default()
-        };
-        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Pane(reader))));
-        let (window, _) = opening.await.expect("open the reader window");
+        let window = open_pane(cx, &reader).await;
         cx.run_until_parked();
         let laid_out = cx
             .update_window(window, |_, window, cx| {

@@ -816,8 +816,8 @@ impl Inbox {
                     .collect();
                 (first, rows)
             });
-            // The offset makes up for a row that leaves from above the view.
-            let gone = gone.filter(|&(at, _)| drawn.as_ref().is_none_or(|&(first, _)| at >= first));
+            let offset_makes_up_for = |at| drawn.as_ref().is_some_and(|&(first, _)| at < first);
+            let gone = gone.filter(|&(at, _)| !offset_makes_up_for(at));
             let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows, days);
             list.delegate_mut().empty = empty;
