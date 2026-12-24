@@ -67,10 +67,17 @@ impl fmt::Debug for Key {
 
 /// Where the database key comes from.
 pub trait KeySource {
+    /// The key of a database that exists. One that is gone is an error, never a new key, which
+    /// could not open the database (ADR-0009, fail closed).
     fn key(&self) -> Result<Key>;
+
+    /// The key for a database about to be created, made now if there is none yet.
+    fn new_key(&self) -> Result<Key> {
+        self.key()
+    }
 }
 
-/// The key of one profile's database in the OS keyring; created on first use. Open the store
+/// The key of one profile's database in the OS keyring, created with the database. Open the store
 /// with [`Store::open_with`](crate::Store::open_with) so first use is serialised.
 #[derive(Debug, Clone)]
 pub struct KeyringKey {
@@ -83,12 +90,19 @@ impl KeyringKey {
             profile: profile.into(),
         }
     }
+
+    fn entry(&self) -> Result<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, &self.profile).map_err(keyring_error)
+    }
 }
 
 impl KeySource for KeyringKey {
     fn key(&self) -> Result<Key> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &self.profile).map_err(keyring_error)?;
-        key_in(&entry)
+        key_in(&self.entry()?)
+    }
+
+    fn new_key(&self) -> Result<Key> {
+        new_key_in(&self.entry()?)
     }
 }
 
@@ -239,15 +253,26 @@ impl RefreshKeeper for KeyringKeeper {
 }
 
 fn key_in(entry: &keyring::Entry) -> Result<Key> {
+    kept_key(entry)?.ok_or_else(|| {
+        Error::Key("the keyring lost it. Restore the keyring to open the mail kept here.".into())
+    })
+}
+
+fn new_key_in(entry: &keyring::Entry) -> Result<Key> {
+    if let Some(key) = kept_key(entry)? {
+        return Ok(key);
+    }
+    let key = Key::generate()?;
+    entry.set_secret(&key.0).map_err(keyring_error)?;
+    Ok(key)
+}
+
+fn kept_key(entry: &keyring::Entry) -> Result<Option<Key>> {
     match entry.get_secret() {
         Ok(secret) => <[u8; KEY_LEN]>::try_from(secret)
-            .map(Key)
+            .map(|key| Some(Key(key)))
             .map_err(|_| Error::Key("the keyring entry is not a 32-byte key".into())),
-        Err(keyring::Error::NoEntry) => {
-            let key = Key::generate()?;
-            entry.set_secret(&key.0).map_err(keyring_error)?;
-            Ok(key)
-        }
+        Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(keyring_error(e)),
     }
 }
@@ -528,14 +553,28 @@ mod tests {
     #[test]
     fn keyring_key_is_created_once_and_then_reused() {
         let entry = mock_entry();
-        let first = key_in(&entry).unwrap();
-        assert_eq!(key_in(&entry).unwrap(), first);
+        let first = new_key_in(&entry).unwrap();
+        assert_eq!(
+            (new_key_in(&entry).unwrap(), key_in(&entry).unwrap()),
+            (first.clone(), first)
+        );
+    }
+
+    #[test]
+    fn a_keyring_that_lost_the_key_of_a_store_says_so_and_is_given_no_new_one() {
+        let entry = mock_entry();
+        let lost = key_in(&entry);
+        assert!(
+            matches!(&lost, Err(Error::Key(why)) if why.contains("lost")),
+            "{lost:?}"
+        );
+        assert!(matches!(entry.get_secret(), Err(keyring::Error::NoEntry)));
     }
 
     #[test]
     fn keyring_key_is_stored_as_raw_bytes() {
         let entry = mock_entry();
-        let key = key_in(&entry).unwrap();
+        let key = new_key_in(&entry).unwrap();
         assert_eq!(entry.get_secret().unwrap(), key.0);
     }
 
