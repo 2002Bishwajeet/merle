@@ -59,6 +59,9 @@ jobs:
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+          MERLE_GOOGLE_CLIENT_ID: ${{ secrets.MERLE_GOOGLE_CLIENT_ID }}
+          MERLE_GOOGLE_CLIENT_SECRET: ${{ secrets.MERLE_GOOGLE_CLIENT_SECRET }}
+          MERLE_MICROSOFT_CLIENT_ID: ${{ secrets.MERLE_MICROSOFT_CLIENT_ID }}
         run: scripts/release/package.sh dist
       - name: Package, sign and notarise (macOS)
         if: runner.os == 'macOS' && env.RELEASE == 'true'
@@ -71,6 +74,9 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+          MERLE_GOOGLE_CLIENT_ID: ${{ secrets.MERLE_GOOGLE_CLIENT_ID }}
+          MERLE_GOOGLE_CLIENT_SECRET: ${{ secrets.MERLE_GOOGLE_CLIENT_SECRET }}
+          MERLE_MICROSOFT_CLIENT_ID: ${{ secrets.MERLE_MICROSOFT_CLIENT_ID }}
         run: |
           set -euo pipefail
           kc="$RUNNER_TEMP/signing.keychain-db"

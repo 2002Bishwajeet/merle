@@ -141,6 +141,17 @@ With the identity set and no API key variables, the app is signed but not notari
 
 The secrets live only in the repository's Actions secrets. They never go in the repo, a log or a test fixture. `package.sh` never prints them, and GitHub masks them in workflow logs.
 
+## Signing in to Google and Microsoft
+
+The app signs in to Gmail and Outlook with OAuth clients registered by the owner, compiled in at build time from three secrets of the `release` environment. A build without them, such as a PR's, offers app passwords only.
+
+| Secret | Where it comes from |
+|---|---|
+| `MERLE_GOOGLE_CLIENT_ID`, `MERLE_GOOGLE_CLIENT_SECRET` | Google Cloud, Google Auth Platform, Clients: a "Desktop app" client. Google says an installed app can't keep this secret confidential; PKCE protects the sign-in. |
+| `MERLE_MICROSOFT_CLIENT_ID` | Microsoft Entra, App registrations: the Application (client) ID of an app for any tenant plus personal accounts, with the "Mobile and desktop applications" redirect `http://localhost`. It has no secret. |
+
+Google's scope is `https://mail.google.com/`; Microsoft's are `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access` (`crates/engine/src/oauth.rs`). While the Google app's publishing status is Testing, sign-ins expire after 7 days. In production without Google's verification it shows a warning and takes 100 new users in all.
+
 ## Signing updates
 
 Merle keeps itself up to date from GitHub Releases (`crates/app/src/update.rs`). At start and once a day, unless Settings → About turns it off, it reads its channel's manifest, downloads the package for how it was installed in the background, and installs it when the user chooses **Restart to update**. Nothing restarts without the user.
