@@ -977,6 +977,7 @@ mod tests {
             name: "INBOX".into(),
             delimiter: Some('/'),
             role: Some(MailboxRole::Inbox),
+            spare_role: None,
             sync: None,
         }
     }
@@ -1155,6 +1156,7 @@ mod tests {
         let archive = Mailbox {
             name: "Archive".into(),
             role: Some(MailboxRole::Archive),
+            spare_role: None,
             ..inbox()
         };
         let message = MessageSummary {

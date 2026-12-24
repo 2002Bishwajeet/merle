@@ -176,6 +176,28 @@ pub enum MailboxRole {
     Junk,
 }
 
+impl MailboxRole {
+    /// The names servers without special-use attributes give the role's mailbox, the likeliest
+    /// first.
+    pub fn usual_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Inbox => &["INBOX"],
+            Self::Sent => &["Sent", "Sent Items", "Sent Messages", "Sent Mail", "Sent-Mail"],
+            Self::Drafts => &["Drafts", "Draft", "Draft Messages"],
+            Self::Trash => &["Trash", "Deleted Items", "Deleted Messages", "Deleted", "Bin"],
+            Self::Archive => &["Archive", "Archives"],
+            Self::Junk => &[
+                "Junk",
+                "Spam",
+                "Junk Mail",
+                "Junk E-mail",
+                "Junk Email",
+                "Bulk Mail",
+            ],
+        }
+    }
+}
+
 /// What SELECT reports, and what incremental sync compares against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncState {
@@ -192,9 +214,19 @@ pub struct Mailbox {
     /// Full hierarchical name, decoded to UTF-8.
     pub name: String,
     pub delimiter: Option<char>,
+    /// Mail is filed by it, so no two mailboxes of an account have the same one.
     pub role: Option<MailboxRole>,
+    /// The role the server marks it with, when another mailbox already has that role.
+    pub spare_role: Option<MailboxRole>,
     /// `None` until the mailbox has been selected or STATUSed.
     pub sync: Option<SyncState>,
+}
+
+impl Mailbox {
+    /// What the mailbox holds, as a role: a second `\Junk` mailbox holds junk too.
+    pub fn purpose(&self) -> Option<MailboxRole> {
+        self.role.or(self.spare_role)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

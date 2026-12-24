@@ -1761,6 +1761,26 @@ async fn watcher_replays_a_move_queued_while_it_watches() {
     );
 }
 
+#[tokio::test]
+async fn watcher_lists_the_folder_an_archive_made() {
+    let server = FakeServer::new("ada", "secret");
+    deliver(&server, "INBOX", [1]);
+    let fixture = open();
+    let mut app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    woken_after_each_pass(&server, &mut store, |pass| {
+        (pass == 1).then(|| {
+            app.queue(ACCOUNT, &in_inbox(archive_action, &[1])).unwrap();
+            Wake::Replay
+        })
+    })
+    .await;
+    assert_eq!(
+        (uids(&store, "INBOX"), uids(&store, "Archive")),
+        (vec![], vec![1])
+    );
+}
+
 fn progress(mailbox: &str, done: usize, total: usize) -> SyncEvent {
     SyncEvent::Progress {
         mailbox: mailbox.into(),

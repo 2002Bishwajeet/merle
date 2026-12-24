@@ -52,7 +52,10 @@ pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
 pub(crate) const MAILBOX_COLUMNS: &str = "b.id, b.name, b.delimiter, b.role, b.uid_validity, b.uid_next, \
     IIF((SELECT protocol FROM accounts WHERE id = b.account_id) = 'pop3', \
         (SELECT count(*) FROM mailbox_messages WHERE mailbox_id = b.id), b.message_count), \
-    b.highest_modseq";
+    b.highest_modseq, b.spare_role";
+
+/// What the mailbox `b` holds, as [`Mailbox::purpose`] says it.
+pub(crate) const PURPOSE: &str = "coalesce(b.role, b.spare_role)";
 
 impl Store {
     /// Inserts or replaces the account and its identities. A POP3 account gets its local
@@ -245,8 +248,8 @@ impl Store {
         }
         let id = tx.query_row(
             "INSERT INTO mailboxes (account_id, name, delimiter, role, uid_validity, uid_next,
-             message_count, highest_modseq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (account_id, name) DO UPDATE SET delimiter = ?3, role = ?4,
+             message_count, highest_modseq, spare_role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10)
+             ON CONFLICT (account_id, name) DO UPDATE SET delimiter = ?3, role = ?4, spare_role = ?10,
              uid_validity = IIF(?9, ?5, uid_validity), uid_next = IIF(?9, ?6, uid_next),
              message_count = IIF(?9, ?7, message_count),
              highest_modseq = IIF(?9, ?8, highest_modseq)
@@ -261,6 +264,7 @@ impl Store {
                 sync.map(|s| s.message_count),
                 sync.and_then(|s| s.highest_modseq).map(ModSeq::get),
                 sync.is_some(),
+                mailbox.spare_role.map(role_name),
             ],
             |row| row.get(0),
         )?;
@@ -427,7 +431,7 @@ impl Store {
         );
         let copy = self.conn.query_row(&sql, [message.0], |row| {
             let (id, mailbox) = stored_mailbox(row)?;
-            Ok((id, mailbox, non_zero(Uid::new(row.get(8)?))?))
+            Ok((id, mailbox, non_zero(Uid::new(row.get(9)?))?))
         });
         Ok(copy.optional()?)
     }
@@ -801,10 +805,10 @@ fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<(
 }
 
 pub(crate) fn in_junk(conn: &Connection, id: u64) -> Result<bool> {
-    let mut mailboxes = conn.prepare_cached(
-        "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
-         WHERE c.message_id = ?1",
-    )?;
+    let mut mailboxes = conn.prepare_cached(&format!(
+        "SELECT b.name, {PURPOSE} FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1"
+    ))?;
     let mut rows = mailboxes.query([id])?;
     while let Some(row) = rows.next()? {
         let (name, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);
@@ -829,10 +833,10 @@ pub(crate) fn add_own_message(
     Ok(MessageId(id))
 }
 
-/// The account `mailbox` is in, its name and its role.
+/// The account `mailbox` is in, its name and its purpose.
 fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, String, Option<MailboxRole>)> {
     Ok(tx.query_row(
-        "SELECT account_id, name, role FROM mailboxes WHERE id = ?1",
+        &format!("SELECT b.account_id, b.name, {PURPOSE} FROM mailboxes b WHERE b.id = ?1"),
         [mailbox.0],
         |row| {
             let role: Option<String> = row.get(2)?;
@@ -1057,6 +1061,7 @@ pub(crate) fn stored_mailbox(row: &Row) -> rusqlite::Result<(MailboxId, Mailbox)
         name: row.get(1)?,
         delimiter: row.get::<_, Option<String>>(2)?.and_then(|d| d.chars().next()),
         role: row.get::<_, Option<String>>(3)?.as_deref().and_then(parse_role),
+        spare_role: row.get::<_, Option<String>>(8)?.as_deref().and_then(parse_role),
         sync,
     };
     Ok((MailboxId(row.get(0)?), mailbox))
@@ -1305,6 +1310,7 @@ mod tests {
             name: "INBOX".into(),
             delimiter: None,
             role: None,
+            spare_role: None,
             sync: None,
         };
         let inbox = store.save_mailbox(account.id, &inbox).unwrap();
