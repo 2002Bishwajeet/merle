@@ -51,12 +51,12 @@ expect-gone account-name
 screenshot accounts-05-five-light.png
 appearance dark
 screenshot accounts-05-five-dark.png
-scroll account-5 900
+scroll settings-view/Accounts 900
 wait 300
 screenshot accounts-06-junk-dark.png
 appearance light
 screenshot accounts-06-junk-light.png
-scroll account-5 -900
+scroll settings-view/Accounts -900
 wait 300
 click fix-account-1
 wait-idle
