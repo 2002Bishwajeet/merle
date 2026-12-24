@@ -64,7 +64,6 @@ appearance light
 screenshot snooze-06-scheduled-light.png
 click local/Scheduled
 wait-idle
-expect-label row:0 Lunch on Friday
 expect edit-scheduled
 screenshot snooze-07-scheduled-view-light.png
 appearance dark

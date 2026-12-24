@@ -24,7 +24,7 @@ appearance light
 screenshot undo-02-restored-light.png
 key s
 wait 500
-expect-label row:0 Flagged
+expect-label row:1 Flagged
 expect undo
 screenshot undo-03-flagged-light.png
 appearance dark

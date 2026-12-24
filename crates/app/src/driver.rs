@@ -1059,7 +1059,7 @@ mod tests {
         );
         play(
             &mut driver,
-            "scroll agent-send 10000\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\nexpect undo",
+            "scroll message-body 10000\nwait-idle\nclick approve-agent-send\nwait 500\nexpect-gone agent-send\nexpect undo",
         );
     }
 
@@ -1125,7 +1125,7 @@ mod tests {
         let (mut driver, _scratch) = demo_driver();
         play(
             &mut driver,
-            "agent-send\nwait-idle\nscroll agent-send 10000\nclick approve-agent-send\nsend-now",
+            "agent-send\nwait-idle\nscroll message-body 10000\nwait-idle\nclick approve-agent-send\nsend-now",
         );
         let [again] = refusals(&mut driver, ["send-now"]);
         assert_eq!(again, "send-now: no message is waiting to be sent");

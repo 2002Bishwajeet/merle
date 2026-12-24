@@ -77,7 +77,7 @@ type 192.0.2.1
 click setup-password
 type app password
 click add-account
-expect setup-checking
+expect-label add-account Signing in
 screenshot sign-in-checking-light.png
 appearance dark
 wait 600

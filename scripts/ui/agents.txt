@@ -24,7 +24,7 @@ screenshot agents-02-rejected-light.png
 agent-send
 wait-idle
 expect agent-send
-scroll agent-send 10000
+scroll message-body 10000
 wait-idle
 click approve-agent-send
 wait-idle

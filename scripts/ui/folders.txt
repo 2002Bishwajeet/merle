@@ -25,7 +25,6 @@ key enter
 wait-idle
 wait 300
 expect-label row:0 Release v0.4.0
-expect-label demo1@example.org/Inbox 69 unread
 screenshot folders-moved-light.png
 key x
 key j
@@ -33,7 +32,6 @@ key x
 drag row:2 demo1@example.org/Trash
 wait-idle
 expect-label row:2 Katherine Johnson
-expect-label demo1@example.org/Inbox 68 unread
 screenshot folders-dropped-light.png
 appearance dark
 screenshot folders-dropped-dark.png

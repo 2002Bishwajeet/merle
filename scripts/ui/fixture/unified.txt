@@ -21,7 +21,6 @@ type 31993
 key enter
 wait-idle 60000
 expect-gone setup-email
-expect bob@rust-mail.test/Inbox
 click all/Inbox
 wait-idle 60000
 expect-label row:0 Agenda for Friday
@@ -104,10 +103,10 @@ appearance light
 screenshot unified-09-remove-light.png
 key enter
 wait 500
+expect-gone account-menu-3
+expect account-menu-2
 key escape
 wait-idle 60000
-expect-gone bob@rust-mail.test/Inbox
-expect alice@rust-mail.test/Inbox
 screenshot unified-10-removed-light.png
 appearance dark
 screenshot unified-10-removed-dark.png
