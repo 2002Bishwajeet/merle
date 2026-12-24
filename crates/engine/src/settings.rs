@@ -32,11 +32,14 @@ pub enum Accent {
     Orange,
 }
 
-/// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions"), from the most
+/// stable to the least. Each offers its own releases and those of the channels before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UpdateChannel {
     Stable,
-    /// The alphas, and a stable release once it is newer.
+    /// Alphas a person picked for testers.
+    Beta,
+    /// Built from `main` as changes land.
     Alpha,
 }
 
@@ -62,7 +65,7 @@ macro_rules! keyed {
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark", Dusk => "dusk" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
-keyed!(UpdateChannel { Stable => "stable", Alpha => "alpha" });
+keyed!(UpdateChannel { Stable => "stable", Beta => "beta", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
 keyed!(AgentTool {

@@ -45,6 +45,25 @@ fn changed() -> Settings {
 }
 
 #[test]
+fn every_update_channel_is_kept_under_the_name_installed_versions_saved() {
+    let mut fixture = open();
+    for (name, channel) in [
+        ("stable", UpdateChannel::Stable),
+        ("beta", UpdateChannel::Beta),
+        ("alpha", UpdateChannel::Alpha),
+    ] {
+        assert_eq!(UpdateChannel::from_key(name), Some(channel));
+        let chosen = Settings {
+            update_channel: Some(channel),
+            ..Settings::default()
+        };
+        fixture.store.save_settings(&chosen).unwrap();
+        let store = Store::open(&fixture.path, &common::key()).unwrap();
+        assert_eq!(store.settings().unwrap().update_channel, Some(channel));
+    }
+}
+
+#[test]
 fn a_new_store_has_the_default_settings() {
     assert_eq!(open().store.settings().unwrap(), Settings::default());
 }
