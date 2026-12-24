@@ -65,7 +65,6 @@ fn hold_the_lock_until_killed() {
     }
 }
 
-/// A process that holds the lock on `database`.
 fn holding(database: &Path) -> Child {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
