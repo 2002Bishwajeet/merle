@@ -91,6 +91,7 @@ mail-mcp = { path = "../mcp" }
 mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }
+mail-store = { path = "../store", features = ["testing"] }
 # Signs test updates with a key pair made in the test (src/update.rs); never a release key.
 minisign = "0.7"
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-io"] }

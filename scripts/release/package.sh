@@ -48,4 +48,12 @@ fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd crates/app
-cargo packager --config "$config" --formats "$formats" --out-dir "$out"
+# hdiutil sometimes fails with "Resource busy" on CI's Macs, which left v0.2.0-alpha.2 without a .dmg.
+tries=1
+[ "$os" = Darwin ] && tries=3
+until cargo packager --config "$config" --formats "$formats" --out-dir "$out"; do
+  tries=$((tries - 1))
+  [ "$tries" -gt 0 ] || exit 1
+  echo "package.sh: packaging failed, trying again" >&2
+  sleep 10
+done
