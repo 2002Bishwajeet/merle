@@ -52,17 +52,44 @@ const DROPPED: &[&str] = &[
     "textarea", "select",
 ];
 
-/// The CSS properties a `style` keeps: alignment and emphasis. None sets a colour, a length or an
-/// offset, so a `style` can't hide text from the owner who approves the message or move it out of
-/// sight.
-const STYLES: &[&str] = &[
-    "text-align",
-    "vertical-align",
-    "font-weight",
-    "font-style",
-    "text-decoration",
-    "border-collapse",
+/// The CSS properties a `style` keeps, alignment and emphasis, each with the values it may have.
+/// None sets a colour, a length or an offset, so a `style` can't hide text from the owner who
+/// approves the message or move it out of sight, nor carry words they aren't shown.
+const STYLES: &[(&str, &[&str])] = &[
+    (
+        "text-align",
+        &["left", "right", "center", "justify", "start", "end"],
+    ),
+    (
+        "vertical-align",
+        &[
+            "baseline",
+            "top",
+            "middle",
+            "bottom",
+            "sub",
+            "super",
+            "text-top",
+            "text-bottom",
+        ],
+    ),
+    (
+        "font-weight",
+        &[
+            "normal", "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800",
+            "900",
+        ],
+    ),
+    ("font-style", &["normal", "italic", "oblique"]),
+    (
+        "text-decoration",
+        &["none", "underline", "line-through", "overline"],
+    ),
+    ("border-collapse", &["collapse", "separate"]),
 ];
+/// The digits a list's `start` may have, as in Markdown, and a cell's span.
+const START_DIGITS: usize = 9;
+const SPAN_DIGITS: usize = 3;
 
 /// `html` with only [`TAGS`], links to the web or a mail address, images from the message's own
 /// parts (`cid:`), and `style`s of [`STYLES`]. A link whose text isn't its address is followed by
@@ -82,7 +109,6 @@ pub fn sanitize_agent_html(html: &str) -> String {
             ("td", attributes(&["colspan", "rowspan"])),
             ("th", attributes(&["colspan", "rowspan"])),
         ]))
-        .filter_style_properties(attributes(STYLES))
         .url_schemes(attributes(&["http", "https", "mailto", "cid"]))
         .url_relative(UrlRelative::Deny)
         .link_rel(None)
@@ -101,29 +127,27 @@ fn allowed<'v>(element: &str, attribute: &str, value: &'v str) -> Option<Cow<'v,
         ("img", "src") => cid,
         ("a", "href") => !cid,
         (_, "style") => return kept_style(value).map(Cow::Owned),
+        ("ol", "start") => is_number(value, START_DIGITS),
+        (_, "colspan" | "rowspan") => is_number(value, SPAN_DIGITS),
         _ => true,
     };
     keep.then_some(Cow::Borrowed(value))
 }
 
-/// The declarations of `style` whose property is one of [`STYLES`] and whose value holds no
-/// number but a font weight, or `None` if none are left or it tries to load or escape anything.
+fn is_number(value: &str, digits: usize) -> bool {
+    (1..=digits).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The declarations of `style` that [`STYLES`] lists, or `None` if none are left.
 fn kept_style(style: &str) -> Option<String> {
     let lower = style.to_ascii_lowercase();
-    if ["url(", "expression", "/*", "\\"]
-        .iter()
-        .any(|bad| lower.contains(bad))
-    {
-        return None;
-    }
     let kept: Vec<String> = lower
         .split(';')
         .filter_map(|declaration| {
             let (name, value) = declaration.split_once(':')?;
             let (name, value) = (name.trim(), value.trim());
-            let keep = STYLES.contains(&name)
-                && (name == "font-weight" || !value.contains(|c: char| c.is_ascii_digit()));
-            keep.then(|| format!("{name}:{value}"))
+            let (_, values) = STYLES.iter().find(|(property, _)| *property == name)?;
+            values.contains(&value).then(|| format!("{name}:{value}"))
         })
         .collect();
     (!kept.is_empty()).then(|| kept.join(";"))
@@ -372,6 +396,44 @@ mod tests {
             .filter(|html| html != "<p>secret</p>")
             .collect();
         assert_eq!(kept, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agent_html_keeps_only_known_values_of_a_style() {
+        assert_eq!(
+            [
+                "text-align:the code is swordfish",
+                "font-weight:swordfish;font-style:italic",
+                "text-decoration:underline swordfish",
+                "border-collapse:collapse;vertical-align:top",
+            ]
+            .map(|style| sanitize_agent_html(&format!("<p style=\"{style}\">x</p>"))),
+            [
+                "<p>x</p>",
+                "<p style=\"font-style:italic\">x</p>",
+                "<p>x</p>",
+                "<p style=\"border-collapse:collapse;vertical-align:top\">x</p>",
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_html_keeps_only_short_numbers_in_spans_and_starts() {
+        assert_eq!(
+            [
+                "<ol start=\"swordfish\"><li>x</li></ol>",
+                "<ol start=\"1234567890\"><li>x</li></ol>",
+                "<ol start=\"12\"><li>x</li></ol>",
+                "<table><tbody><tr><td colspan=\"swordfish\" rowspan=\"2\">x</td></tr></tbody></table>",
+            ]
+            .map(sanitize_agent_html),
+            [
+                "<ol><li>x</li></ol>",
+                "<ol><li>x</li></ol>",
+                "<ol start=\"12\"><li>x</li></ol>",
+                "<table><tbody><tr><td rowspan=\"2\">x</td></tr></tbody></table>",
+            ]
+        );
     }
 
     #[test]

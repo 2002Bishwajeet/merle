@@ -91,8 +91,9 @@ from. The log records each attachment's name and type and the length of its base
 data.
 
 `create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body`
-as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
-Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
+as plain text, and `markdown` sends it as HTML with a plain-text part made from that HTML, so
+neither part says what the other doesn't. A body that comes to over 2 MB of HTML, or shows an
+image by a `cid:` no attachment has, is refused. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
 tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
 alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
 approval card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event

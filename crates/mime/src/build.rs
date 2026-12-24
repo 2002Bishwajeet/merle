@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 
 use engine::{Address, AttachedFile, Envelope, Identities, Identity, InlineImage, LocalDraft};
@@ -294,8 +295,14 @@ impl Draft {
     }
 
     /// The draft with the images of `original` that its quoted HTML shows by `cid:` link, so
-    /// they still show in the reply or forward. `raw` is the message `original` was parsed from.
+    /// they still show in the reply or forward: of several with one Content-ID, the first. `raw`
+    /// is the message `original` was parsed from.
     pub fn with_quoted_images(mut self, original: &ParsedMessage, raw: &[u8]) -> Draft {
+        let mut taken: HashSet<&str> = self
+            .inline
+            .iter()
+            .map(|image| image.content_id.as_str())
+            .collect();
         let shown: Vec<_> = original
             .attachments
             .iter()
@@ -304,7 +311,7 @@ impl Draft {
                     && file
                         .content_id
                         .as_deref()
-                        .is_some_and(|id| self.quoted_html.contains(&format!("cid:{id}")))
+                        .is_some_and(|id| self.quoted_html.contains(&format!("cid:{id}")) && taken.insert(id))
             })
             .collect();
         let paths: Vec<&[u32]> = shown.iter().map(|file| file.part.as_slice()).collect();
