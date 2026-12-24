@@ -7,7 +7,7 @@ use engine::{
 use mail_mime::ParsedMessage;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::messages::{flags_from, in_junk, inflated_body, load, non_zero, parse_role};
+use crate::messages::{PURPOSE, flags_from, in_junk, inflated_body, load, non_zero, parse_role};
 use crate::outbox::queue_in;
 use crate::{Error, Result, Store};
 
@@ -194,11 +194,11 @@ fn is_junk(conn: &Connection, account: AccountId, message: MessageId) -> Result<
 }
 
 fn junk_copy(conn: &Connection, message: MessageId) -> Result<Option<Messages>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT b.name, b.role, b.uid_validity, c.uid FROM mailbox_messages c
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT b.name, {PURPOSE}, b.uid_validity, c.uid FROM mailbox_messages c
          JOIN mailboxes b ON b.id = c.mailbox_id
-         WHERE c.message_id = ?1 AND c.uid IS NOT NULL AND b.uid_validity IS NOT NULL",
-    )?;
+         WHERE c.message_id = ?1 AND c.uid IS NOT NULL AND b.uid_validity IS NOT NULL"
+    ))?;
     let mut rows = stmt.query([message.0])?;
     while let Some(row) = rows.next()? {
         let (mailbox, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);

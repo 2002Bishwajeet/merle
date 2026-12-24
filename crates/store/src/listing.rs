@@ -251,7 +251,7 @@ impl Store {
         ))?;
         let rows = stmt.query_map([account.0], |row| {
             let (id, mailbox) = stored_mailbox(row)?;
-            Ok((id, mailbox, row.get(8)?))
+            Ok((id, mailbox, row.get(9)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

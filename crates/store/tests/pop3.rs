@@ -489,6 +489,7 @@ fn an_imap_account_has_no_local_mailbox_to_append_to() {
         name: "Sent".into(),
         delimiter: None,
         role: Some(MailboxRole::Sent),
+        spare_role: None,
         sync: None,
     };
     store.save_mailbox(AccountId(2), &sent).unwrap();
@@ -504,6 +505,7 @@ fn imap_accounts_still_queue_their_actions() {
         name: "INBOX".into(),
         delimiter: None,
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: Some(engine::SyncState {
             uid_validity: UidValidity::new(1).unwrap(),
             uid_next: uid(1),

@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
-    LocalDraft, MailboxId, MailboxRole, MessageId, Query, is_format_char,
+    LocalDraft, Mailbox, MailboxId, MessageId, Query, is_format_char,
 };
 use mail_mime::{
     AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
@@ -1650,13 +1650,13 @@ fn instructions() -> String {
     )
 }
 
-type Places = HashMap<MailboxId, (AccountId, String, Option<MailboxRole>)>;
+type Places = HashMap<MailboxId, (AccountId, Mailbox)>;
 
 fn places(store: &Store) -> mail_store::Result<Places> {
     let mut places = HashMap::new();
     for account in store.accounts()? {
         for (id, mailbox) in store.mailboxes(account.id)? {
-            places.insert(id, (account.id, mailbox.name, mailbox.role));
+            places.insert(id, (account.id, mailbox));
         }
     }
     Ok(places)
@@ -1667,7 +1667,7 @@ fn hidden_mailboxes(agents: Option<&Agents>, places: &Places) -> Vec<MailboxId> 
     agents.map_or_else(Vec::new, |agents| {
         places
             .iter()
-            .filter(|(_, (account, name, role))| !agents.sees_mailbox(*account, name, *role))
+            .filter(|(_, (account, m))| !agents.sees_mailbox(*account, &m.name, m.purpose()))
             .map(|(id, _)| *id)
             .collect()
     })
@@ -1678,7 +1678,9 @@ fn account_of(message: &StoredMessage, places: &Places) -> Option<AccountId> {
 }
 
 fn mailbox_name(message: &StoredMessage, places: &Places) -> Option<String> {
-    places.get(&message.mailbox).map(|(_, name, _)| one_line(name))
+    places
+        .get(&message.mailbox)
+        .map(|(_, mailbox)| one_line(&mailbox.name))
 }
 
 fn stored(store: &Store, id: u64) -> Result<StoredMessage, String> {
@@ -1699,7 +1701,7 @@ fn visible(store: &Store, agents: Option<&Agents>, message: &StoredMessage, plac
         let shown = |mailbox: &MailboxId| {
             places
                 .get(mailbox)
-                .is_some_and(|(account, name, role)| agents.sees_mailbox(*account, name, *role))
+                .is_some_and(|(account, m)| agents.sees_mailbox(*account, &m.name, m.purpose()))
         };
         shown(&message.mailbox)
             && store
@@ -1731,7 +1733,9 @@ fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<
         let mailboxes: Vec<Value> = store
             .mailboxes(account.id)?
             .into_iter()
-            .filter(|(_, m)| agents.is_none_or(|agents| agents.sees_mailbox(account.id, &m.name, m.role)))
+            .filter(|(_, m)| {
+                agents.is_none_or(|agents| agents.sees_mailbox(account.id, &m.name, m.purpose()))
+            })
             .map(|(id, m)| {
                 Ok(json!({
                     "mailbox": one_line(&m.name),

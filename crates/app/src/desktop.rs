@@ -1,6 +1,6 @@
-//! Desktop integration (#22, #270): a notification for new Inbox mail, the tray icon with the
-//! unread count on Linux and Windows, and the app kept running in the tray (the Dock on macOS) when
-//! its window closes. The engine's [`Notifier`] decides what to show; this module shows it.
+//! Desktop integration (#22, #270): a notification for new Inbox mail, the unread count on the tray
+//! icon (the Dock icon on macOS), and the app kept running in the tray (the Dock on macOS) when its
+//! window closes. The engine's [`Notifier`] decides what to show; this module shows it.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -13,7 +13,7 @@ use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::show_about_panel;
+pub(crate) use macos::{panel_takes, show_about_panel};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -194,7 +194,7 @@ pub fn set_viewing(mailboxes: Vec<MailboxId>, cx: &mut App) {
     }
 }
 
-/// The unread count the tray shows.
+/// The unread count the tray, or the Dock icon on macOS, shows.
 pub fn set_unread(count: usize, cx: &mut App) {
     if cx
         .try_global::<Desktop>()
@@ -233,6 +233,12 @@ pub fn set_keep_running(keep_running: bool, cx: &mut App) {
 pub fn keeps_running(cx: &App) -> bool {
     cx.try_global::<Desktop>()
         .is_some_and(|desktop| desktop.keep_running && desktop.has_tray())
+}
+
+/// The Dock icon's badge for `unread` messages.
+#[cfg(any(target_os = "macos", test))]
+fn dock_badge(unread: usize) -> Option<String> {
+    (unread > 0).then(|| unread.to_string())
 }
 
 /// What the tray icon shows and its menu's switches.
@@ -414,6 +420,8 @@ fn close(ids: Vec<u32>, cx: &mut App) {
 }
 
 fn update_tray(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    macos::show_badge(dock_badge(cx.global::<Desktop>().unread).as_deref());
     #[cfg(target_os = "linux")]
     {
         let desktop = cx.global::<Desktop>();
@@ -430,7 +438,7 @@ fn update_tray(cx: &mut App) {
             tray.show(desktop.tray_state());
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = cx;
 }
 
@@ -617,6 +625,14 @@ mod tests {
     fn an_encrypted_message_says_so_instead_of_a_subject() {
         let alert = message(Some(grace(None)), None, true);
         assert_eq!(text(&alert).1, "Encrypted message");
+    }
+
+    #[test]
+    fn the_dock_badge_is_the_unread_count_and_nothing_at_zero() {
+        assert_eq!(
+            [0, 1, 1200].map(dock_badge),
+            [None, Some("1".into()), Some("1200".into())]
+        );
     }
 
     #[test]

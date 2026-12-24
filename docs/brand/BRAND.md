@@ -105,6 +105,8 @@ The first launch shows five etchings by Charles Meryon, one per step, each prepa
 | Seal your letters | *Le Stryge*, 1853 | Rijksmuseum, RP-P-1973-219, via Wikimedia Commons, public domain |
 | Getting your mail | *Saint-Étienne-du-Mont, Paris*, 1852 | Rijksmuseum, RP-P-1985-497, via Wikimedia Commons, public domain |
 
+Every night print has warm lights. Each lights only what Meryon drew, in the shape he drew it, and the nearest light is the brightest. In *La Galerie Notre-Dame* the lights are in the small city behind the columns, with the church tower's lantern as the main one. The empty-folder etchings and the bridge have none: they are marks in one ink, not scenes.
+
 The pages that add another account show one more, small and without a caption: the arches of *Le Petit Pont*, from the same print, kept as its ink alone (`crates/app/assets/accounts/bridge.webp`) and drawn in the theme's `cta`.
 
 None of the licences asks for a credit, so the pictures carry no caption; Settings › About names the artist and the museums.

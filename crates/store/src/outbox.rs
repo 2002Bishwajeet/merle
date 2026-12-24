@@ -11,8 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::agent_log::AGENT_DRAFTS;
 use crate::junk::{note_mark, note_swapped, take_back_mark};
 use crate::messages::{
-    empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
-    role_name, set_flags, unix_seconds,
+    PURPOSE, empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies,
+    remove_orphan, role_name, set_flags, unix_seconds,
 };
 use crate::pop3::{is_local, number_local_copies, save_draft_local};
 use crate::{Error, Result, Store};
@@ -822,7 +822,9 @@ fn junk_target(
     junk: bool,
 ) -> Result<Option<(MailboxId, String)>> {
     let mailboxes: Vec<(MailboxId, String, Option<MailboxRole>)> = tx
-        .prepare_cached("SELECT id, name, role FROM mailboxes WHERE account_id = ?1 ORDER BY role IS NULL")?
+        .prepare_cached(&format!(
+            "SELECT b.id, b.name, {PURPOSE} FROM mailboxes b WHERE b.account_id = ?1 ORDER BY b.role IS NULL"
+        ))?
         .query_map([account.0], |row| {
             let role: Option<String> = row.get(2)?;
             Ok((
