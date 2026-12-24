@@ -181,6 +181,10 @@ and `retry_after_seconds`.
 ## Claude Code
 
 ```sh
+# macOS
+claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
+
+# Linux, installed from the .deb
 claude mcp add merle -- merle-mcp
 ```
 
@@ -196,4 +200,5 @@ In `claude_desktop_config.json`:
 }
 ```
 
-Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`.
+Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`. On macOS that is
+`/Applications/Merle.app/Contents/MacOS/merle-mcp`, inside the app.
