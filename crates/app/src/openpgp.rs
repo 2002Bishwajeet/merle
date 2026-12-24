@@ -332,6 +332,8 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, Str
 pub struct KeyStatus {
     /// The sender has a key of their own to sign with.
     pub own: bool,
+    /// The sender has an OpenPGP key for the address, but it has expired or was revoked.
+    pub lapsed: bool,
     /// The sender's key can also encrypt, for the copy they keep.
     pub encrypts: bool,
     /// The recipients without a key that can encrypt, by address.
@@ -385,6 +387,7 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
             None => status.unknown.push(email.clone()),
         }
     }
+    status.lapsed = !signs && !encrypts && own.iter().any(|key| key.has_email(from));
     status.own = signs;
     status.encrypts = encrypts;
     status
@@ -840,6 +843,7 @@ mod tests {
         assert_eq!(
             key_status(&mut store, "ann@example.org", &[bob(), carol, ann()]),
             KeyStatus {
+                lapsed: false,
                 own: true,
                 encrypts: true,
                 missing: vec!["carol@example.org".into()],
@@ -1220,7 +1224,13 @@ mod tests {
                 key_status(&mut store, "ann@example.org", &[bob()]),
                 String::from_utf8_lossy(&plain).contains("Autocrypt:")
             ),
-            (KeyStatus::default(), false)
+            (
+                KeyStatus {
+                    lapsed: true,
+                    ..KeyStatus::default()
+                },
+                false
+            )
         );
     }
 

@@ -45,7 +45,7 @@ use crate::bulk;
 use crate::components::{
     Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text, undo_toast,
 };
-use crate::compose::{self, Closed, Compose, Sent};
+use crate::compose::{self, Closed, Compose, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
@@ -1059,7 +1059,7 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings = None;
+        self.leave_settings(cx);
         self.local = view;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -1208,8 +1208,17 @@ impl Inbox {
         }
     }
 
+    /// Drops Settings, and has the draft under them look at the keys again.
+    fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.take().is_some()
+            && let Some(compose) = &self.compose
+        {
+            compose.update(cx, Compose::refresh_keys);
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
+        self.leave_settings(cx);
         self.focus_main(window, cx);
         cx.notify();
     }
@@ -1276,7 +1285,7 @@ impl Inbox {
     ) {
         match event {
             InputEvent::Change => {
-                self.settings = None;
+                self.leave_settings(cx);
                 self.refresh(window, cx);
             }
             InputEvent::PressEnter { .. } if self.settings.is_some() => {}
@@ -2324,6 +2333,9 @@ impl Inbox {
         self.compose_events = vec![
             cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
                 this.on_sent(*sent, window, cx);
+            }),
+            cx.subscribe_in(&compose, window, |this, _, _: &OpenKeySettings, window, cx| {
+                this.show_settings_at(Area::Encryption, window, cx);
             }),
             cx.subscribe_in(&compose, window, |this, _, _: &Closed, window, cx| {
                 this.compose = None;
