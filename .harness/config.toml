@@ -30,6 +30,7 @@ command         = "scripts/gate.sh --changed"   # the definition of done; agents
 ci_workflow     = "ci.yml"                      # ci-gate.sh: gh workflow run ci.yml
 ci_jobs         = ["gate", "test", "ui"]        # lander.sh required gate + ui (test always reports with them); ui skips itself when the app isn't affected
 ci_wait_minutes = 9                             # ci-gate.sh: 18 polls x 30 s
+contract        = "ci"                          # scripts/gate.sh runs the acceptance contract in CI's test job, never this machine
 autofix         = ["cargo fmt --all"]           # ci-gate.sh
 autofix_message = "style: cargo fmt"
 failure_pattern = '^(FAIL|PASS|SKIP) |^ +FAIL \[|panicked at|^error(\[|:)|^\[ui-check\]|budget|exceeded'
