@@ -1,6 +1,7 @@
 # Folders and bulk actions (#54) over a demo account of 200 generated messages (#13): x marks
 # threads, v picks the mailbox to move them to, a drag from the list drops them on a mailbox in
-# the sidebar, a folder is created, renamed and deleted, and the Inbox is marked all read.
+# the sidebar, a folder is created, renamed and deleted, which leaves nothing to undo, and the
+# Inbox is marked all read, then unread again with Ctrl-Z.
 seed 200
 wait-idle
 appearance light
@@ -44,6 +45,7 @@ type Receipts
 key enter
 wait 500
 expect demo1@example.org/Receipts
+expect-gone undo
 screenshot folders-created-dark.png
 appearance light
 wait 300
@@ -80,7 +82,17 @@ key ctrl-k
 type Mark all
 key enter
 wait-idle
+wait 500
 expect-gone unread-dot
+expect undo
 screenshot folders-all-read-dark.png
 appearance light
 screenshot folders-all-read-light.png
+key ctrl-z
+wait-idle
+wait 500
+expect unread-dot
+expect-gone undo
+screenshot folders-all-read-undone-light.png
+appearance dark
+screenshot folders-all-read-undone-dark.png

@@ -96,6 +96,7 @@ pub enum SettingsEvent {
     EditAccount(AccountId),
     /// Do what ends the account's trouble.
     FixAccount(AccountId, Fix),
+    AccountRemoved,
 }
 
 /// A settings area: one view each, listed in the sidebar while Settings is open.
@@ -390,6 +391,7 @@ impl SettingsScreen {
         self.mail
             .update(cx, |mail, cx| mail.remove_account(account, cx))
             .detach();
+        cx.emit(SettingsEvent::AccountRemoved);
         cx.notify();
     }
 
