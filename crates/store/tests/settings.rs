@@ -4,7 +4,7 @@ use common::{Fixture, account, message, open};
 use engine::{
     Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk,
     KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState,
-    ToolAccess, Uid, UidValidity,
+    ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -18,6 +18,7 @@ fn changed() -> Settings {
         compose_plain: true,
         max_body: 10 * 1024 * 1024,
         check_updates: false,
+        update_channel: Some(UpdateChannel::Stable),
         list_width: 400,
         junk: Junk {
             unfiltered_accounts: vec![AccountId(1)],
