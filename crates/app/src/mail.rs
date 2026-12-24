@@ -21,8 +21,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription
 use mail_mime::{Attachment, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Worker, build_draft, kept, put_in_place, runtime, staged, wait_for,
-    wait_for_rounds, write_kept,
+    BATCH_PAUSE, Login, Report, Sending, Worker, answer_within, build_draft, kept, put_in_place, runtime,
+    staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
