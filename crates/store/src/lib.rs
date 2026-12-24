@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_changes::{
@@ -146,12 +147,19 @@ pub struct Store {
 /// connection, and only after a large table has been scanned.
 const PAGE_CACHE_KIB: u32 = 8000;
 
+/// Prepared statements kept per connection: storing one message runs more different ones than
+/// rusqlite's default of 16 holds.
+const STATEMENT_CACHE: usize = 64;
+
 impl Store {
     /// Opens or creates the database at `path`, encrypted with `key`, and brings its schema up to
     /// date.
     pub fn open(path: &Path, key: &Key) -> Result<Store> {
         SQLCIPHER_SET_UP.call_once(|| drop(Connection::open_in_memory()));
         let conn = Connection::open(path)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // Without it SQLite plans by the bound values, so it parses a cached statement again for each new one.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
             .map_err(|_| Error::Key("SQLCipher refused the key".into()))?;
         match conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())) {
@@ -334,6 +342,20 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    #[test]
+    fn a_cached_statement_is_not_parsed_again_for_new_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&create(&dir), &test_key()).unwrap();
+        let mailboxes_of = "SELECT b.name FROM mailbox_messages c JOIN mailboxes b
+                            ON b.id = c.mailbox_id WHERE c.message_id = ?1";
+        for id in 1..=3 {
+            let mut mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+            assert!(!mailboxes.exists([id]).unwrap());
+        }
+        let mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+        assert_eq!(mailboxes.get_status(rusqlite::StatementStatus::RePrepare), 0);
     }
 
     #[test]
