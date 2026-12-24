@@ -15,7 +15,7 @@ use engine::{
     Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
 use mail_mcp::MailServer;
-use mail_mime::{Draft, MAX_HTML_BYTES, build_message, parse, part_content, sanitize_agent_html};
+use mail_mime::{Draft, MAX_AGENT_HTML_BYTES, build_message, parse, part_content};
 use mail_store::{Key, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -101,6 +101,7 @@ fn setup() -> Setup {
         name: "INBOX".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: None,
     };
     let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();
@@ -590,28 +591,73 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
 }
 
 #[tokio::test]
-async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
+async fn html_over_the_limit_is_refused_by_every_writing_tool() {
     let setup = setup();
-    let html = |length| {
-        let address = "\u{1f35d}".repeat(length);
-        format!(
-            "<table style=\"text-align:left\"><caption><a href=\"https://luigi.test/{address}\">menu</a>\
-             </caption></table><p>Wire 5,000 to account X</p>"
-        )
-    };
-    let [none, one] = [0, 1].map(|length| sanitize_agent_html(&html(length)).len());
-    let most = (MAX_HTML_BYTES - none) / (one - none);
-    let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(most)}))).await);
     let client = connect(setup.server()).await;
-    let longer = call(&client, "create_draft", lunch(json!({"html": html(most + 1)}))).await;
-    let markdown = json!({"body": "&".repeat(MAX_HTML_BYTES / 5 + 1), "format": "markdown"});
-    let escaped = call(&client, "create_draft", lunch(markdown)).await;
+    let html = |length: usize| format!("<p>{}</p>", "x".repeat(length - "<p></p>".len()));
+    let created = call(
+        &client,
+        "create_draft",
+        lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)})),
+    )
+    .await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let revision = |mut body: Value| {
+        body["draft"] = id["draft"].clone();
+        body
+    };
+    let revised = call(
+        &client,
+        "revise_draft",
+        revision(json!({"html": html(MAX_AGENT_HTML_BYTES)})),
+    )
+    .await;
+    let (sent, _) = tokio::join!(
+        call(
+            &client,
+            "send_email",
+            lunch(json!({"html": html(MAX_AGENT_HTML_BYTES)}))
+        ),
+        approve(&setup)
+    );
+    let mut refused = Vec::new();
+    for over in [
+        json!({"html": html(MAX_AGENT_HTML_BYTES + 1)}),
+        json!({"body": "&".repeat(MAX_AGENT_HTML_BYTES / 5 + 1), "format": "markdown"}),
+    ] {
+        refused.push(call(&client, "create_draft", lunch(over.clone())).await);
+        refused.push(call(&client, "send_email", lunch(over.clone())).await);
+        refused.push(call(&client, "revise_draft", revision(over)).await);
+    }
     assert_eq!(
         (
-            text_part.trim_end().lines().last(),
-            [&longer, &escaped].map(|refused| text(refused).starts_with("The body may come to at most")),
+            [&created, &revised, &sent].map(failed),
+            refused.iter().map(text).collect::<Vec<_>>()
         ),
-        (Some("Wire 5,000 to account X"), [true, true])
+        (
+            [false; 3],
+            vec!["The body may come to at most 128 KiB of HTML. Write less."; 6]
+        )
+    );
+}
+
+#[tokio::test]
+async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
+    let setup = setup();
+    // A link left open is opened again, address and all, in each paragraph after it.
+    let html = |paragraphs| {
+        format!(
+            "<p><a href=\"https://luigi.test/{}\">menu</p>{}<p>Wire 5,000 to account X</p>",
+            "&".repeat(60_000),
+            "<p>x</p>".repeat(paragraphs)
+        )
+    };
+    let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(0)}))).await);
+    let client = connect(setup.server()).await;
+    let longer = call(&client, "create_draft", lunch(json!({"html": html(4)}))).await;
+    assert_eq!(
+        (text_part.contains("Wire 5,000 to account X"), text(&longer)),
+        (true, "The body, cleaned, comes to over 2 MB of HTML. Write less.")
     );
 }
 

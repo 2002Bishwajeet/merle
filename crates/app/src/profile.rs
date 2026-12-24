@@ -58,7 +58,10 @@ impl Profile {
             key: Key::from_bytes([0x5a; 32]),
             passwords: Passwords::in_memory(),
             tls: imap::web_tls(),
+            #[cfg(not(test))]
             smtp: Smtp::new,
+            #[cfg(test)]
+            smtp: crate::fake_smtp::connect,
             oauth: Arc::new(|_| None),
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),

@@ -12,6 +12,10 @@ use crate::rich::escape_html;
 use crate::sanitize::{cut_deep_nesting, shallow};
 use crate::unpainted::replace_images;
 
+/// Longest HTML an agent may write. html5ever's serializer takes time that grows with the square
+/// of a text full of `&` or non-breaking spaces (#620).
+pub const MAX_AGENT_HTML_BYTES: usize = 128 << 10;
+
 /// The elements [`sanitize_agent_html`] keeps. The approval card must paint the text of each.
 pub const TAGS: &[&str] = &[
     "h1",
@@ -523,5 +527,18 @@ mod tests {
             sanitize_agent_html("<a href='https://x.test/\"&lt;b&gt;'>here</a>"),
             "<a href=\"https://x.test/&quot;&lt;b&gt;\">here</a> (https://x.test/&quot;&lt;b&gt;)"
         );
+    }
+
+    #[test]
+    fn perf_the_longest_html_an_agent_may_write_is_cleaned_in_time() {
+        let budget = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 1_000 });
+        for unit in ["&", "\u{a0}"] {
+            let body = format!("<p>{}</p>", unit.repeat((MAX_AGENT_HTML_BYTES - 7) / unit.len()));
+            let start = std::time::Instant::now();
+            let clean = sanitize_agent_html(&body);
+            let took = start.elapsed();
+            assert!(clean.len() > body.len() && clean.ends_with("</p>"), "{unit:?}");
+            assert!(took < budget, "{unit:?}: {took:?}");
+        }
     }
 }

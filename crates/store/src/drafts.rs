@@ -86,8 +86,8 @@ impl Store {
         Ok(())
     }
 
-    /// The draft being written that is saved on the server as message `uid` of the mailbox with
-    /// `uid_validity`.
+    /// The draft saved on the server as message `uid` of the mailbox with `uid_validity`, whether
+    /// it is being written or was handed over to be sent.
     pub fn draft_saved_as(
         &self,
         account: AccountId,
@@ -95,7 +95,7 @@ impl Store {
         uid: Uid,
     ) -> Result<Option<LocalDraft>> {
         let sql = format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0 AND {NOT_TRASHED} AND id IN
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND {NOT_TRASHED} AND id IN
              (SELECT draft FROM draft_versions WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3)"
         );
         let found = self
@@ -592,6 +592,32 @@ pub(crate) mod tests {
                 .map(|draft| draft.id)
         };
         assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn a_draft_handed_over_is_still_found_by_its_save_on_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let copy = SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(5).unwrap(),
+        };
+        store.put_draft(&draft(1, None)).unwrap();
+        store.draft_saved(AccountId(1), 0, 1, &[copy]).unwrap();
+        let sending = |store: &Store| {
+            store
+                .draft_saved_as(AccountId(1), copy.uid_validity, copy.uid)
+                .unwrap()
+                .map(|draft| draft.sending)
+        };
+        let written = sending(&store);
+        store.schedule(1, SystemTime::now()).unwrap();
+        let scheduled = sending(&store);
+        store.take_drafts_due(AccountId(1), SystemTime::now()).unwrap();
+        assert_eq!(
+            [written, scheduled, sending(&store)],
+            [Some(false), Some(true), Some(true)]
+        );
     }
 
     pub(crate) fn store(dir: &TempDir) -> Store {

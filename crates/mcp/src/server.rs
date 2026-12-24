@@ -8,11 +8,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
     Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
-    LocalDraft, MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
+    LocalDraft, Mailbox, MailboxId, MessageId, PartBytes, Query, is_format_char,
 };
 use mail_mime::{
-    AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
-    parse, sanitize_agent_html, written_text,
+    AgentText, Draft, MAX_AGENT_HTML_BYTES, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address,
+    markdown_to_html, parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -1665,13 +1665,13 @@ fn instructions() -> String {
     )
 }
 
-type Places = HashMap<MailboxId, (AccountId, String, Option<MailboxRole>)>;
+type Places = HashMap<MailboxId, (AccountId, Mailbox)>;
 
 fn places(store: &Store) -> mail_store::Result<Places> {
     let mut places = HashMap::new();
     for account in store.accounts()? {
         for (id, mailbox) in store.mailboxes(account.id)? {
-            places.insert(id, (account.id, mailbox.name, mailbox.role));
+            places.insert(id, (account.id, mailbox));
         }
     }
     Ok(places)
@@ -1682,7 +1682,7 @@ fn hidden_mailboxes(agents: Option<&Agents>, places: &Places) -> Vec<MailboxId> 
     agents.map_or_else(Vec::new, |agents| {
         places
             .iter()
-            .filter(|(_, (account, name, role))| !agents.sees_mailbox(*account, name, *role))
+            .filter(|(_, (account, m))| !agents.sees_mailbox(*account, &m.name, m.purpose()))
             .map(|(id, _)| *id)
             .collect()
     })
@@ -1693,7 +1693,9 @@ fn account_of(message: &StoredMessage, places: &Places) -> Option<AccountId> {
 }
 
 fn mailbox_name(message: &StoredMessage, places: &Places) -> Option<String> {
-    places.get(&message.mailbox).map(|(_, name, _)| one_line(name))
+    places
+        .get(&message.mailbox)
+        .map(|(_, mailbox)| one_line(&mailbox.name))
 }
 
 fn stored(store: &Store, id: u64) -> Result<StoredMessage, String> {
@@ -1714,7 +1716,7 @@ fn visible(store: &Store, agents: Option<&Agents>, message: &StoredMessage, plac
         let shown = |mailbox: &MailboxId| {
             places
                 .get(mailbox)
-                .is_some_and(|(account, name, role)| agents.sees_mailbox(*account, name, *role))
+                .is_some_and(|(account, m)| agents.sees_mailbox(*account, &m.name, m.purpose()))
         };
         shown(&message.mailbox)
             && store
@@ -1746,7 +1748,9 @@ fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<
         let mailboxes: Vec<Value> = store
             .mailboxes(account.id)?
             .into_iter()
-            .filter(|(_, m)| agents.is_none_or(|agents| agents.sees_mailbox(account.id, &m.name, m.role)))
+            .filter(|(_, m)| {
+                agents.is_none_or(|agents| agents.sees_mailbox(account.id, &m.name, m.purpose()))
+            })
             .map(|(id, m)| {
                 Ok(json!({
                     "mailbox": one_line(&m.name),
@@ -1999,22 +2003,23 @@ fn written(
 }
 
 /// `html` sanitised, and the plain text of what is left of it, so neither part says what the
-/// other doesn't. Refused when it is too long for the reader to show whole.
+/// other doesn't. Refused when it is over [`MAX_AGENT_HTML_BYTES`], before it is cleaned, or when
+/// cleaning makes it too long for the reader to show whole.
 fn formatted(html: &str) -> Result<(String, Option<String>), String> {
-    check_html(html)?;
-    let clean = sanitize_agent_html(html);
-    check_html(&clean)?;
-    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
-}
-
-fn check_html(html: &str) -> Result<(), String> {
-    if html.len() > MAX_HTML_BYTES {
+    if html.len() > MAX_AGENT_HTML_BYTES {
         return Err(format!(
-            "The body may come to at most {} MB of HTML. Write less.",
+            "The body may come to at most {} KiB of HTML. Write less.",
+            MAX_AGENT_HTML_BYTES >> 10
+        ));
+    }
+    let clean = sanitize_agent_html(html);
+    if clean.len() > MAX_HTML_BYTES {
+        return Err(format!(
+            "The body, cleaned, comes to over {} MB of HTML. Write less.",
             MAX_HTML_BYTES >> 20
         ));
     }
-    Ok(())
+    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
 }
 
 fn check_body(body: &str) -> Result<(), String> {
@@ -2074,7 +2079,7 @@ mod tests {
         let quotes = "\"".repeat(DRAFT_BODY_MAX_CHARS);
         assert_eq!(
             written(Some(&quotes), Format::Markdown, None),
-            Err("The body may come to at most 2 MB of HTML. Write less.".to_owned())
+            Err("The body may come to at most 128 KiB of HTML. Write less.".to_owned())
         );
     }
 

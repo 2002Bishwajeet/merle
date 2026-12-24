@@ -223,7 +223,7 @@ fn a_send_after_a_trashed_agent_draft_is_forgotten_is_not_the_agents_to_change()
         uid_validity: saved.uid_validity,
         uids: vec![saved.uid],
     };
-    store.trash_drafts(ADA, &copy, "Trash", None).unwrap();
+    store.trash_drafts(ADA, &copy, Some("Trash"), None).unwrap();
     store.forget_trashed_drafts().unwrap();
     ask(store, SystemTime::now()).unwrap();
     let (waiting, _) = store.pending_agent_send().unwrap().unwrap();

@@ -15,7 +15,9 @@ use crate::theme::{self, StyledText as _, TextRole};
 /// The element `sync-strip`, labelled with its sentence.
 #[derive(IntoElement)]
 pub(crate) struct SyncStrip {
-    refused: bool,
+    glyph: IconName,
+    /// Lasts until the user acts, so its glyph is in `error`.
+    urgent: bool,
     sentence: SharedString,
     detail: Option<SharedString>,
     button: Button,
@@ -24,7 +26,8 @@ pub(crate) struct SyncStrip {
 impl SyncStrip {
     pub(crate) fn offline(sentence: impl Into<SharedString>, button: Button) -> Self {
         Self {
-            refused: false,
+            glyph: IconName::WifiOff,
+            urgent: false,
             sentence: sentence.into(),
             detail: None,
             button,
@@ -33,8 +36,16 @@ impl SyncStrip {
 
     pub(crate) fn refused(sentence: impl Into<SharedString>, button: Button) -> Self {
         Self {
-            refused: true,
+            glyph: IconName::KeyRound,
+            urgent: true,
             ..Self::offline(sentence, button)
+        }
+    }
+
+    pub(crate) fn stopped(sentence: impl Into<SharedString>, button: Button) -> Self {
+        Self {
+            glyph: IconName::CircleAlert,
+            ..Self::refused(sentence, button)
         }
     }
 
@@ -49,9 +60,9 @@ impl RenderOnce for SyncStrip {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let (height, radius, button_height) = theme::sync_strip_size();
-        let (glyph, colour) = match self.refused {
-            true => (IconName::KeyRound, theme.danger),
-            false => (IconName::WifiOff, theme.muted_foreground),
+        let colour = match self.urgent {
+            true => theme.danger,
+            false => theme.muted_foreground,
         };
         let detail = self.detail.unwrap_or_else(|| self.sentence.clone());
         h_flex()
@@ -68,7 +79,7 @@ impl RenderOnce for SyncStrip {
             .rounded(radius)
             .bg(theme.muted)
             .text_role(TextRole::Chrome)
-            .child(Icon::new(glyph).small().flex_shrink_0().text_color(colour))
+            .child(Icon::new(self.glyph).small().flex_shrink_0().text_color(colour))
             .child(div().flex_1().min_w_0().truncate().child(self.sentence))
             .child(
                 self.button

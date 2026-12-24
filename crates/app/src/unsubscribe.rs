@@ -1,5 +1,7 @@
 //! Leaving a mailing list from the reader (RFC 2369, RFC 8058), once the user confirms.
 
+use std::rc::Rc;
+
 use engine::{Address, MailKey};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
@@ -9,18 +11,20 @@ use crate::compose;
 use crate::mail::Mail;
 
 /// Asks whether to leave the list `sender`'s message at `key` came from `how` it offers, and
-/// does it if so.
+/// does it if so. `asked` runs once the list has been asked, which can't be taken back.
 pub(crate) fn confirm(
     mail: Entity<Mail>,
     key: MailKey,
     sender: SharedString,
     how: Unsubscribe,
+    asked: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (description, ok) = question(&how);
+    let asked = Rc::new(asked);
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (mail, how) = (mail.clone(), how.clone());
+        let (mail, how, asked) = (mail.clone(), how.clone(), asked.clone());
         alert
             .title(format!("Unsubscribe from {sender}?"))
             .description(description.clone())
@@ -28,7 +32,9 @@ pub(crate) fn confirm(
             .cancel_text("Cancel")
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
-                unsubscribe(&mail, key, how.clone(), window, cx);
+                if unsubscribe(&mail, key, how.clone(), window, cx) {
+                    asked(window, cx);
+                }
                 true
             })
     });
@@ -55,7 +61,15 @@ fn question(how: &Unsubscribe) -> (String, &'static str) {
     }
 }
 
-fn unsubscribe(mail: &Entity<Mail>, key: MailKey, how: Unsubscribe, window: &mut Window, cx: &mut App) {
+/// Returns whether the list is being asked: not when the email failed, nor when the browser opened
+/// the list's page.
+fn unsubscribe(
+    mail: &Entity<Mail>,
+    key: MailKey,
+    how: Unsubscribe,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let target = how.target().to_owned();
     match how {
         Unsubscribe::OneClick(url) => {
@@ -69,15 +83,22 @@ fn unsubscribe(mail: &Entity<Mail>, key: MailKey, how: Unsubscribe, window: &mut
                     cx.update(|window, cx| window.push_notification(notice, cx)).ok();
                 })
                 .detach();
+            true
         }
         Unsubscribe::Mail { to, subject, body } => {
-            let notice = match mail.update(cx, |mail, cx| send(mail, key, to.clone(), subject, body, cx)) {
+            let sent = mail.update(cx, |mail, cx| send(mail, key, to.clone(), subject, body, cx));
+            let handed_over = sent.is_ok();
+            let notice = match sent {
                 Ok(()) => format!("The unsubscribe email to {to} is on its way."),
                 Err(error) => format!("The unsubscribe email wasn't sent: {error}"),
             };
             window.push_notification(notice, cx);
+            handed_over
         }
-        Unsubscribe::Browser(url) => cx.open_url(&url),
+        Unsubscribe::Browser(url) => {
+            cx.open_url(&url);
+            false
+        }
     }
 }
 

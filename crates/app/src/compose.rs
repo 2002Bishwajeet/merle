@@ -160,6 +160,10 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// The draft was discarded, which can't be undone; [`Closed`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Discarded;
+
 /// The user asked for Settings, to make or import a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenKeySettings;
@@ -428,8 +432,8 @@ pub struct Compose {
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     protection_chosen: bool,
-    /// The user turned Sign on or off here, so an unsigned encrypted draft is their choice.
-    sign_toggled: bool,
+    /// The draft opened encrypted and unsigned, and the user hasn't turned Sign on or off since.
+    opened_unsigned: bool,
     /// The recipients not to look up online: those the draft opened with, and those added since
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
@@ -439,6 +443,7 @@ pub struct Compose {
 }
 
 impl EventEmitter<Closed> for Compose {}
+impl EventEmitter<Discarded> for Compose {}
 impl EventEmitter<Sent> for Compose {}
 impl EventEmitter<OpenKeySettings> for Compose {}
 
@@ -555,7 +560,7 @@ impl Compose {
             over_text: false,
             keys: KeyStatus::default(),
             protection_chosen,
-            sign_toggled: false,
+            opened_unsigned: false,
             looked_up,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
@@ -565,6 +570,7 @@ impl Compose {
         if !kept && !compose.keys.own {
             compose.draft.sign = false;
         }
+        compose.opened_unsigned = compose.draft.encrypt && !compose.draft.sign;
         if answering {
             compose.body.update(cx, |body, cx| body.focus(window, cx));
         } else {
@@ -678,19 +684,20 @@ impl Compose {
         let finding = self.mail.update(cx, |mail, cx| mail.find_keys(added, cx));
         cx.spawn(async move |this, cx| {
             if finding.await {
-                this.update(cx, |this, cx| {
-                    this.check_keys(cx);
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, Self::refresh_keys).ok();
             }
         })
         .detach();
     }
 
-    /// Checks the keys again, after Settings may have changed them.
+    /// Checks the keys again, once they may have changed. Encrypt and Sign that this turns on or
+    /// off are kept in the store, so the draft reopens as it was last shown.
     pub fn refresh_keys(&mut self, cx: &mut Context<Self>) {
+        let before = (self.draft.encrypt, self.draft.sign);
         self.check_keys(cx);
+        if (self.draft.encrypt, self.draft.sign) != before {
+            self.changed(cx);
+        }
         cx.notify();
     }
 
@@ -705,7 +712,7 @@ impl Compose {
     fn toggle_sign(&mut self, cx: &mut Context<Self>) {
         if self.keys.own || self.draft.sign {
             self.protection_chosen = true;
-            self.sign_toggled = true;
+            self.opened_unsigned = false;
             self.draft.sign = !self.draft.sign;
             self.changed(cx);
         }
@@ -949,6 +956,7 @@ impl Compose {
                         this.unsaved_on_server = None;
                         this.mail
                             .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
+                        cx.emit(Discarded);
                         cx.emit(Closed);
                     })
                     .ok();
@@ -1434,11 +1442,11 @@ impl Compose {
         )
     }
 
-    /// [`key_notes`], and a warning when `draft` goes out encrypted and unsigned though a key
-    /// can sign it, unless the user turned Sign off: a reply started while none could.
+    /// [`key_notes`], and a warning when `draft` still goes out encrypted and unsigned as it
+    /// opened, though a key can sign it: a reply started while none could.
     fn notes(&self, draft: &LocalDraft) -> Vec<(String, bool)> {
         let mut notes = key_notes(draft, &self.keys);
-        if draft.encrypt && !draft.sign && self.keys.own && !self.sign_toggled {
+        if draft.encrypt && !draft.sign && self.keys.own && self.opened_unsigned {
             notes.push((
                 "Sign is off: this message goes out encrypted but not signed.".into(),
                 false,
@@ -2258,6 +2266,51 @@ mod tests {
             });
         });
         assert_eq!(shown_notes(&compose, cx), Vec::new());
+    }
+
+    #[gpui_kit::test]
+    async fn encrypting_a_new_draft_by_hand_shows_no_note_about_sign(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_key(mail, false, cx);
+            to_ada(account)
+        })
+        .await;
+        cx.update(|cx| compose.update(cx, Compose::toggle_encrypt));
+        assert_eq!(
+            (protection(&compose, cx), shown_notes(&compose, cx)),
+            ((true, false), Vec::new())
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_made_while_a_draft_is_open_saves_the_protection_it_turns_on(cx: &mut TestAppContext) {
+        let (_directory, mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_lapsed_key(mail, cx);
+            to_ada(account)
+        })
+        .await;
+        let stored = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let id = compose.read(cx).draft.id;
+                let kept = mail.read(cx).store().draft(id).unwrap().unwrap();
+                (kept.encrypt, kept.sign)
+            })
+        };
+        cx.update(|cx| {
+            compose.update(cx, |compose, cx| {
+                compose.changed(cx);
+                compose.autosave(cx);
+            });
+        });
+        let before = stored(cx);
+        mail.update(cx, |mail, cx| ada_with_a_key(mail, true, cx));
+        cx.update(|cx| {
+            compose.update(cx, |compose, cx| {
+                compose.refresh_keys(cx);
+                compose.close(cx);
+            });
+        });
+        assert_eq!((before, stored(cx)), ((false, false), (true, true)));
     }
 
     #[gpui_kit::test]

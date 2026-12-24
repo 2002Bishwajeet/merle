@@ -92,8 +92,8 @@ data.
 
 `create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body` as
 plain text, and `markdown` sends it as HTML with a plain-text part made from that HTML, so neither
-part says what the other doesn't. A body that comes to over 2 MB of HTML, with its special
-characters escaped, or shows an image by a `cid:` the message doesn't hold, is refused. Instead of
+part says what the other doesn't. A body whose HTML, given or made from Markdown, is over
+128 KiB, or that shows an image by a `cid:` the message doesn't hold, is refused. Instead of
 `body` they take `html`, a small subset: headings, paragraphs, lists, tables, links, bold, italic,
 code, blockquotes and images by `cid:`, with `style` kept only for alignment and emphasis: no
 colours, sizes or offsets, so no style can hide text from the approval card. A `style`, a list's
@@ -181,6 +181,10 @@ and `retry_after_seconds`.
 ## Claude Code
 
 ```sh
+# macOS
+claude mcp add merle -- /Applications/Merle.app/Contents/MacOS/merle-mcp
+
+# Linux, installed from the .deb
 claude mcp add merle -- merle-mcp
 ```
 
@@ -196,4 +200,5 @@ In `claude_desktop_config.json`:
 }
 ```
 
-Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`.
+Use the full path to the binary as `command` when `merle-mcp` is not on `PATH`. On macOS that is
+`/Applications/Merle.app/Contents/MacOS/merle-mcp`, inside the app.

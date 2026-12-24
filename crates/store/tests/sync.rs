@@ -1761,6 +1761,26 @@ async fn watcher_replays_a_move_queued_while_it_watches() {
     );
 }
 
+#[tokio::test]
+async fn watcher_lists_the_folder_an_archive_made() {
+    let server = FakeServer::new("ada", "secret");
+    deliver(&server, "INBOX", [1]);
+    let fixture = open();
+    let mut app = Store::open(&fixture.path, &key()).unwrap();
+    let mut store = fixture.store;
+    woken_after_each_pass(&server, &mut store, |pass| {
+        (pass == 1).then(|| {
+            app.queue(ACCOUNT, &in_inbox(archive_action, &[1])).unwrap();
+            Wake::Replay
+        })
+    })
+    .await;
+    assert_eq!(
+        (uids(&store, "INBOX"), uids(&store, "Archive")),
+        (vec![], vec![1])
+    );
+}
+
 fn progress(mailbox: &str, done: usize, total: usize) -> SyncEvent {
     SyncEvent::Progress {
         mailbox: mailbox.into(),
@@ -4332,7 +4352,9 @@ fn trash_first_draft(store: &mut Store, open: Option<u64>) -> engine::Undo {
         mailbox: "Drafts".into(),
         ..inbox_messages(&[1])
     };
-    store.trash_drafts(ACCOUNT, &messages, "Trash", open).unwrap()
+    store
+        .trash_drafts(ACCOUNT, &messages, Some("Trash"), open)
+        .unwrap()
 }
 
 /// The subject of the new message being written that the next one goes on with.
@@ -4399,6 +4421,88 @@ async fn a_draft_whose_move_to_trash_the_server_refuses_is_back() {
     assert_eq!(
         (being_written(&store), held(&store)),
         (Some("Message 1".to_owned()), [1, 0])
+    );
+}
+
+#[tokio::test]
+async fn a_draft_trashed_without_a_trash_mailbox_is_back_only_when_the_server_refuses() {
+    for refused in [false, true] {
+        let server = server();
+        let mut store = open().store;
+        sync(&server, &mut store).await;
+        keep_and_save(&mut store, 1);
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        sync(&server, &mut store).await;
+        let copy = Messages {
+            mailbox: "Drafts".into(),
+            ..inbox_messages(&[1])
+        };
+        store.trash_drafts(ACCOUNT, &copy, None, None).unwrap();
+        let trashed = being_written(&store);
+        if refused {
+            server.fail_next("create_mailbox", refusal());
+        }
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        sync(&server, &mut store).await;
+        let linked = store
+            .draft_saved_as(ACCOUNT, UidValidity::new(1).unwrap(), uid(1))
+            .unwrap()
+            .is_some();
+        assert_eq!(
+            (
+                trashed,
+                being_written(&store),
+                linked,
+                drafts_on_server(&server).await.len()
+            ),
+            (
+                None,
+                refused.then(|| "Message 1".to_owned()),
+                refused,
+                usize::from(refused)
+            ),
+            "refused: {refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_draft_trashed_from_a_second_drafts_mailbox_is_linked_to_its_copy_there_once_undone() {
+    let server = server();
+    server.add_mailbox("Trash", Some(MailboxRole::Trash));
+    server.add_mailbox("Old Drafts", Some(MailboxRole::Drafts));
+    deliver(&server, "Old Drafts", [1]);
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let ada = Address {
+        name: None,
+        email: "ada@example.org".into(),
+    };
+    let copy = SavedDraft {
+        uid_validity: UidValidity::new(1).unwrap(),
+        uid: uid(1),
+    };
+    store
+        .adopt_draft(&LocalDraft::new(1, ACCOUNT, ada), copy)
+        .unwrap();
+    let messages = Messages {
+        mailbox: "Old Drafts".into(),
+        ..inbox_messages(&[1])
+    };
+    let undo = store
+        .trash_drafts(ACCOUNT, &messages, Some("Trash"), None)
+        .unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let trashed = being_written(&store);
+    store.undo(&undo).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let back = uids(&store, "Old Drafts");
+    let linked = store.draft_saved_as(ACCOUNT, copy.uid_validity, uid(back[0]));
+    assert_eq!(
+        (trashed, back, linked.unwrap().map(|draft| draft.id)),
+        (None, vec![2], Some(1))
     );
 }
 

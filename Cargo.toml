@@ -64,6 +64,11 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 
+# html5ever's serializer rescans the text after each character it escapes (#620); unoptimised,
+# memchr takes 37 s on the longest HTML an agent may write.
+[profile.dev.package.memchr]
+opt-level = 3
+
 # S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3

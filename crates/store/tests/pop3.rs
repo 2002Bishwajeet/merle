@@ -435,7 +435,7 @@ fn undoing_a_trashed_draft_on_a_pop3_account_brings_back_it_and_its_copy() {
         };
         store.queue(ACCOUNT, &save).unwrap();
         let copy = store.uids(mailbox(&store, MailboxRole::Drafts)).unwrap()[0].get();
-        let trashed = store.trash_drafts(ACCOUNT, &in_mailbox("Drafts", &[copy]), "Trash", None);
+        let trashed = store.trash_drafts(ACCOUNT, &in_mailbox("Drafts", &[copy]), Some("Trash"), None);
         undos.push(trashed.unwrap());
     }
     store.undo(&undos[1]).unwrap();
@@ -526,6 +526,7 @@ fn an_imap_account_has_no_local_mailbox_to_append_to() {
         name: "Sent".into(),
         delimiter: None,
         role: Some(MailboxRole::Sent),
+        spare_role: None,
         sync: None,
     };
     store.save_mailbox(AccountId(2), &sent).unwrap();
@@ -541,6 +542,7 @@ fn imap_accounts_still_queue_their_actions() {
         name: "INBOX".into(),
         delimiter: None,
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: Some(engine::SyncState {
             uid_validity: UidValidity::new(1).unwrap(),
             uid_next: uid(1),

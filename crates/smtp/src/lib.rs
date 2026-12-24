@@ -60,6 +60,13 @@ impl Smtp {
         })
     }
 
+    /// Logs in and closes the connection, which checks the server and the login without sending
+    /// anything.
+    pub async fn sign_in(&self) -> Result<()> {
+        self.connect().await?.abort().await;
+        Ok(())
+    }
+
     /// A connection, encrypted as the server asks and logged in.
     async fn connect(&self) -> Result<AsyncSmtpConnection> {
         let hello = ClientId::default();
@@ -574,6 +581,15 @@ mod tests {
         let commands = seen.recv().unwrap().commands;
         let plain = "AUTH PLAIN AGFkYUBleGFtcGxlLm9yZwBhcHAtcGFzc3dvcmQ=";
         assert!(commands.iter().any(|c| c == plain), "{commands:?}");
+    }
+
+    #[tokio::test]
+    async fn signing_in_sends_nothing_and_closes_the_connection() {
+        let (port, seen) = scripted(&[]);
+        let signed_in = Smtp::new(&server(port), &password()).unwrap().sign_in().await;
+        let commands = seen.recv().unwrap().commands;
+        let verbs: Vec<_> = commands.iter().filter_map(|c| c.split(' ').next()).collect();
+        assert_eq!((signed_in, verbs), (Ok(()), vec!["EHLO", "AUTH", "QUIT"]));
     }
 
     #[tokio::test]

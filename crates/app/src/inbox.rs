@@ -45,7 +45,7 @@ use mail_store::{AgentSend, FormerCategory, Order, Store, StoredMessage, ThreadR
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
-use crate::account_trouble::Fix;
+use crate::account_trouble::{Fix, Trouble};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
@@ -53,16 +53,16 @@ use crate::components::{
     Avatar, Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
     status_toast, toast_text, undo_toast, with_offer,
 };
-use crate::compose::{self, Closed, Compose, OpenKeySettings, Sent};
+use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
-    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NewestMessage,
+    NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread,
+    PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry,
+    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -190,6 +190,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
     ]);
 }
 
@@ -279,6 +280,7 @@ struct MailboxEntry {
     id: MailboxId,
     name: String,
     role: Option<MailboxRole>,
+    spare_role: Option<MailboxRole>,
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
     /// Whether sync has yet to fetch some of its older messages.
@@ -289,6 +291,11 @@ struct MailboxEntry {
 }
 
 impl MailboxEntry {
+    /// What it holds, as [`engine::Mailbox::purpose`] says; `role` is where mail is filed.
+    fn purpose(&self) -> Option<MailboxRole> {
+        self.role.or(self.spare_role)
+    }
+
     /// The role's name, whatever the server calls the mailbox ("Sent Items" is "Sent").
     fn label(&self) -> String {
         self.role
@@ -327,7 +334,8 @@ struct ServerResults {
 
 /// What [`UndoLast`] takes back.
 enum Undoable {
-    Change(Undo),
+    /// One gesture's changes, a batch for each account and mailbox.
+    Change(Vec<Undo>),
     /// The draft waiting out its undo-send window.
     Send(u64),
     /// The draft scheduled to be sent later.
@@ -799,7 +807,6 @@ impl Inbox {
                 }
                 _ => None,
             };
-            let collapsing = gone.is_some();
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
@@ -816,6 +823,9 @@ impl Inbox {
                     .collect();
                 (first, rows)
             });
+            let offset_makes_up_for = |at| drawn.as_ref().is_some_and(|&(first, _)| at < first);
+            let gone = gone.filter(|&(at, _)| !offset_makes_up_for(at));
+            let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows, days);
             list.delegate_mut().empty = empty;
             list.delegate_mut().outgoing = outgoing;
@@ -913,7 +923,7 @@ impl Inbox {
     fn role_of(&self, listing: &Listing) -> Option<MailboxRole> {
         match listing {
             Listing::Place(Place::Unified(role), _) => Some(*role),
-            Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.role,
+            Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.purpose(),
             _ => None,
         }
     }
@@ -1016,19 +1026,22 @@ impl Inbox {
         let accounts = self.mail.read(cx).accounts();
         let state = accounts.iter().find(|state| state.account.id == account);
         self.retrying = state
-            .filter(|state| matches!(state.status, Status::Offline | Status::Untrusted))
+            .filter(|state| {
+                matches!(
+                    state.status,
+                    Status::Offline | Status::Untrusted | Status::Stopped(_)
+                )
+            })
             .map(|state| (account, state.status.clone()));
         self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
     }
 
-    /// The first account listed whose sync is offline, or trying again after it was, whose
-    /// server can't prove who it is, or whose password the server refused.
+    /// The first account listed whose mail isn't coming, or that connects again because the user
+    /// asked.
     fn troubled_account<'a>(&self, cx: &'a App) -> Option<&'a AccountState> {
         self.mail.read(cx).accounts().iter().find(|state| {
-            (matches!(
-                state.status,
-                Status::Offline | Status::Untrusted | Status::LoginRefused
-            ) || self.tries_again(state.account.id))
+            (!matches!(state.status, Status::Syncing | Status::UpToDate)
+                || self.tries_again(state.account.id))
                 && self.lists_account(&self.listing, state.account.id)
         })
     }
@@ -1156,7 +1169,7 @@ impl Inbox {
 
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
-            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.role))
+            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.purpose()))
     }
 
     /// Whether the message is in Junk, or was marked junk where it is.
@@ -1467,6 +1480,7 @@ impl Inbox {
                     this.open_account_page(Purpose::Edit(account), window, cx);
                 }
                 SettingsEvent::FixAccount(account, fix) => this.fix_account(account, fix, window, cx),
+                SettingsEvent::AccountRemoved => this.forget_undo(window, cx),
             },
         ));
         self.settings = Some(settings);
@@ -1533,27 +1547,33 @@ impl Inbox {
     ) {
         match event {
             ListEvent::Select(_) => self.picked(window, cx),
-            ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
-                self.edit_scheduled(window, cx);
-            }
-            ListEvent::Confirm(_) => {
-                let marking = self.list.read(cx).delegate().checked_count() > 0;
-                if !marking {
-                    self.opened = None;
-                }
-                self.show_selected(cx);
-                if !marking && self.opens_as_draft(cx) {
-                    self.edit_draft(&EditDraft, window, cx);
-                    return;
-                }
-                if !marking {
-                    self.uncover_reader(window, cx);
-                }
-                self.open_reader(window, cx);
-                self.mark_shown_read(window, cx);
-            }
+            ListEvent::Confirm(_) => self.open_selected(window, cx),
             ListEvent::Cancel => self.show_selected(cx),
         }
+    }
+
+    /// Opens the selected row, as Enter or a click asks: a thread at its newest message, whatever
+    /// message of it was shown. A click with a modifier only marks rows, and leaves that message.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.edit_scheduled(window, cx);
+            return;
+        }
+        let modifiers = window.modifiers();
+        if !modifiers.shift && !modifiers.secondary(cx) {
+            self.opened = None;
+        }
+        self.show_selected(cx);
+        let marking = self.list.read(cx).delegate().checked_count() > 0;
+        if !marking && self.opens_as_draft(cx) {
+            self.edit_draft(&EditDraft, window, cx);
+            return;
+        }
+        if !marking {
+            self.uncover_reader(window, cx);
+        }
+        self.open_reader(window, cx);
+        self.mark_shown_read(window, cx);
     }
 
     /// Opens the list row after the selected one, or with `next` false the one before it, leaving
@@ -1629,6 +1649,7 @@ impl Inbox {
                 self.mark_shown_read(window, cx);
             }
             &ReaderEvent::Step { next } => self.step(next, window, cx),
+            ReaderEvent::Newest => self.open_selected(window, cx),
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
                 let saved = self
                     .mail
@@ -1638,7 +1659,19 @@ impl Inbox {
                 }
             }
             ReaderEvent::Unsubscribe { key, sender, how } => {
-                unsubscribe::confirm(self.mail.clone(), *key, sender.clone(), how.clone(), window, cx);
+                let this = cx.weak_entity();
+                let asked = move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.forget_undo(window, cx)).ok();
+                };
+                unsubscribe::confirm(
+                    self.mail.clone(),
+                    *key,
+                    sender.clone(),
+                    how.clone(),
+                    asked,
+                    window,
+                    cx,
+                );
             }
             &ReaderEvent::NotJunk(key) => {
                 let message = self.mail.read(cx).store().message_at(key.mailbox, key.uid);
@@ -1867,27 +1900,48 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Undo> {
-        let has_role = |name: &str, role| {
-            self.mailboxes.iter().any(|mailbox| {
-                mailbox.account == account && mailbox.name == name && mailbox.role == Some(role)
-            })
+        let named = |name: &str| {
+            let mut of_account = self.mailboxes.iter().filter(|mailbox| mailbox.account == account);
+            of_account
+                .find(|mailbox| mailbox.name == name)
+                .map(|mailbox| mailbox.id)
         };
-        let open = self.compose.as_ref().map(|open| open.read(cx).draft_id());
-        let queued = match action {
-            MailAction::Move { messages, to }
-                if has_role(&messages.mailbox, MailboxRole::Drafts) && has_role(to, MailboxRole::Trash) =>
-            {
-                self.mail
-                    .update(cx, |mail, cx| mail.trash_drafts(account, messages, to, open, cx))
+        let trashed = match action {
+            MailAction::Move { messages, to } if named(to).is_some_and(|to| self.is_trash(to)) => {
+                Some((messages, Some(to.as_str())))
             }
-            _ => self.mail.update(cx, |mail, cx| mail.queue(account, action, cx)),
+            MailAction::Trash { messages } => Some((messages, None)),
+            _ => None,
         };
+        let from_drafts = trashed
+            .filter(|(messages, _)| named(&messages.mailbox).is_some_and(|mailbox| self.in_drafts(mailbox)));
+        let open = self.compose.as_ref().map(|open| open.read(cx).draft_id());
+        let queued = self.mail.update(cx, |mail, cx| match from_drafts {
+            Some((messages, trash)) => mail.trash_drafts(account, messages, trash, open, cx),
+            None => mail.queue(account, action, cx),
+        });
         queued
             .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
             .ok()
     }
 
-    /// Queues `actions`, and offers to undo them with a toast saying `done` when there is one.
+    /// Queues `action`, which offers no undo, so [`UndoLast`] no longer reaches what came before it.
+    /// Returns whether it was queued.
+    fn queue_for_good(
+        &mut self,
+        account: AccountId,
+        action: &MailAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let queued = self.queue(account, action, window, cx).is_some();
+        if queued {
+            self.forget_undo(window, cx);
+        }
+        queued
+    }
+
+    /// Queues `actions`, one gesture, and offers to undo them all with one toast saying `done`.
     fn queue_all(
         &mut self,
         actions: Vec<(AccountId, MailAction)>,
@@ -1895,21 +1949,30 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let single = actions.len() == 1;
+        let mut undos = Vec::new();
+        let mut undo_needs_a_folder_still_to_be_made = false;
         for (account, action) in actions {
-            let undo = self.queue(account, &action, window, cx);
-            if let (true, Some(undo)) = (single, undo) {
-                self.offer_undo(Undoable::Change(undo), done.to_owned(), window, cx);
-            }
+            let Some(undo) = self.queue(account, &action, window, cx) else {
+                continue;
+            };
+            undo_needs_a_folder_still_to_be_made |=
+                matches!(action, MailAction::Archive { .. } | MailAction::Trash { .. });
+            undos.push(undo);
+        }
+        if undo_needs_a_folder_still_to_be_made {
+            self.forget_undo(window, cx);
+            push_status(window, done.to_owned(), cx);
+        } else if !undos.is_empty() {
+            self.offer_undo(Undoable::Change(undos), done.to_owned(), window, cx);
         }
     }
 
-    /// Queues a move of each batch of `targets` to the mailbox `destination` names for its
-    /// account, or says why it can't be made.
+    /// Queues the action `filing` files each batch of `targets` with, or says why it can't be
+    /// made.
     fn move_targets(
         &mut self,
         targets: Vec<Target>,
-        destination: impl Fn(&Self, AccountId) -> Result<String, String>,
+        filing: impl Fn(&Self, AccountId, Messages) -> Result<MailAction, String>,
         verb: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1924,9 +1987,9 @@ impl Inbox {
         let mut moves = Vec::new();
         let mut already = None;
         for (account, messages) in batches {
-            match destination(self, account) {
-                Ok(to) if to == messages.mailbox => already = Some(to),
-                Ok(to) => moves.push((account, MailAction::Move { messages, to })),
+            match filing(self, account, messages) {
+                Ok(MailAction::Move { messages, to }) if to == messages.mailbox => already = Some(to),
+                Ok(action) => moves.push((account, action)),
                 Err(problem) if problems.contains(&problem) => {}
                 Err(problem) => problems.push(problem),
             }
@@ -1979,14 +2042,23 @@ impl Inbox {
         })
     }
 
+    /// Leaves [`UndoLast`] nothing to take back.
+    fn forget_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_undo = None;
+        self.send_window = None;
+        dismiss_undo_toast(window, cx);
+    }
+
     fn undo_last(&mut self, _: &UndoLast, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.last_undo.take() else {
             return;
         };
-        self.send_window = None;
-        dismiss_undo_toast(window, cx);
+        self.forget_undo(window, cx);
         let undone = match last {
-            Undoable::Change(undo) => self.mail.update(cx, |mail, cx| mail.undo(&undo, cx)),
+            Undoable::Change(undos) => self.mail.update(cx, |mail, cx| {
+                let undone = undos.iter().map(|undo| mail.undo(undo, cx));
+                undone.fold(Ok(()), Result::and)
+            }),
             Undoable::Send(draft) | Undoable::Scheduled(draft) => {
                 match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
                     Ok(Some(draft)) => {
@@ -2070,19 +2142,21 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let destination = |this: &Self, account| {
-            this.mailboxes
-                .iter()
-                .find(|mailbox| mailbox.account == account && mailbox.role == Some(role))
-                .map(|mailbox| mailbox.name.clone())
-                .ok_or_else(|| format!("This account has no {} mailbox.", role_name(role)))
+        let filing = |this: &Self, account, messages| match (this.folder_for(account, role), role) {
+            (Some(mailbox), _) => Ok(MailAction::Move {
+                messages,
+                to: mailbox.name.clone(),
+            }),
+            (None, MailboxRole::Archive) => Ok(MailAction::Archive { messages }),
+            (None, MailboxRole::Trash) => Ok(MailAction::Trash { messages }),
+            (None, _) => Err(format!("This account has no {} mailbox.", role_name(role))),
         };
         let done = match role {
             MailboxRole::Archive => "Archived",
             MailboxRole::Inbox => "Moved to Inbox",
             _ => "Moved to Trash",
         };
-        self.move_targets(targets, destination, done, window, cx);
+        self.move_targets(targets, filing, done, window, cx);
     }
 
     /// Moves the marked threads, or the selected one, to `to`.
@@ -2112,11 +2186,14 @@ impl Inbox {
         let Some(to) = self.account_of(to).cloned() else {
             return;
         };
-        let destination = |_: &Self, account| match account == to.account {
-            true => Ok(to.name.clone()),
+        let filing = |_: &Self, account, messages| match account == to.account {
+            true => Ok(MailAction::Move {
+                messages,
+                to: to.name.clone(),
+            }),
             false => Err("Mail can't move to another account.".to_owned()),
         };
-        self.move_targets(targets, destination, "Moved", window, cx);
+        self.move_targets(targets, filing, "Moved", window, cx);
     }
 
     fn open_move_picker(&mut self, _: &MoveTo, window: &mut Window, cx: &mut Context<Self>) {
@@ -2219,6 +2296,7 @@ impl Inbox {
         let from = match moved {
             Ok(from) => from,
             Err(error) => {
+                self.forget_undo(window, cx);
                 window.push_notification(format!("That didn't work: {error}"), cx);
                 return;
             }
@@ -2332,7 +2410,7 @@ impl Inbox {
         if self.holds_junk(row.mailbox) {
             return vec![RowButton::NotJunk, RowButton::Delete];
         }
-        match self.account_of(row.mailbox).and_then(|mailbox| mailbox.role) {
+        match self.account_of(row.mailbox).and_then(MailboxEntry::purpose) {
             Some(MailboxRole::Trash) => vec![RowButton::MoveToInbox, RowButton::DeleteForever],
             Some(MailboxRole::Drafts) => vec![RowButton::Delete],
             Some(MailboxRole::Archive) => {
@@ -2370,6 +2448,7 @@ impl Inbox {
             return;
         };
         let mut read = Vec::new();
+        let mut actions = Vec::new();
         for mailbox in self.listed_mailboxes(place) {
             let mail = self.mail.read(cx);
             let uids = match category {
@@ -2395,9 +2474,10 @@ impl Inbox {
                     mode: StoreMode::Add,
                     flags: seen(),
                 };
-                self.queue(account, &action, window, cx);
+                actions.push((account, action));
             }
         }
+        self.queue_all(actions, "Marked all as read", window, cx);
         crate::desktop::read(&read, cx);
     }
 
@@ -2521,7 +2601,7 @@ impl Inbox {
                             let mut queued = false;
                             for (account, messages) in doomed {
                                 let delete = MailAction::Delete { messages };
-                                queued |= this.queue(account, &delete, window, cx).is_some();
+                                queued |= this.queue_for_good(account, &delete, window, cx);
                             }
                             if queued {
                                 push_status(window, format!("Deleted {messages}"), cx);
@@ -2537,12 +2617,29 @@ impl Inbox {
 
     fn in_drafts(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
-            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Drafts))
+            .is_some_and(|mailbox| mailbox.purpose() == Some(MailboxRole::Drafts))
     }
 
     fn is_trash(&self, mailbox: MailboxId) -> bool {
-        self.account_of(mailbox)
-            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Trash))
+        self.account_of(mailbox).is_some_and(|mailbox| {
+            mailbox.purpose() == Some(MailboxRole::Trash)
+                || self
+                    .folder_for(mailbox.account, MailboxRole::Trash)
+                    .is_some_and(|trash| trash.id == mailbox.id)
+        })
+    }
+
+    /// The mailbox of `account` for `role`: the one with it, or with none, the one that takes it
+    /// by its name once the folders are listed again, as a store from an older version has.
+    fn folder_for(&self, account: AccountId, role: MailboxRole) -> Option<&MailboxEntry> {
+        let of_account = || self.mailboxes.iter().filter(|m| m.account == account);
+        of_account().find(|m| m.role == Some(role)).or_else(|| {
+            role.usual_names().iter().find_map(|name| {
+                of_account().find(|m| {
+                    m.purpose().is_none() && m.uid_validity.is_some() && m.name.eq_ignore_ascii_case(name)
+                })
+            })
+        })
     }
 
     /// The Trash mailboxes the list shows, or none when it shows anything else.
@@ -2707,9 +2804,13 @@ impl Inbox {
             subject,
         );
         match snoozed {
-            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+            Err(error) => {
+                self.forget_undo(window, cx);
+                window.push_notification(format!("That didn't work: {error}"), cx);
+            }
             // Undo would wake a thread snoozed again rather than give it its former time.
             Ok(()) if snoozed_again => {
+                self.forget_undo(window, cx);
                 push_status(window, done, cx);
             }
             Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
@@ -2725,6 +2826,9 @@ impl Inbox {
     }
 
     fn unsnooze_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        if !targets.is_empty() {
+            self.forget_undo(window, cx);
+        }
         for (row, account, _) in targets {
             let unsnoozed = self
                 .mail
@@ -2745,25 +2849,22 @@ impl Inbox {
 
     /// Takes the selected scheduled message back from being sent and opens it to edit.
     fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((draft, _)) = self.selected_scheduled(cx) else {
-            return;
-        };
-        match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
+        if let Some((draft, _)) = self.selected_scheduled(cx) {
+            self.edit_handed_over(draft.id, window, cx);
+        }
+    }
+
+    /// Takes `draft` back from being sent and opens it to edit, unless it is on its way.
+    fn edit_handed_over(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
             Ok(Some(draft)) => {
-                self.forget_scheduled_undo(draft.id, window, cx);
+                self.forget_undo(window, cx);
                 self.refresh(window, cx);
                 self.open_compose(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
             }
             Ok(None) => window.push_notification("It's already on its way.", cx),
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
-        }
-    }
-
-    fn forget_scheduled_undo(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.last_undo, Some(Undoable::Scheduled(id)) if id == draft) {
-            self.last_undo = None;
-            dismiss_undo_toast(window, cx);
         }
     }
 
@@ -2797,7 +2898,7 @@ impl Inbox {
                             .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
                         match deleted {
                             Ok(true) => {
-                                this.forget_scheduled_undo(id, window, cx);
+                                this.forget_undo(window, cx);
                                 this.refresh(window, cx);
                             }
                             Ok(false) => window.push_notification("It's already on its way.", cx),
@@ -2879,10 +2980,16 @@ impl Inbox {
         })
     }
 
-    fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a new message in the place of what is shown, Settings and the account page included,
+    /// but not over the first launch.
+    pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
         let Some(account) = self.sending_account(cx) else {
             return;
         };
+        self.leave_settings(cx);
         self.close_compose(cx);
         let draft = self.mail.update(cx, |mail, _| {
             if let Some(draft) = mail.draft_for(account, None) {
@@ -2961,7 +3068,8 @@ impl Inbox {
     }
 
     /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
-    /// else a draft made from the message, whose next save replaces it on the server.
+    /// taken back first if it waits to be sent, else a draft made from the message, whose next
+    /// save replaces it on the server.
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
@@ -2970,9 +3078,16 @@ impl Inbox {
             window.push_notification("Only a message in Drafts can be edited.", cx);
             return;
         };
+        if let InDrafts::Kept(draft) = &copy
+            && draft.sending
+        {
+            self.edit_handed_over(draft.id, window, cx);
+            return;
+        }
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        let copy = match copy {
+        // Closing the pane may have just kept newer typing in this very draft.
+        let copy = match mail.in_drafts(key).unwrap_or(copy) {
             InDrafts::Kept(draft) => {
                 self.open_compose(*draft, window, cx);
                 return;
@@ -3069,6 +3184,9 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
                 this.on_sent(*sent, window, cx);
             }),
+            cx.subscribe_in(&compose, window, |this, _, _: &Discarded, window, cx| {
+                this.forget_undo(window, cx);
+            }),
             cx.subscribe_in(&compose, window, |this, _, _: &OpenKeySettings, window, cx| {
                 this.show_settings_at(Area::Encryption, window, cx);
             }),
@@ -3131,7 +3249,7 @@ impl Inbox {
     /// The shown mailbox when it is one the user made: a special one can't be renamed or deleted.
     fn current_folder(&self) -> Option<&MailboxEntry> {
         self.account_of(self.current_mailbox()?)
-            .filter(|mailbox| mailbox.role.is_none() && mailbox.name != "INBOX")
+            .filter(|mailbox| mailbox.purpose().is_none() && mailbox.name != "INBOX")
     }
 
     /// Asks for a folder name in a dialog and, once it is acceptable, hands it to `done`.
@@ -3205,7 +3323,7 @@ impl Inbox {
     fn new_folder_in(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.folder_names(account);
         let create = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
-            this.queue(
+            this.queue_for_good(
                 account,
                 &MailAction::CreateMailbox { name: name.clone() },
                 window,
@@ -3246,7 +3364,7 @@ impl Inbox {
         let rename = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
             let to = bulk::renamed(&from, delimiter, &name);
             if to != from {
-                this.queue(
+                this.queue_for_good(
                     account,
                     &MailAction::RenameMailbox {
                         from: from.clone(),
@@ -3303,7 +3421,7 @@ impl Inbox {
                     let (this, name) = (this.clone(), name.clone());
                     window.defer(cx, move |window, cx| {
                         this.update(cx, |this, cx| {
-                            this.queue(account, &MailAction::DeleteMailbox { name }, window, cx);
+                            this.queue_for_good(account, &MailAction::DeleteMailbox { name }, window, cx);
                         })
                         .ok();
                     });
@@ -4061,13 +4179,16 @@ impl Inbox {
         )
     }
 
-    /// The strip while an account listed is offline, with Retry, or its password was refused, with a
-    /// button to the page for a new one (docs/DESIGN.md, "States"). It names the account or its server
-    /// when the list holds others' mail too.
+    /// The strip while the mail of an account listed isn't coming: offline or stopped, with Retry,
+    /// or short of a password, with a button to the page that gives it one (docs/DESIGN.md,
+    /// "States"). It names the account or its server when the list holds others' mail too.
     fn render_sync_strip(&self, cx: &mut Context<Self>) -> Option<SyncStrip> {
         let state = self.troubled_account(cx)?;
-        let (account, refused) = (state.account.id, state.status == Status::LoginRefused);
-        let detail = state.status_line();
+        let account = state.account.id;
+        let detail = match state.status {
+            Status::Stopped(_) => Trouble::of(state).map(|trouble| trouble.text.to_string()),
+            _ => state.status_line(),
+        };
         let several = self
             .mail
             .read(cx)
@@ -4076,7 +4197,14 @@ impl Inbox {
             .filter(|state| self.lists_account(&self.listing, state.account.id))
             .count()
             > 1;
-        if refused {
+        let open_page = |id: &'static str, label: &'static str, purpose: Purpose| {
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_account_page(purpose, window, cx);
+                }))
+        };
+        if state.status == Status::LoginRefused {
             let (sentence, label) = match (state.account.oauth, several) {
                 (Some(provider), _) => (
                     format!("{} refused the sign-in", provider.name()),
@@ -4088,26 +4216,39 @@ impl Inbox {
                 ),
                 (None, false) => ("The server refused the password".to_owned(), "Update password"),
             };
-            let button = Button::new("update-password").label(label).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.open_account_page(Purpose::Renew(account), window, cx);
-                },
-            ));
+            let button = open_page("update-password", label, Purpose::Renew(account));
+            return Some(SyncStrip::refused(sentence, button).detail(detail));
+        }
+        if state.status == Status::NoPassword {
+            let sentence = match (state.account.oauth, several) {
+                (Some(provider), true) => {
+                    format!("{} is not signed in at {}", state.label(), provider.name())
+                }
+                (None, true) => format!("No password saved for {}", state.label()),
+                (_, false) => state.status_line()?,
+            };
+            let button = open_page("edit-account", "Edit account", Purpose::Edit(account));
             return Some(SyncStrip::refused(sentence, button).detail(detail));
         }
         let trying = state.status == Status::Syncing;
         let status = self.retrying.as_ref().filter(|_| trying);
         let status = status.map_or(&state.status, |(_, status)| status);
-        let sentence = match (status, several) {
-            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
-            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
-            (_, false) => "Offline. Your changes are kept.".to_owned(),
-        };
         let button = Button::new("retry-sync")
             .label(if trying { "Trying\u{2026}" } else { "Retry" })
             .disabled(trying)
             .on_click(cx.listener(move |this, _, _, cx| this.retry(account, cx)));
-        Some(SyncStrip::offline(sentence, button).detail(detail))
+        let sentence = match (status, several) {
+            (Status::Stopped(error), false) => format!("Sync stopped: {error}"),
+            (Status::Stopped(error), true) => format!("{} stopped syncing: {error}", state.label()),
+            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
+            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
+            (_, false) => "Offline. Your changes are kept.".to_owned(),
+        };
+        let strip = match status {
+            Status::Stopped(_) => SyncStrip::stopped(sentence, button),
+            _ => SyncStrip::offline(sentence, button),
+        };
+        Some(strip.detail(detail))
     }
 
     /// Where "Search on server" stands for the search typed, unless it hasn't been asked for.
@@ -4564,7 +4705,10 @@ impl Inbox {
         };
         self.agent_scroll = ScrollHandle::new();
         let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
-            Ok(()) => "Rejected. The agent is told it wasn't sent.".to_owned(),
+            Ok(()) => {
+                self.forget_undo(window, cx);
+                "Rejected. The agent is told it wasn't sent.".to_owned()
+            }
             Err(error) => format!("That didn't work: {error}."),
         };
         self.preview_agent_send(cx);
@@ -5286,6 +5430,7 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 account,
                 id,
                 role: mailbox.role,
+                spare_role: mailbox.spare_role,
                 delimiter: mailbox.delimiter,
                 uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
                 history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
@@ -5325,13 +5470,17 @@ fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow,
 }
 
 /// Which row drawn holds the list in place, and where it is listed now, from where each row drawn is
-/// now: the first with another of them still right under it. One that moved alone, as a thread
-/// does when a reply arrives, has none.
+/// now: the first of the longest run still listed one right under another. Replies lift threads to
+/// the top, sometimes a few together, so of runs as long it is the one listed furthest down.
 fn steady_row(now: &[Option<usize>]) -> Option<(usize, usize)> {
-    let listed = || now.iter().enumerate().filter_map(|(at, row)| Some((at, (*row)?)));
-    listed()
-        .find(|&(at, row)| now[at..].contains(&Some(row + 1)))
-        .or_else(|| listed().next())
+    let run = |at: usize, first: usize| {
+        let rows = now[at..].iter().flatten();
+        rows.fold(first, |next, &row| if row == next { next + 1 } else { next }) - first
+    };
+    now.iter()
+        .enumerate()
+        .filter_map(|(at, row)| Some((at, (*row)?)))
+        .max_by_key(|&(at, row)| (run(at, row), row))
 }
 
 /// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
@@ -5355,7 +5504,7 @@ mod tests {
     use crate::onboarding::Step as OnboardingStep;
 
     #[test]
-    fn rows_gained_above_follow_the_rows_drawn_that_stayed_together() {
+    fn rows_gained_above_follow_the_longest_run_of_rows_drawn() {
         let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
         assert_eq!(
             (
@@ -5364,8 +5513,9 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0.)
         );
     }
 
@@ -5648,6 +5798,55 @@ mod tests {
             answers.push((held, answer.is_some(), answer == Some(41)));
         }
         assert_eq!(answers, [([0, 1], true, false), ([1, 0], true, true)]);
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_a_draft_takes_it_along_whatever_the_folders_are_marked(cx: &mut TestAppContext) {
+        let folders = [
+            ("no Trash", MailboxRole::Trash, None),
+            ("an unmarked Trash", MailboxRole::Trash, Some(None)),
+            (
+                "a second Drafts",
+                MailboxRole::Drafts,
+                Some(Some(MailboxRole::Drafts)),
+            ),
+        ];
+        for (case, role, spare_role) in folders {
+            let (demo, original, _) = a_reply_in_drafts(cx, 41).await;
+            let folder = demo.mailbox(cx, role);
+            demo.mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.id;
+                let store = mail.store_mut();
+                match spare_role {
+                    None => store.remove_mailbox(folder).unwrap(),
+                    Some(spare_role) => {
+                        let stored = store.mailboxes(account).unwrap();
+                        let (_, stored) = stored.into_iter().find(|(id, _)| *id == folder).unwrap();
+                        let marked = engine::Mailbox {
+                            role: None,
+                            spare_role,
+                            ..stored
+                        };
+                        store.save_mailbox(account, &marked).unwrap();
+                    }
+                }
+                cx.emit(MailEvent::Changed);
+            });
+            cx.run_until_parked();
+            demo.run(cx, &select_first);
+            demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+            let queued = cx.update(|cx| {
+                let mail = demo.mail.read(cx);
+                let account = mail.accounts()[0].account.id;
+                mail.store().next_action(account).unwrap().is_some()
+            });
+            let answer = answered_with(&demo, cx, original);
+            assert_eq!(
+                (queued, answer.is_some(), answer == Some(41)),
+                (true, true, false),
+                "{case}"
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -6108,6 +6307,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn open_settings_beside_a_lapsed_key_leads_to_encryption_and_a_new_key_clears_the_note(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 0).await;
+        let owner = demo.mail.update(cx, |mail, _| {
+            let owner = mail.accounts()[0].account.identities.default_identity().address();
+            mail_pgp::testing::TestKey::new(&[&owner.email])
+                .certify(1, Some(10))
+                .save(&mut crate::openpgp::Keys(mail.store_mut()));
+            owner
+        });
+        demo.press(cx, "c");
+        let state = |cx: &mut TestAppContext| {
+            let noted = cx
+                .update_window(demo.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("compose-key-note").is_some()
+                })
+                .unwrap();
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let area = inbox.settings().map(|settings| settings.read(cx).area());
+                (inbox.compose().map(Entity::entity_id), area, noted)
+            })
+        };
+        let (draft, _, lapsed) = state(cx);
+        click(&demo, cx, "compose-key-settings");
+        let (_, area, _) = state(cx);
+        demo.mail.update(cx, |mail, _| mail.generate_key(&owner).unwrap());
+        demo.press(cx, "escape");
+        assert_eq!((lapsed, area), (true, Some(Area::Encryption)));
+        assert_eq!((draft.is_some(), state(cx)), (true, (draft, None, false)));
+    }
+
+    #[gpui_kit::test]
     async fn search_on_server_adds_25_messages_from_each_account_at_a_time_after_the_local_ones(
         cx: &mut TestAppContext,
     ) {
@@ -6516,12 +6750,14 @@ mod tests {
                 })
             });
             let (window, inbox) = opening.await.expect("open the inbox window");
-            Demo {
+            let demo = Demo {
                 _directory: directory,
                 mail,
                 window,
                 inbox,
-            }
+            };
+            set_status(&demo, cx, Status::UpToDate);
+            demo
         }
 
         /// Runs `step` in the window and answers with the rows listed afterwards.
@@ -6751,6 +6987,124 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn archive_and_delete_without_their_folders_queue_actions_that_make_them(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let roles = [MailboxRole::Archive, MailboxRole::Trash];
+        let folders = roles.map(|role| demo.mailbox(cx, role));
+        demo.mail.update(cx, |mail, cx| {
+            for folder in folders {
+                mail.store_mut().remove_mailbox(folder).unwrap();
+            }
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        let take_queued = |cx: &mut TestAppContext| {
+            demo.mail.update(cx, |mail, _| {
+                let account = mail.accounts()[0].account.id;
+                let queued = mail.store().next_action(account).unwrap()?;
+                mail.store_mut().dequeue(queued.id).unwrap();
+                Some(queued.action)
+            })
+        };
+        let listed = demo.run(cx, &select_first);
+        demo.press(cx, "e");
+        let archived = take_queued(cx);
+        demo.run(cx, &select_first);
+        demo.press(cx, "#");
+        let deleted = take_queued(cx);
+        let undo = cx.update(|cx| demo.inbox.read(cx).last_undo.is_some());
+        assert!(
+            matches!(archived, Some(MailAction::Archive { .. })),
+            "{archived:?}"
+        );
+        assert!(matches!(deleted, Some(MailAction::Trash { .. })), "{deleted:?}");
+        assert_eq!((demo.run(cx, &|_, _, _| {}), undo), (listed - 2, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_second_folder_marked_sent_drafts_or_trash_acts_as_the_first(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        let roles = [MailboxRole::Sent, MailboxRole::Drafts, MailboxRole::Trash];
+        let seconds = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let seconds = roles.map(|role| {
+                let second = engine::Mailbox {
+                    name: format!("Second {}", role_name(role)),
+                    delimiter: Some('/'),
+                    role: None,
+                    spare_role: Some(role),
+                    sync: Some(engine::SyncState {
+                        uid_validity: UidValidity::new(9).unwrap(),
+                        uid_next: Uid::new(2).unwrap(),
+                        message_count: 0,
+                        highest_modseq: None,
+                    }),
+                };
+                store.save_mailbox(account, &second).unwrap()
+            });
+            cx.emit(MailEvent::Changed);
+            seconds.map(|mailbox| engine::MailKey {
+                account,
+                mailbox,
+                uid: Uid::new(1).unwrap(),
+            })
+        });
+        cx.run_until_parked();
+        for (role, key) in roles.into_iter().zip(seconds) {
+            demo.run(cx, &|inbox, window, cx| {
+                inbox.select(Place::Mailbox(key.mailbox), window, cx);
+            });
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let drafts = role == MailboxRole::Drafts;
+                assert_eq!(inbox.role_of(&inbox.listing), Some(role));
+                assert!(inbox.current_folder().is_none(), "{role:?} can be renamed");
+                assert_eq!(inbox.in_drafts(key.mailbox), drafts);
+                assert_eq!(demo.mail.read(cx).in_drafts(key).is_some(), drafts);
+                assert_eq!(inbox.is_trash(key.mailbox), role == MailboxRole::Trash);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn delete_in_a_trash_stored_without_its_role_asks_before_deleting(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let stored = store.mailboxes(account).unwrap();
+            let (_, stored) = stored.into_iter().find(|(id, _)| *id == trash).unwrap();
+            let unlabelled = engine::Mailbox { role: None, ..stored };
+            store.save_mailbox(account, &unlabelled).unwrap();
+            let binned = engine::MessageSummary {
+                uid: Uid::new(1).unwrap(),
+                flags: engine::Flags::default(),
+                envelope: engine::Envelope::default(),
+                modseq: None,
+            };
+            store.add_messages(trash, &[binned]).unwrap();
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        demo.run(cx, &|inbox, window, cx| {
+            let trash = inbox.mailboxes.iter().find(|mailbox| mailbox.name == "Trash");
+            inbox.select(Place::Mailbox(trash.unwrap().id), window, cx);
+        });
+        let listed = demo.run(cx, &select_first);
+        demo.press(cx, "#");
+        let asked = cx
+            .update_window(demo.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        let queued = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            mail.store().next_action(mail.accounts()[0].account.id).unwrap()
+        });
+        assert_eq!((listed, asked, queued.is_none()), (1, true, true));
+    }
+
+    #[gpui_kit::test]
     async fn junk_in_a_rows_context_menu_moves_that_row(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let [all, junk] = demo.held(cx, INBOX_AND_JUNK);
@@ -6942,6 +7296,7 @@ mod tests {
                 name: "Projects".into(),
                 delimiter: Some('/'),
                 role: None,
+                spare_role: None,
                 sync,
             };
             let store = mail.store_mut();
@@ -7113,6 +7468,148 @@ mod tests {
         );
     }
 
+    fn set_status(demo: &Demo, cx: &mut TestAppContext, status: Status) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.set_status(account, status);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The labels of the strip and of its button `button`, if the strip shows.
+    fn strip_and_button(
+        window: gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+        button: &'static str,
+    ) -> Option<(String, String)> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let strip = window.try_find("sync-strip")?;
+            let label = |found: gpui_kit::test::ElementSnapshot| found.label().map(str::to_owned);
+            Some((label(strip)?, label(window.try_find(button)?)?))
+        })
+        .unwrap()
+    }
+
+    fn labels(strip: &str, button: &str) -> (String, String) {
+        (strip.to_owned(), button.to_owned())
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_without_a_password_has_a_strip_whose_button_edits_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::NoPassword);
+        let shown = strip_and_button(demo.window, cx, "edit-account");
+        cx.update_window(demo.window, |_, window, cx| window.click("edit-account", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let title = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("page-title")
+            })
+            .unwrap();
+        let title = title.expect("the account's page");
+        assert_eq!(
+            (shown, title.label()),
+            (
+                Some(labels("No password saved, so nothing syncs.", "Edit account")),
+                Some("Edit account")
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_stopped_sync_has_a_strip_that_says_what_failed_with_retry(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        let shown = strip_and_button(demo.window, cx, "retry-sync");
+        cx.update_window(demo.window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        // There is no password to start again with, which Retry finds out.
+        let retried = strip_and_button(demo.window, cx, "edit-account");
+        assert_eq!(
+            (shown, retried),
+            (
+                Some(labels("Sync stopped: disk full", "Retry")),
+                Some(labels("No password saved, so nothing syncs.", "Edit account"))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_strip_of_a_stopped_or_passwordless_account_leaves_once_it_syncs(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let id = crate::demo::seed(&mut store, 3).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = silent.local_addr().unwrap().port();
+        store.save_account(&account).unwrap();
+        drop(store);
+        profile
+            .passwords
+            .set(&account.host, &account.username, "secret")
+            .unwrap();
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the inbox window");
+        let report = |cx: &mut TestAppContext, status| {
+            mail.update(cx, |mail, cx| {
+                mail.set_status(id, status);
+                mail.reload(cx);
+            });
+            cx.run_until_parked();
+        };
+        let synced = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, cx| mail.report_sync(id, SyncEvent::Watching, cx));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("sync-strip").is_none()
+            })
+            .unwrap()
+        };
+        report(cx, Status::NoPassword);
+        let passwordless = strip_and_button(window, cx, "edit-account").is_some();
+        let after_password = synced(cx);
+        report(cx, Status::Stopped("disk full".into()));
+        cx.update_window(window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let trying = strip_and_button(window, cx, "retry-sync");
+        let after_retry = synced(cx);
+        drop(silent);
+        assert_eq!(
+            (passwordless, after_password, trying, after_retry),
+            (
+                true,
+                true,
+                Some(labels("Sync stopped: disk full", "Trying\u{2026}")),
+                true
+            )
+        );
+    }
+
     fn select_first(inbox: &mut Inbox, window: &mut Window, cx: &mut Context<Inbox>) {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
@@ -7212,6 +7709,159 @@ mod tests {
             compose.read(cx).draft(cx).id
         });
         assert_eq!((scheduled, after_edit, editing), (1, 0, draft.id));
+    }
+
+    /// Keeps a draft to Grace whose save on the server is the one message in Drafts.
+    fn saved_draft(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, _| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let mailboxes = store.mailboxes(account).unwrap();
+            let (_, mailbox) = mailboxes.into_iter().find(|(id, _)| *id == drafts).unwrap();
+            let copy = engine::SavedDraft {
+                uid_validity: mailbox.sync.unwrap().uid_validity,
+                uid: Uid::new(1).unwrap(),
+            };
+            let draft = kept_draft(41, account, "Lunch on Friday");
+            store.put_draft(&draft).unwrap();
+            store.draft_saved(account, 0, draft.id, &[copy]).unwrap();
+            let envelope = engine::Envelope {
+                subject: Some(draft.subject.clone()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            };
+            let saved = crate::mail::tests::summary(1, envelope);
+            let ids = store.add_messages(drafts, &[saved]).unwrap();
+            let raw = b"From: demo1@example.org\r\nSubject: Lunch on Friday\r\n\r\nHere they are.\r\n";
+            store.save_body(ids[0], raw).unwrap();
+            draft
+        })
+    }
+
+    /// Opens the first message in Drafts with Return: the draft then in the compose pane.
+    fn open_from_drafts(demo: &Demo, cx: &mut TestAppContext) -> Option<u64> {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(drafts), window, cx);
+            select_first(inbox, window, cx);
+            inbox.list.update(cx, |list, cx| list.focus(window, cx));
+        });
+        demo.press(cx, "enter");
+        cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            Some(compose.read(cx).draft(cx).id)
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn opening_the_draft_being_written_again_keeps_the_latest_typing(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| inbox.edit_draft(&EditDraft, window, cx));
+        let (id, to) = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose().unwrap();
+            let shown = compose.read(cx).draft(cx);
+            (
+                shown.id,
+                shown.to.into_iter().map(|to| to.email).collect::<Vec<_>>(),
+            )
+        });
+        let typed = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!((id, to), (draft.id, typed));
+    }
+
+    fn in_an_hour() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(60 * 60)
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_scheduled_messages_copy_in_drafts_takes_it_off_the_schedule(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        let editing = open_from_drafts(&demo, cx);
+        let scheduled = cx.update(|cx| demo.mail.read(cx).store().scheduled_drafts().unwrap().len());
+        assert_eq!((editing, scheduled), (Some(draft.id), 0));
+    }
+
+    #[gpui_kit::test]
+    async fn a_scheduled_message_edited_from_drafts_and_sent_goes_out_once(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        cx.update_window(demo.window, |_, window, cx| {
+            window.dispatch_action(Box::new(compose::Send), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let queued: Vec<(u64, Vec<String>)> = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let queued = store.drafts_to_send(draft.account).unwrap();
+            queued
+                .into_iter()
+                .map(|draft| (draft.id, draft.to.into_iter().map(|to| to.email).collect()))
+                .collect()
+        });
+        let edited = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!(queued, [(draft.id, edited)]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_message_on_its_way_opened_from_drafts_says_so_and_opens_no_draft(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail.update(cx, |mail, _| {
+            let store = mail.store_mut();
+            store.hand_over(draft.id, None).unwrap();
+            store.take_drafts_due(draft.account, SystemTime::now()).unwrap();
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let notices = cx
+            .update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        let (going, written) = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            (
+                store.drafts_to_send(draft.account).unwrap().len(),
+                store.draft_for(draft.account, None).unwrap(),
+            )
+        });
+        assert_eq!((editing, notices, going, written), (None, 1, 1, None));
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_message_from_drafts_in_its_undo_window_ends_the_countdown(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        let window_left = demo
+            .mail
+            .update(cx, |mail, cx| mail.send(draft.clone(), cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let (undo, counting) = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            (inbox.last_undo.is_some(), inbox.send_window.is_some())
+        });
+        assert_eq!((editing, undo, counting), (Some(draft.id), false, false));
     }
 
     #[gpui_kit::test]
@@ -7517,12 +8167,302 @@ mod tests {
         );
     }
 
+    /// The unified Inbox over two demo accounts.
+    async fn two_accounts(cx: &mut TestAppContext) -> Demo {
+        let (directory, window, inbox, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| inbox.read(cx).mail.clone());
+        Demo {
+            _directory: directory,
+            mail,
+            window,
+            inbox,
+        }
+    }
+
+    /// The UIDs of each account's Inbox, all of them and the unread ones.
+    fn inbox_uids(demo: &Demo, cx: &mut TestAppContext) -> Vec<[Vec<Uid>; 2]> {
+        cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let mailboxes = &demo.inbox.read(cx).mailboxes;
+            mailboxes
+                .iter()
+                .filter(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
+                .map(|inbox| {
+                    [
+                        store.uids(inbox.id).unwrap(),
+                        store.unread_uids(inbox.id).unwrap(),
+                    ]
+                })
+                .collect()
+        })
+    }
+
+    fn toasts(demo: &Demo, cx: &mut TestAppContext) -> usize {
+        cx.update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap()
+    }
+
+    fn undo(demo: &Demo, cx: &mut TestAppContext) {
+        demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+    }
+
+    fn archive_everything(demo: &Demo, cx: &mut TestAppContext) {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.check_all(&SelectAll, window, cx);
+            inbox.archive(&Archive, window, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn archiving_marked_mail_of_two_accounts_is_one_toast_and_one_undo(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        archive_everything(&demo, cx);
+        let archived: Vec<usize> = inbox_uids(&demo, cx).iter().map(|[all, _]| all.len()).collect();
+        let shown = toasts(&demo, cx);
+        undo(&demo, cx);
+        assert_eq!((archived, shown, inbox_uids(&demo, cx)), (vec![0, 0], 1, before));
+    }
+
+    #[gpui_kit::test]
+    async fn marking_all_read_in_two_accounts_is_one_toast_and_one_undo(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.mark_all_read(&MarkAllRead, window, cx);
+        });
+        let unread: Vec<usize> = inbox_uids(&demo, cx)
+            .iter()
+            .map(|[_, unread]| unread.len())
+            .collect();
+        let shown = toasts(&demo, cx);
+        undo(&demo, cx);
+        assert_eq!((unread, shown, inbox_uids(&demo, cx)), (vec![0, 0], 1, before));
+    }
+
+    #[gpui_kit::test]
+    async fn undo_takes_back_what_it_can_of_a_gesture_and_says_when_some_is_left(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        archive_everything(&demo, cx);
+        let stuck = demo.inbox.update(cx, |inbox, _| {
+            let Some(Undoable::Change(undos)) = &mut inbox.last_undo else {
+                panic!("the archive can be undone");
+            };
+            undos[0].queued = 0;
+            undos[0].reverse = engine::Reverse::Impossible;
+            undos[0].account
+        });
+        undo(&demo, cx);
+        let undo_toast_gone = Duration::from_millis(500);
+        cx.executor().advance_clock(undo_toast_gone);
+        cx.run_until_parked();
+        let restored: Vec<bool> = inbox_uids(&demo, cx)
+            .iter()
+            .zip(&before)
+            .map(|(now, before)| now == before)
+            .collect();
+        assert_eq!(
+            (restored, toasts(&demo, cx)),
+            (vec![stuck != AccountId(1), stuck != AccountId(2)], 1)
+        );
+    }
+
+    fn open_folder(demo: &Demo, cx: &mut TestAppContext, name: &str) {
+        demo.run(cx, &|inbox, window, cx| {
+            let folder = inbox.mailboxes.iter().find(|mailbox| mailbox.name == name);
+            let folder = folder.expect("the folder is listed").id;
+            inbox.select(Place::Mailbox(folder), window, cx);
+            select_first(inbox, window, cx);
+        });
+    }
+
+    /// Snoozes the selected thread for an hour.
+    fn snooze_selected(demo: &Demo, cx: &mut TestAppContext, again: bool) {
+        demo.run(cx, &|inbox, window, cx| {
+            let targets = inbox.targets(window, cx).into_iter();
+            let targets = targets.map(|(row, account, _)| (account, row.mailbox, row.thread));
+            let until = SystemTime::now() + Duration::from_secs(60 * 60);
+            inbox.snooze_until(targets.collect(), None, until, again, window, cx);
+        });
+    }
+
+    fn open_local(demo: &Demo, cx: &mut TestAppContext, view: LocalView) {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_local(Some(view), window, cx);
+            select_first(inbox, window, cx);
+        });
+    }
+
+    fn schedule_a_message(demo: &Demo, cx: &mut TestAppContext) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.clone();
+            let draft = mail_mime::Draft::new(&account.identities.default_identity());
+            let draft = compose::local_draft(mail.new_draft_id(), account.id, None, draft);
+            let at = SystemTime::now() + Duration::from_secs(60 * 60);
+            mail.schedule(draft, at, cx).unwrap();
+        });
+    }
+
+    /// Unsubscribes from the reader as `how` says, and confirms it.
+    fn unsubscribe_by(demo: &Demo, cx: &mut TestAppContext, how: &mail_mime::Unsubscribe) {
+        let key = MailKey {
+            account: AccountId(1),
+            mailbox: demo.mailbox(cx, MailboxRole::Inbox),
+            uid: Uid::new(1).unwrap(),
+        };
+        demo.run(cx, &|inbox, _, cx| {
+            inbox.reader.update(cx, |_, cx| {
+                cx.emit(ReaderEvent::Unsubscribe {
+                    key,
+                    sender: "Example News".into(),
+                    how: how.clone(),
+                });
+            });
+        });
+        demo.press(cx, "enter");
+    }
+
+    #[gpui_kit::test]
+    async fn a_gesture_that_cant_be_undone_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        type Gesture = fn(&Demo, &mut TestAppContext);
+        let gestures: [(&str, Gesture); 11] = [
+            ("delete forever", |demo, cx| {
+                let trash = demo.mailbox(cx, MailboxRole::Trash);
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.select(Place::Mailbox(trash), window, cx);
+                    inbox.empty_trash(&EmptyTrash, window, cx);
+                });
+                demo.press(cx, "enter");
+                assert_eq!(demo.held(cx, [MailboxRole::Trash]), [0]);
+            }),
+            ("snooze again", |demo, cx| {
+                open_local(demo, cx, LocalView::Snoozed);
+                snooze_selected(demo, cx, true);
+            }),
+            ("unsnooze", |demo, cx| {
+                open_local(demo, cx, LocalView::Snoozed);
+                let left = demo.run(cx, &|inbox, window, cx| inbox.unsnooze(&Unsnooze, window, cx));
+                assert_eq!(left, 0);
+            }),
+            ("create a folder", |demo, cx| {
+                demo.run(cx, &|inbox, window, cx| inbox.new_folder(&NewFolder, window, cx));
+                cx.update_window(demo.window, |_, window, cx| window.input("Receipts", cx))
+                    .unwrap();
+                demo.press(cx, "enter");
+                open_folder(demo, cx, "Receipts");
+            }),
+            ("rename a folder", |demo, cx| {
+                open_folder(demo, cx, "Receipts");
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.rename_folder(&RenameFolder, window, cx);
+                });
+                demo.press(cx, "end");
+                cx.update_window(demo.window, |_, window, cx| window.input(" 2026", cx))
+                    .unwrap();
+                demo.press(cx, "enter");
+                open_folder(demo, cx, "Receipts 2026");
+            }),
+            ("delete a folder", |demo, cx| {
+                open_folder(demo, cx, "Receipts 2026");
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.delete_folder(&DeleteFolder, window, cx);
+                });
+                demo.press(cx, "enter");
+                let names = cx.update(|cx| demo.inbox.read(cx).folder_names(AccountId(1)));
+                assert!(!names.contains(&"Receipts 2026".to_owned()));
+            }),
+            ("delete a scheduled message", |demo, cx| {
+                schedule_a_message(demo, cx);
+                open_local(demo, cx, LocalView::Scheduled);
+                demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+                demo.press(cx, "enter");
+                assert_eq!(cx.update(|cx| demo.inbox.read(cx).row_count(cx)), 0);
+            }),
+            ("edit a scheduled message", |demo, cx| {
+                schedule_a_message(demo, cx);
+                open_local(demo, cx, LocalView::Scheduled);
+                let left = demo.run(cx, &|inbox, window, cx| inbox.edit_scheduled(window, cx));
+                assert_eq!(left, 0);
+            }),
+            ("discard a draft", |demo, cx| {
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.new_message(&NewMessage, window, cx);
+                });
+                click(demo, cx, "compose-discard");
+                demo.press(cx, "enter");
+                assert!(cx.update(|cx| demo.inbox.read(cx).compose().is_none()));
+            }),
+            ("unsubscribe by email", |demo, cx| {
+                let how = mail_mime::Unsubscribe::Mail {
+                    to: "leave@lists.example".into(),
+                    subject: "unsubscribe".into(),
+                    body: "unsubscribe".into(),
+                };
+                unsubscribe_by(demo, cx, &how);
+                let handed_over = |cx: &mut App| demo.mail.read(cx).store().drafts_to_send(AccountId(1));
+                assert_eq!(cx.update(handed_over).unwrap().len(), 1);
+            }),
+            ("unsubscribe with one click", |demo, cx| {
+                let never_reached = "https://192.0.2.1/unsubscribe".to_owned();
+                unsubscribe_by(demo, cx, &mail_mime::Unsubscribe::OneClick(never_reached));
+            }),
+        ];
+        let demo = Demo::open(cx, 20).await;
+        demo.run(cx, &select_first);
+        snooze_selected(&demo, cx, false);
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        demo.mail.update(cx, |mail, cx| {
+            let on_the_server = engine::MessageSummary {
+                uid: Uid::new(1).unwrap(),
+                flags: Flags::default(),
+                envelope: engine::Envelope::default(),
+                modseq: None,
+            };
+            mail.store_mut().add_messages(trash, &[on_the_server]).unwrap();
+            mail.reload(cx);
+        });
+        let mut reversed = Vec::new();
+        for (name, gesture) in gestures {
+            open_folder(&demo, cx, "INBOX");
+            demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+            let archived = demo.held(cx, [MailboxRole::Archive]);
+            gesture(&demo, cx);
+            let dialog_gone = Duration::from_millis(500);
+            cx.executor().advance_clock(dialog_gone);
+            cx.run_until_parked();
+            undo(&demo, cx);
+            if demo.held(cx, [MailboxRole::Archive]) != archived {
+                reversed.push(name);
+            }
+        }
+        assert!(
+            reversed.is_empty(),
+            "undo after these reversed the archive: {reversed:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn removing_an_account_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let demo = two_accounts(cx).await;
+        archive_everything(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.show_settings(window, cx));
+        click(&demo, cx, "account-menu-2");
+        click(&demo, cx, "remove-account-2");
+        demo.press(cx, "enter");
+        let accounts = cx.update(|cx| demo.mail.read(cx).accounts().len());
+        undo(&demo, cx);
+        assert_eq!((accounts, demo.held(cx, [MailboxRole::Inbox])), (1, [0]));
+    }
+
     fn entry(name: &str, role: Option<MailboxRole>) -> MailboxEntry {
         MailboxEntry {
             account: AccountId(1),
             id: MailboxId(1),
             name: name.into(),
             role,
+            spare_role: None,
             delimiter: Some('/'),
             uid_validity: None,
             history_left: false,

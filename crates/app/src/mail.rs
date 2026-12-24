@@ -439,7 +439,8 @@ impl Bodies {
 /// A message in the Drafts mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InDrafts {
-    /// The save of a draft kept here, which is the one to edit.
+    /// The save of a draft kept here, which is the one to edit. While it is handed over to be
+    /// sent (`sending`), [`Mail::unsend`] has to take it back first.
     Kept(Box<LocalDraft>),
     /// Written elsewhere: the message is all there is, saved on the server as this.
     Elsewhere(engine::SavedDraft),
@@ -469,7 +470,11 @@ pub enum AccountField {
     ImapSecurity,
     /// The IMAP server, whose certificate didn't pass the check.
     Certificate,
+    SmtpHost,
+    /// The SMTP server, which can't be reached for now: the account may be saved all the same.
+    SmtpUnreachable,
     SmtpPort,
+    SmtpUsername,
     /// The confirmation that untrusted servers were checked.
     Trust,
     /// The form as a whole, such as the keyring refusing the password.
@@ -1077,13 +1082,14 @@ impl Mail {
         Ok(undo)
     }
 
-    /// Moves `messages` from Drafts to `trash` with the drafts kept here that they are the saves
-    /// of, except `open`, the one being written. [`Mail::undo`] brings both back.
+    /// Moves `messages` from Drafts to `trash`, which is made when `None`, with the drafts kept here
+    /// that they are the saves of, except `open`, the one being written. [`Mail::undo`] brings both
+    /// back, unless Trash was still to be made.
     pub fn trash_drafts(
         &mut self,
         account: AccountId,
         messages: &Messages,
-        trash: &str,
+        trash: Option<&str>,
         open: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Result<Undo, String> {
@@ -1159,7 +1165,7 @@ impl Mail {
             .ok()?
             .into_iter()
             .find_map(|(id, found)| (id == mailbox).then_some(found))?;
-        if mailbox.role != Some(MailboxRole::Drafts) {
+        if mailbox.purpose() != Some(MailboxRole::Drafts) {
             return None;
         }
         let uid_validity = mailbox.sync?.uid_validity;
@@ -1870,6 +1876,29 @@ impl Mail {
     /// thread, then saves the account and starts syncing it. An account with the same login is
     /// updated in place, so adding it again fixes its password.
     pub fn add_account(&mut self, new: NewAccount, cx: &mut Context<Self>) -> Task<Result<(), AccountError>> {
+        self.add(new, false, cx)
+    }
+
+    /// Adds `new`, or saves it over `editing`, without signing in to its SMTP server, which the
+    /// user was told is out of reach.
+    pub fn save_anyway(
+        &mut self,
+        editing: Option<AccountId>,
+        new: NewAccount,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        match editing {
+            Some(account) => self.edit(account, new, true, cx),
+            None => self.add(new, true, cx),
+        }
+    }
+
+    fn add(
+        &mut self,
+        new: NewAccount,
+        smtp_anyway: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
         let account = Account {
             id: self.next_account_id(),
             name: None,
@@ -1887,7 +1916,7 @@ impl Mail {
             }),
             oauth: new.oauth,
         };
-        self.check_and_save(account, new.password, None, cx)
+        self.check_and_save(account, new.password, smtp_anyway, None, cx)
     }
 
     /// Checks and saves `account` with what the user changed. An empty password keeps the saved
@@ -1897,6 +1926,16 @@ impl Mail {
         &mut self,
         account: AccountId,
         edited: NewAccount,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        self.edit(account, edited, false, cx)
+    }
+
+    fn edit(
+        &mut self,
+        account: AccountId,
+        edited: NewAccount,
+        smtp_anyway: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
         let Some(previous) = self.account(account).cloned() else {
@@ -1940,13 +1979,14 @@ impl Mail {
             identities,
             oauth: edited.oauth,
         };
-        self.check_and_save(account, password, Some(previous), cx)
+        self.check_and_save(account, password, smtp_anyway, Some(previous), cx)
     }
 
     fn check_and_save(
         &mut self,
         account: Account,
         password: String,
+        smtp_anyway: bool,
         previous: Option<Account>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), AccountError>> {
@@ -1955,7 +1995,7 @@ impl Mail {
             Err(error) => return Task::ready(Err(error.into())),
         };
         let login = Login::new(&account, credential, self.profile.tls.clone());
-        let logging_in = self.log_in(login.clone(), account.clone());
+        let logging_in = self.log_in(login.clone(), smtp_anyway);
         let passwords = self.profile.passwords.clone();
         let moved = previous
             .as_ref()
@@ -2070,7 +2110,8 @@ impl Mail {
             .take()
     }
 
-    /// Logs in to `account` with its saved password, off the UI thread, and logs out again.
+    /// Logs in to `account`'s servers with its saved password, off the UI thread, and logs out
+    /// again.
     pub fn test_account(&mut self, account: AccountId, cx: &App) -> Task<Result<(), String>> {
         let Some(account) = self.account(account).cloned() else {
             return Task::ready(Err("The account was removed.".into()));
@@ -2084,10 +2125,8 @@ impl Mail {
             Ok(credential) => credential,
             Err(error) => return Task::ready(Err(error)),
         };
-        let logging_in = self.log_in(
-            Login::new(&account, credential, self.profile.tls.clone()),
-            account,
-        );
+        let login = Login::new(&account, credential, self.profile.tls.clone());
+        let logging_in = self.log_in(login, false);
         let checking = self.runtime.get_or_insert_with(runtime).spawn(logging_in);
         cx.background_spawn(async move {
             checking
@@ -2147,37 +2186,38 @@ impl Mail {
         })
     }
 
-    /// Logs in to `account`'s server with `login` and out again, explaining a refusal.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::manual_async_fn,
-            reason = "an `async fn` would borrow `self` for the whole login"
-        )
-    )]
+    /// Logs in to the account's IMAP server with `login` and out again, then to its SMTP server
+    /// unless it is saved `smtp_anyway`, explaining a refusal.
     fn log_in(
         &self,
         login: Login,
-        account: Account,
+        smtp_anyway: bool,
     ) -> impl Future<Output = Result<(), AccountError>> + Send + 'static {
         #[cfg(test)]
         let fake = self.fake_imap.clone();
+        let submission = self.profile.smtp;
         async move {
-            #[cfg(test)]
-            if let Some(server) = fake {
-                let mut imap = server.session();
-                let secret = match &login.credential {
-                    Credential::Password(password) => Ok(password.clone()),
-                    Credential::OAuth(grant) => grant.access_token(),
-                };
-                let logged_in = async { imap.login(&login.account.username, &secret?).await };
-                return logged_in.await.map_err(|error| explain(&error, &account));
+            let account = &login.account;
+            let imap = async {
+                #[cfg(test)]
+                if let Some(server) = fake {
+                    let mut imap = server.session();
+                    let secret = match &login.credential {
+                        Credential::Password(password) => password.clone(),
+                        Credential::OAuth(grant) => grant.access_token()?,
+                    };
+                    return imap.login(&account.username, &secret).await;
+                }
+                login.connect().await.map(drop)
+            };
+            imap.await.map_err(|error| explain(&error, account))?;
+            if smtp_anyway {
+                return Ok(());
             }
-            login
-                .connect()
+            let smtp = async { submission(&account.smtp, &login.credential)?.sign_in().await };
+            answer_within(imap::CONNECT_TIMEOUT, smtp)
                 .await
-                .map(drop)
-                .map_err(|error| explain(&error, &account))
+                .map_err(|error| explain_smtp(&error, account))
         }
     }
 
@@ -2510,6 +2550,44 @@ fn explain(error: &Error, account: &Account) -> AccountError {
         field,
         message,
         detail,
+    }
+}
+
+/// Why `account`'s SMTP server can't be used, though its IMAP server took the same credential.
+fn explain_smtp(error: &Error, account: &Account) -> AccountError {
+    let SmtpServer { host, port, .. } = &account.smtp;
+    let (field, message, detail) = match error {
+        Error::Auth(detail) => {
+            let then = match account.oauth {
+                Some(_) => "then sign in again",
+                None => "and that the app password may send mail",
+            };
+            (
+                AccountField::SmtpUsername,
+                format!("{host} refused the login for sending mail. Check the SMTP username, {then}."),
+                detail.clone(),
+            )
+        }
+        Error::Network(detail) => (
+            AccountField::SmtpUnreachable,
+            format!("Can't reach {host}:{port}, so mail can't be sent for now. Check the server and port."),
+            detail.clone(),
+        ),
+        Error::Busy { reason, .. } | Error::TooManyConnections(reason) | Error::Deferred(reason) => (
+            AccountField::SmtpUnreachable,
+            format!("{host}:{port} is busy, so mail can't be sent for now. Try again in a few minutes."),
+            reason.clone(),
+        ),
+        other => (
+            AccountField::SmtpHost,
+            format!("Merle can't sign in securely at {host}:{port}. Check the server, port and security."),
+            other.to_string(),
+        ),
+    };
+    AccountError {
+        field,
+        message,
+        detail: Some(detail),
     }
 }
 
@@ -5028,6 +5106,7 @@ pub(crate) mod tests {
                 name: "INBOX".into(),
                 delimiter: None,
                 role: Some(MailboxRole::Inbox),
+                spare_role: None,
                 sync: Some(engine::SyncState {
                     uid_validity: engine::UidValidity::new(1).unwrap(),
                     uid_next: engine::Uid::new(2).unwrap(),
@@ -5099,6 +5178,61 @@ pub(crate) mod tests {
         })
         .await;
         assert_eq!(smtp, office365());
+    }
+
+    #[gpui_kit::test]
+    async fn adding_editing_and_testing_an_account_sign_in_to_its_smtp_server_and_send_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let (takes, seen) = crate::fake_smtp::serve(crate::fake_smtp::SIGNED_IN);
+        let (refuses, _) = crate::fake_smtp::serve("535 5.7.8 not for sending");
+        let submitting_to = |port| NewAccount {
+            smtp: Some(SmtpServer { port, ..office365() }),
+            ..edited(&account, "ada", "secret")
+        };
+        let mut sessions = Vec::new();
+        let mut signed_in = || {
+            let commands: Vec<String> = seen.try_iter().collect();
+            sessions.push(
+                commands
+                    .iter()
+                    .filter_map(|c| c.split(' ').next())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        };
+        let adding = mail.update(cx, |mail, cx| {
+            mail.fake_imap = Some(FakeServer::new("ada", "secret"));
+            mail.add_account(submitting_to(takes), cx)
+        });
+        adding.await.unwrap();
+        signed_in();
+        let id = cx.update(|cx| mail.read(cx).accounts()[0].account.id);
+        let editing = mail.update(cx, |mail, cx| mail.edit_account(id, submitting_to(takes), cx));
+        editing.await.unwrap();
+        signed_in();
+        let testing = mail.update(cx, |mail, cx| mail.test_account(id, cx));
+        testing.await.unwrap();
+        signed_in();
+        let refusing = mail.update(cx, |mail, cx| mail.edit_account(id, submitting_to(refuses), cx));
+        let refused = refusing.await.map_err(|error| error.field);
+        let saved = mail.update(cx, |mail, _| {
+            mail.runtime = None;
+            mail.store.accounts().unwrap()[0].smtp.port
+        });
+        drop(server);
+        assert_eq!(
+            (sessions, refused, saved),
+            (
+                vec!["EHLO AUTH QUIT".to_owned(); 3],
+                Err(AccountField::SmtpUsername),
+                takes
+            )
+        );
     }
 
     #[gpui_kit::test]
@@ -5800,6 +5934,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_smtp_failure_names_the_server_and_what_to_check() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = Account {
+            smtp: office365(),
+            ..silent_account(&server)
+        };
+        let google = Account {
+            oauth: Some(Provider::Google),
+            ..account.clone()
+        };
+        let busy = Error::Busy {
+            reason: "421 4.7.0 later".into(),
+            wait: None,
+        };
+        let told = [
+            (Error::Auth("535 no".into()), &account),
+            (Error::Auth("535 no".into()), &google),
+            (Error::Network("refused".into()), &account),
+            (busy, &account),
+            (Error::Protocol("no TLS".into()), &account),
+        ]
+        .map(|(error, account)| {
+            let AccountError { field, message, .. } = explain_smtp(&error, account);
+            (field, message)
+        });
+        assert_eq!(
+            told,
+            [
+                (
+                    AccountField::SmtpUsername,
+                    "smtp.office365.com refused the login for sending mail. Check the SMTP username, and that \
+                     the app password may send mail."
+                        .to_owned()
+                ),
+                (
+                    AccountField::SmtpUsername,
+                    "smtp.office365.com refused the login for sending mail. Check the SMTP username, then sign \
+                     in again."
+                        .to_owned()
+                ),
+                (
+                    AccountField::SmtpUnreachable,
+                    "Can't reach smtp.office365.com:587, so mail can't be sent for now. Check the server and \
+                     port."
+                        .to_owned()
+                ),
+                (
+                    AccountField::SmtpUnreachable,
+                    "smtp.office365.com:587 is busy, so mail can't be sent for now. Try again in a few minutes."
+                        .to_owned()
+                ),
+                (
+                    AccountField::SmtpHost,
+                    "Merle can't sign in securely at smtp.office365.com:587. Check the server, port and \
+                     security."
+                        .to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn an_unexpected_server_answer_names_merle() {
         let account = Account {
             id: AccountId(1),
@@ -6261,7 +6457,9 @@ pub(crate) mod tests {
                 uid_validity: UidValidity::new(1).unwrap(),
                 uids: vec![engine::Uid::new(1).unwrap()],
             };
-            let undo = mail.trash_drafts(account, &copy, "Trash", None, cx).unwrap();
+            let undo = mail
+                .trash_drafts(account, &copy, Some("Trash"), None, cx)
+                .unwrap();
             replay(mail, account);
             mail.undo(&undo, cx).unwrap();
             account

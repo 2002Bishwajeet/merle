@@ -48,7 +48,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 - **Simplified text** — Markdown view of HTML (v), fallback when Blitz fails — `crates/render/src/markdown.rs` `to_markdown` — `markdown.rs` tests, `ui.rs` `pressing_v_*` — `reader.txt`
 - **Plain-text bodies** — shown a slice of lines at a time — `crates/app/src/reader.rs` `Body` — `reader.rs` unit tests, `ui.rs` `a_plain_text_message_*`
 - **Conversation view** — thread messages in the reader, p/n to step, quoted text folded — `crates/app/src/reader.rs` `ThreadEntry`, `crates/mime/src/quote.rs` — `quote.rs` tests, `ui.rs` `pressing_p_and_n_*` `opening_a_thread_*`
-- **Reader keyboard** — Enter into the reader, arrows/Space scroll, Home/End jump, j/k and Space at the bottom read on, Tab through links, Escape back — `crates/app/src/reader.rs` — `ui.rs` `enter_moves_the_focus_*` `tab_and_shift_tab_*` `the_arrow_keys_*` `home_and_end_*` `space_at_the_bottom_*` — `reader-keyboard.txt`
+- **Reader keyboard** — Enter into the reader, arrows/Space scroll, Home/End jump, j/k and Space at the bottom read on, Enter opens the newest message of the thread, Tab through links, Escape back — `crates/app/src/reader.rs` — `ui.rs` `enter_moves_the_focus_*` `tab_and_shift_tab_*` `the_arrow_keys_*` `home_and_end_*` `a_reply_to_the_selected_thread_*`, `reader.rs` unit tests `home_returns_*` `space_reads_a_plain_text_body_*` `space_leaves_*` — `reader-keyboard.txt`
 - **Find in message** — Ctrl-F find bar over the laid-out page — `crates/app/src/reader.rs` `FindBar`, `crates/render/src/document.rs` `Document` `Found` — `fixture/reader.txt`
 - **Unsubscribe** — List-Unsubscribe with RFC 8058 one-click, confirmed by the user — `crates/mime/src/unsubscribe.rs` `Unsubscribe`, `crates/app/src/unsubscribe.rs`, `crates/render/src/net.rs` `unsubscribe_one_click` — `unsubscribe.rs` tests in mime and app — `fixture/reader.txt`
 - **MIME parsing** — envelopes, alternatives, attachments, PGP detection, transfer decoding — `crates/mime/src/parse.rs` `parse` `ParsedMessage`, `crates/mime/src/decode.rs` — `parse.rs` `decode.rs` tests, `crates/mime/tests/corpus.rs`
@@ -101,7 +101,8 @@ Format: **Feature** — what it does — key files and types — main tests — 
 ## Notifications & desktop
 
 - **New-mail notifications** — per message or a summary, silent for automated mail, withdrawn once read — `crates/engine/src/notifications.rs` `Notifier` `Alert` `NewMail`, `crates/app/src/desktop.rs` — `notifications.rs` and `desktop.rs` tests, `ui.rs` `a_notification_click_*` — `notifications.txt`
-- **Tray icon and keep running** — unread count in the tray, app keeps running when the window closes — `crates/app/src/desktop.rs` `set_unread` `set_keep_running`, `crates/app/src/desktop/linux.rs` — `desktop.rs` `keep_running_*`, `linux.rs` tests
+- **Tray icon and keep running** — unread count in the tray, on the Dock icon on macOS, app keeps running when the window closes — `crates/app/src/desktop.rs` `set_unread` `set_keep_running` `dock_badge`, `crates/app/src/desktop/linux.rs`, `crates/app/src/desktop/macos.rs` — `desktop.rs` `keep_running_*` `the_dock_badge_*`, `linux.rs` tests
+- **macOS menu bar** — the app menu, File (New Message ⌘N, Close Window ⌘W) and Window (Minimize ⌘M, Zoom); ⌘N also works while typing, in Settings and with the window closed — `crates/app/src/menu.rs`, `crates/app/src/keys.rs` — `menu.rs` tests
 
 ## Settings & appearance
 
