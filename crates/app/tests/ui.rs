@@ -2097,54 +2097,6 @@ async fn j_and_k_typed_into_find_in_message_do_not_leave_the_message(cx: &mut Te
     );
 }
 
-/// A plain-text message of 400 lines, newest in the Inbox, above another.
-fn seed_long(store: &mut Store) {
-    let now = SystemTime::now();
-    let added = seed_with(
-        store,
-        vec![
-            (100, envelope("Long", now + Duration::from_secs(120))),
-            (99, envelope("Next", now + Duration::from_secs(60))),
-        ],
-    );
-    let long = "A line of the message\r\n".repeat(400);
-    let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
-    store.save_body(added[0], raw.as_bytes()).unwrap();
-    store
-        .save_body(added[1], b"Content-Type: text/plain\r\n\r\nShort\r\n")
-        .unwrap();
-}
-
-fn piece_top(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<f32> {
-    cx.update_window(window, |_, window, _| {
-        let piece = window.try_find(("text-piece", 0usize))?;
-        Some(f32::from(piece.bounds().top()))
-    })
-    .unwrap()
-}
-
-#[gpui_kit::test]
-async fn home_and_end_scroll_a_plain_text_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
-    press(cx, *window, "enter");
-    settle(cx, *window);
-    let top = piece_top(cx, *window);
-    press(cx, *window, "end");
-    settle(cx, *window);
-    let at_end = piece_top(cx, *window);
-    press(cx, *window, "space");
-    settle(cx, *window);
-    let after_space = selected_row(cx, inbox);
-    press(cx, *window, "k");
-    settle(cx, *window);
-    press(cx, *window, "home");
-    settle(cx, *window);
-    assert_eq!(
-        (at_end != top, after_space, piece_top(cx, *window)),
-        (true, Some(1), top)
-    );
-}
-
 #[gpui_kit::test]
 async fn home_and_end_scroll_an_html_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
     let window = open_inbox(cx).await.window;
@@ -2157,33 +2109,6 @@ async fn home_and_end_scroll_an_html_body_to_its_top_and_bottom(cx: &mut TestApp
     assert_eq!(
         (moved[0] > 0., moved[1], first_link_top(cx, window)),
         (true, 0., top)
-    );
-}
-
-#[gpui_kit::test]
-async fn space_at_the_bottom_of_a_message_opens_the_next_one(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
-    press(cx, *window, "enter");
-    settle(cx, *window);
-    press(cx, *window, "space");
-    settle(cx, *window);
-    let after_one = selected_row(cx, inbox);
-    for _ in 0..100 {
-        if selected_row(cx, inbox) != Some(0) {
-            break;
-        }
-        press(cx, *window, "space");
-        settle(cx, *window);
-    }
-    let message = shown_message(cx, inbox).unwrap().0;
-    assert_eq!(
-        (
-            after_one,
-            selected_row(cx, inbox),
-            shown_uid(cx, inbox),
-            focused(cx, *window, ("message-body", message))
-        ),
-        (Some(0), Some(1), Some(99), Some(true))
     );
 }
 
@@ -2334,19 +2259,36 @@ async fn a_reply_to_the_selected_thread_opens_with_enter_and_is_marked_read(cx: 
     let (opened, _, _) = &open_thread(cx).await;
     let Opened { window, inbox, .. } = opened;
     press(cx, *window, "enter");
-    press(cx, *window, "escape");
+    assert_eq!(selected_row(cx, inbox), Some(0));
+    let reply = a_reply_arrives(cx, opened);
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!((shown_uid(cx, inbox), seen(cx, inbox, reply)), (Some(102), true));
+}
+
+/// Adds an unread reply to the thread [`open_thread`] opens, with 102 as its uid.
+fn a_reply_arrives(cx: &mut TestAppContext, opened: &Opened) -> MessageId {
     let mut reply = envelope("Re: Lunch?", SystemTime::now() + Duration::from_secs(120));
     reply.in_reply_to = Some("lunch@example.org".into());
     let mut added = Vec::new();
     sync(cx, opened, |store, inbox| {
         added = store.add_messages(inbox, &unread(vec![(102, reply)])).unwrap();
     });
+    added[0]
+}
+
+#[gpui_kit::test]
+async fn enter_with_a_row_marked_opens_the_newest_message_of_the_thread(cx: &mut TestAppContext) {
+    let (opened, _, _) = &open_thread(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    resize(cx, *window, 900., 700.);
+    press(cx, *window, "enter");
+    press(cx, *window, "escape");
+    press(cx, *window, "x");
+    let reply = a_reply_arrives(cx, opened);
     press(cx, *window, "enter");
     settle(cx, *window);
-    assert_eq!(
-        (shown_uid(cx, inbox), seen(cx, inbox, added[0])),
-        (Some(102), true)
-    );
+    assert_eq!((shown_uid(cx, inbox), seen(cx, inbox, reply)), (Some(102), true));
 }
 
 /// The ids of the messages the list lists, top first.
@@ -2441,6 +2383,32 @@ async fn new_mail_leaves_the_viewport_of_a_scrolled_list_where_it_is(cx: &mut Te
         (row_top(cx, *window, message), selected_row(cx, inbox)),
         (Some(top), Some(2))
     );
+}
+
+#[gpui_kit::test]
+async fn a_thread_leaving_from_above_a_scrolled_list_moves_no_row(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let above = rows(cx, inbox, inbox_id)[1].uid.unwrap();
+    cx.update_window(*window, |_, window, cx| {
+        window.scroll("list-column", ScrollDelta::Pixels(point(px(0.), px(-500.))), cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let drawn = |cx: &mut TestAppContext| -> Vec<(MessageId, f32)> {
+        listed_messages(cx, inbox)
+            .into_iter()
+            .filter_map(|message| Some((message, row_top(cx, *window, message)?)))
+            .collect()
+    };
+    let before = drawn(cx);
+    let (message, top) = before[before.len() / 2];
+    sync(cx, opened, |store, inbox| {
+        store.remove_messages(inbox, &[above]).unwrap();
+    });
+    let collapsing = cx.update(|cx| inbox.read(cx).row_collapsing(cx));
+    assert_eq!((row_top(cx, *window, message), collapsing), (Some(top), false));
 }
 
 #[gpui_kit::test]

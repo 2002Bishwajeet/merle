@@ -6,7 +6,7 @@ use mail_mime::MAX_HTML_BYTES;
 const TRUNCATED: &str = "*Message truncated.*";
 
 /// Markdown for the simplified reader: text, headings, lists and links. Images are left out
-/// (remote ones stay blocked), and layout tables become a run of blocks instead of a grid.
+/// (remote ones stay blocked) with any link around nothing else, and layout tables become a run of blocks instead of a grid.
 pub fn to_markdown(html: &str) -> String {
     let end = html.floor_char_boundary(MAX_HTML_BYTES);
     let cut = end < html.len();
@@ -20,6 +20,7 @@ pub fn to_markdown(html: &str) -> String {
             vec!["table", "thead", "tbody", "tfoot", "tr", "td", "th", "center"],
             as_blocks,
         )
+        .add_handler(vec!["a"], link_with_text)
         .build()
         .convert(&html[..end])
         .unwrap_or_default();
@@ -39,6 +40,17 @@ fn as_blocks(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult
     } else {
         format!("\n\n{content}\n\n").into()
     })
+}
+
+fn link_with_text(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let link = handlers.fallback(element)?;
+    let text = link
+        .content
+        .strip_prefix('[')
+        .and_then(|link| link.split_once("]("))
+        .map(|(text, _)| text);
+    let without_text = text.is_some_and(|text| text.replace("&#10;", "").trim().is_empty());
+    Some(if without_text { String::new().into() } else { link })
 }
 
 #[cfg(test)]
@@ -77,6 +89,21 @@ mod tests {
     #[test]
     fn leaves_images_out() {
         assert_eq!(to_markdown(r#"<p>a<img src="remote:0" alt="logo">b</p>"#), "ab");
+    }
+
+    #[test]
+    fn a_link_around_only_an_image_is_left_out() {
+        let link = |content: &str| to_markdown(&format!(r#"<a href="https://example.com/">{content}</a>"#));
+        assert_eq!(
+            [
+                r#"<img src="remote:0">"#,
+                "\n <img>\n ",
+                "<div><img></div>",
+                "](<img>"
+            ]
+            .map(link),
+            ["", "", "", r"[\](](https://example.com/)"]
+        );
     }
 
     #[test]

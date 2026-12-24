@@ -241,6 +241,8 @@ Code and issues use **role names only**. A palette is one table of values for th
 - **Offline.** A neutral strip under the list header, 36 px high on `field` with a 10 px radius ("Offline. Your changes are kept."), a `Retry` that says "Trying…" while it tries, and a glyph on the account. The icon is a crossed-out Wi-Fi sign everywhere. The strip's tooltip names the server; where several accounts are listed together the strip names the account. Over an empty folder it sits above the headline. Never red.
 - **Certificate refused.** The offline strip, saying "imap.example.com can't prove who it is", with `Retry`. Nothing is sent to such a server.
 - **Login refused.** The same strip with an `error` key, and `Update password` opening the page that asks for a new one.
+- **No password.** The login-refused strip, saying "No password saved, so nothing syncs.", with `Edit account` opening the account's page.
+- **Sync stopped.** The same strip with an `error` alert glyph, saying what failed ("Sync stopped: …"), with `Retry`. Its tooltip also says since when.
 
 ## Motion
 

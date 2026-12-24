@@ -30,7 +30,7 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
-//! status offline      show the last account offline (or syncing, refused, no-password)
+//! status offline      show the last account offline (or syncing, refused, no-password, stopped)
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       choose a picture (or `text`, which is none) as the last account's photo, in Settings
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
@@ -388,9 +388,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "refused" => Status::LoginRefused,
             "untrusted" => Status::Untrusted,
             "no-password" => Status::NoPassword,
+            "stopped" => Status::Stopped("the database is full".into()),
             _ => {
                 return Err(format!(
-                    "status: expected syncing, offline, refused, untrusted or no-password, got {argument:?}"
+                    "status: expected syncing, offline, refused, untrusted, no-password or stopped, got {argument:?}"
                 ));
             }
         }),
@@ -649,7 +650,10 @@ impl Driver {
                 let mail = self.mail.clone();
                 self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        demo::seed(mail.store_mut(), count).map_err(|error| error.to_string())?;
+                        let account =
+                            demo::seed(mail.store_mut(), count).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        mail.set_status(account, Status::UpToDate);
                         mail.reload(cx);
                         Ok::<_, String>(())
                     })

@@ -45,7 +45,7 @@ use mail_store::{AgentSend, FormerCategory, Order, Store, StoredMessage, ThreadR
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
-use crate::account_trouble::Fix;
+use crate::account_trouble::{Fix, Trouble};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
@@ -59,10 +59,10 @@ use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NextInThread,
-    NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
-    ToggleRemoteContent, ToggleSimplified, Unsubscribe,
+    self, AlwaysLoadRemoteContent, Body, CopySelection, FindInMessage, LineDown, LineUp, NewestMessage,
+    NextInThread, NextMessage, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread,
+    PreviousMessage, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry,
+    ToggleQuoted, ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
@@ -190,6 +190,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
         KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
+        KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
     ]);
 }
 
@@ -800,7 +801,6 @@ impl Inbox {
                 }
                 _ => None,
             };
-            let collapsing = gone.is_some();
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
@@ -817,6 +817,9 @@ impl Inbox {
                     .collect();
                 (first, rows)
             });
+            let offset_makes_up_for = |at| drawn.as_ref().is_some_and(|&(first, _)| at < first);
+            let gone = gone.filter(|&(at, _)| !offset_makes_up_for(at));
+            let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows, days);
             list.delegate_mut().empty = empty;
             list.delegate_mut().outgoing = outgoing;
@@ -1017,19 +1020,22 @@ impl Inbox {
         let accounts = self.mail.read(cx).accounts();
         let state = accounts.iter().find(|state| state.account.id == account);
         self.retrying = state
-            .filter(|state| matches!(state.status, Status::Offline | Status::Untrusted))
+            .filter(|state| {
+                matches!(
+                    state.status,
+                    Status::Offline | Status::Untrusted | Status::Stopped(_)
+                )
+            })
             .map(|state| (account, state.status.clone()));
         self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
     }
 
-    /// The first account listed whose sync is offline, or trying again after it was, whose
-    /// server can't prove who it is, or whose password the server refused.
+    /// The first account listed whose mail isn't coming, or that connects again because the user
+    /// asked.
     fn troubled_account<'a>(&self, cx: &'a App) -> Option<&'a AccountState> {
         self.mail.read(cx).accounts().iter().find(|state| {
-            (matches!(
-                state.status,
-                Status::Offline | Status::Untrusted | Status::LoginRefused
-            ) || self.tries_again(state.account.id))
+            (!matches!(state.status, Status::Syncing | Status::UpToDate)
+                || self.tries_again(state.account.id))
                 && self.lists_account(&self.listing, state.account.id)
         })
     }
@@ -1535,27 +1541,33 @@ impl Inbox {
     ) {
         match event {
             ListEvent::Select(_) => self.picked(window, cx),
-            ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
-                self.edit_scheduled(window, cx);
-            }
-            ListEvent::Confirm(_) => {
-                let marking = self.list.read(cx).delegate().checked_count() > 0;
-                if !marking {
-                    self.opened = None;
-                }
-                self.show_selected(cx);
-                if !marking && self.opens_as_draft(cx) {
-                    self.edit_draft(&EditDraft, window, cx);
-                    return;
-                }
-                if !marking {
-                    self.uncover_reader(window, cx);
-                }
-                self.open_reader(window, cx);
-                self.mark_shown_read(window, cx);
-            }
+            ListEvent::Confirm(_) => self.open_selected(window, cx),
             ListEvent::Cancel => self.show_selected(cx),
         }
+    }
+
+    /// Opens the selected row, as Enter or a click asks: a thread at its newest message, whatever
+    /// message of it was shown. A click with a modifier only marks rows, and leaves that message.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.edit_scheduled(window, cx);
+            return;
+        }
+        let modifiers = window.modifiers();
+        if !modifiers.shift && !modifiers.secondary(cx) {
+            self.opened = None;
+        }
+        self.show_selected(cx);
+        let marking = self.list.read(cx).delegate().checked_count() > 0;
+        if !marking && self.opens_as_draft(cx) {
+            self.edit_draft(&EditDraft, window, cx);
+            return;
+        }
+        if !marking {
+            self.uncover_reader(window, cx);
+        }
+        self.open_reader(window, cx);
+        self.mark_shown_read(window, cx);
     }
 
     /// Opens the list row after the selected one, or with `next` false the one before it, leaving
@@ -1631,6 +1643,7 @@ impl Inbox {
                 self.mark_shown_read(window, cx);
             }
             &ReaderEvent::Step { next } => self.step(next, window, cx),
+            ReaderEvent::Newest => self.open_selected(window, cx),
             ReaderEvent::LoadRemoteContentFrom { sender, load } => {
                 let saved = self
                     .mail
@@ -2778,10 +2791,14 @@ impl Inbox {
 
     /// Takes the selected scheduled message back from being sent and opens it to edit.
     fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((draft, _)) = self.selected_scheduled(cx) else {
-            return;
-        };
-        match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
+        if let Some((draft, _)) = self.selected_scheduled(cx) {
+            self.edit_handed_over(draft.id, window, cx);
+        }
+    }
+
+    /// Takes `draft` back from being sent and opens it to edit, unless it is on its way.
+    fn edit_handed_over(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
             Ok(Some(draft)) => {
                 self.forget_undo(window, cx);
                 self.refresh(window, cx);
@@ -2987,7 +3004,8 @@ impl Inbox {
     }
 
     /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
-    /// else a draft made from the message, whose next save replaces it on the server.
+    /// taken back first if it waits to be sent, else a draft made from the message, whose next
+    /// save replaces it on the server.
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
@@ -2996,9 +3014,16 @@ impl Inbox {
             window.push_notification("Only a message in Drafts can be edited.", cx);
             return;
         };
+        if let InDrafts::Kept(draft) = &copy
+            && draft.sending
+        {
+            self.edit_handed_over(draft.id, window, cx);
+            return;
+        }
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        let copy = match copy {
+        // Closing the pane may have just kept newer typing in this very draft.
+        let copy = match mail.in_drafts(key).unwrap_or(copy) {
             InDrafts::Kept(draft) => {
                 self.open_compose(*draft, window, cx);
                 return;
@@ -4090,13 +4115,16 @@ impl Inbox {
         )
     }
 
-    /// The strip while an account listed is offline, with Retry, or its password was refused, with a
-    /// button to the page for a new one (docs/DESIGN.md, "States"). It names the account or its server
-    /// when the list holds others' mail too.
+    /// The strip while the mail of an account listed isn't coming: offline or stopped, with Retry,
+    /// or short of a password, with a button to the page that gives it one (docs/DESIGN.md,
+    /// "States"). It names the account or its server when the list holds others' mail too.
     fn render_sync_strip(&self, cx: &mut Context<Self>) -> Option<SyncStrip> {
         let state = self.troubled_account(cx)?;
-        let (account, refused) = (state.account.id, state.status == Status::LoginRefused);
-        let detail = state.status_line();
+        let account = state.account.id;
+        let detail = match state.status {
+            Status::Stopped(_) => Trouble::of(state).map(|trouble| trouble.text.to_string()),
+            _ => state.status_line(),
+        };
         let several = self
             .mail
             .read(cx)
@@ -4105,7 +4133,14 @@ impl Inbox {
             .filter(|state| self.lists_account(&self.listing, state.account.id))
             .count()
             > 1;
-        if refused {
+        let open_page = |id: &'static str, label: &'static str, purpose: Purpose| {
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_account_page(purpose, window, cx);
+                }))
+        };
+        if state.status == Status::LoginRefused {
             let (sentence, label) = match (state.account.oauth, several) {
                 (Some(provider), _) => (
                     format!("{} refused the sign-in", provider.name()),
@@ -4117,26 +4152,39 @@ impl Inbox {
                 ),
                 (None, false) => ("The server refused the password".to_owned(), "Update password"),
             };
-            let button = Button::new("update-password").label(label).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.open_account_page(Purpose::Renew(account), window, cx);
-                },
-            ));
+            let button = open_page("update-password", label, Purpose::Renew(account));
+            return Some(SyncStrip::refused(sentence, button).detail(detail));
+        }
+        if state.status == Status::NoPassword {
+            let sentence = match (state.account.oauth, several) {
+                (Some(provider), true) => {
+                    format!("{} is not signed in at {}", state.label(), provider.name())
+                }
+                (None, true) => format!("No password saved for {}", state.label()),
+                (_, false) => state.status_line()?,
+            };
+            let button = open_page("edit-account", "Edit account", Purpose::Edit(account));
             return Some(SyncStrip::refused(sentence, button).detail(detail));
         }
         let trying = state.status == Status::Syncing;
         let status = self.retrying.as_ref().filter(|_| trying);
         let status = status.map_or(&state.status, |(_, status)| status);
-        let sentence = match (status, several) {
-            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
-            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
-            (_, false) => "Offline. Your changes are kept.".to_owned(),
-        };
         let button = Button::new("retry-sync")
             .label(if trying { "Trying\u{2026}" } else { "Retry" })
             .disabled(trying)
             .on_click(cx.listener(move |this, _, _, cx| this.retry(account, cx)));
-        Some(SyncStrip::offline(sentence, button).detail(detail))
+        let sentence = match (status, several) {
+            (Status::Stopped(error), false) => format!("Sync stopped: {error}"),
+            (Status::Stopped(error), true) => format!("{} stopped syncing: {error}", state.label()),
+            (Status::Untrusted, _) => format!("{} can't prove who it is", state.account.host),
+            (_, true) => format!("{} is offline. Your changes are kept.", state.label()),
+            (_, false) => "Offline. Your changes are kept.".to_owned(),
+        };
+        let strip = match status {
+            Status::Stopped(_) => SyncStrip::stopped(sentence, button),
+            _ => SyncStrip::offline(sentence, button),
+        };
+        Some(strip.detail(detail))
     }
 
     /// Where "Search on server" stands for the search typed, unless it hasn't been asked for.
@@ -5357,13 +5405,17 @@ fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow,
 }
 
 /// Which row drawn holds the list in place, and where it is listed now, from where each row drawn is
-/// now: the first with another of them still right under it. One that moved alone, as a thread
-/// does when a reply arrives, has none.
+/// now: the first of the longest run still listed one right under another. Replies lift threads to
+/// the top, sometimes a few together, so of runs as long it is the one listed furthest down.
 fn steady_row(now: &[Option<usize>]) -> Option<(usize, usize)> {
-    let listed = || now.iter().enumerate().filter_map(|(at, row)| Some((at, (*row)?)));
-    listed()
-        .find(|&(at, row)| now[at..].contains(&Some(row + 1)))
-        .or_else(|| listed().next())
+    let run = |at: usize, first: usize| {
+        let rows = now[at..].iter().flatten();
+        rows.fold(first, |next, &row| if row == next { next + 1 } else { next }) - first
+    };
+    now.iter()
+        .enumerate()
+        .filter_map(|(at, row)| Some((at, (*row)?)))
+        .max_by_key(|&(at, row)| (run(at, row), row))
 }
 
 /// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
@@ -5387,7 +5439,7 @@ mod tests {
     use crate::onboarding::Step as OnboardingStep;
 
     #[test]
-    fn rows_gained_above_follow_the_rows_drawn_that_stayed_together() {
+    fn rows_gained_above_follow_the_longest_run_of_rows_drawn() {
         let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
         assert_eq!(
             (
@@ -5396,8 +5448,9 @@ mod tests {
                 gained(&[Some(0), Some(6), Some(7)]),
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
+                rows_gained_above(20, &[Some(0), Some(1), Some(22), Some(23)]),
             ),
-            (2., -2., 0., 0., 0.)
+            (2., -2., 0., 0., 0., 0.)
         );
     }
 
@@ -6036,6 +6089,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn open_settings_beside_a_lapsed_key_leads_to_encryption_and_a_new_key_clears_the_note(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 0).await;
+        let owner = demo.mail.update(cx, |mail, _| {
+            let owner = mail.accounts()[0].account.identities.default_identity().address();
+            mail_pgp::testing::TestKey::new(&[&owner.email])
+                .certify(1, Some(10))
+                .save(&mut crate::openpgp::Keys(mail.store_mut()));
+            owner
+        });
+        demo.press(cx, "c");
+        let state = |cx: &mut TestAppContext| {
+            let noted = cx
+                .update_window(demo.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("compose-key-note").is_some()
+                })
+                .unwrap();
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let area = inbox.settings().map(|settings| settings.read(cx).area());
+                (inbox.compose().map(Entity::entity_id), area, noted)
+            })
+        };
+        let (draft, _, lapsed) = state(cx);
+        click(&demo, cx, "compose-key-settings");
+        let (_, area, _) = state(cx);
+        demo.mail.update(cx, |mail, _| mail.generate_key(&owner).unwrap());
+        demo.press(cx, "escape");
+        assert_eq!((lapsed, area), (true, Some(Area::Encryption)));
+        assert_eq!((draft.is_some(), state(cx)), (true, (draft, None, false)));
+    }
+
+    #[gpui_kit::test]
     async fn search_on_server_adds_25_messages_from_each_account_at_a_time_after_the_local_ones(
         cx: &mut TestAppContext,
     ) {
@@ -6444,12 +6532,14 @@ mod tests {
                 })
             });
             let (window, inbox) = opening.await.expect("open the inbox window");
-            Demo {
+            let demo = Demo {
                 _directory: directory,
                 mail,
                 window,
                 inbox,
-            }
+            };
+            set_status(&demo, cx, Status::UpToDate);
+            demo
         }
 
         /// Runs `step` in the window and answers with the rows listed afterwards.
@@ -7041,6 +7131,148 @@ mod tests {
         );
     }
 
+    fn set_status(demo: &Demo, cx: &mut TestAppContext, status: Status) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.set_status(account, status);
+            mail.reload(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The labels of the strip and of its button `button`, if the strip shows.
+    fn strip_and_button(
+        window: gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+        button: &'static str,
+    ) -> Option<(String, String)> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let strip = window.try_find("sync-strip")?;
+            let label = |found: gpui_kit::test::ElementSnapshot| found.label().map(str::to_owned);
+            Some((label(strip)?, label(window.try_find(button)?)?))
+        })
+        .unwrap()
+    }
+
+    fn labels(strip: &str, button: &str) -> (String, String) {
+        (strip.to_owned(), button.to_owned())
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_without_a_password_has_a_strip_whose_button_edits_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::NoPassword);
+        let shown = strip_and_button(demo.window, cx, "edit-account");
+        cx.update_window(demo.window, |_, window, cx| window.click("edit-account", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let title = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("page-title")
+            })
+            .unwrap();
+        let title = title.expect("the account's page");
+        assert_eq!(
+            (shown, title.label()),
+            (
+                Some(labels("No password saved, so nothing syncs.", "Edit account")),
+                Some("Edit account")
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_stopped_sync_has_a_strip_that_says_what_failed_with_retry(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        set_status(&demo, cx, Status::Stopped("disk full".into()));
+        let shown = strip_and_button(demo.window, cx, "retry-sync");
+        cx.update_window(demo.window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        // There is no password to start again with, which Retry finds out.
+        let retried = strip_and_button(demo.window, cx, "edit-account");
+        assert_eq!(
+            (shown, retried),
+            (
+                Some(labels("Sync stopped: disk full", "Retry")),
+                Some(labels("No password saved, so nothing syncs.", "Edit account"))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_strip_of_a_stopped_or_passwordless_account_leaves_once_it_syncs(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let id = crate::demo::seed(&mut store, 3).unwrap();
+        let mut account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = silent.local_addr().unwrap().port();
+        store.save_account(&account).unwrap();
+        drop(store);
+        profile
+            .passwords
+            .set(&account.host, &account.username, "secret")
+            .unwrap();
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let shared = mail.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(shared, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the inbox window");
+        let report = |cx: &mut TestAppContext, status| {
+            mail.update(cx, |mail, cx| {
+                mail.set_status(id, status);
+                mail.reload(cx);
+            });
+            cx.run_until_parked();
+        };
+        let synced = |cx: &mut TestAppContext| {
+            mail.update(cx, |mail, cx| mail.report_sync(id, SyncEvent::Watching, cx));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("sync-strip").is_none()
+            })
+            .unwrap()
+        };
+        report(cx, Status::NoPassword);
+        let passwordless = strip_and_button(window, cx, "edit-account").is_some();
+        let after_password = synced(cx);
+        report(cx, Status::Stopped("disk full".into()));
+        cx.update_window(window, |_, window, cx| window.click("retry-sync", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let trying = strip_and_button(window, cx, "retry-sync");
+        let after_retry = synced(cx);
+        drop(silent);
+        assert_eq!(
+            (passwordless, after_password, trying, after_retry),
+            (
+                true,
+                true,
+                Some(labels("Sync stopped: disk full", "Trying\u{2026}")),
+                true
+            )
+        );
+    }
+
     fn select_first(inbox: &mut Inbox, window: &mut Window, cx: &mut Context<Inbox>) {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
@@ -7140,6 +7372,159 @@ mod tests {
             compose.read(cx).draft(cx).id
         });
         assert_eq!((scheduled, after_edit, editing), (1, 0, draft.id));
+    }
+
+    /// Keeps a draft to Grace whose save on the server is the one message in Drafts.
+    fn saved_draft(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, _| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let mailboxes = store.mailboxes(account).unwrap();
+            let (_, mailbox) = mailboxes.into_iter().find(|(id, _)| *id == drafts).unwrap();
+            let copy = engine::SavedDraft {
+                uid_validity: mailbox.sync.unwrap().uid_validity,
+                uid: Uid::new(1).unwrap(),
+            };
+            let draft = kept_draft(41, account, "Lunch on Friday");
+            store.put_draft(&draft).unwrap();
+            store.draft_saved(account, 0, draft.id, &[copy]).unwrap();
+            let envelope = engine::Envelope {
+                subject: Some(draft.subject.clone()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            };
+            let saved = crate::mail::tests::summary(1, envelope);
+            let ids = store.add_messages(drafts, &[saved]).unwrap();
+            let raw = b"From: demo1@example.org\r\nSubject: Lunch on Friday\r\n\r\nHere they are.\r\n";
+            store.save_body(ids[0], raw).unwrap();
+            draft
+        })
+    }
+
+    /// Opens the first message in Drafts with Return: the draft then in the compose pane.
+    fn open_from_drafts(demo: &Demo, cx: &mut TestAppContext) -> Option<u64> {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(drafts), window, cx);
+            select_first(inbox, window, cx);
+            inbox.list.update(cx, |list, cx| list.focus(window, cx));
+        });
+        demo.press(cx, "enter");
+        cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            Some(compose.read(cx).draft(cx).id)
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn opening_the_draft_being_written_again_keeps_the_latest_typing(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| inbox.edit_draft(&EditDraft, window, cx));
+        let (id, to) = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose().unwrap();
+            let shown = compose.read(cx).draft(cx);
+            (
+                shown.id,
+                shown.to.into_iter().map(|to| to.email).collect::<Vec<_>>(),
+            )
+        });
+        let typed = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!((id, to), (draft.id, typed));
+    }
+
+    fn in_an_hour() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(60 * 60)
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_scheduled_messages_copy_in_drafts_takes_it_off_the_schedule(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        let editing = open_from_drafts(&demo, cx);
+        let scheduled = cx.update(|cx| demo.mail.read(cx).store().scheduled_drafts().unwrap().len());
+        assert_eq!((editing, scheduled), (Some(draft.id), 0));
+    }
+
+    #[gpui_kit::test]
+    async fn a_scheduled_message_edited_from_drafts_and_sent_goes_out_once(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        cx.update_window(demo.window, |_, window, cx| {
+            window.dispatch_action(Box::new(compose::Send), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let queued: Vec<(u64, Vec<String>)> = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let queued = store.drafts_to_send(draft.account).unwrap();
+            queued
+                .into_iter()
+                .map(|draft| (draft.id, draft.to.into_iter().map(|to| to.email).collect()))
+                .collect()
+        });
+        let edited = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!(queued, [(draft.id, edited)]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_message_on_its_way_opened_from_drafts_says_so_and_opens_no_draft(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail.update(cx, |mail, _| {
+            let store = mail.store_mut();
+            store.hand_over(draft.id, None).unwrap();
+            store.take_drafts_due(draft.account, SystemTime::now()).unwrap();
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let notices = cx
+            .update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        let (going, written) = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            (
+                store.drafts_to_send(draft.account).unwrap().len(),
+                store.draft_for(draft.account, None).unwrap(),
+            )
+        });
+        assert_eq!((editing, notices, going, written), (None, 1, 1, None));
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_message_from_drafts_in_its_undo_window_ends_the_countdown(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        let window_left = demo
+            .mail
+            .update(cx, |mail, cx| mail.send(draft.clone(), cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let (undo, counting) = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            (inbox.last_undo.is_some(), inbox.send_window.is_some())
+        });
+        assert_eq!((editing, undo, counting), (Some(draft.id), false, false));
     }
 
     #[gpui_kit::test]
