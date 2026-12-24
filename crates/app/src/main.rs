@@ -1,7 +1,10 @@
+// A release build on Windows opens no console window beside the app's own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use app::Mail;
 use app::components::EmptyState;
 use gpui_kit::component::Theme;
-use gpui_kit::{AppContext as _, Context, IntoElement, Render, SharedString, TaskExt as _, Window};
+use gpui_kit::{AppContext as _, Context, IntoElement, QuitMode, Render, SharedString, TaskExt as _, Window};
 
 struct StartupError(SharedString);
 
@@ -36,12 +39,18 @@ fn main() {
     let _instance = match app::desktop::claim_instance() {
         Ok(instance) => instance,
         Err(app::desktop::AlreadyRunning) => {
-            eprintln!("Merle is already running");
+            if !app::desktop::wake_running() {
+                eprintln!("Merle is already running");
+            }
             return;
         }
     };
 
-    let application = gpui_kit::application().with_assets(app::AppAssets);
+    // `on_window_closed` below decides whether closing the window quits; GPUI's default quits outside
+    // macOS even with the tray icon up.
+    let application = gpui_kit::application()
+        .with_assets(app::AppAssets)
+        .with_quit_mode(QuitMode::Explicit);
     // macOS reopens the running app, not a second one, when it is launched again.
     application.on_reopen(|cx| app::open_inbox(None, cx));
     application.run(move |cx| {

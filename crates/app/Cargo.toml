@@ -67,6 +67,15 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
+[target.'cfg(windows)'.dependencies]
+# The pipe a second launch opens to bring up the running instance's window.
+tokio = { version = "1", features = ["net"] }
+# The notification-area icon and its menu (muda, re-exported).
+tray-icon = { version = "0.28", default-features = false }
+# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows-registry = "0.6"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # D-Bus on Linux, whose zbus 6 (the version GPUI already builds) also closes a notification by id;
 # the notification centre on macOS.
