@@ -2562,3 +2562,33 @@ async fn the_list_column_resizes_between_22_and_36_rem_and_is_saved(cx: &mut Tes
         );
     }
 }
+
+#[gpui_kit::test]
+async fn an_account_added_while_agent_access_is_on_has_its_switch_off_in_settings(cx: &mut TestAppContext) {
+    let mut accounts = Vec::new();
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        accounts.push(app::demo::seed(store, 0).unwrap());
+        store
+            .change_settings(|settings| settings.agents.enabled = true)
+            .unwrap();
+        accounts.push(app::demo::seed(store, 0).unwrap());
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    let settings = cx.update(|cx| inbox.read(cx).settings().cloned()).unwrap();
+    cx.update_window(*window, |_, window, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.show(app::settings::Area::Agents, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, *window);
+    let switches: Vec<_> = accounts
+        .iter()
+        .map(|id| {
+            let id = ElementId::Name(format!("agents-account-{}", id.0).into());
+            find_in(cx, *window, id).and_then(|switch| switch.checked())
+        })
+        .collect();
+    assert_eq!(switches, [Some(true), Some(false)]);
+}

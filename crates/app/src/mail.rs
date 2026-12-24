@@ -573,10 +573,9 @@ impl Mail {
         change: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let mut settings = self.store.settings().map_err(|error| error.to_string())?;
-        change(&mut settings);
-        self.store
-            .save_settings(&settings)
+        let settings = self
+            .store
+            .change_settings(change)
             .map_err(|error| error.to_string())?;
         if settings.max_body != self.settings.max_body {
             self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::TooLarge));
@@ -1947,6 +1946,13 @@ impl Mail {
                 index
             }
             None => {
+                match self.store.settings() {
+                    Ok(settings) => {
+                        self.settings = settings;
+                        crate::settings::publish(&self.settings, cx);
+                    }
+                    Err(error) => log::warn!("reading the settings: {error}"),
+                }
                 self.accounts.push(AccountState {
                     account,
                     status: Status::NoPassword,
@@ -4648,6 +4654,29 @@ pub(crate) mod tests {
             ]
         });
         assert_eq!(tools, [false, true, false, true]);
+    }
+
+    #[gpui_kit::test]
+    async fn an_account_added_while_agent_access_is_on_is_hidden_in_the_settings_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let added = silent_account(&server);
+        let shown = mail.update(cx, |mail, cx| {
+            let account = online_account(mail);
+            mail.change_settings(|settings| settings.agents.enabled = true, cx)
+                .unwrap();
+            mail.save_account(added.clone(), "secret".into(), cx).unwrap();
+            let at_once = [account, added.id].map(|id| mail.settings().agents.sees_account(id));
+            mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
+                .unwrap();
+            mail.runtime = None;
+            let stored = mail.store.settings().unwrap().agents;
+            (at_once, [account, added.id].map(|id| stored.sees_account(id)))
+        });
+        drop(server);
+        assert_eq!(shown, ([true, false], [true, false]));
     }
 
     #[gpui_kit::test]
