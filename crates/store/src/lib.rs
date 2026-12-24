@@ -5,6 +5,7 @@ mod agent_log;
 mod contacts;
 mod drafts;
 mod files;
+mod junk;
 mod key;
 mod listing;
 mod local;
@@ -112,6 +113,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_drafts_owed.sql"),
     include_str!("../migrations/0032_agent_changes.sql"),
     include_str!("../migrations/0033_attachment_charsets.sql"),
+    include_str!("../migrations/0034_written_html.sql"),
+    include_str!("../migrations/0035_junk.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

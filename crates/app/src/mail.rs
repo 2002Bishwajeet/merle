@@ -16,9 +16,10 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Credential, Delivery, Error, Identities, Identity,
-    ImapSession, InboxChange, InboxChanges, LocalDraft, MailboxId, MailboxRole, MessageId, Outbox, Outgoing,
-    Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode,
-    Transport, Undo, Wake, fetch_body_up_to, fetch_part, watch_inbox,
+    ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft, MailKey, MailboxId, MailboxRole,
+    MessageId, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit, ServerSearch, Settings, StoreMode,
+    SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to, fetch_part, filter_junk,
+    watch_inbox,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use imap::Session;
@@ -33,7 +34,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
-use crate::agents::{ApprovalFile, approval_files};
+use crate::agents::{ApprovalFile, approval_files, carries_files};
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::{Passwords, Profile};
 use crate::smime;
@@ -44,6 +45,8 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Long enough for a server to search a large mailbox.
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest new mail waits for the junk filter before it is announced unjudged.
+const FILTER_TIMEOUT: Duration = Duration::from_secs(30);
 /// A body connection unused for longer is closed rather than reused: sleep or a NAT may have cut
 /// it without either end noticing, and the next download would wait out `BODY_TIMEOUT` on it.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
@@ -317,6 +320,8 @@ enum Report {
     Stopped(AccountId, Status),
     Body(AccountId, MessageId, engine::Result<()>),
     Inbox(InboxChange),
+    /// The junk filter moved new mail to Junk.
+    Filtered,
     /// A newer request came in before the download started, so it never did.
     Skipped(MessageId),
     /// What became of the drafts a send round tried.
@@ -483,7 +488,8 @@ pub struct Mail {
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
     /// The files the waiting send carries, read off the UI thread.
-    pending_files: Vec<ApprovalFile>,
+    /// The files the waiting send carries, once all are read.
+    pending_files: Option<Vec<ApprovalFile>>,
     loading_files: Option<Task<()>>,
     _watching_agents: Task<()>,
 }
@@ -538,7 +544,7 @@ impl Mail {
                 waking: None,
                 agent_log_end: 0,
                 pending_send: None,
-                pending_files: Vec::new(),
+                pending_files: None,
                 loading_files: None,
                 _watching_agents: watching,
             };
@@ -989,6 +995,17 @@ impl Mail {
             .store
             .queue(account, action)
             .map_err(|error| error.to_string())?;
+        if matches!(action, Action::Junk { .. }) {
+            let bodies = self.bodies();
+            cx.background_spawn(async move {
+                let learned = bodies
+                    .with_store(|store| store.learn_junk_marks(account).map_err(|error| error.to_string()));
+                if let Err(error) = learned {
+                    log::warn!("the junk filter didn't learn from a mark yet: {error}");
+                }
+            })
+            .detach();
+        }
         self.changed(account, cx);
         Ok(undo)
     }
@@ -1340,20 +1357,21 @@ impl Mail {
         self.pending_send.as_ref()
     }
 
-    /// Every file the waiting send carries.
-    pub(crate) fn pending_agent_files(&self) -> &[ApprovalFile] {
-        &self.pending_files
+    /// Every file the waiting send carries, or `None` while they are still being read.
+    pub(crate) fn pending_agent_files(&self) -> Option<&[ApprovalFile]> {
+        self.pending_files.as_deref()
     }
 
     /// Lists the files of the waiting send once they are read on a store connection of its own,
     /// off the UI thread.
     fn load_pending_files(&mut self, cx: &mut Context<Self>) {
-        self.show_pending_files(Vec::new(), cx);
+        self.show_pending_files(None, cx);
         self.loading_files = None;
         let Some((send, draft)) = &self.pending_send else {
             return;
         };
-        if draft.attachments.is_empty() {
+        if !carries_files(draft) {
+            self.pending_files = Some(Vec::new());
             return;
         }
         let (send, draft) = (send.id, draft.clone());
@@ -1368,7 +1386,7 @@ impl Mail {
                 if let Ok(files) = read
                     && mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send)
                 {
-                    mail.show_pending_files(files, cx);
+                    mail.show_pending_files(Some(files), cx);
                     cx.notify();
                 }
             })
@@ -1377,9 +1395,9 @@ impl Mail {
     }
 
     /// Shows `files` in place of the files listed before, whose thumbnails it frees.
-    fn show_pending_files(&mut self, files: Vec<ApprovalFile>, cx: &mut Context<Self>) {
+    fn show_pending_files(&mut self, files: Option<Vec<ApprovalFile>>, cx: &mut Context<Self>) {
         let shown = std::mem::replace(&mut self.pending_files, files);
-        for preview in shown.into_iter().filter_map(|file| file.preview) {
+        for preview in shown.into_iter().flatten().filter_map(|file| file.preview) {
             cx.drop_image(preview, None);
         }
     }
@@ -1410,8 +1428,8 @@ impl Mail {
             .pending_send
             .as_ref()
             .is_some_and(|(shown, _)| shown.id == send)
-            && self.pending_files.len() == draft.attachments.len();
-        if !draft.attachments.is_empty() && !listed {
+            && self.pending_files.is_some();
+        if !listed {
             return Err("its attachments are still being read".into());
         }
         if !self
@@ -1883,6 +1901,7 @@ impl Mail {
         let removed = self.accounts.remove(index).account;
         self.removing.insert(account);
         self.settings.agents.forget(account);
+        self.settings.junk.forget(account);
         crate::settings::publish(&self.settings, cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
@@ -2079,6 +2098,7 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
+                Report::Filtered => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;
                     for (draft, outcome) in outcomes {
@@ -2160,6 +2180,10 @@ fn refusal(action: &Action, error: &Error) -> String {
         Action::Delete { messages } => format!("delete {} for good", count(messages.uids.len())),
         Action::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
         Action::Archive { messages } => format!("archive {}", count(messages.uids.len())),
+        Action::Junk { messages, junk } => {
+            let kind = if *junk { "junk" } else { "not junk" };
+            format!("mark {} as {kind}", count(messages.uids.len()))
+        }
         Action::Flag {
             messages,
             mode,
@@ -2342,6 +2366,7 @@ async fn run(
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
+    let (changes, changed) = unbounded_channel();
     let sync = async {
         let store = match Store::open(&database, &key) {
             Ok(store) => store,
@@ -2350,7 +2375,7 @@ async fn run(
                 return;
             }
         };
-        let mut store = InboxChanges::new(store, |change| drop(reports.send(Report::Inbox(change))));
+        let mut store = InboxChanges::new(store, |change| drop(changes.send(change)));
         let mut pacing = Pacing::default();
         let error = watch_inbox(
             || login.connect(),
@@ -2372,11 +2397,65 @@ async fn run(
     };
     tokio::join!(
         sync,
+        filter_inbox(account, &login, (&database, &key), changed, &wake, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
         send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)
     );
+}
+
+/// Passes on what sync changed in the Inbox, once the junk filter has judged the mail that
+/// arrived and moved the junk among it, which is left out: junk raises no notification. Mail that
+/// can't be judged now, as when offline, is passed on and judged when more arrives. What an
+/// earlier run of the app left is judged before any change.
+async fn filter_inbox(
+    account: AccountId,
+    login: &Login,
+    (database, key): (&Path, &Key),
+    mut changes: UnboundedReceiver<InboxChange>,
+    wake: &Notify,
+    reports: &UnboundedSender<Report>,
+) {
+    let mut store = None;
+    let mut change = None;
+    loop {
+        let mut moved = Vec::new();
+        if !matches!(change, Some(InboxChange::Gone(_))) {
+            let judging = async {
+                let store = opened(&mut store, database, key)?;
+                if store.junk_wanted(account)?.is_empty() {
+                    return Ok(());
+                }
+                filter_junk(&mut login.connect().await?, store, account, &mut moved).await
+            };
+            if let Err(error) = answer_within(FILTER_TIMEOUT, judging).await {
+                log::warn!("new mail wasn't checked for junk: {error}");
+            }
+        }
+        if !moved.is_empty() {
+            wake.notify_one();
+            drop(reports.send(Report::Filtered));
+        }
+        if let Some(change) = change.and_then(|change| without(change, &moved)) {
+            drop(reports.send(Report::Inbox(change)));
+        }
+        change = changes.recv().await;
+        if change.is_none() {
+            return;
+        }
+    }
+}
+
+/// `change` without the arrivals among `moved`; `None` when nothing is left of it.
+fn without(change: InboxChange, moved: &[MailKey]) -> Option<InboxChange> {
+    match change {
+        InboxChange::Arrived(mut mail) => {
+            mail.retain(|mail| !moved.contains(&mail.key));
+            (!mail.is_empty()).then_some(InboxChange::Arrived(mail))
+        }
+        gone @ InboxChange::Gone(_) => Some(gone),
+    }
 }
 
 async fn download_files(
@@ -3086,6 +3165,35 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn mail_moved_to_junk_is_left_out_of_what_arrived() {
+        let mailbox = MailboxId(1);
+        let mail = |uid| engine::NewMail {
+            key: MailKey {
+                account: AccountId(1),
+                mailbox,
+                uid: engine::Uid::new(uid).unwrap(),
+            },
+            from: None,
+            subject: None,
+            seen: false,
+        };
+        let uids = |change: Option<InboxChange>| -> Vec<u32> {
+            match change {
+                Some(InboxChange::Arrived(mail)) => mail.iter().map(|mail| mail.key.uid.get()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let moved = [mail(2).key];
+        assert_eq!(
+            (
+                uids(without(InboxChange::Arrived(vec![mail(1), mail(2)]), &moved)),
+                without(InboxChange::Arrived(vec![mail(2)]), &moved).is_none(),
+            ),
+            (vec![1], true)
+        );
+    }
+
     pub(crate) fn local_draft(
         account: AccountId,
         from: &str,
@@ -3369,7 +3477,7 @@ pub(crate) mod tests {
         });
         let listed = |cx: &mut TestAppContext| {
             cx.update(|cx| {
-                let files = mail.read(cx).pending_agent_files();
+                let files = mail.read(cx).pending_agent_files().unwrap_or_default();
                 files.iter().map(|file| file.name.clone()).collect::<Vec<_>>()
             })
         };
@@ -3382,6 +3490,64 @@ pub(crate) mod tests {
             (at_once, approved_early, listed(cx)),
             (Vec::<String>::new(), false, vec!["notes.pdf".to_owned()])
         );
+    }
+
+    /// A demo account with a send an agent asks for whose HTML shows a chart inline, with a PDF
+    /// attached too if `attached`, seen by the app and its files read.
+    fn asked_with_a_chart(cx: &mut TestAppContext, attached: bool) -> (tempfile::TempDir, Entity<Mail>, u64) {
+        let (directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.written_html = r#"<p>Notes</p><img src="cid:chart@x">"#.into();
+            draft.inline = vec![engine::InlineImage {
+                content_id: "chart@x".into(),
+                name: "chart.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }];
+            if attached {
+                draft.attachments = vec![engine::AttachedFile {
+                    path: String::new(),
+                    name: "notes.pdf".into(),
+                    size: 8,
+                    kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
+                }];
+            }
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        cx.run_until_parked();
+        (directory, mail, send)
+    }
+
+    fn listed_files(mail: &Entity<Mail>, cx: &mut TestAppContext) -> Option<Vec<String>> {
+        cx.update(|cx| {
+            let files = mail.read(cx).pending_agent_files()?;
+            Some(files.iter().map(|file| file.name.clone()).collect())
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_send_with_a_file_and_an_inline_image_can_be_approved(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked_with_a_chart(cx, true);
+        let listed = listed_files(&mail, cx);
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx));
+        assert_eq!(
+            (listed, approved.map(|_| ())),
+            (Some(vec!["notes.pdf".into(), "chart.png".into()]), Ok(()))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_send_with_only_an_inline_image_lists_it(cx: &mut TestAppContext) {
+        let (_directory, mail, _) = asked_with_a_chart(cx, false);
+        assert_eq!(listed_files(&mail, cx), Some(vec!["chart.png".into()]));
     }
 
     #[gpui_kit::test]
@@ -3422,7 +3588,7 @@ pub(crate) mod tests {
                 .unwrap();
             mail.check_agents(cx);
             assert_ne!(mail.agent_log_end, end);
-            let files = mail.pending_agent_files();
+            let files = mail.pending_agent_files().unwrap_or_default();
             (
                 files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
                 mail.loading_files.is_some(),

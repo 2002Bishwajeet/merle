@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole};
+use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole, holds_junk};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,6 +32,14 @@ pub enum Accent {
     Orange,
 }
 
+/// Which releases Merle updates to (docs/RELEASING.md, "Channels and versions").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    /// The alphas, and a stable release once it is newer.
+    Alpha,
+}
+
 macro_rules! keyed {
     ($type:ty { $($variant:ident => $key:literal),+ $(,)? }) => {
         impl $type {
@@ -54,6 +62,7 @@ macro_rules! keyed {
 keyed!(Appearance { System => "system", Light => "light", Dark => "dark", Dusk => "dusk" });
 keyed!(Density { Comfortable => "comfortable", Compact => "compact" });
 keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
+keyed!(UpdateChannel { Stable => "stable", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
 keyed!(AgentTool {
@@ -136,9 +145,12 @@ pub struct Settings {
     pub max_body: u64,
     /// Check for a new release once a day, and download it to install on restart.
     pub check_updates: bool,
+    /// The channel the user chose; until they do, Merle follows the one its own version is from.
+    pub update_channel: Option<UpdateChannel>,
     /// The message list column's width, in pixels at the base font size (14 px to the rem).
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
+    pub junk: Junk,
     pub agents: Agents,
 }
 
@@ -160,9 +172,44 @@ impl Default for Settings {
             compose_plain: false,
             max_body: DEFAULT_MAX_BODY,
             check_updates: true,
+            update_channel: None,
             list_width: DEFAULT_LIST_WIDTH,
+            junk: Junk::default(),
             agents: Agents::default(),
         }
+    }
+}
+
+/// How junk mail is told from good, per account (#164).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Junk {
+    /// Accounts whose new mail the filter that learns from the user doesn't judge.
+    pub unfiltered_accounts: Vec<AccountId>,
+    /// Accounts whose server's verdict, in the `X-Spam` headers it adds, is trusted.
+    pub trusting_accounts: Vec<AccountId>,
+}
+
+impl Junk {
+    pub fn filters(&self, account: AccountId) -> bool {
+        !self.unfiltered_accounts.contains(&account)
+    }
+
+    pub fn set_filter(&mut self, account: AccountId, on: bool) {
+        set_member(&mut self.unfiltered_accounts, account, !on);
+    }
+
+    pub fn trusts_server(&self, account: AccountId) -> bool {
+        self.trusting_accounts.contains(&account)
+    }
+
+    pub fn trust_server(&mut self, account: AccountId, trusted: bool) {
+        set_member(&mut self.trusting_accounts, account, trusted);
+    }
+
+    /// Drops what was set for `account`, as when it is removed.
+    pub fn forget(&mut self, account: AccountId) {
+        self.set_filter(account, true);
+        self.trust_server(account, false);
     }
 }
 
@@ -215,7 +262,7 @@ impl Agents {
                 .iter()
                 .find(|access| access.account == account && access.mailbox == mailbox)
                 .map_or(
-                    !matches!(role, Some(MailboxRole::Junk | MailboxRole::Trash)),
+                    role != Some(MailboxRole::Trash) && !holds_junk(mailbox, role),
                     |access| access.visible,
                 )
     }
@@ -297,6 +344,21 @@ mod tests {
     }
 
     #[test]
+    fn junk_is_filtered_and_the_server_not_trusted_until_changed_per_account() {
+        let mut junk = Junk::default();
+        let before = (junk.filters(ADA), junk.trusts_server(ADA));
+        junk.set_filter(ADA, false);
+        junk.trust_server(ADA, true);
+        let after = (junk.filters(ADA), junk.trusts_server(ADA));
+        let other = (junk.filters(AccountId(2)), junk.trusts_server(AccountId(2)));
+        junk.forget(ADA);
+        assert_eq!(
+            (before, after, other, junk),
+            ((true, false), (false, true), (true, false), Junk::default())
+        );
+    }
+
+    #[test]
     fn agents_see_nothing_until_enabled() {
         let agents = Agents::default();
         assert!(!agents.sees_mailbox(ADA, "INBOX", Some(MailboxRole::Inbox)));
@@ -313,6 +375,14 @@ mod tests {
         ]
         .map(|(role, name)| agents.sees_mailbox(ADA, name, role));
         assert_eq!(seen, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_junk_mailbox_without_a_role_is_hidden_until_shown() {
+        let mut agents = enabled();
+        let before = agents.sees_mailbox(ADA, "Junk", None);
+        agents.show_mailbox(ADA, "Junk", true);
+        assert_eq!((before, agents.sees_mailbox(ADA, "Junk", None)), (false, true));
     }
 
     #[test]

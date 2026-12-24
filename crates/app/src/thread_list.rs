@@ -8,11 +8,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
@@ -84,6 +85,9 @@ impl Render for DragPreview {
 }
 
 type ClearSearch = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Fills the context menu of the rows it acts on: the one clicked, or every marked one when that
+/// is marked.
+type RowMenu = Rc<dyn Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu>;
 
 pub(crate) enum Rows {
     /// No mailbox to show yet.
@@ -154,6 +158,7 @@ impl Rows {
 pub(crate) struct ThreadList {
     mail: Entity<Mail>,
     clear_search: ClearSearch,
+    row_menu: RowMenu,
     rows: Rows,
     /// What the mailbox listed shows while it has no rows.
     pub(crate) empty: Empty,
@@ -171,10 +176,15 @@ pub(crate) struct ThreadList {
 }
 
 impl ThreadList {
-    pub(crate) fn new(mail: Entity<Mail>, clear_search: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub(crate) fn new(
+        mail: Entity<Mail>,
+        clear_search: impl Fn(&mut Window, &mut App) + 'static,
+        row_menu: impl Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu + 'static,
+    ) -> Self {
         Self {
             mail,
             clear_search: Rc::new(clear_search),
+            row_menu: Rc::new(row_menu),
             rows: Rows::Nothing,
             empty: Empty::Loading,
             pages: Vec::new(),
@@ -245,6 +255,43 @@ impl ThreadList {
         at.into_iter()
             .filter_map(|index| self.row(index, cx).cloned())
             .collect()
+    }
+
+    /// An overlay on the row at `index` that opens its context menu, and keeps the row
+    /// highlighted while the menu is open.
+    fn context_menu(
+        &self,
+        index: IndexPath,
+        row: ThreadRow,
+        cx: &Context<ListState<Self>>,
+    ) -> impl IntoElement + use<> {
+        let (list, fill) = (cx.weak_entity(), self.row_menu.clone());
+        div()
+            .id(("message-menu", row.message.0))
+            .absolute()
+            .inset_0()
+            .context_menu(move |menu, window, cx| {
+                let highlight =
+                    move |list: &mut ListState<Self>, on: bool, window: &mut Window, cx: &mut Context<_>| {
+                        list.set_right_clicked_index(on.then_some(index), window, cx);
+                        cx.notify();
+                    };
+                let rows = list.update(cx, |list, cx| {
+                    highlight(list, true, window, cx);
+                    let threads = list.delegate_mut();
+                    match threads.is_checked(&row) {
+                        true => threads.checked_rows(cx),
+                        false => vec![row.clone()],
+                    }
+                });
+                let list = list.clone();
+                cx.subscribe_in(&cx.entity(), window, move |_, _, _: &DismissEvent, window, cx| {
+                    list.update(cx, |list, cx| highlight(list, false, window, cx))
+                        .ok();
+                })
+                .detach();
+                fill(rows.unwrap_or_default(), menu, cx)
+            })
     }
 
     fn is_checked(&self, row: &ThreadRow) -> bool {
@@ -494,7 +541,8 @@ impl ListDelegate for ThreadList {
             .on_click(on_click)
             .on_drag(dragged, move |_, _, _, cx| {
                 cx.new(|_| DragPreview(preview.clone().into()))
-            });
+            })
+            .child(self.context_menu(index, row.clone(), cx));
         let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
             return Some(item);
         };

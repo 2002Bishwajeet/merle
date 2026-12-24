@@ -37,8 +37,11 @@ pub struct Draft {
     /// The quoted original or forwarded message as HTML, when it had HTML; a rich message shows
     /// it in place of `quoted`.
     pub quoted_html: String,
-    /// The images `text` and `quoted_html` show as `cid:` links; those they no longer show are
-    /// left out.
+    /// HTML an agent wrote, sanitised: a rich message sends it in place of HTML made from `text`,
+    /// which is then its plain-text part as it stands.
+    pub written_html: String,
+    /// The images `text` (or `written_html` in its place) and `quoted_html` show as `cid:` links;
+    /// those they no longer show are left out.
     pub inline: Vec<InlineImage>,
 }
 
@@ -200,6 +203,7 @@ impl Draft {
             attachments,
             rich: !draft.plain,
             quoted_html: draft.quoted_html.clone(),
+            written_html: draft.written_html.clone(),
             inline: draft.inline.clone(),
             ..Draft::new(&identity)
         }
@@ -393,6 +397,7 @@ impl Draft {
             attachments: Vec::new(),
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         }
     }
@@ -409,7 +414,7 @@ impl Draft {
     /// The plain-text body: the user's text, then the signature after a `-- ` separator
     /// (RFC 3676 §4.3), then the quoted original.
     pub fn body(&self) -> String {
-        let mut body = if self.rich {
+        let mut body = if self.rich && self.written_html.is_empty() {
             markdown_to_text(&self.text)
         } else {
             self.text.clone()
@@ -428,7 +433,11 @@ impl Draft {
             return None;
         }
         let mut html = String::from("<html><body>");
-        html.push_str(&markdown_to_html(&self.text));
+        if self.written_html.is_empty() {
+            html.push_str(&markdown_to_html(&self.text));
+        } else {
+            html.push_str(&self.written_html);
+        }
         if !self.signature.is_empty() {
             html.push_str(&format!(
                 "<div>-- <br>\n{}</div>\n",
@@ -445,10 +454,26 @@ impl Draft {
     }
 
     fn shown_images(&self) -> impl Iterator<Item = &InlineImage> {
-        self.inline
-            .iter()
-            .filter(|image| image.shown_in(&self.text) || image.shown_in(&self.quoted_html))
+        shown_images(&self.inline, &self.text, &self.written_html, &self.quoted_html)
     }
+}
+
+/// The images of `inline` a rich message shows: in `written_html`, or in `text` when there is
+/// none, or in `quoted_html`.
+pub fn shown_images<'a>(
+    inline: &'a [InlineImage],
+    text: &'a str,
+    written_html: &'a str,
+    quoted_html: &'a str,
+) -> impl Iterator<Item = &'a InlineImage> {
+    let body = if written_html.is_empty() {
+        text
+    } else {
+        written_html
+    };
+    inline
+        .iter()
+        .filter(move |image| image.shown_in(body) || image.shown_in(quoted_html))
 }
 
 /// A received message's HTML made safe to send on: cleaned as the reader cleans it, without
@@ -716,6 +741,7 @@ mod tests {
             plain: false,
             quoted: "> old".into(),
             quoted_html: "<p>old</p>".into(),
+            written_html: "<p>Body</p>".into(),
             inline: vec![inline.clone()],
             in_reply_to: Some("a@x".into()),
             references: vec!["a@x".into()],
@@ -742,6 +768,7 @@ mod tests {
                 attachments: vec![attachment],
                 rich: true,
                 quoted_html: "<p>old</p>".into(),
+                written_html: "<p>Body</p>".into(),
                 inline: vec![inline],
             }
         );
@@ -1163,6 +1190,7 @@ mod tests {
             }],
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         };
         let parsed = parse(&build_message(&draft));
@@ -1428,6 +1456,49 @@ mod tests {
                 Some("Fwd: Plans")
             )
         );
+    }
+
+    #[test]
+    fn written_html_goes_out_in_place_of_the_markdown_with_its_own_text_part() {
+        let draft = Draft {
+            text: "Yes, noon.\n\n[image: map.png]".into(),
+            written_html: "<p>Yes, <b>noon</b>.</p><img src=\"cid:map@x\" alt=\"map.png\">".into(),
+            ..rich_reply()
+        };
+        let raw = build_message(&draft);
+        let parsed = parse(&raw);
+        let html = parsed.html.unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(
+            (
+                parsed
+                    .text
+                    .as_deref()
+                    .map(|text| text.starts_with("Yes, noon.\r\n\r\n[image: map.png]\r\n-- \r\nAda")),
+                parsed
+                    .text
+                    .as_deref()
+                    .map(|text| text.contains("wrote:\r\n> Lunch?")),
+                html.starts_with(
+                    "<html><body><p>Yes, <b>noon</b>.</p><img src=\"cid:map@x\" alt=\"map.png\"><div>-- "
+                ),
+                html.contains("<blockquote type=\"cite\"><p>Lunch <b>Friday</b>?</p></blockquote>"),
+                parsed
+                    .attachments
+                    .first()
+                    .and_then(|image| image.content_id.clone()),
+            ),
+            (Some(true), Some(true), true, true, Some("map@x".to_owned()))
+        );
+    }
+
+    #[test]
+    fn written_html_sends_only_the_images_it_shows() {
+        let draft = Draft {
+            text: "Yes.".into(),
+            written_html: "<p>Yes.</p>".into(),
+            ..rich_reply()
+        };
+        assert_eq!(parse(&build_message(&draft)).attachments.len(), 0);
     }
 
     #[test]

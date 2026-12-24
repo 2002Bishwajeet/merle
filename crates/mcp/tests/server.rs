@@ -773,6 +773,33 @@ async fn draft_body_is_not_logged() {
 }
 
 #[tokio::test]
+async fn html_an_agent_writes_is_not_logged() {
+    let setup = setup();
+    let client = connect(sending(&setup)).await;
+    let html = "<p>Meet at noon by the fountain.</p>";
+    let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "html": html});
+    let created = reply(&call(&client, "create_draft", args.clone()).await);
+    let revision = json!({"draft": created["draft"], "html": html});
+    call(&client, "revise_draft", revision).await;
+    tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+    let logged: Vec<(String, bool, bool)> = setup
+        .log()
+        .into_iter()
+        .map(|call| {
+            (
+                call.tool,
+                call.arguments.contains("fountain"),
+                call.arguments.contains(r#""html_chars":36"#),
+            )
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        ["create_draft", "revise_draft", "send_email"].map(|tool| (tool.to_owned(), false, true))
+    );
+}
+
+#[tokio::test]
 async fn draft_with_an_injected_header_is_refused() {
     let setup = setup();
     let client = connect(setup.server()).await;

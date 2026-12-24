@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, KeyOrigin, MAX_LIST_WIDTH,
-    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
+    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, Junk, KeyOrigin, MAX_LIST_WIDTH,
+    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -19,6 +19,7 @@ const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
+const UPDATE_CHANNEL: &str = "update_channel";
 const LIST_WIDTH: &str = "list_width";
 pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
@@ -85,6 +86,14 @@ impl Store {
                 agents.decrypt_accounts.push(account);
             }
         }
+        let mut junk = Junk::default();
+        let mut accounts =
+            conn.prepare("SELECT account_id, filter, trust_server FROM junk_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
+            let (account, filter, trusted) = row?;
+            junk.set_filter(account, filter);
+            junk.trust_server(account, trusted);
+        }
         let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
         )?;
@@ -125,11 +134,13 @@ impl Store {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(defaults.max_body),
             check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            update_channel: value(UPDATE_CHANNEL).and_then(UpdateChannel::from_key),
             list_width: value(LIST_WIDTH)
                 .and_then(|value| value.parse().ok())
                 .map_or(defaults.list_width, |width: u32| {
                     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
                 }),
+            junk,
             agents,
         })
     }
@@ -171,6 +182,10 @@ impl Store {
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
             (MAX_BODY, max_body.as_str()),
             (CHECK_UPDATES, flag(settings.check_updates)),
+            (
+                UPDATE_CHANNEL,
+                settings.update_channel.map_or("", UpdateChannel::key),
+            ),
             (LIST_WIDTH, list_width.as_str()),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
@@ -180,6 +195,21 @@ impl Store {
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",
                 params![name, value],
+            )?;
+        }
+        tx.execute("DELETE FROM junk_accounts", [])?;
+        let mut accounts = settings.junk.unfiltered_accounts.clone();
+        accounts.extend(&settings.junk.trusting_accounts);
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            tx.execute(
+                "INSERT INTO junk_accounts (account_id, filter, trust_server) VALUES (?1, ?2, ?3)",
+                params![
+                    account.0,
+                    settings.junk.filters(account),
+                    settings.junk.trusts_server(account)
+                ],
             )?;
         }
         tx.execute("DELETE FROM agent_accounts", [])?;

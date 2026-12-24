@@ -76,12 +76,21 @@ const MAILBOXES: [(&str, Option<MailboxRole>); 6] = [
     ("Trash", Some(MailboxRole::Trash)),
 ];
 
+/// The one message in Junk, read, with a remote image that must never load.
+const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
+    Subject: You won a gift card\r\n\
+    Message-ID: <gift-card@prizes.example>\r\n\
+    Content-Type: text/html; charset=utf-8\r\n\r\n\
+    <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
+    <img src=\"https://prizes.example/seen.png\" width=\"1\" height=\"1\">\r\n";
+
 const MINUTES_BETWEEN_MESSAGES: u64 = 37;
 /// Every tenth generated message answers the one before it, so some threads hold two.
 const REPLY_EVERY: usize = 10;
 
 /// Saves the demo account with its mailboxes, and `count` generated messages plus the five
-/// newsletters in its Inbox, every third generated one unread. Returns the account.
+/// newsletters in its Inbox, every third generated one unread, and one message in Junk. Returns the
+/// account.
 pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     let last = store.accounts()?.iter().map(|account| account.id.0).max();
     let id = AccountId(last.unwrap_or(0) + 1);
@@ -104,17 +113,22 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
         oauth: None,
     })?;
     let total = count + NEWSLETTERS.len();
-    let mut inbox = None;
+    let (mut inbox, mut junk) = (None, None);
     for (name, role) in MAILBOXES {
-        let messages = if role == Some(MailboxRole::Inbox) {
-            total
-        } else {
-            0
+        let messages = match role {
+            Some(MailboxRole::Inbox) => total,
+            Some(MailboxRole::Junk) => 1,
+            _ => 0,
         };
         let mailbox = store.save_mailbox(id, &mailbox(name, role, messages))?;
-        inbox = inbox.or((role == Some(MailboxRole::Inbox)).then_some(mailbox));
+        match role {
+            Some(MailboxRole::Inbox) => inbox = Some(mailbox),
+            Some(MailboxRole::Junk) => junk = Some(mailbox),
+            _ => {}
+        }
     }
     let inbox = inbox.expect("the demo mailboxes include an Inbox");
+    let junk = junk.expect("the demo mailboxes include Junk");
 
     let now = SystemTime::now();
     let generated: Vec<_> = (0..count)
@@ -144,6 +158,22 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     let ids = store.add_messages(inbox, &newsletters)?;
     for (id, raw) in ids.into_iter().zip(NEWSLETTERS) {
         store.save_body(id, raw)?;
+    }
+
+    let prize = MessageSummary {
+        uid: uid(1),
+        flags: Flags {
+            seen: true,
+            ..Flags::default()
+        },
+        envelope: Envelope {
+            date: Some(now - minutes(MINUTES_BETWEEN_MESSAGES)),
+            ..mail_mime::parse(JUNK_MAIL).envelope
+        },
+        modseq: None,
+    };
+    for id in store.add_messages(junk, &[prize])? {
+        store.save_body(id, JUNK_MAIL)?;
     }
     Ok(id)
 }

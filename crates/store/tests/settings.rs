@@ -2,9 +2,9 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density,
+    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk,
     KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState,
-    ToolAccess, Uid, UidValidity,
+    ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -18,7 +18,12 @@ fn changed() -> Settings {
         compose_plain: true,
         max_body: 10 * 1024 * 1024,
         check_updates: false,
+        update_channel: Some(UpdateChannel::Stable),
         list_width: 400,
+        junk: Junk {
+            unfiltered_accounts: vec![AccountId(1)],
+            trusting_accounts: vec![AccountId(2)],
+        },
         agents: Agents {
             enabled: true,
             send_with_approval: true,
@@ -52,6 +57,23 @@ fn settings_survive_reopening_the_store() {
     drop(fixture.store);
     let store = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(store.settings().unwrap(), changed());
+}
+
+#[test]
+fn junk_settings_are_kept_per_account() {
+    let mut fixture = open();
+    fixture.store.save_account(&account(2)).unwrap();
+    let mut settings = Settings::default();
+    settings.junk.set_filter(AccountId(1), false);
+    settings.junk.trust_server(AccountId(2), true);
+    fixture.store.save_settings(&settings).unwrap();
+    drop(fixture.store);
+    let store = Store::open(&fixture.path, &common::key()).unwrap();
+    let junk = store.settings().unwrap().junk;
+    assert_eq!(
+        [AccountId(1), AccountId(2)].map(|account| (junk.filters(account), junk.trusts_server(account))),
+        [(false, false), (true, true)]
+    );
 }
 
 #[test]

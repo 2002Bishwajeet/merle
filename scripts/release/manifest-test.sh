@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Runs manifest.sh on made-up packages, with a stand-in for cargo-packager's signer that writes <file>.sig: an alpha
+# tag writes only latest-alpha.json, a plain tag only latest.json, each signed, and nothing passes unsigned.
+set -uo pipefail
+script=$(cd "$(dirname "$0")" && pwd)/manifest.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail=0
+mkdir "$tmp/bin"
+cat >"$tmp/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "packager signer sign" ] && [ -z "${NO_KEY:-}" ] && printf 'signed %s' "$(sha256sum <"$4")" >"$4.sig"
+EOF
+chmod +x "$tmp/bin/cargo"
+export PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=someone/merle
+
+packages() {
+  rm -rf "$tmp/dist"; mkdir "$tmp/dist"
+  for f in "merle_$1_x86_64.AppImage" Merle.app.tar.gz; do echo "$f" >"$tmp/dist/$f"; echo "sig of $f" >"$tmp/dist/$f.sig"; done
+}
+# check <name> <command...>
+check() {
+  local name=$1; shift
+  if "$@"; then echo "ok $name"; else echo "FAIL $name"; ls "$tmp/dist" | sed 's/^/    /'; fail=1; fi
+}
+# published <tag> <manifest> <the other channel's manifest>
+published() {
+  local dir=$tmp/dist version=${1#v}
+  packages "$version"
+  "$script" "$dir" "$1" && [ ! -e "$dir/$3" ] && [ ! -e "$dir/$3.sig" ] &&
+    [ "$(cat "$dir/$2.sig")" = "signed $(sha256sum <"$dir/$2")" ] &&
+    jq -e --arg version "$version" --arg url "https://github.com/someone/merle/releases/download/$1/merle_${version}_x86_64.AppImage" \
+      '.version == $version and .platforms["linux-x86_64"] == {url: $url, signature: "sig of merle_\($version)_x86_64.AppImage", format: "appimage"}
+        and (.platforms | keys) == ["linux-x86_64", "macos-aarch64"]' "$dir/$2" >/dev/null
+}
+unsigned_package() { packages 0.3.0; rm "$tmp/dist/Merle.app.tar.gz.sig"; ! "$script" "$tmp/dist" v0.3.0 2>/dev/null; }
+no_key() { packages 0.3.0-alpha.2; ! NO_KEY=1 "$script" "$tmp/dist" v0.3.0-alpha.2; }
+
+check "an alpha tag writes a signed latest-alpha.json" published v0.3.0-alpha.2 latest-alpha.json latest.json
+check "a plain tag writes a signed latest.json" published v0.3.0 latest.json latest-alpha.json
+check "a package without a signature fails" unsigned_package
+check "a manifest that can't be signed fails" no_key
+exit $fail
