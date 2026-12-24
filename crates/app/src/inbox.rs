@@ -289,7 +289,7 @@ struct MailboxEntry {
     /// Whether sync has yet to fetch some of its older messages.
     history_left: bool,
     unread: usize,
-    /// Every message it holds, counted for Drafts alone.
+    /// Every message it holds and every draft kept only here, counted for Drafts alone.
     total: usize,
 }
 
@@ -770,7 +770,7 @@ impl Inbox {
                 }
                 Rows::Found(rows, found.server)
             }
-            Listing::Place(_, category) => {
+            Listing::Place(place, category) => {
                 let threads = match category {
                     None => store.dated_threads_in(&viewing),
                     Some(category) => {
@@ -779,8 +779,14 @@ impl Inbox {
                     }
                 };
                 let threads = threads.unwrap_or_default();
-                days = thread_list::days(threads.iter().map(|&(_, date)| date), &self.zone);
-                Rows::Threads(threads.into_iter().map(|(thread, _)| thread).collect())
+                if self.role_of(&listing) == Some(MailboxRole::Drafts) {
+                    let rows = thread_list::draft_rows(threads, self.drafts_kept_here(place, store));
+                    days = thread_list::days(rows.iter().map(|&(_, date)| date), &self.zone);
+                    Rows::Drafts(rows.into_iter().map(|(row, _)| row).collect())
+                } else {
+                    days = thread_list::days(threads.iter().map(|&(_, date)| date), &self.zone);
+                    Rows::Threads(threads.into_iter().map(|(thread, _)| thread).collect())
+                }
             }
             Listing::Snoozed => Rows::Snoozed(store.snoozed().unwrap_or_default()),
             Listing::Scheduled => Rows::Scheduled(store.scheduled_drafts().unwrap_or_default()),
@@ -798,18 +804,15 @@ impl Inbox {
         let animated = !window.last_input_was_keyboard() && !cx.reduce_motion();
         let collapsing = self.list.update(cx, |list, cx| {
             let before = list.delegate().cursor();
-            let selected = before.and_then(|row| list.delegate_mut().row(row, cx).cloned());
+            let selected = before.and_then(|row| list.delegate_mut().shown(row, cx));
             if !unchanged {
                 list.delegate_mut().clear_checked();
             }
-            let gone = match &rows {
-                Rows::Threads(new) if unchanged && animated => {
-                    thread_list::removed_index(list.delegate().threads(), new)
-                        .filter(|&at| list.delegate().collapses(at, &days))
-                        .and_then(|at| Some((at, list.delegate_mut().row(at, cx)?.clone())))
-                }
-                _ => None,
-            };
+            let gone = (unchanged && animated)
+                .then(|| list.delegate().removed(&rows))
+                .flatten()
+                .filter(|&at| list.delegate().collapses(at, &days))
+                .and_then(|at| Some((at, list.delegate_mut().row(at, cx)?.clone())));
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
@@ -821,7 +824,7 @@ impl Inbox {
                 let rows: Vec<_> = range
                     .map(|row| {
                         let headings = list.delegate().headings_above(row);
-                        (list.delegate_mut().row(row, cx).cloned(), headings)
+                        (list.delegate_mut().shown(row, cx), headings)
                     })
                     .collect();
                 (first, rows)
@@ -836,7 +839,7 @@ impl Inbox {
             let rows = list.delegate().len();
             let kept = selected
                 .filter(|_| !new_search)
-                .and_then(|row| list.delegate().index_of(&row));
+                .and_then(|row| list.delegate().place_of(&row));
             let in_its_place = before
                 .filter(|_| unchanged)
                 .map(|row| row.min(rows.saturating_sub(1)));
@@ -846,7 +849,7 @@ impl Inbox {
             if let Some((first, drawn)) = drawn {
                 let now: Vec<_> = drawn
                     .iter()
-                    .map(|(row, _)| list.delegate().index_of(row.as_ref()?))
+                    .map(|(row, _)| list.delegate().place_of(row.as_ref()?))
                     .collect();
                 if let Some((at, listed)) = steady_row(&now) {
                     let headings = list.delegate().headings_above(listed) as f32 - drawn[at].1 as f32;
@@ -882,12 +885,22 @@ impl Inbox {
                 .ok();
             }));
         }
+        self.leave_covered_reader(window, cx);
         let before = self.reader.read(cx).shown();
         self.show_selected(cx);
         if std::mem::take(&mut self.moved_on) && self.reader.read(cx).shown() != before {
             self.mark_shown_read_soon(window, cx);
         }
         cx.notify();
+    }
+
+    /// The drafts only this computer has of the accounts whose Drafts `place` lists.
+    fn drafts_kept_here(&self, place: Place, store: &Store) -> Vec<(LocalDraft, SystemTime)> {
+        self.mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.role == Some(MailboxRole::Drafts) && place.lists(mailbox))
+            .flat_map(|mailbox| store.drafts_kept_here(mailbox.account).unwrap_or_default())
+            .collect()
     }
 
     /// Whether `listing` shows `account`'s mail: a mailbox listed of the account's, or anything
@@ -1573,12 +1586,15 @@ impl Inbox {
     /// Opens the selected row, as Enter or a click asks: a thread at its newest message, whatever
     /// message of it was shown. A click with a modifier only marks rows, and leaves that message.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing == Listing::Scheduled {
-            self.edit_scheduled(window, cx);
+        let modifiers = window.modifiers();
+        let marks = modifiers.shift || modifiers.secondary(cx);
+        if self.selected_draft(cx).is_some() {
+            if !marks || self.listing == Listing::Scheduled {
+                self.edit_selected_draft(window, cx);
+            }
             return;
         }
-        let modifiers = window.modifiers();
-        if !modifiers.shift && !modifiers.secondary(cx) {
+        if !marks {
             self.opened = None;
         }
         self.show_selected(cx);
@@ -1621,8 +1637,24 @@ impl Inbox {
             list.delegate_mut().anchor = list.delegate().cursor();
             thread_list::reveal_cursor(list, window, cx);
         });
+        self.leave_covered_reader(window, cx);
         self.show_selected(cx);
         self.mark_shown_read_soon(window, cx);
+    }
+
+    /// Whether the draft selected in the list shows in the reader's place, or in Scheduled the
+    /// hint to select one.
+    fn shows_draft(&self, cx: &App) -> bool {
+        self.listing == Listing::Scheduled
+            || self.selected_draft(cx).is_some() && !self.list.read(cx).delegate().any_checked()
+    }
+
+    /// Moves the focus from a reader a draft took the place of to the list, whose keys act on it.
+    fn leave_covered_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = self.reader.focus_handle(cx).contains_focused(window, cx);
+        if reading && self.shows_draft(cx) && !self.close_reader(window, cx) {
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+        }
     }
 
     fn on_search_event(
@@ -2546,8 +2578,8 @@ impl Inbox {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing == Listing::Scheduled {
-            self.delete_scheduled(window, cx);
+        if self.shows_draft(cx) {
+            self.delete_selected_draft(window, cx);
             return;
         }
         let targets = self.targets(window, cx);
@@ -2858,16 +2890,33 @@ impl Inbox {
         }
     }
 
-    /// The scheduled message selected in the list, with when it goes.
-    fn selected_scheduled(&self, cx: &App) -> Option<(LocalDraft, SystemTime)> {
-        let list = self.list.read(cx);
-        let row = list.delegate().cursor()?;
-        list.delegate().scheduled(row).cloned()
+    /// The draft selected in the list: the scheduled message, with when it goes, or the draft only
+    /// this computer has, with when it was saved.
+    fn selected_draft<'a>(&self, cx: &'a App) -> Option<&'a (LocalDraft, SystemTime)> {
+        let list = self.list.read(cx).delegate();
+        list.draft(list.cursor()?)
+    }
+
+    /// Opens the selected draft to edit, taking a scheduled one back from being sent.
+    fn edit_selected_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.edit_scheduled(window, cx);
+            return;
+        }
+        let Some(id) = self.selected_draft(cx).map(|(draft, _)| draft.id) else {
+            return;
+        };
+        self.close_compose(cx);
+        let latest = self.mail.read(cx).store().draft(id).ok().flatten();
+        match latest.filter(|draft| !draft.sending) {
+            Some(draft) => self.open_compose(draft, window, cx),
+            None => self.refresh(window, cx),
+        }
     }
 
     /// Takes the selected scheduled message back from being sent and opens it to edit.
     fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((draft, _)) = self.selected_scheduled(cx) {
+        if let Some((draft, _)) = self.selected_draft(cx) {
             self.edit_handed_over(draft.id, window, cx);
         }
     }
@@ -2886,31 +2935,40 @@ impl Inbox {
         }
     }
 
-    /// Deletes the selected scheduled message, so it is never sent, after asking.
-    fn delete_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((draft, _)) = self.selected_scheduled(cx) else {
+    /// Deletes the selected draft, after asking: a scheduled one is then never sent.
+    fn delete_selected_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((draft, _)) = self.selected_draft(cx) else {
             return;
+        };
+        let (account, id) = (draft.account, draft.id);
+        let title = format!(
+            "Delete \u{201c}{}\u{201d}?",
+            labels::subject(Some(draft.subject.as_str()))
+        );
+        let scheduled = self.listing == Listing::Scheduled;
+        let description = match scheduled {
+            true => "It won't be sent, and it is deleted here and from the server's Drafts.",
+            false => "Only this computer has it, so this can't be undone.",
         };
         if window.has_active_dialog(cx) {
             return;
         }
         let this = cx.weak_entity();
-        let title = format!(
-            "Delete \u{201c}{}\u{201d}?",
-            labels::subject(Some(draft.subject.as_str()))
-        );
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
-            let (account, id) = (draft.account, draft.id);
             alert
                 .title(title.clone())
-                .description("It won't be sent, and it is deleted here and from the server's Drafts.")
+                .description(description)
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Keep it")
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
+                        if !scheduled {
+                            this.discard_kept_here(account, id, window, cx);
+                            return;
+                        }
                         let deleted = this
                             .mail
                             .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
@@ -2927,6 +2985,26 @@ impl Inbox {
                     true
                 })
         });
+    }
+
+    /// Deletes a draft only this computer has, closing the pane it is written in, which would keep
+    /// it again.
+    fn discard_kept_here(
+        &mut self,
+        account: AccountId,
+        draft: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let written = |compose: &Entity<Compose>| compose.read(cx).draft_id() == draft;
+        if self.compose.as_ref().is_some_and(written) {
+            self.compose_events.clear();
+            self.close_compose(cx);
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+        }
+        self.mail
+            .update(cx, |mail, cx| mail.discard_draft(account, draft, cx));
+        self.forget_undo(window, cx);
     }
 
     fn toggle_flag(&mut self, _: &ToggleFlag, window: &mut Window, cx: &mut Context<Self>) {
@@ -3089,6 +3167,10 @@ impl Inbox {
     /// taken back first if it waits to be sent, else a draft made from the message, whose next
     /// save replaces it on the server.
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_draft(cx) {
+            self.edit_selected_draft(window, cx);
+            return;
+        }
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
         };
@@ -4301,12 +4383,24 @@ impl Inbox {
             }))
     }
 
-    /// The scheduled message selected: who it goes to, when, and its text, to edit or delete.
-    fn render_scheduled(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((draft, at)) = self.selected_scheduled(cx) else {
+    /// The draft selected in Scheduled, or kept only here in Drafts: who it goes to, when or why
+    /// it is only here, and its text, to edit or delete.
+    fn render_draft(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((draft, at)) = self.selected_draft(cx) else {
             return EmptyState::quiet(reader::KEY_HINT).into_any_element();
         };
-        let when = dates::when(at, SystemTime::now(), &self.zone);
+        let ((id, edit_id, delete_id), edit, note) = match self.listing {
+            Listing::Scheduled => (
+                ("scheduled", "edit-scheduled", "delete-scheduled"),
+                "Edit",
+                format!("Sends {}", dates::when(*at, SystemTime::now(), &self.zone)),
+            ),
+            _ => (
+                ("kept-here-draft", "edit-kept-here", "delete-kept-here"),
+                "Edit draft",
+                "Only on this computer: a draft to be encrypted isn't saved to the server".to_owned(),
+            ),
+        };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let to = labels::recipients(
@@ -4314,7 +4408,7 @@ impl Inbox {
             "(no recipients)",
         );
         v_flex()
-            .id("scheduled")
+            .id(id)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -4332,30 +4426,35 @@ impl Inbox {
                     .text_role(TextRole::Chrome)
                     .text_color(theme.muted_foreground)
                     .child(format!("To {to}"))
-                    .child(format!("Sends {when}")),
+                    .child(note),
             )
             .child(
                 h_flex()
                     .gap(space.sm)
                     .child(
-                        Button::new("edit-scheduled")
+                        Button::new(edit_id)
                             .outline()
                             .small()
                             .icon(Icon::new(IconName::SquarePen))
-                            .label("Edit")
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_scheduled(window, cx))),
+                            .label(edit)
+                            .tooltip_with_action(edit, &EditDraft, Some(WINDOW_KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.edit_selected_draft(window, cx)),
+                            ),
                     )
                     .child(
-                        Button::new("delete-scheduled")
+                        Button::new(delete_id)
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Trash))
                             .label("Delete")
                             .tooltip_with_action("Delete", &Delete, Some(WINDOW_KEY_CONTEXT))
-                            .on_click(cx.listener(|this, _, window, cx| this.delete_scheduled(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.delete_selected_draft(window, cx)),
+                            ),
                     ),
             )
-            .child(div().text_role(TextRole::Reader).child(draft.text))
+            .child(div().text_role(TextRole::Reader).child(draft.text.clone()))
             .test_support()
             .into_any_element()
     }
@@ -4830,7 +4929,7 @@ impl Inbox {
     /// rules, down to their icons beside a list in a window narrower than
     /// [`theme::toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let on_threads = self.listing != Listing::Scheduled;
+        let on_threads = !self.shows_draft(cx);
         let narrow = window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
         let back = (self.one_pane && self.reading).then(|| {
             let list = self.list_title(cx);
@@ -5223,8 +5322,8 @@ impl Render for Inbox {
 }
 
 impl Inbox {
-    /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
-    /// scheduled message, the marked rows or the reader.
+    /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a draft
+    /// scheduled or kept only here, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
             (Some(compose), _) => self.render_compose(compose, cx),
@@ -5232,11 +5331,11 @@ impl Inbox {
                 .flex_1()
                 .min_w_0()
                 .child(self.render_agent_send(&send, &draft, cx)),
-            (None, None) if self.listing == Listing::Scheduled => v_flex()
+            (None, None) if self.shows_draft(cx) => v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(self.render_toolbar(window, cx))
-                .child(self.render_scheduled(cx)),
+                .child(self.render_draft(cx)),
             (None, None) if let Some(quiet) = self.quiet(cx) => v_flex()
                 .flex_1()
                 .min_w_0()
@@ -5443,7 +5542,10 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
                 unread,
                 total: match mailbox.role {
-                    Some(MailboxRole::Drafts) => store.message_count(id).unwrap_or_default(),
+                    Some(MailboxRole::Drafts) => {
+                        store.message_count(id).unwrap_or_default()
+                            + store.count_drafts_kept_here(account).unwrap_or_default()
+                    }
                     _ => 0,
                 },
                 name: mailbox.name,
@@ -7852,6 +7954,214 @@ mod tests {
         });
         let typed = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
         assert_eq!((id, to), (draft.id, typed));
+    }
+
+    /// Keeps a draft to be encrypted, which no server has.
+    fn encrypted_draft(demo: &Demo, cx: &mut TestAppContext, id: u64, subject: &str) -> engine::LocalDraft {
+        let draft = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let draft = engine::LocalDraft {
+                encrypt: true,
+                ..kept_draft(id, account, subject)
+            };
+            mail.keep_draft(&draft).unwrap();
+            mail.save_draft_to_server(draft.clone(), cx);
+            draft
+        });
+        cx.run_until_parked();
+        draft
+    }
+
+    /// Shows Drafts with its first row selected and the list focused: how many rows it has.
+    fn open_drafts(demo: &Demo, cx: &mut TestAppContext) -> usize {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(drafts), window, cx);
+            select_first(inbox, window, cx);
+            inbox.list.update(cx, |list, cx| list.focus(window, cx));
+        })
+    }
+
+    /// The drafts kept only here that Drafts lists, by row, and what its sidebar row counts.
+    fn listed_kept_here(demo: &Demo, cx: &mut TestAppContext) -> (Vec<Option<u64>>, Count) {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            let list = inbox.list.read(cx).delegate();
+            let rows = (0..list.len()).map(|row| list.draft(row).map(|(draft, _)| draft.id));
+            (rows.collect(), inbox.count_in(Place::Mailbox(drafts)))
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn drafts_lists_the_drafts_kept_only_here_by_date_and_says_so(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, _| {
+            let dated = |uid, date| {
+                crate::mail::tests::summary(
+                    uid,
+                    engine::Envelope {
+                        subject: Some(format!("Saved {uid}")),
+                        date: Some(date),
+                        ..engine::Envelope::default()
+                    },
+                )
+            };
+            let day = Duration::from_secs(24 * 60 * 60);
+            let saved = [
+                dated(1, SystemTime::now() - 2 * day),
+                dated(2, SystemTime::now() + 2 * day),
+            ];
+            mail.store_mut().add_messages(drafts, &saved).unwrap();
+        });
+        encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        let listed = listed_kept_here(&demo, cx);
+        let label = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(("kept-here", 41_u64)).label().map(str::to_owned)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(listed, (vec![None, Some(41), None], Count::Total(3)));
+        assert!(
+            label.starts_with("On this computer, ") && label.contains("Lunch on Friday"),
+            "{label}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_encrypted_draft_is_in_drafts_once_compose_is_closed(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        open_drafts(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| {
+            let account = inbox.mail.read(cx).accounts()[0].account.id;
+            let draft = engine::LocalDraft {
+                encrypt: true,
+                ..kept_draft(41, account, "Lunch on Friday")
+            };
+            inbox.open_compose(draft, window, cx);
+        });
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        click(&demo, cx, "compose-close");
+        let closed = cx.update(|cx| demo.inbox.read(cx).compose().is_none());
+        assert_eq!(
+            (closed, listed_kept_here(&demo, cx)),
+            (true, (vec![Some(41)], Count::Total(1)))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_encrypted_draft_that_failed_to_send_is_back_in_drafts(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.send(draft.clone(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        let sending = listed_kept_here(&demo, cx);
+        demo.mail.update(cx, |mail, cx| {
+            mail.store_mut().put_draft(&draft).unwrap();
+            let failed = mail_service::Sending::Failed("refused".into());
+            mail.sent_or_not(draft.account, draft.id, failed, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            (sending, listed_kept_here(&demo, cx)),
+            ((vec![], Count::Total(0)), (vec![Some(41)], Count::Total(1)))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_encrypted_draft_opened_from_drafts_resumes_in_compose(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        let mut opened = Vec::new();
+        for key in ["enter", "shift-e"] {
+            open_drafts(&demo, cx);
+            demo.press(cx, key);
+            opened.push(cx.update(|cx| {
+                let compose = demo.inbox.read(cx).compose()?;
+                let resumed = compose.read(cx).draft(cx);
+                Some((resumed.id, resumed.subject, resumed.to, resumed.encrypt))
+            }));
+            click(&demo, cx, "compose-close");
+        }
+        let kept = Some((draft.id, draft.subject, draft.to, true));
+        assert_eq!(opened, [kept.clone(), kept]);
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_an_encrypted_draft_asks_first_and_keeps_it_until_agreed(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        let held = |cx: &mut TestAppContext| {
+            let kept = cx.update(|cx| demo.mail.read(cx).store().draft(41).unwrap().is_some());
+            (listed_kept_here(&demo, cx).0, kept)
+        };
+        let mut after = Vec::new();
+        for answer in ["escape", "enter"] {
+            open_drafts(&demo, cx);
+            demo.press(cx, "#");
+            let asks = cx
+                .update_window(demo.window, |_, window, cx| window.has_active_dialog(cx))
+                .unwrap();
+            demo.press(cx, answer);
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            after.push((asks, held(cx)));
+        }
+        assert_eq!(after, [(true, (vec![Some(41)], true)), (true, (vec![], false))]);
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_an_encrypted_draft_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        open_drafts(&demo, cx);
+        demo.press(cx, "#");
+        demo.press(cx, "enter");
+        let left = listed_kept_here(&demo, cx).0;
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        undo(&demo, cx);
+        assert_eq!((left, demo.held(cx, [MailboxRole::Archive])), (vec![], [1]));
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_the_encrypted_draft_in_compose_does_not_keep_it_again(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        demo.press(cx, "enter");
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+        demo.press(cx, "enter");
+        let left = cx.update(|cx| {
+            let kept = demo.mail.read(cx).store().draft(41).unwrap();
+            (kept, demo.inbox.read(cx).compose().is_some())
+        });
+        assert_eq!(left, (None, false));
+    }
+
+    #[gpui_kit::test]
+    async fn select_all_in_drafts_leaves_out_the_drafts_kept_only_here(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        saved_draft(&demo, cx);
+        encrypted_draft(&demo, cx, 42, "Lunch on Friday");
+        open_drafts(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.check_all(&SelectAll, window, cx);
+            inbox.delete(&Delete, window, cx);
+        });
+        assert_eq!(listed_kept_here(&demo, cx).0, [Some(42)]);
     }
 
     fn in_an_hour() -> SystemTime {
