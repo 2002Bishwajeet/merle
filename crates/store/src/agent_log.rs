@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{AccountId, LocalDraft, Uid};
 use rusqlite::{OptionalExtension, Row, params};
 
-use crate::drafts::write_draft;
+use crate::drafts::{NOT_TRASHED, write_draft};
 use crate::messages::unix_seconds;
 use crate::outbox::first_free_in;
 use crate::{Result, Store};
@@ -232,6 +232,7 @@ impl Store {
         }
         draft.id = first_free_in(&tx, AGENT_DRAFTS, DRAFT_IDS_END)?;
         draft.sending = false;
+        tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
         write_draft(&tx, draft)?;
         tx.execute(
             "INSERT INTO agent_sends (draft, account_id, client, asked_at) VALUES (?1, ?2, ?3, ?4)",
@@ -316,11 +317,14 @@ pub(crate) fn give_back(conn: &rusqlite::Connection, draft: u64) -> Result<()> {
     Ok(())
 }
 
-/// Whether draft `id` is still the agents': kept, not being sent, and not saved by the user since.
+/// Whether draft `id` is still the agents': kept, not being sent, and not saved or moved to Trash
+/// by the user since.
 fn owned(conn: &rusqlite::Connection, id: u64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM agent_drafts a JOIN drafts d ON d.id = a.draft
-         WHERE a.draft = ?1 AND d.sending = 0)",
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM agent_drafts a JOIN drafts d ON d.id = a.draft
+             WHERE a.draft = ?1 AND d.sending = 0 AND {NOT_TRASHED})"
+        ),
         [id],
         |row| row.get(0),
     )?)

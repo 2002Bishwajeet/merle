@@ -23,6 +23,13 @@ pub const UNDO_SEND_MAX: u32 = 30;
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
+/// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
+pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
+
+/// `drafts.owed` of a draft back from Trash whose latest version no save was queued for, until it is
+/// kept again. A draft kept since its last save has 1.
+pub(crate) const OWED_SINCE_TRASH: u8 = 2;
+
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
     /// agent's draft is no longer the agent's to change.
@@ -47,12 +54,24 @@ impl Store {
     }
 
     /// The drafts being written whose latest version no save to the server was queued for, and
-    /// that may go there: not those to be encrypted.
+    /// that may go there: not those to be encrypted, or whose copy there is on its way to Trash or
+    /// back.
     pub fn drafts_owed(&self) -> Result<Vec<LocalDraft>> {
+        self.owed_from(1)
+    }
+
+    /// Those of [`Store::drafts_owed`] that came back from Trash and weren't kept again since, so
+    /// that no editor is about to save them.
+    pub fn drafts_owed_since_trash(&self) -> Result<Vec<LocalDraft>> {
+        self.owed_from(OWED_SINCE_TRASH)
+    }
+
+    fn owed_from(&self, least: u8) -> Result<Vec<LocalDraft>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed = 1 AND sending = 0 AND encrypt = 0 ORDER BY id"
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed >= ?1 AND sending = 0 AND encrypt = 0
+             AND id NOT IN (SELECT draft FROM trashed_drafts) ORDER BY id"
         ))?;
-        let drafts = stmt.query_map([], draft)?;
+        let drafts = stmt.query_map([least], draft)?;
         let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
         self.all_with_images(drafts)
     }
@@ -76,7 +95,7 @@ impl Store {
         uid: Uid,
     ) -> Result<Option<LocalDraft>> {
         let sql = format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND id IN
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND {NOT_TRASHED} AND id IN
              (SELECT draft FROM draft_versions WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3)"
         );
         let found = self
@@ -107,7 +126,7 @@ impl Store {
     }
 
     pub fn draft(&self, id: u64) -> Result<Option<LocalDraft>> {
-        let sql = format!("SELECT {DRAFT_COLUMNS} FROM drafts WHERE id = ?1");
+        let sql = format!("SELECT {DRAFT_COLUMNS} FROM drafts WHERE id = ?1 AND {NOT_TRASHED}");
         let found = self.conn.query_row(&sql, [id], draft).optional()?;
         Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
@@ -117,9 +136,11 @@ impl Store {
     pub fn draft_state(&self, id: u64) -> Result<Option<(bool, bool)>> {
         Ok(self
             .conn
-            .query_row("SELECT sending, encrypt FROM drafts WHERE id = ?1", [id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                &format!("SELECT sending, encrypt FROM drafts WHERE id = ?1 AND {NOT_TRASHED}"),
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?)
     }
 
@@ -136,7 +157,7 @@ impl Store {
         };
         let sql = format!(
             "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0
-             AND answers_message IS ?2 AND answer IS ?3
+             AND answers_message IS ?2 AND answer IS ?3 AND {NOT_TRASHED}
              AND id NOT IN (SELECT draft FROM agent_drafts)
              AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
              ORDER BY saved_at DESC, id DESC LIMIT 1"
@@ -298,6 +319,21 @@ impl Store {
 
     pub fn remove_draft(&mut self, id: u64) -> Result<()> {
         self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Removes for good the drafts [`Store::trash_drafts`] kept for undo, once none is on offer. Their ids
+    /// stay taken, as a cancelled draft's does: a reused one would be an agent's to change.
+    pub fn forget_trashed_drafts(&mut self) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO draft_cancelled (account_id, draft)
+                 SELECT account_id, id FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+             DELETE FROM agent_drafts WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+             DELETE FROM draft_versions WHERE draft IN (SELECT draft FROM trashed_drafts WHERE restored = 0);
+             DELETE FROM drafts WHERE id IN (SELECT draft FROM trashed_drafts WHERE restored = 0);",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
