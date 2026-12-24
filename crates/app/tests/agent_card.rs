@@ -178,33 +178,6 @@ impl Card {
         cx.run_until_parked();
     }
 
-    fn shows(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
-        cx.update_window(self.window, |_, window, _| window.try_find(id).is_some())
-            .unwrap()
-    }
-
-    fn scroll_html_to_its_end(&self, cx: &mut TestAppContext) {
-        cx.update_window(self.window, |_, window, cx| {
-            let position = window.find(("message-body", self.send)).bounds().center();
-            let scroll = ScrollEvent {
-                position,
-                delta: ScrollDelta::Lines(point(0., -100_000.)),
-                ..Default::default()
-            };
-            window.dispatch_event(scroll.to_platform_input(), cx);
-        })
-        .unwrap();
-        self.render(cx);
-    }
-
-    fn show_plain_text(&self, cx: &mut TestAppContext) {
-        cx.update_window(self.window, |_, window, cx| {
-            window.within("agent-send-parts").click(1usize, cx);
-        })
-        .unwrap();
-        self.render(cx);
-    }
-
     fn approve_is_disabled(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, _| {
             window
@@ -250,7 +223,17 @@ async fn a_long_html_can_be_approved_only_once_scrolled_to_its_end(cx: &mut Test
     let disabled = card.approve_is_disabled(cx);
     card.press_approve(cx);
     let early = card.state(cx);
-    card.scroll_html_to_its_end(cx);
+    cx.update_window(card.window, |_, window, cx| {
+        let position = window.find(("message-body", card.send)).bounds().center();
+        let scroll = ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -10_000.)),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+    })
+    .unwrap();
+    card.render(cx);
     let at_end = card.approve_is_disabled(cx);
     card.press_approve(cx);
     assert_eq!(
@@ -288,6 +271,35 @@ async fn html_cut_off_at_the_side_is_approved_only_from_its_plain_text(cx: &mut 
             Some(AgentSendState::Approved)
         )
     );
+}
+
+impl Card {
+    fn shows(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+        cx.update_window(self.window, |_, window, _| window.try_find(id).is_some())
+            .unwrap()
+    }
+
+    fn scroll_html_to_its_end(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            let position = window.find(("message-body", self.send)).bounds().center();
+            let scroll = ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -100_000.)),
+                ..Default::default()
+            };
+            window.dispatch_event(scroll.to_platform_input(), cx);
+        })
+        .unwrap();
+        self.render(cx);
+    }
+
+    fn show_plain_text(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.within("agent-send-parts").click(1usize, cx);
+        })
+        .unwrap();
+        self.render(cx);
+    }
 }
 
 #[gpui_kit::test]

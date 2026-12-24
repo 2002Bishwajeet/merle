@@ -694,15 +694,20 @@ async fn undo_action_is_refused_once_the_user_switched_the_tool_off_or_hid_the_m
 async fn undo_action_needs_only_the_tool_that_made_the_change() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::Flag, AgentTool::Move])).await;
-    let made = change(&call(&client, "flag", json!({"ids": [setup.ids()[0]]})).await);
-    setup.change_agents(|agents| {
-        agents.allow_tool(ADA, AgentTool::Move, false);
-        agents.show_mailbox(ADA, "Projects", false);
-    });
-    let undone = call(&client, "undo_action", json!({ "change": made })).await;
+    let ids = setup.ids();
+    let flagged = change(&call(&client, "flag", json!({"ids": [ids[0]]})).await);
+    let moved = change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
+    setup.replay().await;
+    setup.change_agents(|agents| agents.allow_tool(ADA, AgentTool::Move, false));
+    let unflagged = call(&client, "undo_action", json!({ "change": flagged })).await;
+    let moved_back = call(&client, "undo_action", json!({ "change": moved })).await;
     assert_eq!(
-        (failed(&undone), setup.flags_of(setup.ids()[0]).flagged),
-        (false, false)
+        (
+            failed(&unflagged),
+            setup.flags_of(ids[0]).flagged,
+            reason(&moved_back)
+        ),
+        (false, false, "tool_off".to_owned())
     );
 }
 

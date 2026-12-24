@@ -117,10 +117,14 @@ pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refu
         if seen.contains(&id) {
             return Err(Refused::ContentIdTwice(id.to_owned()));
         }
-        if !shown.iter().any(|shown| shown == id) {
-            return Err(Refused::NotShown(id.to_owned()));
-        }
         seen.push(id);
+    }
+    if let Some(id) = given
+        .iter()
+        .filter_map(Attachment::content_id)
+        .find(|id| !shown.iter().any(|shown| shown == id))
+    {
+        return Err(Refused::NotShown(id.to_owned()));
     }
     match shown.iter().find(|shown| !seen.contains(&shown.as_str())) {
         Some(missing) => Err(Refused::NotHeld(missing.clone())),
@@ -279,7 +283,7 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_need_it_shown() {
         assert_eq!(
-            check_inline(&[inline("chart@x")], &draft("<p>no image, but cid:chart@x</p>")),
+            check_inline(&[inline("chart@x")], &draft("<p>no image</p>")),
             Err(Refused::NotShown("chart@x".into()))
         );
     }
@@ -295,8 +299,16 @@ mod tests {
     #[test]
     fn refusals_of_an_inline_image_catch_a_repeated_content_id() {
         assert_eq!(
-            check_inline(&[inline("a"), inline("a")], &draft("<img src=\"cid:a\">")),
+            check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
             Err(Refused::ContentIdTwice("a".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_catch_one_only_the_text_names() {
+        assert_eq!(
+            check_inline(&[inline("chart@x")], &draft("<p>See cid:chart@x</p>")),
+            Err(Refused::NotShown("chart@x".into()))
         );
     }
 

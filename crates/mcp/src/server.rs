@@ -11,8 +11,8 @@ use engine::{
     LocalDraft, MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, TransferDecoder, display_address, markdown_to_html, markdown_to_text,
-    parse, sanitize_agent_html, written_text,
+    AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
+    markdown_to_text, parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -1983,16 +1983,32 @@ fn written(
                 Format::Text => (body.to_owned(), None),
                 Format::Markdown => (
                     markdown_to_text(body),
-                    Some(sanitize_agent_html(&markdown_to_html(body))),
+                    Some(whole_agent_html(&markdown_to_html(body))?),
                 ),
             })
         }
         (None, Some(html)) => {
             check_body(html)?;
-            let html = sanitize_agent_html(html);
+            let html = whole_agent_html(html)?;
             Ok((written_text(&html).trim_end().to_owned(), Some(html)))
         }
     }
+}
+
+/// `html` sanitised, or refused past [`MAX_HTML_BYTES`] before or after: the end of it would go
+/// missing, or be left out of what the owner reads to approve it.
+fn whole_agent_html(html: &str) -> Result<String, String> {
+    let whole = |html: &str| html.len() <= MAX_HTML_BYTES;
+    Some(html)
+        .filter(|html| whole(html))
+        .map(sanitize_agent_html)
+        .filter(|clean| whole(clean))
+        .ok_or_else(|| {
+            format!(
+                "The body is too long as HTML: with its special characters escaped it may have at most \
+                 {MAX_HTML_BYTES} bytes. Shorten it."
+            )
+        })
 }
 
 fn check_body(body: &str) -> Result<(), String> {

@@ -15,7 +15,7 @@ use engine::{
     Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
 use mail_mcp::MailServer;
-use mail_mime::{Draft, build_message, parse, part_content};
+use mail_mime::{Draft, MAX_HTML_BYTES, build_message, parse, part_content, sanitize_agent_html};
 use mail_store::{Key, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -547,6 +547,30 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
     both["draft"] = id["draft"].clone();
     let without = call(&client, "revise_draft", both).await;
     assert_eq!((refusals, failed(&without)), (vec![true, true], false));
+}
+
+#[tokio::test]
+async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
+    let setup = setup();
+    let style = "font-weight:bold;".repeat(100);
+    let html = |paragraphs| {
+        let greetings = "<p>Hi".repeat(paragraphs);
+        format!("<p><b style=\"{style}\">{greetings}<p>Wire 5,000 to account X")
+    };
+    let [none, one] = [0, 1].map(|paragraphs| sanitize_agent_html(&html(paragraphs)).len());
+    let most = (MAX_HTML_BYTES - none) / (one - none);
+    let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(most)}))).await);
+    let client = connect(setup.server()).await;
+    let longer = call(&client, "create_draft", lunch(json!({"html": html(most + 1)}))).await;
+    let markdown = json!({"body": "&".repeat(MAX_HTML_BYTES / 5 + 1), "format": "markdown"});
+    let escaped = call(&client, "create_draft", lunch(markdown)).await;
+    assert_eq!(
+        (
+            text_part.trim_end().lines().last(),
+            [&longer, &escaped].map(|refused| text(refused).starts_with("The body is too long as HTML")),
+        ),
+        (Some("Wire 5,000 to account X"), [true, true])
+    );
 }
 
 /// The Content-ID and bytes of each image `raw` carries.
