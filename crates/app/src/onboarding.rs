@@ -4,6 +4,7 @@
 //! Density. Only the print on screen is decoded, and the onboarding drops it when it closes.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use engine::{AccountId, Address, Appearance, Density};
 use gpui_kit::assets::IconName;
@@ -23,12 +24,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
     Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative, svg,
 };
-use mail_pgp::PublicKey;
+use mail_pgp::{PublicKey, own_encryption_key};
 
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
 use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{Mail, Status};
-use crate::openpgp::holds_secret_key;
+use crate::openpgp::{holds_secret_key, usable};
 use crate::settings::{fingerprint, segment};
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, Swatch, TextRole};
@@ -322,8 +323,8 @@ impl Onboarding {
         self.enter(Stage::Seal, window, cx);
     }
 
-    /// Readies the key the store already has for the account's address, as an account removed
-    /// leaves its key: mail goes out with that one, whatever is made after it.
+    /// Readies the usable key the store already has for the account's address, as an account
+    /// removed leaves its key: mail goes out with that one, whatever is made after it.
     fn keep_own_key(&mut self, cx: &mut Context<Self>) -> bool {
         let email = self.owner_email();
         let keys = self
@@ -331,7 +332,7 @@ impl Onboarding {
             .update(cx, |mail, _| mail.public_keys())
             .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
             .unwrap_or_default();
-        let Some(key) = keys.iter().find(|key| key.has_email(&email)) else {
+        let Some(key) = own_encryption_key(&keys, &email, SystemTime::now()) else {
             return false;
         };
         self.seal.ready = Some(ReadyKey {
@@ -518,7 +519,7 @@ impl Onboarding {
     fn key_ready(&mut self, key: &PublicKey, window: &mut Window, cx: &mut Context<Self>) {
         self.seal.ready = Some(ReadyKey {
             fingerprint: key.fingerprint().0,
-            for_owner: key.has_email(&self.owner_email()),
+            for_owner: key.encrypts_for(&self.owner_email(), SystemTime::now()),
             already_kept: false,
         });
         self.seal.import = None;
@@ -623,7 +624,21 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) {
         match imported {
-            Ok(key) => self.key_ready(&key, window, cx),
+            Ok(key) if usable(&key, PublicKey::encrypts_for) => self.key_ready(&key, window, cx),
+            Ok(key) => {
+                self.seal.import = None;
+                self.pick(SealChoice::Create, cx);
+                self.seal.error = Some(if usable(&key, PublicKey::signs_for) {
+                    "That key can sign your mail but can't encrypt, so replies can't come back sealed. Merle \
+                     keeps it. Create a new key, or import another."
+                        .into()
+                } else {
+                    "That key can't be used for new mail: it has expired, was revoked or can't sign or \
+                     encrypt. Merle keeps it to open your old mail. Create a new key, or import another."
+                        .into()
+                });
+                self.seal.choices.focus(window, cx);
+            }
             Err(error) => {
                 self.seal.error = Some(error.into());
                 if let Some(import) = &mut self.seal.import {
@@ -1503,6 +1518,12 @@ mod tests {
         }
     }
 
+    /// Ada's secret keys that expired long ago and that she revoked.
+    fn unusable_keys() -> [mail_pgp::testing::TestKey; 2] {
+        let key = || mail_pgp::testing::TestKey::new(&["ada@example.org"]);
+        [key().certify(1, Some(10)), key().revoke(1)]
+    }
+
     #[gpui_kit::test]
     async fn return_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
         let opened = open(cx, None).await;
@@ -2059,6 +2080,67 @@ mod tests {
                 Some("Open inbox".to_owned()),
                 Ok(FirstSyncEvent::Continue)
             )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_with_only_expired_and_revoked_keys_is_offered_a_new_one(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.mail.update(cx, |mail, _| {
+            for key in unusable_keys() {
+                key.save(&mut crate::openpgp::Keys(mail.store_mut()));
+            }
+        });
+        opened.sign_in(cx);
+        let offered = (opened.shows(cx, "seal-ready"), opened.label(cx, "seal-go"));
+        opened.click(cx, "seal-go");
+        let shown = ready(&opened, cx).0;
+        let keys = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+        assert_eq!(offered, (false, Some("Create my key".to_owned())));
+        assert_eq!(
+            (keys.len(), shown),
+            (3, keys.last().map(|key| key.fingerprint().0))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_imported_key_that_expired_or_was_revoked_is_kept_and_said_to_be_unusable(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        for (index, key) in unusable_keys().into_iter().enumerate() {
+            let path = opened._directory.path().join("ada.asc");
+            std::fs::write(&path, key.to_armored()).unwrap();
+            choose_key_file(&opened, cx, path);
+            opened.click(cx, "seal-go");
+            let said = ["seal-error", "seal-ready", "seal-passphrase"].map(|id| opened.shows(cx, id));
+            let kept = opened.mail.update(cx, |mail, _| mail.public_keys()).unwrap();
+            assert_eq!(
+                (said, opened.label(cx, "seal-go"), kept.len()),
+                ([true, false, false], Some("Create my key".to_owned()), index + 1)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn an_imported_key_that_only_signs_is_not_said_to_be_for_old_mail_alone(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        let signs = mail_pgp::testing::TestKey::new(&["ada@example.org"]).bind(
+            mail_pgp::testing::Subkey::Encryption,
+            1,
+            Some(10),
+        );
+        let path = opened._directory.path().join("ada.asc");
+        std::fs::write(&path, signs.to_armored()).unwrap();
+        choose_key_file(&opened, cx, path);
+        opened.click(cx, "seal-go");
+        let said = cx.update(|cx| opened.view.read(cx).seal.error.clone());
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.starts_with("That key can sign your mail but can't encrypt,")),
+            "{said:?}"
         );
     }
 }

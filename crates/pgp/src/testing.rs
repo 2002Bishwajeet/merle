@@ -1,0 +1,289 @@
+//! Keys made at test time whose self-signatures carry dates of their own, so what has expired or
+//! been revoked doesn't depend on the day a test runs.
+
+use std::num::NonZero;
+use std::time::SystemTime;
+
+use pgp::composed::{
+    ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
+};
+use pgp::crypto::ecc_curve::ECCCurve;
+use pgp::packet::{KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData};
+use pgp::types::{ExpirationDuration, KeyDetails as _, Password, Timestamp};
+
+use crate::{PublicKey, SecretKeyStore};
+
+/// 1 January 2020, when every [`TestKey`] was made: day 0.
+const MADE: u32 = 1_577_836_800;
+const DAY: u32 = 24 * 60 * 60;
+
+fn timestamp(day: u32) -> Timestamp {
+    Timestamp::from_secs(MADE + day * DAY)
+}
+
+/// The moment `days` after the keys were made.
+pub fn day(days: u32) -> SystemTime {
+    timestamp(days).into()
+}
+
+fn lifetime(days: Option<u32>) -> ExpirationDuration {
+    days.and_then(NonZero::new)
+        .map_or(ExpirationDuration::NoExpiration, ExpirationDuration::from_days)
+}
+
+/// The subkeys of a [`TestKey`]. Only a key made [`TestKey::with_signing_subkey`] has the second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subkey {
+    Encryption,
+    Signing,
+}
+
+/// A secret key without a passphrase, made on day 0 and valid for ever until a later signature
+/// says otherwise. Days count from day 0; a lifetime of `None` has no end.
+#[derive(Clone)]
+pub struct TestKey(SignedSecretKey);
+
+impl TestKey {
+    /// A key for `emails` whose primary key signs, with an encryption subkey, as
+    /// [`crate::generate_key`] makes them.
+    pub fn new(emails: &[&str]) -> TestKey {
+        TestKey::make(emails, false)
+    }
+
+    /// A key for `emails` whose primary key only certifies, with subkeys to encrypt and to sign.
+    pub fn with_signing_subkey(emails: &[&str]) -> TestKey {
+        TestKey::make(emails, true)
+    }
+
+    fn make(emails: &[&str], signing_subkey: bool) -> TestKey {
+        let subkey = |key_type| {
+            SubkeyParamsBuilder::default()
+                .key_type(key_type)
+                .created_at(timestamp(0))
+                .can_encrypt(EncryptionCaps::None)
+                .build()
+                .expect("subkey parameters")
+        };
+        let mut subkeys = vec![subkey(KeyType::ECDH(ECCCurve::Curve25519Legacy))];
+        if signing_subkey {
+            subkeys.push(subkey(KeyType::Ed25519Legacy));
+        }
+        let mut key = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .created_at(timestamp(0))
+            .user_ids(
+                emails
+                    .iter()
+                    .map(|email| format!("<{email}>"))
+                    .collect::<Vec<_>>(),
+            )
+            .subkeys(subkeys)
+            .build()
+            .expect("key parameters")
+            .generate(rand::thread_rng())
+            .expect("a generated key");
+        for user in &mut key.details.users {
+            user.signatures.clear();
+        }
+        for subkey in &mut key.secret_subkeys {
+            subkey.signatures.clear();
+        }
+        let key = TestKey(key).certify(0, None).bind(Subkey::Encryption, 0, None);
+        if signing_subkey {
+            key.bind(Subkey::Signing, 0, None)
+        } else {
+            key
+        }
+    }
+
+    /// Signed on day `on`: every user ID, saying the key lasts `days`.
+    #[must_use]
+    pub fn certify(self, on: u32, days: Option<u32>) -> TestKey {
+        let flags = SubpacketData::KeyFlags(self.primary_flags());
+        self.certify_with(on, &[SubpacketData::KeyExpirationTime(lifetime(days)), flags])
+    }
+
+    /// Signed on day `on`: every user ID, by a signature that itself lasts `days`.
+    #[must_use]
+    pub fn certify_briefly(self, on: u32, days: u32) -> TestKey {
+        let flags = SubpacketData::KeyFlags(self.primary_flags());
+        self.certify_with(
+            on,
+            &[
+                SubpacketData::SignatureExpirationTime(lifetime(Some(days))),
+                flags,
+            ],
+        )
+    }
+
+    /// Signed on day `on`: every user ID, without saying what the key is for or how long it lasts.
+    #[must_use]
+    pub fn certify_plainly(self, on: u32) -> TestKey {
+        self.certify_with(on, &[])
+    }
+
+    /// Signed on day `on`: the `index`th user ID alone, saying the key lasts `days`.
+    #[must_use]
+    pub fn certify_user(mut self, index: usize, on: u32, days: Option<u32>) -> TestKey {
+        let says = vec![
+            SubpacketData::KeyExpirationTime(lifetime(days)),
+            SubpacketData::KeyFlags(self.primary_flags()),
+        ];
+        self.sign_user(index, SignatureType::CertPositive, on, says);
+        self
+    }
+
+    fn certify_with(mut self, on: u32, says: &[SubpacketData]) -> TestKey {
+        for index in 0..self.0.details.users.len() {
+            self.sign_user(index, SignatureType::CertPositive, on, says.to_vec());
+        }
+        self
+    }
+
+    /// Signed on day `on`: the primary key itself, saying it lasts `days`.
+    #[must_use]
+    pub fn sign_directly(mut self, on: u32, days: Option<u32>) -> TestKey {
+        let says = vec![SubpacketData::KeyExpirationTime(lifetime(days))];
+        let signature = self
+            .config(SignatureType::Key, on, says)
+            .sign_key(
+                &self.0.primary_key,
+                &Password::empty(),
+                self.0.primary_key.public_key(),
+            )
+            .expect("a direct key signature");
+        self.0.details.direct_signatures.push(signature);
+        self
+    }
+
+    /// Signed on day `on`: `subkey`, saying it lasts `days`.
+    #[must_use]
+    pub fn bind(self, subkey: Subkey, on: u32, days: Option<u32>) -> TestKey {
+        let mut flags = KeyFlags::default();
+        let mut says = vec![SubpacketData::KeyExpirationTime(lifetime(days))];
+        match subkey {
+            Subkey::Encryption => {
+                flags.set_encrypt_comms(true);
+                flags.set_encrypt_storage(true);
+            }
+            Subkey::Signing => {
+                flags.set_sign(true);
+                let agreed = self.0.secret_subkeys[subkey as usize]
+                    .key
+                    .sign_primary_key_binding(
+                        rand::thread_rng(),
+                        self.0.primary_key.public_key(),
+                        &Password::empty(),
+                    )
+                    .expect("the subkey's own binding");
+                says.push(SubpacketData::EmbeddedSignature(Box::new(agreed)));
+            }
+        }
+        says.push(SubpacketData::KeyFlags(flags));
+        self.sign_subkey(subkey, SignatureType::SubkeyBinding, on, says)
+    }
+
+    /// Revoked on day `on`: the whole key.
+    #[must_use]
+    pub fn revoke(mut self, on: u32) -> TestKey {
+        let signature = self
+            .config(SignatureType::KeyRevocation, on, Vec::new())
+            .sign_key(
+                &self.0.primary_key,
+                &Password::empty(),
+                self.0.primary_key.public_key(),
+            )
+            .expect("a key revocation");
+        self.0.details.revocation_signatures.push(signature);
+        self
+    }
+
+    /// Revoked on day `on`: `subkey` alone.
+    #[must_use]
+    pub fn revoke_subkey(self, subkey: Subkey, on: u32) -> TestKey {
+        self.sign_subkey(subkey, SignatureType::SubkeyRevocation, on, Vec::new())
+    }
+
+    /// Revoked on day `on`: the `index`th user ID alone.
+    #[must_use]
+    pub fn revoke_user(mut self, index: usize, on: u32) -> TestKey {
+        self.sign_user(index, SignatureType::CertRevocation, on, Vec::new());
+        self
+    }
+
+    /// Keeps the key in `store`, in place of an earlier state of it, and returns its public key.
+    pub fn save(&self, store: &mut dyn SecretKeyStore) -> PublicKey {
+        crate::import_secret_key(&self.to_armored(), "", store).expect("a key whose signatures check out")
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey(self.0.to_public_key())
+    }
+
+    /// The secret key as a file to import, without a passphrase.
+    pub fn to_armored(&self) -> String {
+        self.0
+            .to_armored_string(ArmorOptions::default())
+            .expect("an armored key")
+    }
+
+    fn primary_flags(&self) -> KeyFlags {
+        let mut flags = KeyFlags::default();
+        flags.set_certify(true);
+        flags.set_sign(self.0.secret_subkeys.len() == 1);
+        flags
+    }
+
+    fn config(&self, typ: SignatureType, on: u32, says: Vec<SubpacketData>) -> SignatureConfig {
+        let primary = &self.0.primary_key;
+        let mut config =
+            SignatureConfig::from_key(rand::thread_rng(), primary, typ).expect("a signature by the key");
+        config.hashed_subpackets = [
+            SubpacketData::SignatureCreationTime(timestamp(on)),
+            SubpacketData::IssuerFingerprint(primary.fingerprint()),
+        ]
+        .into_iter()
+        .chain(says)
+        .map(|data| Subpacket::regular(data).expect("a subpacket"))
+        .collect();
+        config
+    }
+
+    fn sign_user(&mut self, index: usize, typ: SignatureType, on: u32, says: Vec<SubpacketData>) {
+        let config = self.config(typ, on, says);
+        let primary = &self.0.primary_key;
+        let user = &mut self.0.details.users[index];
+        let signature = config
+            .sign_certification(
+                primary,
+                primary.public_key(),
+                &Password::empty(),
+                user.id.tag(),
+                &user.id,
+            )
+            .expect("a signature over a user ID");
+        user.signatures.push(signature);
+    }
+
+    fn sign_subkey(
+        mut self,
+        subkey: Subkey,
+        typ: SignatureType,
+        on: u32,
+        says: Vec<SubpacketData>,
+    ) -> TestKey {
+        let config = self.config(typ, on, says);
+        let primary = &self.0.primary_key;
+        let subkey = &mut self.0.secret_subkeys[subkey as usize];
+        let signature = config
+            .sign_subkey_binding(
+                primary,
+                primary.public_key(),
+                &Password::empty(),
+                subkey.key.public_key(),
+            )
+            .expect("a signature over a subkey");
+        subkey.signatures.push(signature);
+        self
+    }
+}

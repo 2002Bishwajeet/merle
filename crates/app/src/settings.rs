@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use engine::{
     Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, LEARN_FROM,
@@ -28,7 +28,7 @@ use gpui_kit::{
     Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
     uniform_list,
 };
-use mail_pgp::{Fingerprint, PublicKey};
+use mail_pgp::{Fingerprint, PublicKey, own_encryption_key, own_signing_key};
 use mail_smime::Certificate;
 
 use crate::agents;
@@ -36,7 +36,7 @@ use crate::attachments::download_dir;
 use crate::components::Avatar;
 use crate::desktop;
 use crate::mail::{AccountState, Mail};
-use crate::openpgp::{ContactKey, origin_label};
+use crate::openpgp::{ContactKey, origin_label, usable};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::update;
 
@@ -1025,27 +1025,43 @@ impl SettingsScreen {
             .collect();
         let mut keys = Section::new("Your keys")
             .description("Your secret keys stay in the encrypted mail store on this computer.");
+        let now = SystemTime::now();
+        let mut in_use = Vec::new();
         for owner in &owners {
-            let key = self
-                .keys
-                .iter()
-                .find(|key| key.emails().contains(&owner.email.to_lowercase()));
+            let signs = own_signing_key(&self.keys, &owner.email, now);
+            let encrypts = own_encryption_key(&self.keys, &owner.email, now);
+            let lacks = match (signs, encrypts) {
+                (Some(_), Some(key)) => {
+                    in_use.push(key);
+                    keys = keys.child(key_field(
+                        owner.email.clone(),
+                        &owner.email,
+                        key,
+                        key_note(key),
+                        &this,
+                        cx,
+                    ));
+                    continue;
+                }
+                (Some(_), None) => "No key that can encrypt",
+                (None, Some(_)) => "No key that can sign",
+                (None, None) if self.keys.iter().any(|key| key.has_email(&owner.email)) => {
+                    "No key that can be used now"
+                }
+                (None, None) => "No key",
+            };
+            keys = keys.child(generate_field(owner.clone(), lacks, &this));
+        }
+        for key in self.keys.iter().filter(|key| !in_use.contains(key)) {
+            let emails = key.emails();
             keys = keys.child(key_field(
-                owner.email.clone(),
-                key.cloned(),
-                Some(owner.clone()),
+                emails.join(", "),
+                &key.fingerprint().0,
+                key,
+                key_note(key),
                 &this,
                 cx,
             ));
-        }
-        for key in &self.keys {
-            let owned = owners
-                .iter()
-                .any(|owner| key.emails().contains(&owner.email.to_lowercase()));
-            if !owned {
-                let emails = key.emails().join(", ");
-                keys = keys.child(key_field(emails, Some(key.clone()), None, &this, cx));
-            }
         }
         if let Some(export) = &self.export {
             keys = keys.child(export_form(export, cx));
@@ -1626,33 +1642,46 @@ pub(crate) fn fingerprint(fingerprint: &str, cx: &App) -> Div {
     v_flex().children(groups.chunks(5).map(|line| mono(line.join(" "), cx)))
 }
 
-/// An address's key, to export or copy, with a way to generate one when there is none.
+/// What a key of the user's can't do for new mail, if anything.
+fn key_note(key: &PublicKey) -> Option<&'static str> {
+    match (
+        usable(key, PublicKey::signs_for),
+        usable(key, PublicKey::encrypts_for),
+    ) {
+        (true, true) => None,
+        (true, false) => Some("Can sign new mail but not encrypt it."),
+        (false, true) => Some("Can encrypt new mail but not sign it."),
+        (false, false) => Some("Can't be used for new mail. Kept to open old mail."),
+    }
+}
+
+/// An address that `lacks` a key to sign or encrypt with, and a way to generate one.
+fn generate_field(owner: Address, lacks: &'static str, this: &WeakEntity<SettingsScreen>) -> Field {
+    let this = this.clone();
+    let id = SharedString::from(format!("generate-key-{}", owner.email));
+    Field::new(owner.email.clone()).description(lacks).control(
+        Button::new(id)
+            .outline()
+            .label("Generate key")
+            .on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.generate(&owner, cx)).ok();
+            }),
+    )
+}
+
+/// A key of the user's, to export or copy, with a `note` on what it can't do. `id` names its buttons.
 fn key_field(
     title: String,
-    key: Option<PublicKey>,
-    owner: Option<Address>,
+    id: &str,
+    key: &PublicKey,
+    note: Option<&'static str>,
     this: &WeakEntity<SettingsScreen>,
     cx: &App,
 ) -> Field {
-    let id = owner
-        .as_ref()
-        .map_or_else(|| title.clone(), |owner| owner.email.clone());
-    let field = Field::new(title);
-    let Some(key) = key else {
-        let this = this.clone();
-        return field.description("No key").control(
-            Button::new(SharedString::from(format!("generate-key-{id}")))
-                .outline()
-                .label("Generate key")
-                .on_click(move |_, _, cx| {
-                    if let Some(owner) = owner.clone() {
-                        this.update(cx, |this, cx| this.generate(&owner, cx)).ok();
-                    }
-                }),
-        );
-    };
+    let key = key.clone();
     let (on_export, on_copy, exported) = (this.clone(), this.clone(), key.clone());
-    field.description(fingerprint(&key.fingerprint().0, cx)).control(
+    let description = fingerprint(&key.fingerprint().0, cx).children(note);
+    Field::new(title).description(description).control(
         h_flex()
             .gap(cx.theme().spacing_tokens().sm)
             .child(
@@ -2267,5 +2296,26 @@ mod tests {
             .filter(|suffix| !shots.iter().any(|shot| shot.ends_with(suffix.as_str())))
             .collect();
         assert!(missing.is_empty(), "no screenshot ending {missing:?}");
+    }
+
+    #[test]
+    fn a_key_says_what_it_cannot_do_for_new_mail() {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let key = || TestKey::with_signing_subkey(&["ann@example.org"]);
+        assert_eq!(
+            [
+                key(),
+                key().bind(Subkey::Encryption, 1, Some(10)),
+                key().bind(Subkey::Signing, 1, Some(10)),
+                key().certify(1, Some(10)),
+            ]
+            .map(|key| key_note(&key.public_key())),
+            [
+                None,
+                Some("Can sign new mail but not encrypt it."),
+                Some("Can encrypt new mail but not sign it."),
+                Some("Can't be used for new mail. Kept to open old mail."),
+            ]
+        );
     }
 }

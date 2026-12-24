@@ -15,6 +15,7 @@ use engine::{
 };
 use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
+use mail_pgp::testing::TestKey;
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
@@ -2127,6 +2128,57 @@ async fn encrypt_is_refused_with_a_bcc_recipient() {
         "{}",
         text(&refused)
     );
+}
+
+#[tokio::test]
+async fn an_agent_can_sign_and_encrypt_only_once_an_expired_key_has_a_successor() {
+    let setup = setup();
+    let mut expired = Keys::default();
+    TestKey::new(&["ada@example.com"])
+        .certify(1, Some(10))
+        .save(&mut expired);
+    let mut bob_keys = Keys::default();
+    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    setup.store().save_secret_key("EXPIRED", &expired.0[0]).unwrap();
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args.clone()).await;
+    save_keys(&setup);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused)
+            && text(&refused).contains("no OpenPGP key for ada@example.com that can be used now"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn an_agent_can_sign_with_one_key_and_encrypt_to_another() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::new(&["ada@example.com"])
+        .bind(Subkey::Encryption, 1, Some(10))
+        .save(&mut own);
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    for (name, key) in ["SIGNS", "ENCRYPTS"].iter().zip(&own.0) {
+        setup.store().save_secret_key(name, key).unwrap();
+    }
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
 }
 
 #[tokio::test]

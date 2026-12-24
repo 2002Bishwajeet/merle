@@ -270,13 +270,16 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
     }
     let own = mail_pgp::public_keys(&ReadOnlyKeys(store.secret_keys().map_err(store_failed)?))
         .map_err(|error| error.to_string())?;
-    let sender = own.iter().find(|key| key.has_email(&draft.from.email));
-    let Some(sender) = sender else {
+    let now = SystemTime::now();
+    let signs = mail_pgp::own_signing_key(&own, &draft.from.email, now).is_some();
+    let encrypts = mail_pgp::own_encryption_key(&own, &draft.from.email, now).is_some();
+    if !signs && (draft.sign || !encrypts) {
         return Err(format!(
-            "The user has no OpenPGP key for {}, so this email can't be signed or encrypted.",
+            "The user has no OpenPGP key for {} that can be used now, so this email can't be signed or \
+            encrypted.",
             draft.from.email
         ));
-    };
+    }
     if !draft.encrypt {
         return Ok(());
     }
@@ -288,12 +291,12 @@ fn check_protection(store: &Store, draft: &LocalDraft) -> Result<(), String> {
         );
     }
     let mut lacking: Vec<&str> = Vec::new();
-    if !sender.can_encrypt() {
+    if !encrypts {
         lacking.push(&draft.from.email);
     }
     for address in draft.to.iter().chain(&draft.cc) {
         let email = address.email.as_str();
-        let known = own.iter().any(|key| key.has_email(email) && key.can_encrypt())
+        let known = mail_pgp::own_encryption_key(&own, email, now).is_some()
             || store
                 .public_key(email)
                 .map_err(store_failed)?

@@ -1920,6 +1920,80 @@ async fn settings_shows_a_contacts_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(cx: &mut TestAppContext) {
+    let mut expired = None;
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        let owner = store.accounts().unwrap()[0]
+            .identities
+            .default_identity()
+            .address();
+        let key = mail_pgp::testing::TestKey::new(&[&owner.email])
+            .certify(1, Some(10))
+            .save(&mut app::openpgp::Keys(store));
+        expired = Some((owner.email, key.fingerprint()));
+    })
+    .await;
+    let (email, fingerprint) = expired.unwrap();
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Encryption");
+    let named = |name: String| ElementId::Name(name.into());
+    let buttons = [
+        named(format!("generate-key-{email}")),
+        named(format!("export-key-{fingerprint}")),
+        named(format!("export-key-{email}")),
+    ];
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            buttons.clone().map(|button| window.try_find(button).is_some())
+        })
+        .unwrap()
+    };
+    let before = shown(cx);
+    cx.update_window(*window, |_, window, cx| window.click(buttons[0].clone(), cx))
+        .unwrap();
+    settle(cx, *window);
+    let after = shown(cx);
+    let keys = cx.update(|cx| {
+        inbox
+            .read(cx)
+            .mail()
+            .read(cx)
+            .store()
+            .secret_keys()
+            .unwrap()
+            .len()
+    });
+    assert_eq!(
+        (before, after, keys),
+        ([true, true, false], [false, true, true], 2)
+    );
+}
+
+#[gpui_kit::test]
+async fn settings_offers_a_new_key_to_an_address_whose_key_cannot_sign(cx: &mut TestAppContext) {
+    use mail_pgp::testing::{Subkey, TestKey};
+    let mut owner = String::new();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        let accounts = store.accounts().unwrap();
+        owner.clone_from(&accounts[0].identities.default_identity().email);
+        TestKey::with_signing_subkey(&[&owner])
+            .bind(Subkey::Signing, 1, Some(10))
+            .save(&mut app::openpgp::Keys(store));
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Encryption");
+    let generate = ElementId::Name(format!("generate-key-{owner}").into());
+    let offered = cx
+        .update_window(*window, |_, window, _| window.try_find(generate).is_some())
+        .unwrap();
+    assert!(offered);
+}
+
+#[gpui_kit::test]
 async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut TestAppContext) {
     let ann = mail_smime::testing::Ca::new("Test CA").issue("ann@example.org");
     let fingerprint = ann.certificate().fingerprint();
