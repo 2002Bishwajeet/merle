@@ -290,6 +290,11 @@ struct MailboxEntry {
 }
 
 impl MailboxEntry {
+    /// What it holds, as [`engine::Mailbox::purpose`] says; `role` is where mail is filed.
+    fn purpose(&self) -> Option<MailboxRole> {
+        self.role.or(self.spare_role)
+    }
+
     /// The role's name, whatever the server calls the mailbox ("Sent Items" is "Sent").
     fn label(&self) -> String {
         self.role
@@ -914,7 +919,7 @@ impl Inbox {
     fn role_of(&self, listing: &Listing) -> Option<MailboxRole> {
         match listing {
             Listing::Place(Place::Unified(role), _) => Some(*role),
-            Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.role,
+            Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.purpose(),
             _ => None,
         }
     }
@@ -1157,7 +1162,7 @@ impl Inbox {
 
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
-            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.role.or(mailbox.spare_role)))
+            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.purpose()))
     }
 
     /// Whether the message is in Junk, or was marked junk where it is.
@@ -2330,7 +2335,7 @@ impl Inbox {
         if self.holds_junk(row.mailbox) {
             return vec![RowButton::NotJunk, RowButton::Delete];
         }
-        match self.account_of(row.mailbox).and_then(|mailbox| mailbox.role) {
+        match self.account_of(row.mailbox).and_then(MailboxEntry::purpose) {
             Some(MailboxRole::Trash) => vec![RowButton::MoveToInbox, RowButton::DeleteForever],
             Some(MailboxRole::Drafts) => vec![RowButton::Delete],
             Some(MailboxRole::Archive) => {
@@ -2535,12 +2540,12 @@ impl Inbox {
 
     fn in_drafts(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
-            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Drafts))
+            .is_some_and(|mailbox| mailbox.purpose() == Some(MailboxRole::Drafts))
     }
 
     fn is_trash(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox).is_some_and(|mailbox| {
-            mailbox.role == Some(MailboxRole::Trash)
+            mailbox.purpose() == Some(MailboxRole::Trash)
                 || self
                     .folder_for(mailbox.account, MailboxRole::Trash)
                     .is_some_and(|trash| trash.id == mailbox.id)
@@ -2554,9 +2559,7 @@ impl Inbox {
         of_account().find(|m| m.role == Some(role)).or_else(|| {
             role.usual_names().iter().find_map(|name| {
                 of_account().find(|m| {
-                    m.role.or(m.spare_role).is_none()
-                        && m.uid_validity.is_some()
-                        && m.name.eq_ignore_ascii_case(name)
+                    m.purpose().is_none() && m.uid_validity.is_some() && m.name.eq_ignore_ascii_case(name)
                 })
             })
         })
@@ -3148,7 +3151,7 @@ impl Inbox {
     /// The shown mailbox when it is one the user made: a special one can't be renamed or deleted.
     fn current_folder(&self) -> Option<&MailboxEntry> {
         self.account_of(self.current_mailbox()?)
-            .filter(|mailbox| mailbox.role.is_none() && mailbox.name != "INBOX")
+            .filter(|mailbox| mailbox.purpose().is_none() && mailbox.name != "INBOX")
     }
 
     /// Asks for a folder name in a dialog and, once it is acceptable, hands it to `done`.
@@ -6697,6 +6700,52 @@ mod tests {
         );
         assert!(matches!(deleted, Some(MailAction::Trash { .. })), "{deleted:?}");
         assert_eq!((demo.run(cx, &|_, _, _| {}), undo), (listed - 2, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_second_folder_marked_sent_drafts_or_trash_acts_as_the_first(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        let roles = [MailboxRole::Sent, MailboxRole::Drafts, MailboxRole::Trash];
+        let seconds = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let seconds = roles.map(|role| {
+                let second = engine::Mailbox {
+                    name: format!("Second {}", role_name(role)),
+                    delimiter: Some('/'),
+                    role: None,
+                    spare_role: Some(role),
+                    sync: Some(engine::SyncState {
+                        uid_validity: UidValidity::new(9).unwrap(),
+                        uid_next: Uid::new(2).unwrap(),
+                        message_count: 0,
+                        highest_modseq: None,
+                    }),
+                };
+                store.save_mailbox(account, &second).unwrap()
+            });
+            cx.emit(MailEvent::Changed);
+            seconds.map(|mailbox| engine::MailKey {
+                account,
+                mailbox,
+                uid: Uid::new(1).unwrap(),
+            })
+        });
+        cx.run_until_parked();
+        for (role, key) in roles.into_iter().zip(seconds) {
+            demo.run(cx, &|inbox, window, cx| {
+                inbox.select(Place::Mailbox(key.mailbox), window, cx);
+            });
+            cx.update(|cx| {
+                let inbox = demo.inbox.read(cx);
+                let drafts = role == MailboxRole::Drafts;
+                assert_eq!(inbox.role_of(&inbox.listing), Some(role));
+                assert!(inbox.current_folder().is_none(), "{role:?} can be renamed");
+                assert_eq!(inbox.in_drafts(key.mailbox), drafts);
+                assert_eq!(demo.mail.read(cx).in_drafts(key).is_some(), drafts);
+                assert_eq!(inbox.is_trash(key.mailbox), role == MailboxRole::Trash);
+            });
+        }
     }
 
     #[gpui_kit::test]

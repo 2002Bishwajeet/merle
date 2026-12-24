@@ -557,22 +557,27 @@ async fn file_under(
             Ok(())
         };
     }
-    let target = match mailboxes.iter().find(|m| m.role == Some(role)) {
-        Some(mailbox) => mailbox.name.clone(),
+    let name = role_folder_name(role);
+    let with_role = mailboxes.iter().find(|m| m.role == Some(role));
+    let listed = with_role.or_else(|| mailboxes.iter().find(|m| m.name.eq_ignore_ascii_case(name)));
+    let target = match listed {
+        Some(existing) => existing.name.as_str(),
         None => {
-            let name = role_folder_name(role);
-            match mailboxes.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
-                Some(existing) => existing.name.clone(),
-                None => {
-                    imap.create_mailbox(name).await?;
-                    done.relist = true;
-                    name.to_owned()
-                }
-            }
+            imap.create_mailbox(name).await?;
+            done.relist = true;
+            name
         }
     };
-    imap.move_messages(&messages.uids, &target).await?;
-    done.note_moved_to(&target);
+    if let Err(error) = imap.move_messages(&messages.uids, target).await {
+        // A `\Noselect` name is listed but holds no mail until it is created.
+        let only_a_name = with_role.is_none() && listed.is_some() && !error.is_retried();
+        if !only_a_name || imap.create_mailbox(target).await.is_err() {
+            return Err(error);
+        }
+        done.relist = true;
+        imap.move_messages(&messages.uids, target).await?;
+    }
+    done.note_moved_to(target);
     Ok(())
 }
 
@@ -748,6 +753,26 @@ mod tests {
         server.deliver("Spam", WON.as_bytes()).unwrap();
         run(&server, &mark("Spam", false)).await.unwrap();
         assert_eq!(keywords_in(&server, "INBOX").await, [[NOT_JUNK.to_owned()]]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn archive_creates_the_folder_when_only_its_unselectable_name_is_listed() {
+        let server = server(&[("Archive/2024", None)]);
+        server.add_unselectable_mailbox("Archive");
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        let archive = Action::Archive {
+            messages: inbox(&[1]),
+        };
+        let done = run(&server, &archive).await.unwrap();
+        assert_eq!(
+            (
+                keywords_in(&server, "INBOX").await.len(),
+                keywords_in(&server, "Archive").await.len(),
+                done.moved_to,
+                done.relist
+            ),
+            (0, 1, vec!["Archive".to_owned()], true)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

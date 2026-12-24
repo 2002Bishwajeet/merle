@@ -1136,7 +1136,7 @@ impl Mail {
             .ok()?
             .into_iter()
             .find_map(|(id, found)| (id == mailbox).then_some(found))?;
-        if mailbox.role != Some(MailboxRole::Drafts) {
+        if mailbox.purpose() != Some(MailboxRole::Drafts) {
             return None;
         }
         let uid_validity = mailbox.sync?.uid_validity;

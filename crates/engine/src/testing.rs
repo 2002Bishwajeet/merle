@@ -81,6 +81,7 @@ struct State {
 struct FakeMailbox {
     name: String,
     role: Option<MailboxRole>,
+    selectable: bool,
     uid_validity: u32,
     uid_next: u32,
     highest_modseq: u64,
@@ -138,12 +139,21 @@ impl FakeServer {
         self.lock().mailboxes.push(FakeMailbox {
             name: name.to_owned(),
             role,
+            selectable: true,
             uid_validity: 1,
             uid_next: 1,
             highest_modseq: 1,
             messages: Vec::new(),
             expunged: Vec::new(),
         });
+    }
+
+    /// Adds a `\Noselect` name: listed, but it holds no mail until it is created.
+    pub fn add_unselectable_mailbox(&self, name: &str) {
+        self.add_mailbox(name, None);
+        if let Some(added) = self.lock().mailboxes.last_mut() {
+            added.selectable = false;
+        }
     }
 
     /// Drops QRESYNC: `select_qresync` reports no vanished UIDs.
@@ -350,7 +360,7 @@ impl State {
     fn mailbox_mut(&mut self, name: &str) -> Result<&mut FakeMailbox> {
         self.mailboxes
             .iter_mut()
-            .find(|m| m.name == name)
+            .find(|m| m.name == name && m.selectable)
             .ok_or_else(|| Error::NotFound(format!("mailbox {name}")))
     }
 }
@@ -848,9 +858,13 @@ impl ImapSession for FakeSession {
 
     async fn create_mailbox(&mut self, name: &str) -> Result<()> {
         self.server.injected_failure("create_mailbox")?;
-        let state = self.authenticated()?;
-        if state.mailboxes.iter().any(|m| m.name == name) {
-            return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+        let mut state = self.authenticated()?;
+        if let Some(listed) = state.mailboxes.iter_mut().find(|m| m.name == name) {
+            if listed.selectable {
+                return Err(Error::Protocol(format!("[ALREADYEXISTS] {name} exists")));
+            }
+            listed.selectable = true;
+            return Ok(());
         }
         drop(state);
         self.server.add_mailbox(name, None);
