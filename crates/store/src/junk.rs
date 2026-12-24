@@ -392,7 +392,7 @@ mod tests {
     use crate::{KeySource, TestKey};
 
     /// A store with one new, unread Inbox message with a body, marked junk, and a second handle on
-    /// it holding the write lock would make this one fail at once.
+    /// it. While that one holds the write lock, a write by the first fails at once.
     fn with_one_marked(dir: &TempDir) -> (Store, Store) {
         let path = dir.path().join("mail.db");
         let mut store = Store::open(&path, &TestKey.key().unwrap()).unwrap();

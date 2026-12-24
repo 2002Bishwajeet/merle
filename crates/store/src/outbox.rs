@@ -1167,13 +1167,9 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         keywords: match action {
             Action::MoveBack {
                 keyword, restored, ..
-            } => keyword.as_ref().map(|keyword| {
-                let keywords: Vec<&str> = [keyword]
-                    .into_iter()
-                    .chain(restored)
-                    .map(String::as_str)
-                    .collect();
-                keywords.join(" ")
+            } => keyword.as_ref().map(|keyword| match restored {
+                Some(restored) => format!("{keyword} {restored}"),
+                None => keyword.clone(),
             }),
             _ => flags.map(|f| f.keywords.join(" ")),
         },
