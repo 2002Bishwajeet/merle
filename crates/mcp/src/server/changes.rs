@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use engine::{
     AccountId, Action, AgentTool, Agents, Connect, Flags, MailboxRole, Messages, SNOOZED, StoreMode,
+    holds_junk,
 };
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, Store, Undone,
@@ -192,14 +193,16 @@ fn target<'a>(
     if !agents.sees_mailbox(account, name, *role) {
         return Err(unseen());
     }
-    match role {
-        Some(MailboxRole::Junk) => Err(refused("junk", "Agents may not move mail into Junk.")),
-        Some(MailboxRole::Trash) => Err(refused(
+    if holds_junk(name, *role) {
+        return Err(refused("junk", "Agents may not move mail into Junk."));
+    }
+    if *role == Some(MailboxRole::Trash) {
+        return Err(refused(
             "use_trash",
             "Move to Trash with the trash tool, which the user switches on apart.",
-        )),
-        _ => Ok((*id, name)),
+        ));
     }
+    Ok((*id, name))
 }
 
 impl<C: Connect> MailServer<C> {

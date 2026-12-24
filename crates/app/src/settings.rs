@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, Settings,
-    is_valid_email,
+    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, LEARN_FROM,
+    Protocol, Settings, is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -747,7 +747,57 @@ impl SettingsScreen {
                 ),
                 cx,
             ));
-        vec![accounts, downloads]
+        let mut sections = vec![accounts, downloads];
+        sections.extend(self.junk(cx));
+        sections
+    }
+
+    /// How each account tells junk from good mail. A POP3 account has no junk filter.
+    fn junk(&self, cx: &Context<Self>) -> Option<Section> {
+        let mail = self.mail.read(cx);
+        let junk = &mail.settings().junk;
+        let filtered: Vec<_> = mail
+            .accounts()
+            .iter()
+            .filter(|state| matches!(state.account.protocol, Protocol::Imap))
+            .collect();
+        if filtered.is_empty() {
+            return None;
+        }
+        let several = mail.accounts().len() > 1;
+        let fields = filtered.into_iter().flat_map(|state| {
+            let id = state.account.id;
+            let title = |what: &str| match several {
+                true => format!("{what} for {}", state.label()),
+                false => what.to_owned(),
+            };
+            [
+                Field::new(title("Move junk out of the Inbox"))
+                    .description("Merle judges new mail by what you marked as junk and as not junk.")
+                    .control(self.toggle(
+                        SharedString::from(format!("junk-filter-{}", id.0)),
+                        junk.filters(id),
+                        true,
+                        move |settings, on| settings.junk.set_filter(id, on),
+                        cx,
+                    )),
+                Field::new(title("Trust the server's verdict"))
+                    .description("Goes by the X-Spam headers your mail server adds. Leave this off if it adds none: a sender can write them too.")
+                    .control(self.toggle(
+                        SharedString::from(format!("junk-trust-{}", id.0)),
+                        junk.trusts_server(id),
+                        true,
+                        move |settings, on| settings.junk.trust_server(id, on),
+                        cx,
+                    )),
+            ]
+        });
+        let section = Section::new("Junk mail")
+            .description(format!(
+                "Merle learns on this computer, once you have marked {LEARN_FROM} messages as junk and {LEARN_FROM} as not junk. Mail from people you wrote to never moves.",
+            ))
+            .children(fields);
+        Some(section)
     }
 
     /// An account as a row: its avatar, name, address and sync status, and a menu of what can be
@@ -2094,6 +2144,7 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, WindowOptions};
 
     use super::*;
@@ -2153,6 +2204,44 @@ mod tests {
     #[test]
     fn a_fingerprint_reads_in_groups_of_four() {
         assert_eq!(spaced("ABCD1234EF"), "ABCD 1234 EF");
+    }
+
+    #[gpui_kit::test]
+    async fn junk_filtering_and_trusting_the_server_are_set_per_account(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let accounts = [(); 2].map(|()| crate::demo::seed(&mut store, 0).unwrap());
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            let mail = mail.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the settings window");
+        let mut tall = crate::theme::window_size();
+        tall.height *= 4.;
+        cx.simulate_window_resize(window, tall);
+        let second = accounts[1].0;
+        for toggle in ["junk-filter", "junk-trust"] {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(SharedString::from(format!("{toggle}-{second}")), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let kept = cx.update(|cx| mail.read(cx).store().settings().unwrap().junk);
+        assert_eq!(
+            accounts.map(|account| (kept.filters(account), kept.trusts_server(account))),
+            [(true, false), (false, true)]
+        );
     }
 
     /// `scripts/ui/settings.txt` names its screenshots `settings-<step>-<area>-<appearance>.png`.
