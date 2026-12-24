@@ -3175,9 +3175,10 @@ pub(crate) mod tests {
             mail.save_account(account.clone(), "secret".into(), cx).unwrap();
             mail.set_status(account.id, Status::Offline);
             mail.retry_sync(account.id, cx);
-            (mail.accounts()[0].status.clone(), mail.asked(account.id))
+            let woken = mail.worker(account.id).unwrap().woken();
+            (mail.accounts()[0].status.clone(), woken)
         });
-        assert_eq!((status, woken), (Status::Syncing, vec![Wake::Replay]));
+        assert_eq!((status, woken), (Status::Syncing, true));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
     }

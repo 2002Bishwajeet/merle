@@ -272,6 +272,15 @@ impl Worker {
         (&mut self.task).await.ok();
     }
 
+    /// Whether [`Worker::wake`] was called and sync hasn't noticed yet, as while its server
+    /// doesn't answer.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn woken(&self) -> bool {
+        let notified = std::pin::pin!(self.wake.notify.notified());
+        let mut waker = std::task::Context::from_waker(std::task::Waker::noop());
+        notified.poll(&mut waker).is_ready()
+    }
+
     /// Takes what sync was asked to do and hasn't got to yet, as while its server doesn't answer.
     #[cfg(any(test, feature = "testing"))]
     pub fn asked(&self) -> Vec<Wake> {
