@@ -6,8 +6,8 @@ mod common;
 use common::{account, key, open};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Action, Flags, ImapSession, JUNK, MailboxId, MailboxRole, Messages, NOT_JUNK,
-    Pop3Store as _, Protocol, Uid, UidValidity, filter_junk, replay, sync_account,
+    Account, AccountId, Action, Error, Flags, ImapSession, JUNK, MailboxId, MailboxRole, Messages, NOT_JUNK,
+    Pop3Store as _, Protocol, Uid, UidValidity, filter_junk, replay, sync_account, sync_mailbox,
 };
 use mail_store::Store;
 
@@ -298,6 +298,114 @@ async fn training_undone_after_the_server_made_it_is_forgotten() {
 }
 
 #[tokio::test]
+async fn training_undone_is_forgotten_where_the_server_keeps_no_keywords() {
+    let (server, mut fixture) = stocked().await;
+    server.without_keywords();
+    let store = &mut fixture.store;
+    sync(&server, store).await;
+    store.queue(ACCOUNT, &mark("INBOX", JUNK_UIDS, true)).unwrap();
+    store.queue(ACCOUNT, &mark("INBOX", 11..=19, false)).unwrap();
+    let undo = store.queue(ACCOUNT, &mark("INBOX", [20], false)).unwrap();
+    sync(&server, store).await;
+    store.undo(&undo).unwrap();
+    assert_eq!(arrives(&server, store, &new_junk()).await, 0);
+}
+
+/// The UID the junk marked at UID 10 of the Inbox has in Spam.
+fn last_junk(store: &Store) -> u32 {
+    store.uids(mailbox(store, "Spam")).unwrap().last().unwrap().get()
+}
+
+#[tokio::test]
+async fn training_as_junk_survives_a_not_junk_taken_back() {
+    let mut moved = Vec::new();
+    for replayed in [false, true] {
+        let (server, mut fixture) = trained().await;
+        let store = &mut fixture.store;
+        let undo = store
+            .queue(ACCOUNT, &mark("Spam", [last_junk(store)], false))
+            .unwrap();
+        if replayed {
+            sync(&server, store).await;
+            store.learn_junk_marks(ACCOUNT).unwrap();
+        }
+        store.undo(&undo).unwrap();
+        moved.push(arrives(&server, store, &new_junk()).await);
+    }
+    assert_eq!(moved, [1, 1]);
+}
+
+#[tokio::test]
+async fn training_as_junk_survives_a_not_junk_the_server_refused() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    store
+        .queue(ACCOUNT, &mark("Spam", [last_junk(store)], false))
+        .unwrap();
+    server.fail_next("move_messages", Error::Protocol("NO [NOPERM]".into()));
+    let replayed = replay(&mut session(&server).await, store, ACCOUNT).await;
+    assert_eq!(replayed.refused.len(), 1);
+    assert_eq!(arrives(&server, store, &new_junk()).await, 1);
+}
+
+#[tokio::test]
+async fn training_as_good_survives_a_junk_taken_back() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    let undo = store.queue(ACCOUNT, &mark("INBOX", [20], true)).unwrap();
+    sync(&server, store).await;
+    store.learn_junk_marks(ACCOUNT).unwrap();
+    store.undo(&undo).unwrap();
+    assert_eq!(arrives(&server, store, &new_junk()).await, 1);
+}
+
+#[tokio::test]
+async fn undoing_a_mark_puts_the_earlier_keyword_back_here_and_on_the_server() {
+    let mut found = Vec::new();
+    for replayed in [false, true] {
+        let (server, mut fixture) = stocked().await;
+        let store = &mut fixture.store;
+        store.queue(ACCOUNT, &mark("INBOX", [1], false)).unwrap();
+        sync(&server, store).await;
+        let undo = store.queue(ACCOUNT, &mark("INBOX", [1, 2], true)).unwrap();
+        if replayed {
+            sync(&server, store).await;
+        }
+        store.undo(&undo).unwrap();
+        found.push(keywords(store, "INBOX").concat());
+        sync(&server, store).await;
+        let mut other = open().store;
+        sync(&server, &mut other).await;
+        found.push(keywords(&other, "INBOX").concat());
+    }
+    assert_eq!(found, vec![vec![NOT_JUNK.to_owned()]; 4]);
+}
+
+#[tokio::test]
+async fn undoing_a_mark_that_moved_nothing_puts_the_earlier_keyword_back() {
+    let (server, mut fixture) = stocked().await;
+    let store = &mut fixture.store;
+    let called_junk = Action::Flag {
+        messages: Messages {
+            mailbox: "INBOX".into(),
+            uid_validity: UidValidity::new(1).unwrap(),
+            uids: vec![Uid::new(1).unwrap()],
+        },
+        mode: engine::StoreMode::Add,
+        flags: Flags {
+            keywords: vec![JUNK.into()],
+            ..Flags::default()
+        },
+    };
+    store.queue(ACCOUNT, &called_junk).unwrap();
+    let undo = store.queue(ACCOUNT, &mark("INBOX", [1, 2], false)).unwrap();
+    sync(&server, store).await;
+    store.undo(&undo).unwrap();
+    sync(&server, store).await;
+    assert_eq!(keywords(store, "INBOX").concat(), [JUNK]);
+}
+
+#[tokio::test]
 async fn training_counts_a_message_marked_twice_once() {
     let (server, mut fixture) = stocked().await;
     let store = &mut fixture.store;
@@ -373,6 +481,135 @@ async fn filter_leaves_the_mail_that_was_there_before_the_account_alone() {
     let old = filter(&server, &mut store, ACCOUNT).await;
     let new = arrives(&server, &mut store, &flagged("new")).await;
     assert_eq!((old, new), (0, 1));
+}
+
+#[tokio::test]
+async fn filter_leaves_the_mail_a_renumbered_inbox_starts_with_alone() {
+    let server = server();
+    let mut store = open().store;
+    trust_server(&mut store);
+    sync(&server, &mut store).await;
+    server.deliver("INBOX", &flagged("old")).unwrap();
+    server.change_uid_validity("INBOX").unwrap();
+    sync(&server, &mut store).await;
+    let old = filter(&server, &mut store, ACCOUNT).await;
+    let new = arrives(&server, &mut store, &flagged("new")).await;
+    assert_eq!((old, new), (0, 1));
+}
+
+#[tokio::test]
+async fn filter_moves_junk_delivered_again_after_it_moved_the_first() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    let first = arrives(&server, store, &new_junk()).await;
+    let while_queued = arrives(&server, store, &new_junk()).await;
+    let later = arrives(&server, store, &new_junk()).await;
+    sync(&server, store).await;
+    assert_eq!((first, while_queued, later), (1, 1, 1));
+    assert_eq!(
+        (
+            count(store, "INBOX"),
+            store.uids(mailbox(store, "Spam")).unwrap().len()
+        ),
+        (10, 13)
+    );
+}
+
+#[tokio::test]
+async fn filter_moves_mail_marked_junk_when_it_is_delivered_again() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    trust_server(store);
+    let again = raw("good11", "bob@example.com", "", LUNCH);
+    store.queue(ACCOUNT, &mark("INBOX", [11], true)).unwrap();
+    assert_eq!(arrives(&server, store, &again).await, 1);
+}
+
+#[tokio::test]
+async fn filter_moves_both_copies_of_junk_delivered_twice_at_once() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    server.deliver("INBOX", &new_junk()).unwrap();
+    let moved = arrives(&server, store, &new_junk()).await;
+    let here = count(store, "INBOX");
+    sync(&server, store).await;
+    assert_eq!((moved, here, count(store, "INBOX")), (2, 10, 10));
+}
+
+#[tokio::test]
+async fn filter_leaves_junk_moved_back_elsewhere_in_the_inbox() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    arrives(&server, store, &new_junk()).await;
+    sync(&server, store).await;
+    let uid = Uid::new(last_junk(store)).unwrap();
+    let mut elsewhere = session(&server).await;
+    elsewhere.select("Spam").await.unwrap();
+    elsewhere.move_messages(&[uid], "INBOX").await.unwrap();
+    sync_mailbox(&mut elsewhere, store, ACCOUNT, "INBOX", |_| {})
+        .await
+        .unwrap();
+    let moved = filter(&server, store, ACCOUNT).await;
+    sync(&server, store).await;
+    assert_eq!((moved, count(store, "INBOX")), (0, 11));
+}
+
+#[tokio::test]
+async fn a_second_copy_whose_move_is_refused_is_not_judged_again() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    arrives(&server, store, &new_junk()).await;
+    sync(&server, store).await;
+    arrives(&server, store, &new_junk()).await;
+    server.fail_next("move_messages", Error::Protocol("NO [NOPERM]".into()));
+    let mut imap = session(&server).await;
+    let refused = replay(&mut imap, store, ACCOUNT).await.refused.len();
+    let back = count(store, "INBOX");
+    sync(&server, store).await;
+    let again = filter(&server, store, ACCOUNT).await;
+    assert_eq!((refused, back, again), (1, 11, 0));
+}
+
+/// A server without a Junk mailbox that turns away making one for now, and a store whose filter
+/// moved its one message there.
+async fn without_junk() -> (FakeServer, common::Fixture) {
+    let server = FakeServer::new("ada", "secret");
+    let mut fixture = open();
+    trust_server(&mut fixture.store);
+    sync(&server, &mut fixture.store).await;
+    assert_eq!(arrives(&server, &mut fixture.store, &flagged("won")).await, 1);
+    server.fail_next("create_mailbox", Error::Deferred("NO [UNAVAILABLE]".into()));
+    (server, fixture)
+}
+
+#[tokio::test]
+async fn junk_stays_shown_while_the_server_refuses_to_make_a_junk_mailbox() {
+    let (server, mut fixture) = without_junk().await;
+    let store = &mut fixture.store;
+    sync(&server, store).await;
+    let waiting = (count(store, "Junk"), count(store, "INBOX"));
+    let queued = store.next_action(ACCOUNT).unwrap().unwrap();
+    store
+        .defer(queued.id, queued.deferrals, std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    sync(&server, store).await;
+    let made = (count(store, "Junk"), count(store, "INBOX"));
+    assert_eq!((waiting, made), ((1, 0), (1, 0)));
+}
+
+#[tokio::test]
+async fn junk_given_up_returns_to_the_inbox_judged() {
+    let (server, mut fixture) = without_junk().await;
+    let store = &mut fixture.store;
+    let queued = store.next_action(ACCOUNT).unwrap().unwrap();
+    let last = std::time::SystemTime::UNIX_EPOCH;
+    store.defer(queued.id, 5, last).unwrap();
+    let mut imap = session(&server).await;
+    let refused = replay(&mut imap, store, ACCOUNT).await.refused.len();
+    sync(&server, store).await;
+    let again = filter(&server, store, ACCOUNT).await;
+    let left = store.mailboxes(ACCOUNT).unwrap().len();
+    assert_eq!((refused, again, count(store, "INBOX"), left), (1, 0, 1, 1));
 }
 
 /// [`trained`], on a server that keeps a copy of all mail in "All Mail" too.

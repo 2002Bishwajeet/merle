@@ -9,7 +9,7 @@ use engine::{
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::outbox::queued_on;
+use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
 use crate::settings::AGENTS;
@@ -268,9 +268,13 @@ impl Store {
         Ok(MailboxId(id))
     }
 
-    /// Deletes the mailbox with its copies, and every message left with no copy.
+    /// Deletes the mailbox with its copies, and every message left with no copy. One that a queued
+    /// action files messages in stays: the replay may have yet to make it on the server.
     pub fn remove_mailbox(&mut self, mailbox: MailboxId) -> Result<()> {
         let tx = self.write()?;
+        if files_queued(&tx, mailbox)? {
+            return Ok(());
+        }
         empty_mailbox(&tx, mailbox)?;
         tx.execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox.0])?;
         tx.commit()?;
@@ -745,7 +749,7 @@ fn add_messages(
     mailbox: MailboxId,
     messages: &[MessageSummary],
 ) -> Result<(Vec<MessageId>, Vec<Uid>)> {
-    let (account, role) = owner(tx, mailbox)?;
+    let (account, name, role) = owner(tx, mailbox)?;
     let mut ids = Vec::with_capacity(messages.len());
     let mut moved = Vec::new();
     for message in messages {
@@ -771,7 +775,7 @@ fn add_messages(
         } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
             junk_due(tx, mailbox, message.uid, id)?;
         }
-        contacts::record_envelope(tx, role, envelope)?;
+        contacts::record_envelope(tx, (&name, role), envelope)?;
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
     }
@@ -780,23 +784,23 @@ fn add_messages(
 
 /// Leaves the message arriving as `uid` in the Inbox `mailbox` for the junk filter, unless it is
 /// history, mail that was there before the account was, or was judged already: by the filter, by
-/// the user, or by whoever filed it in Junk.
+/// the user, or by whoever filed it in Junk. One that the filter or the user put in Junk is junk
+/// again when it arrives again.
 fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
-    if in_junk(tx, id)? {
-        return Ok(());
-    }
     tx.prepare_cached(
-        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND junk_due IS NULL
-         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1)
+        "UPDATE messages SET junk_due = iif(junk_due > 0, min(junk_due, ?3), ?3) WHERE id = ?1
+         AND CASE WHEN ?4 THEN coalesce((SELECT marked FROM junk_marks WHERE message_id = ?1), junk_due = 0)
+             ELSE (junk_due IS NULL OR junk_due > 0)
+                 AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1) END
          AND EXISTS (SELECT 1 FROM mailboxes
              WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
     )?
-    .execute(params![id, mailbox.0, uid.get()])?;
+    .execute(params![id, mailbox.0, uid.get(), in_junk(tx, id)?])?;
     Ok(())
 }
 
-fn in_junk(tx: &Transaction, id: u64) -> Result<bool> {
-    let mut mailboxes = tx.prepare_cached(
+pub(crate) fn in_junk(conn: &Connection, id: u64) -> Result<bool> {
+    let mut mailboxes = conn.prepare_cached(
         "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
          WHERE c.message_id = ?1",
     )?;
@@ -817,20 +821,25 @@ pub(crate) fn add_own_message(
     mailbox: MailboxId,
     message: &MessageSummary,
 ) -> Result<MessageId> {
-    let (account, role) = owner(tx, mailbox)?;
+    let (account, name, role) = owner(tx, mailbox)?;
     let id = new_message(tx, account, &message.envelope)?;
-    contacts::record_envelope(tx, role, &message.envelope)?;
+    contacts::record_envelope(tx, (&name, role), &message.envelope)?;
     insert_copy(tx, id, mailbox, message)?;
     Ok(MessageId(id))
 }
 
-fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, Option<MailboxRole>)> {
+/// The account `mailbox` is in, its name and its role.
+fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, String, Option<MailboxRole>)> {
     Ok(tx.query_row(
-        "SELECT account_id, role FROM mailboxes WHERE id = ?1",
+        "SELECT account_id, name, role FROM mailboxes WHERE id = ?1",
         [mailbox.0],
         |row| {
-            let role: Option<String> = row.get(1)?;
-            Ok((AccountId(row.get(0)?), role.as_deref().and_then(parse_role)))
+            let role: Option<String> = row.get(2)?;
+            Ok((
+                AccountId(row.get(0)?),
+                row.get(1)?,
+                role.as_deref().and_then(parse_role),
+            ))
         },
     )?)
 }

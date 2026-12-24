@@ -2,13 +2,13 @@
 
 use engine::{
     AccountId, Action, Envelope, JUNK_ABOVE, JunkStore, Learned, MailKey, MailboxId, MessageId, Messages,
-    NOT_JUNK, Uid, UidValidity, header_fields, junk_score, junk_tokens, server_verdict,
+    NOT_JUNK, Uid, UidValidity, header_fields, holds_junk, junk_score, junk_tokens, server_verdict,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::messages::{MESSAGE_COLUMNS, inflated_body, load, non_zero, stored_message};
+use crate::messages::{flags_from, in_junk, inflated_body, load, non_zero, parse_role};
 use crate::outbox::queue_in;
-use crate::{Result, Store};
+use crate::{Error, Result, Store};
 
 /// Past this many words an account forgets those it saw least: at about 40 bytes each, 2 MB.
 const MAX_TOKENS: usize = 50_000;
@@ -20,8 +20,19 @@ impl JunkStore for Store {
         Ok(wanted(self, account)?)
     }
 
-    fn judge_junk(&mut self, message: MessageId) -> engine::Result<Option<MailKey>> {
+    fn junk_copy(&self, message: MessageId) -> engine::Result<Option<Messages>> {
+        Ok(junk_copy(&self.conn, message)?)
+    }
+
+    fn judge_junk(&mut self, message: MessageId) -> engine::Result<Vec<MailKey>> {
         Ok(judge(self, message)?)
+    }
+
+    fn keep_in_inbox(&mut self, message: MessageId) -> engine::Result<()> {
+        self.conn
+            .execute("UPDATE messages SET junk_due = 0 WHERE id = ?1", [message.0])
+            .map_err(Error::from)?;
+        Ok(())
     }
 }
 
@@ -67,51 +78,89 @@ fn wanted(store: &mut Store, account: AccountId) -> Result<Vec<MessageId>> {
     Ok(due)
 }
 
-fn judge(store: &mut Store, message: MessageId) -> Result<Option<MailKey>> {
-    let tx = store.write()?;
-    let due: Option<AccountId> = tx
+/// Reads and scores the message before it takes the write lock, which the UI thread waits for.
+fn judge(store: &mut Store, message: MessageId) -> Result<Vec<MailKey>> {
+    let conn = &store.conn;
+    let due: Option<(AccountId, u32)> = conn
         .query_row(
-            "UPDATE messages SET junk_due = 0 WHERE id = ?1 AND junk_due RETURNING account_id",
+            "SELECT account_id, junk_due FROM messages WHERE id = ?1 AND junk_due",
             [message.0],
-            |row| Ok(AccountId(row.get(0)?)),
+            |row| Ok((AccountId(row.get(0)?), row.get(1)?)),
         )
         .optional()?;
-    let moved = match due {
-        Some(account) if is_junk(&tx, account, message)? => move_to_junk(&tx, account, message)?,
-        _ => None,
+    let Some((account, from)) = due else {
+        return Ok(Vec::new());
     };
+    let junk = new_copies(conn, message, from)?.is_some() && is_junk(conn, account, message)?;
+    let tx = store.write()?;
+    let still_due = tx.execute(
+        "UPDATE messages SET junk_due = 0 WHERE id = ?1 AND junk_due = ?2",
+        params![message.0, from],
+    )?;
+    let copies = match still_due > 0 && junk {
+        true => new_copies(&tx, message, from)?,
+        false => None,
+    };
+    let mut moved = Vec::new();
+    if let Some((mailbox, messages)) = copies {
+        moved.extend(messages.uids.iter().map(|&uid| MailKey {
+            account,
+            mailbox,
+            uid,
+        }));
+        queue_in(&tx, account, &Action::Junk { messages, junk: true })?;
+    }
     tx.commit()?;
     Ok(moved)
 }
 
-fn is_junk(tx: &Transaction, account: AccountId, message: MessageId) -> Result<bool> {
-    let stored = tx
-        .query_row(
-            &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages m JOIN mailbox_messages c ON c.message_id = m.id
-                 JOIN mailboxes b ON b.id = c.mailbox_id AND b.role = 'inbox' WHERE m.id = ?1
-                 ORDER BY c.uid DESC LIMIT 1"
-            ),
-            [message.0],
-            stored_message,
-        )
-        .optional()?;
-    let Some(stored) = stored else {
+/// The copies of `message` in the Inbox at the UID `from` or past it. `None` when there are none,
+/// or the user has read one or called the message not junk.
+fn new_copies(conn: &Connection, message: MessageId, from: u32) -> Result<Option<(MailboxId, Messages)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.id, b.name, b.uid_validity, c.uid, c.flags, c.keywords FROM mailbox_messages c
+         JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1 AND b.role = 'inbox' AND c.uid >= ?2 AND b.uid_validity IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1 AND marked = 0)
+         ORDER BY c.uid",
+    )?;
+    let mut rows = stmt.query(params![message.0, from])?;
+    let mut copies: Option<(MailboxId, Messages)> = None;
+    while let Some(row) = rows.next()? {
+        let flags = flags_from(row.get(4)?, &row.get::<_, String>(5)?);
+        if flags.seen || flags.keywords.iter().any(|k| k.eq_ignore_ascii_case(NOT_JUNK)) {
+            return Ok(None);
+        }
+        let uid = non_zero(Uid::new(row.get(3)?))?;
+        match &mut copies {
+            Some((_, messages)) => messages.uids.push(uid),
+            None => {
+                let messages = Messages {
+                    mailbox: row.get(1)?,
+                    uid_validity: non_zero(UidValidity::new(row.get(2)?))?,
+                    uids: vec![uid],
+                };
+                copies = Some((MailboxId(row.get(0)?), messages));
+            }
+        }
+    }
+    Ok(copies)
+}
+
+fn is_junk(conn: &Connection, account: AccountId, message: MessageId) -> Result<bool> {
+    let Some(stored) = load(conn, message)? else {
         return Ok(false);
     };
-    let kept = stored.flags.seen
-        || stored
-            .flags
-            .keywords
-            .iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case(NOT_JUNK));
-    if kept || wrote_to_sender(tx, &stored.envelope)? {
+    if wrote_to_sender(conn, &stored.envelope)? {
         return Ok(false);
     }
-    let Some(raw) = inflated_body(tx, message)? else {
+    if in_junk(conn, message.0)? {
+        return Ok(true);
+    }
+    let Some(raw) = inflated_body(conn, message)? else {
         return Ok(false);
     };
-    let judge = Judge::of(tx, account)?;
+    let judge = Judge::of(conn, account)?;
     if judge.trusts_server
         && let Some(junk) = server_verdict(&header_fields(&raw))
     {
@@ -122,9 +171,29 @@ fn is_junk(tx: &Transaction, account: AccountId, message: MessageId) -> Result<b
     }
     let words: Vec<Learned> = junk_tokens(&stored.envelope, &readable(&raw))
         .iter()
-        .map(|token| learned(tx, account, token))
+        .map(|token| learned(conn, account, token))
         .collect::<Result<_>>()?;
-    Ok(junk_score(learned(tx, account, MESSAGES)?, &words) > JUNK_ABOVE)
+    Ok(junk_score(learned(conn, account, MESSAGES)?, &words) > JUNK_ABOVE)
+}
+
+fn junk_copy(conn: &Connection, message: MessageId) -> Result<Option<Messages>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT b.name, b.role, b.uid_validity, c.uid FROM mailbox_messages c
+         JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1 AND c.uid IS NOT NULL AND b.uid_validity IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([message.0])?;
+    while let Some(row) = rows.next()? {
+        let (mailbox, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if holds_junk(&mailbox, role.as_deref().and_then(parse_role)) {
+            return Ok(Some(Messages {
+                mailbox,
+                uid_validity: non_zero(UidValidity::new(row.get(2)?))?,
+                uids: vec![non_zero(Uid::new(row.get(3)?))?],
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the user ever wrote to the sender. Being in the contacts isn't enough: whoever writes
@@ -140,56 +209,38 @@ fn wrote_to_sender(conn: &Connection, envelope: &Envelope) -> Result<bool> {
     Ok(false)
 }
 
-fn move_to_junk(tx: &Transaction, account: AccountId, message: MessageId) -> Result<Option<MailKey>> {
-    let copy: Option<(MailboxId, Messages)> = tx
-        .query_row(
-            "SELECT b.id, b.name, b.uid_validity, c.uid FROM mailbox_messages c
-             JOIN mailboxes b ON b.id = c.mailbox_id
-             WHERE c.message_id = ?1 AND b.role = 'inbox' AND c.uid IS NOT NULL
-             AND b.uid_validity IS NOT NULL ORDER BY c.uid DESC LIMIT 1",
-            [message.0],
-            |row| {
-                let messages = Messages {
-                    mailbox: row.get(1)?,
-                    uid_validity: non_zero(UidValidity::new(row.get(2)?))?,
-                    uids: vec![non_zero(Uid::new(row.get(3)?))?],
-                };
-                Ok((MailboxId(row.get(0)?), messages))
-            },
-        )
-        .optional()?;
-    let Some((mailbox, messages)) = copy else {
-        return Ok(None);
-    };
-    let uid = messages.uids[0];
-    queue_in(tx, account, &Action::Junk { messages, junk: true })?;
-    Ok(Some(MailKey {
-        account,
-        mailbox,
-        uid,
-    }))
+/// Notes that the user marked `message` junk or good, for [`Store::learn_junk_marks`] to learn
+/// from.
+pub(crate) fn note_mark(tx: &Transaction, message: u64, junk: bool) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO junk_marks (message_id, marked) VALUES (?1, ?2)
+         ON CONFLICT (message_id) DO UPDATE SET previous = marked, marked = ?2, swapped = 0",
+    )?
+    .execute(params![message, junk])?;
+    Ok(())
 }
 
-/// Notes that the user marked `message` junk or good, or with `None` took the mark back, for
-/// [`Store::learn_junk_marks`] to learn from.
-pub(crate) fn note_mark(tx: &Transaction, message: u64, junk: Option<bool>) -> Result<()> {
-    if junk.is_some() {
-        tx.prepare_cached(
-            "INSERT INTO junk_marks (message_id, marked) VALUES (?1, ?2)
-             ON CONFLICT (message_id) DO UPDATE SET marked = ?2",
-        )?
-        .execute(params![message, junk])?;
-    } else {
-        tx.execute(
-            "DELETE FROM junk_marks WHERE message_id = ?1 AND learned IS NULL",
-            [message],
-        )?;
-        tx.execute(
-            "UPDATE junk_marks SET marked = NULL WHERE message_id = ?1",
-            [message],
-        )?;
-    }
+/// Notes that the last mark of `message` took the opposite keyword off it.
+pub(crate) fn note_swapped(tx: &Transaction, message: u64) -> Result<()> {
+    tx.prepare_cached("UPDATE junk_marks SET swapped = 1 WHERE message_id = ?1")?
+        .execute([message])?;
     Ok(())
+}
+
+/// Puts back how `message` was marked before its last mark, for the filter to learn, and returns
+/// whether that mark had taken the opposite keyword off it.
+pub(crate) fn take_back_mark(tx: &Transaction, message: u64) -> Result<bool> {
+    let swapped = tx
+        .prepare_cached("SELECT swapped FROM junk_marks WHERE message_id = ?1")?
+        .query_row([message], |row| row.get(0))
+        .optional()?;
+    tx.prepare_cached(
+        "UPDATE junk_marks SET marked = previous, previous = NULL, swapped = 0 WHERE message_id = ?1",
+    )?
+    .execute([message])?;
+    tx.prepare_cached("DELETE FROM junk_marks WHERE message_id = ?1 AND marked IS NULL AND learned IS NULL")?
+        .execute([message])?;
+    Ok(swapped.unwrap_or(false))
 }
 
 impl Store {
@@ -206,8 +257,9 @@ impl Store {
             .query_map([account.0], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for message in pending {
+            let words = words_of(&self.conn, MessageId(message))?;
             let tx = self.write()?;
-            learn(&tx, account, message)?;
+            learn(&tx, account, message, &words)?;
             forget_rare(&tx, account, MAX_TOKENS)?;
             tx.commit()?;
         }
@@ -215,7 +267,18 @@ impl Store {
     }
 }
 
-fn learn(tx: &Transaction, account: AccountId, message: u64) -> Result<()> {
+/// The words the filter learns of `message`: read before the write lock is taken, which the UI
+/// thread waits for.
+fn words_of(conn: &Connection, message: MessageId) -> Result<Vec<String>> {
+    let Some(stored) = load(conn, message)? else {
+        return Ok(Vec::new());
+    };
+    let text = inflated_body(conn, message)?.map_or_default(|raw| readable(&raw));
+    Ok(junk_tokens(&stored.envelope, &text))
+}
+
+/// Counts the `words` of `message` as it is marked now, and no longer as it was learned before.
+fn learn(tx: &Transaction, account: AccountId, message: u64, words: &[String]) -> Result<()> {
     let mark: Option<(Option<bool>, Option<bool>, String)> = tx
         .query_row(
             "SELECT marked, learned, tokens FROM junk_marks WHERE message_id = ?1",
@@ -233,15 +296,10 @@ fn learn(tx: &Transaction, account: AccountId, message: u64) -> Result<()> {
         tx.execute("DELETE FROM junk_marks WHERE message_id = ?1", [message])?;
         return Ok(());
     };
-    let Some(stored) = load(tx, MessageId(message))? else {
-        return Ok(());
-    };
-    let text = inflated_body(tx, MessageId(message))?.map_or_default(|raw| readable(&raw));
-    let tokens = junk_tokens(&stored.envelope, &text);
-    count(tx, account, junk, tokens.iter().map(String::as_str))?;
+    count(tx, account, junk, words.iter().map(String::as_str))?;
     tx.execute(
         "UPDATE junk_marks SET learned = marked, tokens = ?2 WHERE message_id = ?1",
-        params![message, tokens.join("\n")],
+        params![message, words.join("\n")],
     )?;
     Ok(())
 }
@@ -332,6 +390,49 @@ mod tests {
 
     use super::*;
     use crate::{KeySource, TestKey};
+
+    /// A store with one new, unread Inbox message with a body, marked junk, and a second handle on
+    /// it holding the write lock would make this one fail at once.
+    fn with_one_marked(dir: &TempDir) -> (Store, Store) {
+        let path = dir.path().join("mail.db");
+        let mut store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 1, 'plain', 'u');
+                 INSERT INTO mailboxes (id, account_id, name, role, uid_validity) VALUES (1, 1, 'INBOX', 'inbox', 1);
+                 INSERT INTO messages (id, account_id, sender, recipients, cc, refs, junk_due) VALUES (1, 1, '', '', '', '', 1);
+                 INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords) VALUES (1, 1, 1, 0, '');
+                 INSERT INTO junk_marks (message_id, marked) VALUES (1, 1);",
+            )
+            .unwrap();
+        store
+            .save_body(MessageId(1), b"Subject: Won\r\n\r\nClaim it")
+            .unwrap();
+        store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let other = Store::open(&path, &TestKey.key().unwrap()).unwrap();
+        (store, other)
+    }
+
+    #[test]
+    fn judging_reads_the_body_before_it_takes_the_write_lock() {
+        let dir = TempDir::new().unwrap();
+        let (mut store, mut other) = with_one_marked(&dir);
+        let _writing = other.write().unwrap();
+        let before = crate::bodies_loaded();
+        let judged = judge(&mut store, MessageId(1));
+        assert_eq!((judged.is_err(), crate::bodies_loaded() - before), (true, 1));
+    }
+
+    #[test]
+    fn learning_reads_the_body_before_it_takes_the_write_lock() {
+        let dir = TempDir::new().unwrap();
+        let (mut store, mut other) = with_one_marked(&dir);
+        let _writing = other.write().unwrap();
+        let before = crate::bodies_loaded();
+        let learned = store.learn_junk_marks(AccountId(1));
+        assert_eq!((learned.is_err(), crate::bodies_loaded() - before), (true, 1));
+    }
 
     #[test]
     fn past_the_limit_the_words_seen_least_are_forgotten_and_the_message_count_kept() {
