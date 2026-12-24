@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints what a branch must check, relative to its merge base with origin/main:
-#   ALL                    a workspace-wide file changed (Cargo.toml/lock, toolchain, deny/clippy/rustfmt config, CI, gate)
+#   ALL                    a workspace-wide file changed (Cargo.toml/lock, toolchain, deny/clippy/rustfmt/nextest config, CI, gate)
 #   <pkg> <pkg> …          the crates touched plus every workspace crate that depends on them
 #   (nothing)              no crate is affected (docs, scripts, issue templates)
 set -euo pipefail
