@@ -25,6 +25,7 @@ pub mod onboarding;
 pub mod openpgp;
 mod palette;
 pub mod profile;
+mod quiet;
 mod reader;
 mod recipients;
 pub mod settings;

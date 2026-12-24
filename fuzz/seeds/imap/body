@@ -1,0 +1,30 @@
+sb
+* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE UIDPLUS MOVE BINARY] ready
+%%
+* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Forwarded)
+* 30 EXISTS
+* 0 RECENT
+* OK [UNSEEN 4] first
+* OK [UIDVALIDITY 7] v
+* OK [UIDNEXT 31] n
+* OK [HIGHESTMODSEQ 53] m
+* OK [PERMANENTFLAGS (\Seen \Deleted \*)] p
+TAG OK [READ-WRITE] selected
+%%
+* 1 FETCH (UID 1 BODY[]<0> {341}
+From: Bob Example <bob@rust-mail.test>
+To: Alice Example <alice@rust-mail.test>
+Subject: Plain note 1
+Date: Mon, 02 Nov 2026 09:00:00 +0000
+Message-ID: <0@corpus.rust-mail.test>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Hi Alice,
+
+This is plain text message number 1.
+
+Cheers
+)
+TAG OK done

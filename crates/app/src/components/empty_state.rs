@@ -4,8 +4,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     prelude::FluentBuilder as _,
 };
 
@@ -17,7 +17,6 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 enum Variant {
     Quiet,
     Empty,
-    Zero,
     Error,
 }
 
@@ -27,7 +26,6 @@ enum Variant {
 pub struct EmptyState {
     variant: Variant,
     message: SharedString,
-    line: Option<SharedString>,
     action: Option<(ElementId, SharedString, ClickHandler)>,
 }
 
@@ -36,7 +34,6 @@ impl EmptyState {
         Self {
             variant,
             message: message.into(),
-            line: None,
             action: None,
         }
     }
@@ -49,14 +46,6 @@ impl EmptyState {
     /// An empty folder: one sentence.
     pub fn empty(sentence: impl Into<SharedString>) -> Self {
         Self::new(Variant::Empty, sentence)
-    }
-
-    /// Inbox zero: "You're all caught up" at 16/500 over one `mute` line.
-    pub fn zero(line: impl Into<SharedString>) -> Self {
-        Self {
-            line: Some(line.into()),
-            ..Self::new(Variant::Zero, "You're all caught up")
-        }
     }
 
     /// A block that failed: one sentence saying what failed and when it was last good, after a
@@ -93,11 +82,6 @@ impl RenderOnce for EmptyState {
                 .text_role(TextRole::List)
                 .text_color(theme.foreground)
                 .child(self.message.clone()),
-            Variant::Zero => h_flex()
-                .text_role(TextRole::PaneTitle)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .child(self.message.clone()),
             Variant::Error => h_flex()
                 .gap(space.sm)
                 .text_role(TextRole::List)
@@ -113,14 +97,6 @@ impl RenderOnce for EmptyState {
             .text_center()
             .gap(space.xs)
             .child(sentence)
-            .when_some(self.line, |block, line| {
-                block.child(
-                    h_flex()
-                        .text_role(TextRole::Chrome)
-                        .text_color(theme.muted_foreground)
-                        .child(line),
-                )
-            })
             .when_some(self.action, |block, (id, label, handler)| {
                 block.child(
                     Button::new(id)

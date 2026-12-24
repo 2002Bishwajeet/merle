@@ -20,6 +20,7 @@ use gpui_kit::{
     rems, size,
 };
 
+use crate::assets::Etching;
 use palette::{PALETTE, Palette, Roles};
 
 const LIGHT: &str = "rust-mail Light";
@@ -234,6 +235,11 @@ pub fn one_pane_below() -> Rems {
     rems(1000. / REM_SIZE)
 }
 
+/// Whether the window is narrower than `one_pane_below`.
+pub fn one_pane(window: &gpui_kit::Window) -> bool {
+    window.viewport_size().width < one_pane_below().to_pixels(window.rem_size())
+}
+
 /// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
@@ -415,6 +421,86 @@ pub fn step_rise() -> (Pixels, std::time::Duration) {
 /// How long one step's print takes to cross-fade into the next.
 pub fn art_fade() -> std::time::Duration {
     std::time::Duration::from_millis(450)
+}
+
+/// Where a folder with no mail puts what it says (docs/DESIGN.md, "States"), in its pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuietLayout {
+    /// The words' left and top, and as far from the right.
+    pub words: Point<Pixels>,
+    /// The middle of the etching, from the right and the top.
+    pub art: Point<Pixels>,
+    pub art_scale: f32,
+}
+
+/// An empty folder over the whole sheet; `narrow` in a one-pane window.
+pub(crate) fn quiet_sheet(narrow: bool) -> QuietLayout {
+    QuietLayout {
+        words: point(px(56.), px(64.)),
+        art: match narrow {
+            true => point(px(206.), px(350.)),
+            false => point(px(266.), px(346.)),
+        },
+        art_scale: if narrow { 0.85 } else { 1. },
+    }
+}
+
+/// The empty Inbox in the reader, its headline where a letter's subject would be, or in a `narrow`
+/// one-pane window under the list header.
+pub(crate) fn quiet_inbox(narrow: bool) -> QuietLayout {
+    let (words, art) = match narrow {
+        true => (point(px(32.), px(36.)), px(330.)),
+        false => (point(px(36.), px(68.)), px(388.)),
+    };
+    QuietLayout {
+        words,
+        art: point(px(232.), art),
+        art_scale: 1.,
+    }
+}
+
+/// The widest the line under an empty folder's headline runs.
+pub(crate) fn quiet_line_width() -> Pixels {
+    px(340.)
+}
+
+/// How wide an etching draws. Its file has twice as many pixels, or all its scan has.
+pub(crate) fn etching_width(etching: Etching) -> Pixels {
+    px(match etching {
+        Etching::Birds | Etching::Smoke => 340.,
+        Etching::ClockTower => 140.,
+        Etching::Arch | Etching::Tracery => 316.,
+        Etching::Towers | Etching::Stryge => 262.,
+    })
+}
+
+/// The colour an etching's ink takes: `cta`, a little softer on the dark sheet.
+pub(crate) fn etching_tint(theme: &Theme) -> Hsla {
+    match theme.mode.is_dark() {
+        true => theme.primary.opacity(0.9),
+        false => theme.primary,
+    }
+}
+
+/// How long an etching takes to appear once the last letter leaves.
+pub(crate) fn etching_fade() -> std::time::Duration {
+    std::time::Duration::from_millis(200)
+}
+
+/// The strip that says why an account's mail is not coming: its height, its corner radius and the
+/// height of its button.
+pub(crate) fn sync_strip_size() -> (Pixels, Pixels, Pixels) {
+    (px(36.), px(10.), px(28.))
+}
+
+/// Where the strip sits over an empty folder: from the left and the top, and how wide.
+pub(crate) fn quiet_strip_bounds() -> (Point<Pixels>, Pixels) {
+    (point(px(44.), px(16.)), px(392.))
+}
+
+/// The height of the bar that says how far the first fetch is.
+pub(crate) fn fetch_bar_height() -> Pixels {
+    px(2.)
 }
 
 /// The roles an appearance swatch draws, from the set it previews.
@@ -756,7 +842,8 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Hsla, Rgba};
+    use gpui_kit::component::{Size, StyleSized as _};
+    use gpui_kit::{AppContext as _, Hsla, Rgba, div};
 
     use super::*;
 
@@ -1302,8 +1389,27 @@ mod tests {
         }
     }
 
+    #[test]
+    /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
+    /// sizes, and `text_sm`, which a form field's label uses.
+    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
+        let sizes = [
+            div().button_text_size(Size::Medium),
+            div().button_text_size(Size::Small),
+            div().input_text_size(Size::Medium),
+            div().input_text_size(Size::Small),
+            div().text_sm(),
+        ]
+        .map(|mut element| {
+            let size = element.style().text.font_size.expect("Kit sets a text size");
+            size.to_pixels(px(REM_SIZE))
+        });
+        assert_eq!(sizes, [base_font_size(); 5]);
+        assert_eq!(base_font_size(), px(14.));
+    }
+
     #[gpui_kit::test]
-    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
+    async fn a_window_draws_rems_at_16_px(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -1315,7 +1421,6 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, _| {
             assert_eq!(window.rem_size(), px(REM_SIZE));
-            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
         })
         .unwrap();
     }

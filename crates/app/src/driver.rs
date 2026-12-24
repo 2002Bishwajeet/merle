@@ -729,6 +729,7 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
+                self.leave_history(&mailbox, done < total)?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
@@ -968,6 +969,26 @@ impl Driver {
             .update(|cx| inbox.update(cx, |inbox, cx| inbox.message_at_row(row, cx)))
             .map(|message| format!("message:{}", message.0))
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
+    }
+
+    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
+    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts().last().map(|state| state.account.id);
+                let store = mail.store_mut();
+                let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
+                for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
+                    if stored.name == mailbox {
+                        engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                mail.reload(cx);
+                Ok(())
+            })
+        })
     }
 
     /// Reports `event` for the newest account, as its sync does.

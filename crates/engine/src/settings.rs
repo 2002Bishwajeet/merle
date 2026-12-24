@@ -154,7 +154,7 @@ pub struct Settings {
     pub check_updates: bool,
     /// The channel the user chose; until they do, Merle follows the one its own version is from.
     pub update_channel: Option<UpdateChannel>,
-    /// The message list column's width, in pixels at the base font size (14 px to the rem).
+    /// The message list column's width, in pixels at a 16 px rem.
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
     pub junk: Junk,
@@ -162,12 +162,12 @@ pub struct Settings {
     pub agents: Agents,
 }
 
-/// The narrowest the message list column goes: 22 rem.
-pub const MIN_LIST_WIDTH: u32 = 22 * 14;
-/// The width of the message list column until the user drags it: 28 rem.
-pub const DEFAULT_LIST_WIDTH: u32 = 28 * 14;
-/// The widest the message list column goes: 36 rem.
-pub const MAX_LIST_WIDTH: u32 = 36 * 14;
+/// The narrowest the message list column goes, in pixels.
+pub const MIN_LIST_WIDTH: u32 = 308;
+/// The width of the message list column until the user drags it, in pixels.
+pub const DEFAULT_LIST_WIDTH: u32 = 392;
+/// The widest the message list column goes, in pixels.
+pub const MAX_LIST_WIDTH: u32 = 504;
 
 impl Default for Settings {
     fn default() -> Self {

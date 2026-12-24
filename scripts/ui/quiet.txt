@@ -1,0 +1,230 @@
+# The quiet states of docs/DESIGN.md "States" (#260) at 1280x800 and 900x700, light and dark: every
+# folder with nothing in it, over the whole sheet with its etching; the strip over one of them; one
+# of the user's own, in words alone; the Inbox as its last letter leaves, beside its list; a search
+# that finds nothing; and the first sync, its rows on their way and then readable.
+seed 0
+resize 1280x800
+wait-idle
+click demo1@example.org/Drafts
+wait-idle
+expect-label quiet Nothing half-written.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-drafts-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-drafts-dark.png
+click demo1@example.org/Sent
+wait-idle
+expect-label quiet Nothing in Sent.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-sent-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-sent-dark.png
+click demo1@example.org/Archive
+wait-idle
+expect-label quiet Nothing filed away.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-archive-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-archive-dark.png
+click demo1@example.org/Trash
+wait-idle
+expect-label quiet Nothing thrown out.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-trash-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-trash-dark.png
+click local/Snoozed
+wait-idle
+expect-label quiet Nothing set for later.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-snoozed-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-snoozed-dark.png
+click local/Scheduled
+wait-idle
+expect-label quiet Nothing due to leave.
+expect-gone list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-scheduled-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-scheduled-dark.png
+status offline
+expect-label sync-strip Your changes are kept.
+appearance light
+wait-idle
+wait 300
+screenshot quiet-strip-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-strip-dark.png
+status no-password
+# Its one letter goes to Trash, which so comes before it.
+click demo1@example.org/Junk
+wait-idle
+key #
+wait 5500
+expect-label quiet Nothing caught.
+appearance light
+wait-idle
+wait 300
+screenshot quiet-junk-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-junk-dark.png
+key ctrl-k
+type New folder
+key enter
+wait 500
+type Receipts
+key enter
+wait 500
+# Until sync has caught up the folder says it was never fetched.
+expect-label quiet Not fetched yet.
+synced
+wait 5500
+expect-label quiet Nothing in Receipts.
+appearance light
+wait-idle
+wait 300
+screenshot quiet-own-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-own-dark.png
+status no-password
+click demo1@example.org/Inbox
+wait-idle
+key /
+type quarterly zebra
+wait-idle
+expect no-match
+appearance light
+wait-idle
+wait 300
+screenshot quiet-no-match-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-no-match-dark.png
+key escape
+wait-idle
+progress INBOX 3120 5040
+wait 500
+expect-label fetch-line you can start reading
+appearance light
+wait 300
+screenshot quiet-first-sync-readable-light.png
+appearance dark
+wait 300
+screenshot quiet-first-sync-readable-dark.png
+synced
+status no-password
+key /
+key escape
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+# The undo toast leaves after five seconds.
+wait 5500
+expect-label quiet No mail waiting.
+expect list-column
+appearance light
+wait-idle
+wait 300
+screenshot quiet-inbox-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-inbox-dark.png
+progress INBOX 1 5040
+wait 500
+expect loading-rows
+appearance light
+wait 300
+screenshot quiet-first-sync-loading-light.png
+appearance dark
+wait 300
+screenshot quiet-first-sync-loading-dark.png
+synced
+status no-password
+resize 900x700
+wait-idle
+expect-label quiet No mail waiting.
+appearance light
+wait-idle
+wait 300
+screenshot quiet-inbox-900x700-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-inbox-900x700-dark.png
+click demo1@example.org/Drafts
+wait-idle
+expect-label quiet Nothing half-written.
+appearance light
+wait-idle
+wait 300
+screenshot quiet-drafts-900x700-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-drafts-900x700-dark.png
+click local/Scheduled
+wait-idle
+appearance light
+wait-idle
+wait 300
+screenshot quiet-scheduled-900x700-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-scheduled-900x700-dark.png
+key /
+type quarterly zebra
+wait-idle
+expect no-match
+appearance light
+wait-idle
+wait 300
+screenshot quiet-no-match-900x700-light.png
+appearance dark
+wait-idle
+wait 300
+screenshot quiet-no-match-900x700-dark.png

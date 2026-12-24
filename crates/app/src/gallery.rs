@@ -250,7 +250,6 @@ impl Gallery {
             .gap(space.sm)
             .child(frame().child(EmptyState::quiet(crate::reader::KEY_HINT)))
             .child(frame().child(EmptyState::empty("No drafts")))
-            .child(frame().child(EmptyState::zero("Archived mail is in Archive")))
             .child(frame().child(EmptyState::error(
                 "Inbox didn't sync. Last synced at 09:41.",
                 "gallery-retry",

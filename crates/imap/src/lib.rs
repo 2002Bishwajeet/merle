@@ -4,6 +4,8 @@
 //! [`Session`] answers them from a tokio TLS socket.
 
 mod convert;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 mod tls;
 mod updates;
 

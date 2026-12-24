@@ -106,7 +106,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 ## Settings
 
 - It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area**: Accounts, Appearance, Notifications, Compose, Encryption, Agents, About. The area's name is the view's title at 24/600, and Esc returns to the mail.
-- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below.
+- **Layout.** Each section is a row with a label column (~320 px; 16/500 title, 14 px `mute` description) beside a panel (~640 px; `field` fill, 16 px radius, 16 px padding, no border). Sections are split by a 1 px `line` rule with 32 px above and below. Below 1000 px of window width the label sits over its panel, 12 px apart.
 - **Fields.** Labels at 14/500, 8 px above 40 px inputs, 16 px between fields. Choices among 2–4 options use a segmented control, not radios. Toggles are 28×16 with `cta` when on, centred on their title line, 16 px from the panel edge.
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
 - **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
@@ -205,14 +205,21 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 ## States
 
-- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader, and no toolbar, since there is no mail to act on.
-- **No selection.** The reader is blank apart from a `mute` key hint ("J K to move · Enter to open").
-- **Inbox zero.** "You're all caught up" at 16/500 and one `mute` line ("Archived mail is in Archive"). No illustration, no confetti.
-- **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line shows true counts ("Fetching Inbox · 3,120 of 5,040"). It is never "No messages here." while syncing.
+- **Empty folder** (owner, 24 Dec 2026). The page takes the whole sheet, without list, header or toolbar, since there is no mail to act on.
+  - The headline is `ViewTitle` at 56 px from the left and 64 px from the top ("Nothing half-written."). One `mute` line 8 px below says what lands there or how to put it there, at most 340 px wide and broken by hand.
+  - One object cut out of an etching by Meryon stands at the right, in `cta`: its middle 266 px from the right and 346 px from the top. Below 1000 px wide it draws at 85%, 206 and 350 px in. Snoozed and Scheduled share the clock tower; Sent has the bridge's arch, Drafts the unfinished tracery, Archive two towers, Junk the chimera, Trash the smoke (sources in `docs/brand/BRAND.md`).
+  - One of the user's own folders says "Nothing in Receipts." and has no line and no picture. So does a server folder called Outbox: it is not Merle's own send queue.
+  - A folder never fetched says "Not fetched yet.", not that it is empty.
+  - The words live in `crates/app/src/quiet.rs`. Each must stay true of what the app does.
+- **No selection.** The reader is blank apart from a `mute` key hint ("J and K move, Enter opens.").
+- **Empty Inbox.** The sidebar, list and reader stay as they are, as mail is about to land in them. "No mail waiting." sits where a subject would be in the reader, over "What you kept is in Archive." when Archive holds mail, with a small flock of birds below. With one pane the same goes under the list header. No confetti.
+  - A category without mail, while others in the Inbox hold some, says "Nothing in Promotions." in the same place, with no line and no picture. Its tabs stay.
+- **Search without a match.** In place of the rows: "Nothing for “query”", where the search has looked, then `Search on server` and `Clear`.
+- **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line over a 2 px `cta` bar shows true counts ("Fetching Inbox · 3,120 of 5,040"). Once there are rows it says "3,120 of 5,040, you can start reading". Later syncs, which fetch a few letters, don't show it. It is never "No messages here." while syncing.
 - **Loading.** The final layout, with each value replaced by a flat `field` bar at its real size and rows at their real pitch. No shimmer, and no shift when the data lands.
 - **Error.** Inside the block that failed, never full-screen: one sentence saying what failed and when it was last good, and a `Retry` text button. `error` only on a small icon.
-- **Offline.** A thin, neutral strip under the list header ("Offline · changes will sync when mail.example.com is back · Retry") and a glyph on the account. Never red.
-- **Login refused.** The same strip, with `Update password` opening the account dialog.
+- **Offline.** A neutral strip under the list header, 36 px high on `field` with a 10 px radius ("Offline. Your changes are kept."), a `Retry` that says "Trying…" while it tries, and a glyph on the account. The strip's tooltip names the server; where several accounts are listed together the strip names the account. Over an empty folder it sits above the headline. Never red.
+- **Login refused.** The same strip with an `error` key, and `Update password` opening the account dialog.
 
 ## Motion
 
@@ -224,6 +231,7 @@ Allowed:
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).
 - **Overlays.** The palette, pickers and menus use a 100 ms fade and scale from 98%.
+- **The last letter leaving.** The empty folder's etching fades in (200 ms). A folder that was already empty shows it at once.
 - **Onboarding.** A step's content fades in rising 12 px (200 ms, ease-out); the art panel's print cross-fades into the next step's (450 ms).
 
 Banned:
