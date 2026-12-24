@@ -7,8 +7,9 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
 
+use blitz_dom::node::TextLayout;
 use blitz_dom::util::Color;
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::{BaseDocument, Node, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::AbortController;
 use mail_mime::SanitizedHtml;
@@ -232,13 +233,9 @@ impl Live {
     }
 }
 
-/// Every match of `query` in the text of `doc`, in document order, as the inline root holding
-/// it and its byte range there.
-fn matches(doc: &BaseDocument, query: &str) -> Vec<(NodeId, usize, usize)> {
-    let mut found = Vec::new();
-    if query.is_empty() {
-        return found;
-    }
+/// The elements of `doc` that hold lines of text, with those lines, in document order.
+fn text_blocks(doc: &BaseDocument) -> Vec<(&Node, &TextLayout)> {
+    let mut blocks = Vec::new();
     let mut stack = vec![doc.root_element().id];
     while let Some(id) = stack.pop() {
         let Some(node) = doc.get_node(id) else {
@@ -248,22 +245,47 @@ fn matches(doc: &BaseDocument, query: &str) -> Vec<(NodeId, usize, usize)> {
             .element_data()
             .and_then(|element| element.inline_layout_data.as_deref())
         {
-            let text = &layout.text;
-            found.extend(
-                text.char_indices()
-                    .filter(|&(at, _)| {
-                        text[at..]
-                            .get(..query.len())
-                            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(query))
-                    })
-                    .map(|(at, _)| (id, at, at + query.len())),
-            );
+            blocks.push((node, layout));
         }
         let layout_children = node.layout_children.borrow();
         let children = layout_children.as_deref().unwrap_or(&node.children);
         stack.extend(children.iter().rev());
     }
-    found
+    blocks
+}
+
+/// The right end of the longest line of `doc`, in logical pixels on the page. Blitz leaves text
+/// that runs past its own block out of the overflow it reports.
+pub(crate) fn text_right(doc: &BaseDocument) -> f32 {
+    text_blocks(doc)
+        .into_iter()
+        .map(|(node, text)| {
+            let content = node.final_layout();
+            let left = node.absolute_position(content.border.left + content.padding.left, 0.);
+            left.x + text.layout.width() / text.layout.scale()
+        })
+        .fold(0., f32::max)
+}
+
+/// Every match of `query` in the text of `doc`, in document order, as the inline root holding
+/// it and its byte range there.
+fn matches(doc: &BaseDocument, query: &str) -> Vec<(NodeId, usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    text_blocks(doc)
+        .into_iter()
+        .flat_map(|(node, layout)| {
+            let text = &layout.text;
+            text.char_indices()
+                .filter(|&(at, _)| {
+                    text[at..]
+                        .get(..query.len())
+                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(query))
+                })
+                .map(|(at, _)| (node.id, at, at + query.len()))
+        })
+        .collect()
 }
 
 /// Where the text at `start..end` of inline root `id` starts, in logical pixels on the page.

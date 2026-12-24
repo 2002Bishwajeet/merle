@@ -98,6 +98,7 @@ fn draft() -> impl Strategy<Value = Draft> {
             attachments,
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         })
 }

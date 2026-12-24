@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId, is_valid_email,
-    mentions_attachment,
+    AccountId, Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, MessageId,
+    is_valid_email, mentions_attachment,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -95,8 +95,6 @@ const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
         IconName::ListOrdered,
     ),
 ];
-/// Image types pasted or dropped into a rich message's text; others are attached.
-const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// An image larger than this is attached rather than shown in the text, since the draft keeps a
 /// shown one in memory and in the store.
 const INLINE_MAX: u64 = 5_000_000;
@@ -309,6 +307,7 @@ pub fn local_draft(
         plain: !draft.rich,
         quoted: draft.quoted,
         quoted_html: draft.quoted_html,
+        written_html: draft.written_html,
         inline: draft.inline,
         in_reply_to: draft.in_reply_to,
         references: draft.references,
@@ -520,29 +519,39 @@ impl Compose {
         compose
     }
 
-    /// The draft as its fields stand, with the images its text or quote still shows.
+    /// The draft as its fields stand, with the images it still shows.
     pub fn draft(&self, cx: &App) -> LocalDraft {
         let text = self.body.read(cx).value().to_string();
-        let inline = self
-            .draft
-            .inline
-            .iter()
-            .filter(|image| self.shows(image, &text))
-            .cloned()
-            .collect();
+        let inline = self.shown_images(&text).cloned().collect();
         LocalDraft {
-            text,
             quoted: self.draft.quoted.clone(),
             quoted_html: self.draft.quoted_html.clone(),
+            written_html: self.written_html(&text).to_owned(),
             inline,
+            text,
             ..self.headers(cx)
         }
     }
 
-    /// Whether the draft, with `text` typed, still shows `image`: in the text, or in the quoted
-    /// original it answers or forwards.
-    fn shows(&self, image: &InlineImage, text: &str) -> bool {
-        image.shown_in(text) || image.shown_in(&self.draft.quoted_html)
+    /// The HTML an agent wrote, while `text` is still the plain text made from it: once the user
+    /// changes that, their text is what goes.
+    fn written_html(&self, text: &str) -> &str {
+        if !self.draft.plain && text == self.draft.text {
+            &self.draft.written_html
+        } else {
+            ""
+        }
+    }
+
+    /// The images the draft, with `text` typed, still shows: in the text or an agent's HTML, or
+    /// in the quoted original it answers or forwards.
+    fn shown_images<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a InlineImage> {
+        mail_mime::shown_images(
+            &self.draft.inline,
+            text,
+            self.written_html(text),
+            &self.draft.quoted_html,
+        )
     }
 
     /// The draft without its text, quote and images: cheap enough for every frame.
@@ -561,6 +570,7 @@ impl Compose {
             plain: draft.plain,
             quoted: String::new(),
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             in_reply_to: draft.in_reply_to.clone(),
             references: draft.references.clone(),
@@ -1386,6 +1396,33 @@ impl Compose {
         )
     }
 
+    /// What becomes of the formatting and images of a draft an agent wrote as HTML, whose plain
+    /// text is what the pane shows.
+    fn formatting_note(&self, cx: &App) -> Option<&'static str> {
+        if self.draft.written_html.is_empty() {
+            return None;
+        }
+        Some(if self.written_html(&self.body.read(cx).value()).is_empty() {
+            "The agent's formatting and images are dropped, because the message was changed."
+        } else {
+            "Goes out with the agent's formatting and images. Changing the text drops them."
+        })
+    }
+
+    fn render_formatting_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let note = self.formatting_note(cx)?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("compose-formatting-note")
+                .test_support()
+                .mx(theme.spacing_tokens().xl)
+                .text_role(TextRole::Chrome)
+                .text_color(theme.muted_foreground)
+                .child(note),
+        )
+    }
+
     fn render_quote(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let quoted = self.draft.quoted.trim_start();
         if quoted.is_empty() || !self.quote_shown {
@@ -1417,17 +1454,12 @@ impl Compose {
     /// shows.
     fn size_note(&self, cx: &App) -> (String, bool) {
         let text = self.body.read(cx).value();
-        let (images, image_bytes) = self
-            .draft
-            .inline
-            .iter()
-            .filter(|image| self.shows(image, &text))
-            .fold((false, 0), |(_, total), image| {
-                (
-                    true,
-                    u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
-                )
-            });
+        let (images, image_bytes) = self.shown_images(&text).fold((false, 0), |(_, total), image| {
+            (
+                true,
+                u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
+            )
+        });
         let total = self
             .draft
             .attachments
@@ -1542,6 +1574,7 @@ impl Render for Compose {
             .child(self.render_title(cx))
             .child(self.render_headers(window, cx))
             .children(self.render_key_notes(cx))
+            .children(self.render_formatting_note(cx))
             .child(
                 div()
                     .id("compose-body")
@@ -2582,6 +2615,98 @@ mod tests {
                 .map(|image| image.content_id.as_str())
                 .collect::<Vec<_>>(),
             ["logo@x"]
+        );
+    }
+
+    /// A compose window on a draft an agent wrote as HTML with an inline image, as the owner opens
+    /// it from Drafts.
+    async fn agent_draft(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Mail>,
+        AccountId,
+        AnyWindowHandle,
+        Entity<Compose>,
+    ) {
+        opened(cx, |mail, account, _| {
+            let mut written = LocalDraft {
+                id: 0,
+                account,
+                text: "The 14th.\n\n[image: chart]".into(),
+                plain: false,
+                written_html: AGENT_HTML.into(),
+                inline: vec![InlineImage {
+                    content_id: "chart@x".into(),
+                    name: "chart.png".into(),
+                    content_type: "image/png".into(),
+                    data: b"png".as_slice().into(),
+                }],
+                ..draft()
+            };
+            let store = mail.store_mut();
+            store
+                .put_agent_draft(&mut written, "claude-code", "draft@x")
+                .unwrap();
+            store.draft(written.id).unwrap().unwrap()
+        })
+        .await
+    }
+
+    const AGENT_HTML: &str = "<p>The <b>14th</b>.</p><img src=\"cid:chart@x\" alt=\"chart\">";
+
+    #[gpui_kit::test]
+    async fn an_agents_draft_is_sent_with_its_html_and_inline_image(cx: &mut TestAppContext) {
+        let (_directory, mail, _account, window, compose) = agent_draft(cx).await;
+        let (id, note) = cx.update(|cx| {
+            let compose = compose.read(cx);
+            (compose.draft.id, compose.formatting_note(cx))
+        });
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| compose.send(&[], None, window, cx));
+        })
+        .unwrap();
+        let (handed_over, sent) = cx.update(|cx| {
+            let store = mail.read(cx).store();
+            (
+                store.draft_state(id).unwrap().map(|(sending, _)| sending),
+                store.draft(id).unwrap().unwrap(),
+            )
+        });
+        assert_eq!(
+            (
+                handed_over,
+                sent.written_html.as_str(),
+                sent.inline.len(),
+                note.is_some_and(|note| note.starts_with("Goes out with")),
+            ),
+            (Some(true), AGENT_HTML, 1, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn changing_an_agents_text_drops_its_html_and_says_so(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = agent_draft(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            let body = compose.read(cx).body.clone();
+            body.update(cx, |body, cx| body.focus(window, cx));
+            window.render_frame(cx);
+            window.input("Hi. ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (draft, note) = cx.update(|cx| {
+            let compose = compose.read(cx);
+            (compose.draft(cx), compose.formatting_note(cx))
+        });
+        assert_eq!(
+            (
+                draft.text.contains("Hi. "),
+                draft.written_html.as_str(),
+                draft.inline.len(),
+                note.is_some_and(|note| note.contains("are dropped")),
+            ),
+            (true, "", 0, true)
         );
     }
 

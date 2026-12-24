@@ -39,6 +39,7 @@ pub fn draft(from: Address, to: Address) -> Draft {
         reply_to: None,
         rich: false,
         quoted_html: String::new(),
+        written_html: String::new(),
         inline: Vec::new(),
         attachments: Vec::new(),
     }
