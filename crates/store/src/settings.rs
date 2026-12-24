@@ -4,7 +4,7 @@ use engine::{
     Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, Junk, KeyOrigin, MAX_LIST_WIDTH,
     MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
 };
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::messages::unix_seconds;
 use crate::{Result, Store};
@@ -20,7 +20,7 @@ const COMPOSE_PLAIN: &str = "compose_plain";
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const LIST_WIDTH: &str = "list_width";
-const AGENTS: &str = "agents";
+pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
 const AGENTS_EXECUTABLES: &str = "agents_executables";
 
@@ -52,7 +52,11 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
 impl Store {
     /// The saved settings; the default for any never saved, or saved by a newer version.
     pub fn settings(&self) -> Result<Settings> {
-        let mut values = self.conn.prepare("SELECT name, value FROM settings")?;
+        Self::settings_on(&self.conn)
+    }
+
+    fn settings_on(conn: &Connection) -> Result<Settings> {
+        let mut values = conn.prepare("SELECT name, value FROM settings")?;
         let values: Vec<(String, String)> = values
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -70,9 +74,8 @@ impl Store {
             executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts = self
-            .conn
-            .prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
+        let mut accounts =
+            conn.prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
         for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
             let (account, hidden, decrypt): (AccountId, bool, bool) = row?;
             if hidden {
@@ -83,15 +86,14 @@ impl Store {
             }
         }
         let mut junk = Junk::default();
-        let mut accounts = self
-            .conn
-            .prepare("SELECT account_id, filter, trust_server FROM junk_accounts ORDER BY account_id")?;
+        let mut accounts =
+            conn.prepare("SELECT account_id, filter, trust_server FROM junk_accounts ORDER BY account_id")?;
         for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
             let (account, filter, trusted) = row?;
             junk.set_filter(account, filter);
             junk.trust_server(account, trusted);
         }
-        let mut mailboxes = self.conn.prepare(
+        let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
         )?;
         agents.mailboxes = mailboxes
@@ -103,15 +105,11 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let mut recipients = self
-            .conn
-            .prepare("SELECT address FROM agent_recipients ORDER BY address")?;
+        let mut recipients = conn.prepare("SELECT address FROM agent_recipients ORDER BY address")?;
         agents.recipients = recipients
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut tools = self
-            .conn
-            .prepare("SELECT account_id, tool FROM agent_tools ORDER BY account_id, tool")?;
+        let mut tools = conn.prepare("SELECT account_id, tool FROM agent_tools ORDER BY account_id, tool")?;
         for row in tools.query_map([], |row| Ok((AccountId(row.get(0)?), row.get::<_, String>(1)?)))? {
             let (account, tool) = row?;
             agents
@@ -145,8 +143,27 @@ impl Store {
         })
     }
 
-    /// Replaces the saved settings with `settings`.
+    /// Replaces the saved settings with `settings`. To change the saved ones, use
+    /// [`change_settings`](Self::change_settings): a copy read earlier would show agents an
+    /// account added since.
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
+        let tx = self.write()?;
+        Self::save_settings_on(&tx, settings)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes the saved settings and returns them, with no other connection writing in between.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let tx = self.write()?;
+        let mut settings = Self::settings_on(&tx)?;
+        change(&mut settings);
+        Self::save_settings_on(&tx, &settings)?;
+        tx.commit()?;
+        Ok(settings)
+    }
+
+    fn save_settings_on(tx: &Connection, settings: &Settings) -> Result<()> {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
         let max_body = settings.max_body.to_string();
@@ -154,7 +171,6 @@ impl Store {
             .list_width
             .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
             .to_string();
-        let tx = self.write()?;
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),
             (DENSITY, settings.density.key()),
@@ -227,7 +243,6 @@ impl Store {
                 params![access.account.0, access.tool.key()],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 
