@@ -5645,7 +5645,7 @@ pub(crate) mod tests {
                 .unwrap();
             account
         });
-        drop(mail);
+        cx.update(|_| drop(mail));
         cx.run_until_parked();
         let restarted = cx
             .update(|cx| Mail::open(Profile::scratch(directory.path()), cx))
