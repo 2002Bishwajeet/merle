@@ -8,7 +8,7 @@ use common::{account, key, median_under, open};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
     AccountId, Category, CategoryStore as _, ImapSession, Lacking, Mailbox, MailboxId, MailboxRole,
-    MessageId, Settings, file_lacking, header_fields, replay, sync_account,
+    MessageId, Settings, Uid, file_lacking, header_fields, replay, sync_account,
 };
 use mail_store::{Store, StoredMessage};
 
@@ -143,20 +143,12 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
                 .map(|&category| listed(category))
                 .collect::<Vec<_>>(),
             fixture.store.threads_in(&inbox).unwrap().len(),
-            fixture.store.unread_filed(&inbox).unwrap(),
+            fixture
+                .store
+                .unread_uids_filed(inbox[0], Category::Promotions)
+                .unwrap(),
         ),
-        (
-            Category::ALL,
-            vec![2, 1, 1, 1, 1],
-            6,
-            vec![
-                (Category::Primary, 2),
-                (Category::Updates, 1),
-                (Category::Promotions, 1),
-                (Category::Social, 1),
-                (Category::Forums, 1),
-            ]
-        )
+        (Category::ALL, vec![2, 1, 1, 1, 1], 6, vec![Uid::new(4).unwrap()],)
     );
 }
 

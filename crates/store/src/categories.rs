@@ -309,3 +309,95 @@ fn keep_on_server(tx: &Transaction, moved: &[(MessageId, Category, Category)]) -
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use engine::testing::FakeServer;
+    use engine::{
+        Account, Identities, Identity, ImapSession as _, Protocol, SmtpServer, TlsMode, file_lacking,
+        sync_account,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{KeySource, TestKey};
+
+    const ACCOUNT: AccountId = AccountId(1);
+
+    /// A store as an upgrade leaves it: two messages of a list, with nothing kept of their headers.
+    async fn upgraded() -> (TempDir, Store, FakeServer) {
+        let dir = TempDir::new().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        store
+            .save_account(&Account {
+                id: ACCOUNT,
+                name: None,
+                protocol: Protocol::Imap,
+                host: "h".into(),
+                port: 993,
+                tls: TlsMode::Implicit,
+                username: "ada".into(),
+                smtp: SmtpServer::named_like("h", "ada"),
+                identities: Identities::new(Identity {
+                    name: None,
+                    email: "ada@example.org".into(),
+                    reply_to: None,
+                    signature: String::new(),
+                }),
+                oauth: None,
+            })
+            .unwrap();
+        let server = FakeServer::new("ada", "secret");
+        for id in ["one", "two"] {
+            let raw = format!(
+                "List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nMessage-ID: <{id}@lists.example>\r\n\r\nHi"
+            );
+            server.deliver("INBOX", raw.as_bytes()).unwrap();
+        }
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        sync_account(&mut imap, &mut store, ACCOUNT, |_| {})
+            .await
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE messages SET header_marks = NULL", [])
+            .unwrap();
+        (dir, store, server)
+    }
+
+    /// Files the mail of an [`upgraded`] store: how many headers it fetched, and the categories.
+    async fn filed(mut store: Store, server: &FakeServer) -> (usize, Vec<Option<Category>>) {
+        let round = store.file_due(ACCOUNT, 10).unwrap();
+        let messages: Vec<MessageId> = round
+            .lacking
+            .iter()
+            .filter_map(|lacking| match lacking {
+                Lacking::Header(message) => Some(*message),
+                Lacking::Body(_) => None,
+            })
+            .collect();
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        file_lacking(&mut imap, &mut store, round.lacking).await.unwrap();
+        assert_eq!(store.file_due(ACCOUNT, 10).unwrap(), Filed::default());
+        let categories = messages.iter().map(|&message| store.category(message).unwrap());
+        (messages.len(), categories.collect())
+    }
+
+    #[tokio::test]
+    async fn mail_from_before_categories_is_filed_by_the_header_on_the_server() {
+        let (_dir, store, server) = upgraded().await;
+        assert_eq!(filed(store, &server).await, (2, vec![Some(Category::Forums); 2]));
+    }
+
+    #[tokio::test]
+    async fn mail_whose_uids_the_server_no_longer_keeps_is_filed_by_what_is_stored() {
+        let (_dir, store, server) = upgraded().await;
+        store
+            .conn
+            .execute("UPDATE mailboxes SET uid_validity = uid_validity + 1", [])
+            .unwrap();
+        assert_eq!(filed(store, &server).await, (2, vec![Some(Category::Primary); 2]));
+    }
+}

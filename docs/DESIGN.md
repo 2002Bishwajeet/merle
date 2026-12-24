@@ -50,7 +50,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a status glyph with a tooltip. There is no footer paragraph.
 - **List column.**
   - A 48 px header holds the title (16/600) with its count in `mute` after an en space, and the list actions on the right.
-  - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
+  - Tabs over an Inbox's list, one per category (#175): Primary / Updates / Promotions / Social / Forums, or what the user calls them. 14/500 labels, with the active tab at 600 in `ink` over the kit's 2 px `cta` underline. A category turned off has no tab, and with only Primary left there are none.
   - Width: preferred 392 px, min 308 px, max 504 px (a rem is 16 px), resizable and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
 - **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the sheet; Enter or a click pushes the reader over it, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.

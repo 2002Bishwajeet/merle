@@ -11,6 +11,7 @@
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
 //! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
+//! categorise          put a promotion and a social network's mail in the last demo Inbox, and file all mail under categories
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
 //! update-ready 0.4.0  show that version as downloaded and ready to install on restart
 //! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
@@ -108,6 +109,7 @@ enum Command {
     Seed(usize),
     Deliver(&'static [u8]),
     Announce(&'static [u8]),
+    Categorise,
     AgentSend,
     UpdateReady(String),
     Progress {
@@ -178,6 +180,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .parse()
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
+        "categorise" => Command::Categorise,
         "agent-send" => Command::AgentSend,
         "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
         "update-ready" => return Err("update-ready: missing version".into()),
@@ -528,6 +531,18 @@ impl Driver {
                 self.cx.run_until_parked();
                 let id = delivered.ok_or("deliver: seed a demo account first")?;
                 Ok(format!(",\"message\":{}", id.0))
+            }
+            Command::Categorise => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        demo::categorise(mail.store_mut()).map_err(|error| error.to_string())?;
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
             }
             Command::AgentSend => {
                 let mail = self.mail.clone();

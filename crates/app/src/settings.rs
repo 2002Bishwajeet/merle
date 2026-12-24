@@ -9,13 +9,13 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, DEFAULT_MAX_BODY, Density, LEARN_FROM,
-    Protocol, Settings, UpdateChannel, is_valid_email,
+    Accent, Acceptance, AccountId, Address, AgentTool, Appearance, Category, DEFAULT_MAX_BODY, Density,
+    LEARN_FROM, Protocol, Settings, UpdateChannel, is_valid_email,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -196,6 +196,7 @@ pub struct SettingsScreen {
     finding: Option<Task<()>>,
     /// The address to add to the agents' recipient allowlist.
     allow: Entity<InputState>,
+    category_names: Vec<(Category, Entity<InputState>)>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsScreen {}
@@ -212,6 +213,23 @@ impl SettingsScreen {
         focus.focus(window, cx);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
         let allow = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.org"));
+        let categories = mail.read(cx).settings().categories.clone();
+        let mut category_names = Vec::new();
+        for &category in Category::ALL {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(category.label())
+                    .default_value(categories.name(category).to_owned())
+            });
+            cx.subscribe(&input, move |this: &mut Self, input, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let name = input.read(cx).value().to_string();
+                    this.save(|settings| settings.categories.rename(category, &name), cx);
+                }
+            })
+            .detach();
+            category_names.push((category, input));
+        }
         let mut screen = Self {
             mail,
             focus,
@@ -230,6 +248,7 @@ impl SettingsScreen {
             find,
             finding: None,
             allow,
+            category_names,
         };
         screen.reload_keys(cx);
         screen
@@ -753,9 +772,53 @@ impl SettingsScreen {
                 ),
                 cx,
             ));
-        let mut sections = vec![accounts, downloads];
+        let mut sections = vec![accounts, downloads, self.categories(cx)];
         sections.extend(self.junk(cx));
         sections
+    }
+
+    /// The categories of Inbox mail: what each is called and whether it has a tab.
+    fn categories(&self, cx: &Context<Self>) -> Section {
+        let categories = &self.mail.read(cx).settings().categories;
+        let fields = self.category_names.iter().map(|&(category, ref name)| {
+            let key = category.key();
+            let input = div()
+                .id(SharedString::from(format!("category-name-{key}")))
+                .test_support()
+                .w(theme::category_name_width())
+                .child(
+                    Input::new(name)
+                        .aria_label(format!("Name of {}", category.label()))
+                        .min_h(theme::form_control_height()),
+                );
+            let shown = self.toggle(
+                format!("category-on-{key}"),
+                categories.is_on(category),
+                category != Category::Primary,
+                move |settings, on| settings.categories.turn_on(category, on),
+                cx,
+            );
+            Field::new(category.label()).control(
+                h_flex()
+                    .gap(cx.theme().spacing_tokens().md)
+                    .child(input)
+                    .child(shown),
+            )
+        });
+        Section::new("Inbox categories")
+            .description("Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category you turn off is listed in Primary.")
+            .children(fields)
+            .child(
+                Field::new("Write categories to the server")
+                    .description("Adds a keyword such as $RM-Promotions to mail it sorts from now on, for your other mail apps.")
+                    .control(self.toggle(
+                        "categories-on-server",
+                        categories.on_server,
+                        true,
+                        |settings, on| settings.categories.on_server = on,
+                        cx,
+                    )),
+            )
     }
 
     /// How each account tells junk from good mail. A POP3 account has no junk filter.
@@ -2276,6 +2339,48 @@ mod tests {
         assert_eq!(
             accounts.map(|account| (kept.filters(account), kept.trusts_server(account))),
             [(true, false), (false, true)]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn categories_are_renamed_and_turned_off_in_settings(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let opening = cx.update(|cx| {
+            let mail = mail.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SettingsScreen::new(mail, window, cx))
+            })
+        });
+        let (window, _) = opening.await.expect("open the settings window");
+        let mut tall = crate::theme::window_size();
+        tall.height *= 4.;
+        cx.simulate_window_resize(window, tall);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("category-on-social", cx);
+            window.click("category-name-forums", cx);
+            window.render_frame(cx);
+            window.input(" and lists", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let kept = cx.update(|cx| mail.read(cx).store().settings().unwrap().categories);
+        assert_eq!(
+            (
+                kept.off.clone(),
+                kept.name(Category::Forums),
+                kept.name(Category::Social)
+            ),
+            (vec![Category::Social], "Forums and lists", "Social")
         );
     }
 

@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{AccountId, Address, Category, Mailbox, MailboxId, MessageId, ThreadId, Uid};
-use rusqlite::{Rows, Statement, params, params_from_iter};
+use rusqlite::{OptionalExtension as _, Rows, Statement, params, params_from_iter};
 
 use crate::messages::{FLAGGED, MAILBOX_COLUMNS, SEEN, decode_addresses, non_zero, stored_mailbox};
 use crate::{Result, Store};
@@ -97,27 +97,17 @@ impl Store {
         self.merged(&lists)
     }
 
-    /// How many unread messages the threads filed under each category have in `mailboxes`, snoozed
-    /// ones aside.
-    pub fn unread_filed(&self, mailboxes: &[MailboxId]) -> Result<Vec<(Category, usize)>> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT t.category, count(*) FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             JOIN mailbox_threads t ON t.mailbox_id = c.mailbox_id AND t.thread_id = m.thread_id
-             WHERE c.mailbox_id = ?1 AND c.flags & {SEEN} = 0 AND NOT {SNOOZED} GROUP BY t.category"
-        ))?;
-        let mut unread: Vec<(Category, usize)> =
-            Category::ALL.iter().map(|&category| (category, 0)).collect();
-        for mailbox in mailboxes {
-            let mut rows = stmt.query([mailbox.0])?;
-            while let Some(row) = rows.next()? {
-                let category = Category::from_key(&row.get::<_, String>(0)?);
-                let messages: usize = row.get(1)?;
-                for (_, count) in unread.iter_mut().filter(|(of, _)| Some(*of) == category) {
-                    *count += messages;
-                }
-            }
-        }
-        Ok(unread)
+    /// The category `mailbox` lists `thread` under.
+    pub fn thread_category(&self, mailbox: MailboxId, thread: ThreadId) -> Result<Category> {
+        let category: Option<String> = self
+            .conn
+            .prepare_cached("SELECT category FROM mailbox_threads WHERE mailbox_id = ?1 AND thread_id = ?2")?
+            .query_row([mailbox.0, thread.0], |row| row.get(0))
+            .optional()?;
+        Ok(category
+            .as_deref()
+            .and_then(Category::from_key)
+            .unwrap_or_default())
     }
 
     /// The threads of `lists`, each a mailbox or one category of it, as one list.
@@ -205,6 +195,20 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The UIDs of the unread messages in `mailbox` whose threads are filed under `category`.
+    pub fn unread_uids_filed(&self, mailbox: MailboxId, category: Category) -> Result<Vec<Uid>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT c.uid FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             JOIN mailbox_threads t ON t.mailbox_id = c.mailbox_id AND t.thread_id = m.thread_id
+             WHERE c.mailbox_id = ?1 AND c.uid IS NOT NULL AND c.flags & {SEEN} = 0 AND NOT {SNOOZED}
+             AND t.category = ?2 ORDER BY c.uid"
+        ))?;
+        let rows = stmt.query_map(params![mailbox.0, category.key()], |row| {
+            non_zero(Uid::new(row.get(0)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// How many messages `mailbox` holds, read or not, snoozed ones aside.
     pub fn message_count(&self, mailbox: MailboxId) -> Result<usize> {
         let mut stmt = self.conn.prepare_cached(&format!(
@@ -232,7 +236,7 @@ impl Store {
 mod tests {
     use engine::{Envelope, Flags, MessageSummary};
     use proptest::prelude::*;
-    use rusqlite::{Connection, OptionalExtension};
+    use rusqlite::Connection;
     use tempfile::TempDir;
 
     use super::*;

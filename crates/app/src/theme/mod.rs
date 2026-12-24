@@ -593,6 +593,16 @@ pub fn compose_row_height() -> Rems {
     rems(40. / REM_SIZE)
 }
 
+/// The widest a category's name is over the list before it is cut short.
+pub fn category_tab_max_width() -> Rems {
+    rems(140. / REM_SIZE)
+}
+
+/// How wide the field is that renames a category.
+pub fn category_name_width() -> Rems {
+    rems(180. / REM_SIZE)
+}
+
 /// The least of the approval card the HTML an agent asks to send gets: past it the card scrolls.
 pub fn agent_preview_min_height() -> Rems {
     rems(280. / REM_SIZE)
