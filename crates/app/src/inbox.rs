@@ -7173,9 +7173,9 @@ mod tests {
             .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
             .unwrap();
         open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
         cx.update_window(demo.window, |_, window, cx| {
-            window.render_frame(cx);
-            window.input("ada@example.org", cx);
             window.dispatch_action(Box::new(compose::Send), cx);
         })
         .unwrap();
