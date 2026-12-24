@@ -1042,7 +1042,9 @@ mod tests {
     #[test]
     fn the_pointer_refuses_a_disabled_element_until_it_is_enabled() {
         let (mut driver, _scratch) = demo_driver();
-        play(&mut driver, "agent-send\nwait-idle");
+        let too_short_for_the_whole_email = "resize 1280x680";
+        play(&mut driver, too_short_for_the_whole_email);
+        play(&mut driver, "wait-idle\nagent-send\nwait-idle");
         assert_eq!(
             refusals(
                 &mut driver,
