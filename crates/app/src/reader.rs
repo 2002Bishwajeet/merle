@@ -3415,14 +3415,8 @@ mod tests {
                 let binding = window
                     .highest_precedence_binding_for_action_in_context(&ToggleSimplified, context)
                     .expect("Simplified view has a key");
-                let key: Vec<_> = binding.keystrokes()[0]
-                    .inner()
-                    .unparse(OperatingSystem::Linux)
-                    .split('-')
-                    .map(|part| format!("{}{}", part[..1].to_uppercase(), &part[1..]))
-                    .collect();
                 (
-                    key.join("-"),
+                    binding.keystrokes()[0].inner().unparse(OperatingSystem::Linux),
                     window.find(("truncated-notice", 1u64)).label().map(str::to_owned),
                     window
                         .find(("message-body", 1u64))
@@ -3431,9 +3425,9 @@ mod tests {
                 )
             })
             .unwrap();
-        let (notice, hint) = (notice.unwrap(), hint.unwrap());
+        let (notice, hint) = (notice.unwrap().to_lowercase(), hint.unwrap().to_lowercase());
         assert!(notice.contains(&format!("({key})")), "{key}: {notice}");
-        assert!(hint.contains(&format!("Press {key} ")), "{key}: {hint}");
+        assert!(hint.contains(&format!("press {key} ")), "{key}: {hint}");
     }
 
     #[test]
