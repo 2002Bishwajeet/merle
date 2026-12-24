@@ -139,7 +139,7 @@ impl Setup {
     }
 
     fn server(&self) -> MailServer<Fake> {
-        MailServer::new(self.store(), Fake(self.imap.clone())).following_agent_settings()
+        MailServer::new(self.store(), Fake(self.imap.clone()))
     }
 
     /// What the Drafts mailbox holds once the store's outbox is replayed, as the app does.

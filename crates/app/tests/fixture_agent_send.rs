@@ -48,7 +48,7 @@ fn ask_over_mcp(store: Store, subject: String) -> std::thread::JoinHandle<Value>
             .build()
             .unwrap()
             .block_on(async move {
-                let server = MailServer::new(store, NoImap).following_agent_settings();
+                let server = MailServer::new(store, NoImap);
                 let (client_io, server_io) = tokio::io::duplex(1 << 20);
                 tokio::spawn(async move {
                     let running = server.serve(server_io).await.unwrap();

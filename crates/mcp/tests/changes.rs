@@ -154,7 +154,7 @@ impl Setup {
             agents.enabled = true;
             change(agents);
         });
-        MailServer::new(self.store(), Fake(self.imap.clone())).following_agent_settings()
+        MailServer::new(self.store(), Fake(self.imap.clone()))
     }
 
     /// A server that lets agents use `tools` on Ada's account.
@@ -378,7 +378,7 @@ async fn more_than_50_ids_are_refused() {
 async fn changes_are_queued_and_shown_locally_while_offline() {
     let setup = setup().await;
     setup.allowing(&[AgentTool::MarkRead, AgentTool::Move]);
-    let client = connect(MailServer::new(setup.store(), Offline).following_agent_settings()).await;
+    let client = connect(MailServer::new(setup.store(), Offline)).await;
     let ids = setup.ids();
     change(&call(&client, "mark_read", json!({"ids": [ids[0]]})).await);
     change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
@@ -479,6 +479,27 @@ async fn change_tools_are_off_by_default_and_refused_with_a_typed_reason() {
         ),
         (false, vec!["tool_off".to_owned(); 8], false)
     );
+}
+
+#[tokio::test]
+async fn the_server_threat_model_names_the_boundary_of_every_tool() {
+    let setup = setup().await;
+    let server = setup.server_with(|agents| {
+        agents.send_with_approval = true;
+        for &tool in AgentTool::ALL {
+            agents.allow_tool(ADA, tool, true);
+        }
+    });
+    let named: Vec<&str> = include_str!("../../../docs/SECURITY-SERVER.md")
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .filter_map(|line| line.split('|').nth(1))
+        .flat_map(|tools| tools.split('`').skip(1).step_by(2))
+        .collect();
+    let mut unnamed = connect(server).await.list_all_tools().await.unwrap();
+    unnamed.retain(|tool| !named.contains(&tool.name.as_ref()));
+    let unnamed: Vec<_> = unnamed.into_iter().map(|tool| tool.name).collect();
+    assert_eq!(unnamed, Vec::<String>::new());
 }
 
 #[tokio::test]
