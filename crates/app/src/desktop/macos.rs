@@ -1,4 +1,5 @@
-//! Notifications through the macOS notification centre with notify-rust, and the About panel.
+//! Notifications through the macOS notification centre with notify-rust, the Dock badge, and the
+//! About panel.
 
 use std::sync::Once;
 
@@ -65,6 +66,17 @@ pub(super) fn show(alert: &Alert, requests: Sender<Request>) {
     if let Err(error) = spawned {
         log::warn!("can't start a notification thread: {error}");
     }
+}
+
+/// Shows `badge` on the Dock icon, or no badge without one. Does nothing off the main thread.
+pub(super) fn show_badge(badge: Option<&str>) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let badge = badge.map(NSString::from_str);
+    NSApplication::sharedApplication(main_thread)
+        .dockTile()
+        .setBadgeLabel(badge.as_deref());
 }
 
 /// Shows the system's About panel, or brings it to the front: the icon, name and version, and

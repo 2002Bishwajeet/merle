@@ -2863,10 +2863,16 @@ impl Inbox {
         })
     }
 
-    fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a new message in the place of what is shown, Settings and the account page included,
+    /// but not over the first launch.
+    pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
         let Some(account) = self.sending_account(cx) else {
             return;
         };
+        self.leave_settings(cx);
         self.close_compose(cx);
         let draft = self.mail.update(cx, |mail, _| {
             if let Some(draft) = mail.draft_for(account, None) {
