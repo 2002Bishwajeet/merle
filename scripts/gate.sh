@@ -24,10 +24,11 @@ mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
 fail=0
-# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests (CI runs them as parallel jobs).
+# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests and the branch's acceptance contract (CI
+# runs them as parallel jobs).
 check() {
   local name=$1; shift
-  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [ "$name" != test ] && return ;; esac
+  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [[ $name != test && $name != verify ]] && return ;; esac
   local log=.harness/gate/$name.log
   "$@" >"$log" 2>&1
   local code=$?
@@ -59,6 +60,13 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
     [ -z "${CI:-}" ] && tests+=(-E 'not test(/(^|::)perf_/)')
     check test cargo nextest run "${tests[@]}" --locked --no-tests=warn
   fi
+fi
+# The branch's acceptance contract, when it has one: verify.sh on its trail ref, which the harness pushes before the
+# branch. It runs here, after the suite, with the test binaries built (gate.contract in .harness/config.toml).
+if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME:-}" != push ] &&
+  git fetch -q --depth 1 origin "refs/ergane/trail/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" 2>/dev/null &&
+  git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh 2>/dev/null; then
+  check verify bash .harness/gate/contract.sh
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
