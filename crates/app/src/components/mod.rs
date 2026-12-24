@@ -22,6 +22,7 @@ pub use empty_state::EmptyState;
 pub use loading::{LoadingRows, loading_bar};
 pub use mailbox_row::{Count, MailboxRow};
 pub use message_row::{Density, MessageRow};
+pub(crate) use message_row::{ROW_GROUP, check_disc};
 pub(crate) use page::{
     choice, choices, error_line, labelled_field, note_card, page_button, page_cancel, page_field,
     page_heading, small_button,

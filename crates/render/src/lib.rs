@@ -119,6 +119,8 @@ pub struct Page {
     pub failed_remote: FailedRemote,
     /// What it was asked to be painted on.
     pub paper: Paper,
+    /// The message sets colours, so it is painted on white whatever the paper.
+    pub own_colours: bool,
 }
 
 impl Page {
@@ -281,6 +283,7 @@ fn lay_out(
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
         paper,
+        own_colours: colours_its_own(&doc),
     };
     Some((page, doc, fill))
 }

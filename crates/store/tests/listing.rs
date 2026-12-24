@@ -76,6 +76,25 @@ fn threads_of_several_mailboxes_are_listed_together_newest_first() {
 }
 
 #[test]
+fn a_listed_thread_has_the_date_of_its_newest_message() {
+    let mut fixture = open();
+    let other = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    let mut undated = message(3, "Undated");
+    undated.envelope.date = None;
+    add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 300, 1), undated]);
+    let listed = |mailboxes: &[_]| -> Vec<Option<SystemTime>> {
+        let threads = fixture.store.dated_threads_in(mailboxes).unwrap();
+        threads.into_iter().map(|(_, date)| date).collect()
+    };
+    let dates = [Some(UNIX_EPOCH + Duration::from_secs(300)), None];
+    assert_eq!(listed(&[fixture.inbox]), dates);
+    assert_eq!(listed(&[fixture.inbox, other]), dates);
+}
+
+#[test]
 fn a_thread_is_listed_once_by_its_newest_message() {
     let mut fixture = open();
     let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);

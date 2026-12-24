@@ -2,17 +2,19 @@
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
 //! (SPEC §3.3–3.6).
 
+use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Error, Flags, LocalDraft, MailKey,
+    AccountId, Action as MailAction, Answer, DEFAULT_LIST_WIDTH, Density, Error, Flags, LocalDraft, MailKey,
     MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit, ServerSearch, StoreMode,
     ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::base::{HandleEdge, ResizeHandleState, resize_handle};
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
@@ -20,8 +22,8 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -31,10 +33,11 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, actions, canvas, div, prelude::FluentBuilder as _, svg,
+    Anchor, AnyElement, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
+    ListSizingBehavior, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    canvas, div, list, point, prelude::FluentBuilder as _, svg, uniform_list,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -46,8 +49,8 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast, status_toast,
-    toast_text, undo_toast,
+    Avatar, Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
+    status_toast, toast_text, undo_toast,
 };
 use crate::compose::{self, Closed, Compose, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
@@ -62,7 +65,7 @@ use crate::reader::{
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::thread_list::{self, Dragged, Empty, Rows, ThreadList};
+use crate::thread_list::{self, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
 use crate::{dates, keys, labels};
 
@@ -86,6 +89,8 @@ actions!(
         ToggleRead,
         /// Marks or unmarks the selected thread, to act on several at once.
         ToggleCheck,
+        /// Marks every thread listed.
+        SelectAll,
         /// Picks the mailbox to move the marked threads, or the selected one, to.
         MoveTo,
         /// Marks every message of the shown mailbox as read.
@@ -154,6 +159,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("b", Snooze, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("shift-b", Unsnooze, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("x", ToggleCheck, Some(TYPING_FREE_CONTEXT)),
+        KeyBinding::new(keys::SELECT_ALL, SelectAll, Some(LIST_KEY_CONTEXT)),
         KeyBinding::new("v", MoveTo, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("u", ToggleRead, Some(TYPING_FREE_CONTEXT)),
         KeyBinding::new("/", FocusSearch, Some(TYPING_FREE_CONTEXT)),
@@ -358,11 +364,13 @@ pub struct Inbox {
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
     /// The message of the selected thread the reader shows. It stays there when newer mail joins
-    /// the thread, until the user opens another.
+    /// the thread, until the user opens another or asks for the thread again.
     opened: Option<MessageId>,
     marking_read: Option<Task<()>>,
     /// The user moved mail away, so the message the next refresh shows in its place is read.
     moved_on: bool,
+    /// Whether any row was marked when the list last changed.
+    marked: bool,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
@@ -418,7 +426,19 @@ impl Inbox {
             Some(inbox) => Self::fill_row_menu(&inbox, &rows, menu, cx),
             None => menu,
         };
-        let list = ThreadList::new(mail.clone(), row_menu);
+        let inbox = cx.weak_entity();
+        let row_buttons = move |row: &ThreadRow, cx: &App| {
+            inbox
+                .upgrade()
+                .map_or_default(|inbox| inbox.read(cx).row_buttons(row))
+        };
+        let inbox = cx.weak_entity();
+        let on_row_button = move |button, row, window: &mut Window, cx: &mut App| {
+            inbox
+                .update(cx, |inbox, cx| inbox.on_row_button(button, row, window, cx))
+                .ok();
+        };
+        let list = ThreadList::new(mail.clone(), row_menu, row_buttons, on_row_button);
         let list = cx.new(|cx| ListState::new(list, window, cx));
         list.update(cx, |list, cx| {
             list.delegate_mut().focus = Some(list.focus_handle(cx));
@@ -439,7 +459,10 @@ impl Inbox {
             cx.subscribe_in(&list, window, Self::on_list_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
             cx.subscribe_in(&reader, window, Self::on_reader_event),
-            cx.observe(&list, |_, _, cx| cx.notify()),
+            cx.observe_in(&list, window, |inbox, _, window, cx| {
+                inbox.follow_marks(window, cx);
+                cx.notify();
+            }),
             theme::follow_system_appearance(window, cx),
         ];
         let mut inbox = Self {
@@ -464,6 +487,7 @@ impl Inbox {
             opened: None,
             marking_read: None,
             moved_on: false,
+            marked: false,
             compose: None,
             agent_scroll: ScrollHandle::new(),
             agent_scroll_for: None,
@@ -509,7 +533,7 @@ impl Inbox {
 
     /// Row of the selected message, if any.
     pub fn selected_row(&self, cx: &App) -> Option<usize> {
-        self.list.read(cx).selected_index().map(|index| index.row)
+        self.list.read(cx).delegate().cursor()
     }
 
     /// Whether a row that just left the list is still collapsing out of it.
@@ -647,6 +671,7 @@ impl Inbox {
         let new_search = !unchanged && matches!(listing, Listing::Search(_));
         let store = self.mail.read(cx).store();
         let mut any_word = false;
+        let mut days = Vec::new();
         let rows = match listing {
             Listing::Search(_) => {
                 let mut found = store
@@ -654,24 +679,27 @@ impl Inbox {
                     .unwrap_or_default();
                 let any_word_ended = self.any_word && !found.any_word;
                 any_word = found.any_word;
-                let local = found.messages.len();
                 if let Some(server) = &self.server
                     && let Err(error) = store.widen(&query, &mut found, server.hits.clone())
                 {
                     log::warn!("the server's results weren't added: {error}");
                 }
-                let limit = SEARCH_RESULTS + found.messages.len() - local;
                 let mut rows = found.messages.into_iter().map(thread_list::found).collect();
                 if unchanged && !any_word_ended {
                     let list = self.list.read(cx);
-                    let listed = list.delegate().found_rows();
-                    let down_to_selected = list.selected_index().map_or(0, |index| index.row + 1);
-                    let listed = &listed[..down_to_selected.min(listed.len())];
-                    keep_listed(store, &mut rows, listed, limit);
+                    if let Some(at) = list.delegate().cursor()
+                        && let Some(selected) = list.delegate().found_rows().get(at)
+                    {
+                        keep_selected(store, &mut rows, selected, at);
+                    }
                 }
                 Rows::Found(rows, found.server)
             }
-            Listing::Place(_) => Rows::Threads(store.threads_in(&viewing).unwrap_or_default()),
+            Listing::Place(_) => {
+                let threads = store.dated_threads_in(&viewing).unwrap_or_default();
+                days = thread_list::days(threads.iter().map(|&(_, date)| date), &self.zone);
+                Rows::Threads(threads.into_iter().map(|(thread, _)| thread).collect())
+            }
             Listing::Snoozed => Rows::Snoozed(store.snoozed().unwrap_or_default()),
             Listing::Scheduled => Rows::Scheduled(store.scheduled_drafts().unwrap_or_default()),
             Listing::Nothing => Rows::Nothing,
@@ -685,21 +713,39 @@ impl Inbox {
         crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
+        let animated = !window.last_input_was_keyboard() && !cx.reduce_motion();
         let collapsing = self.list.update(cx, |list, cx| {
-            let before = list.selected_index().map(|index| index.row);
+            let before = list.delegate().cursor();
             let selected = before.and_then(|row| list.delegate_mut().row(row, cx).cloned());
             if !unchanged {
                 list.delegate_mut().clear_checked();
             }
             let gone = match &rows {
-                Rows::Threads(new) if unchanged && !cx.reduce_motion() => {
+                Rows::Threads(new) if unchanged && animated => {
                     thread_list::removed_index(list.delegate().threads(), new)
+                        .filter(|&at| list.delegate().collapses(at, &days))
                         .and_then(|at| Some((at, list.delegate_mut().row(at, cx)?.clone())))
                 }
                 _ => None,
             };
             let collapsing = gone.is_some();
-            list.delegate_mut().set_rows(rows);
+            let scroll = list.scroll_handle().base_handle().clone();
+            let offset = scroll.offset();
+            let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
+            let heading = theme::day_heading_height().to_pixels(window.rem_size());
+            let drawn = (unchanged && offset.y < Pixels::ZERO).then(|| {
+                let view = -offset.y..scroll.bounds().size.height - offset.y;
+                let range = list.delegate().rows_within(&view, height, heading);
+                let first = range.start;
+                let rows: Vec<_> = range
+                    .map(|row| {
+                        let headings = list.delegate().headings_above(row);
+                        (list.delegate_mut().row(row, cx).cloned(), headings)
+                    })
+                    .collect();
+                (first, rows)
+            });
+            list.delegate_mut().set_rows(rows, days);
             list.delegate_mut().empty = empty;
             list.delegate_mut().outgoing = outgoing;
             list.delegate_mut().set_leaving(gone);
@@ -711,9 +757,21 @@ impl Inbox {
                 .filter(|_| unchanged)
                 .map(|row| row.min(rows.saturating_sub(1)));
             let after = kept.or(in_its_place).or(Some(0)).filter(|_| rows > 0);
-            list.set_selected_index(after.map(IndexPath::new), window, cx);
-            if after != before || !unchanged {
-                list.scroll_to_selected_item(window, cx);
+            let path = after.map(|row| list.delegate().path(row));
+            list.set_selected_index(path, window, cx);
+            if let Some((first, drawn)) = drawn {
+                let now: Vec<_> = drawn
+                    .iter()
+                    .map(|(row, _)| list.delegate().index_of(row.as_ref()?))
+                    .collect();
+                if let Some((at, listed)) = steady_row(&now) {
+                    let headings = list.delegate().headings_above(listed) as f32 - drawn[at].1 as f32;
+                    let gained = height * rows_gained_above(first, &now) + heading * headings;
+                    scroll.set_offset(point(offset.x, (offset.y - gained).min(Pixels::ZERO)));
+                }
+            }
+            if !unchanged || (kept.is_none() && after != before) {
+                thread_list::reveal_cursor(list, window, cx);
             }
             cx.notify();
             collapsing
@@ -896,7 +954,7 @@ impl Inbox {
 
     fn selected(&self, cx: &mut Context<Self>) -> Option<ThreadRow> {
         self.list.update(cx, |list, cx| {
-            let row = list.selected_index()?.row;
+            let row = list.delegate().cursor()?;
             list.delegate_mut().row(row, cx).cloned()
         })
     }
@@ -917,8 +975,9 @@ impl Inbox {
         let Some(row) = self.selected(cx) else {
             let list = self.list.read(cx);
             let hit = list
-                .selected_index()
-                .and_then(|index| list.delegate().server_hit(index.row));
+                .delegate()
+                .cursor()
+                .and_then(|row| list.delegate().server_hit(row));
             let placeholder = match hit {
                 Some(hit) => Placeholder::Notice(
                     format!(
@@ -936,6 +995,7 @@ impl Inbox {
         let Some(account) = self.account_of(row.mailbox).map(|mailbox| mailbox.account) else {
             return;
         };
+        let flagged = row.flagged;
         let messages = self.thread_messages(&row, cx);
         let opened = self
             .opened
@@ -971,12 +1031,15 @@ impl Inbox {
             sender: labels::sender(shown.from.first()).into(),
             date: shown
                 .date
-                .map_or_default(|date| dates::full(date, &self.zone))
+                .map_or_default(|date| dates::sent(date, SystemTime::now(), &self.zone))
                 .into(),
-            folder: self
-                .account_of(shown.mailbox)
-                .map_or_default(MailboxEntry::label)
-                .into(),
+            folder: match self.listing {
+                Listing::Place(_) => SharedString::default(),
+                _ => self
+                    .account_of(shown.mailbox)
+                    .map_or_default(MailboxEntry::label)
+                    .into(),
+            },
             recipients: self.recipients_of(account, shown.message, cx).into(),
             body: Body::Preparing,
             sender_email: sender_email.map(Into::into),
@@ -1004,7 +1067,10 @@ impl Inbox {
                 BodyState::Failed(error) => Body::Failed(self.failure(error, account, cx).into()),
             };
         }
-        self.reader.update(cx, |reader, cx| reader.show(message, cx));
+        self.reader.update(cx, |reader, cx| {
+            reader.show(message, cx);
+            reader.set_flagged(flagged, cx);
+        });
     }
 
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
@@ -1074,7 +1140,15 @@ impl Inbox {
                 ThreadEntry {
                     message: message.id,
                     sender: labels::sender(envelope.from.first()).into(),
-                    subject: envelope.subject.clone().unwrap_or_default().into(),
+                    address: envelope
+                        .from
+                        .first()
+                        .map_or_default(|from| from.email.clone())
+                        .into(),
+                    snippet: match message.snippet.is_empty() {
+                        true => envelope.subject.clone().unwrap_or_default().into(),
+                        false => message.snippet.clone().into(),
+                    },
                     date: envelope
                         .date
                         .map_or_default(|date| dates::short(date, now, &self.zone))
@@ -1167,8 +1241,10 @@ impl Inbox {
         };
         self.opened = Some(id);
         self.list.update(cx, |list, cx| {
-            list.set_selected_index(Some(IndexPath::new(index)), window, cx);
-            list.scroll_to_selected_item(window, cx);
+            list.delegate_mut().clear_checked();
+            let path = list.delegate().path(index);
+            list.set_selected_index(Some(path), window, cx);
+            thread_list::reveal_cursor(list, window, cx);
         });
         self.show_selected(cx);
         self.uncover_reader(window, cx);
@@ -1364,13 +1440,16 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListEvent::Select(index) => self.picked(index.row, window, cx),
+            ListEvent::Select(_) => self.picked(window, cx),
             ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
                 self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
-                self.show_selected(cx);
                 let marking = self.list.read(cx).delegate().checked_count() > 0;
+                if !marking {
+                    self.opened = None;
+                }
+                self.show_selected(cx);
                 if !marking && self.opens_as_draft(cx) {
                     self.edit_draft(&EditDraft, window, cx);
                     return;
@@ -1389,27 +1468,29 @@ impl Inbox {
     /// the focus in the reader. Stops at both ends.
     fn step(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let list = self.list.read(cx);
-        let Some(at) = list.selected_index() else {
+        let Some(at) = list.delegate().cursor() else {
             return;
         };
         let row = if next {
-            at.row.checked_add(1)
+            at.checked_add(1)
         } else {
-            at.row.checked_sub(1)
+            at.checked_sub(1)
         };
         let Some(row) = row.filter(|&row| row < list.delegate().len()) else {
             return;
         };
         self.list.update(cx, |list, cx| {
-            list.set_selected_index(Some(IndexPath::new(row)), window, cx);
-            list.scroll_to_selected_item(window, cx);
+            let path = list.delegate().path(row);
+            list.set_selected_index(Some(path), window, cx);
         });
-        self.picked(row, window, cx);
+        self.picked(window, cx);
     }
 
-    fn picked(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.list
-            .update(cx, |list, _| list.delegate_mut().anchor = Some(row));
+    fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().anchor = list.delegate().cursor();
+            thread_list::reveal_cursor(list, window, cx);
+        });
         self.show_selected(cx);
         self.mark_shown_read_soon(window, cx);
     }
@@ -1485,8 +1566,8 @@ impl Inbox {
         self.list.update(cx, |list, cx| {
             list.focus(window, cx);
             if list.delegate().len() > 0 {
-                list.set_selected_index(Some(IndexPath::new(0)), window, cx);
-                list.scroll_to_selected_item(window, cx);
+                list.set_selected_index(Some(IndexPath::default()), window, cx);
+                thread_list::reveal_cursor(list, window, cx);
             }
         });
         if self.selected_row(cx).is_some() {
@@ -1877,6 +1958,7 @@ impl Inbox {
         };
         let done = match role {
             MailboxRole::Archive => "Archived",
+            MailboxRole::Inbox => "Moved to Inbox",
             _ => "Moved to Trash",
         };
         self.move_targets(targets, destination, done, window, cx);
@@ -1945,11 +2027,91 @@ impl Inbox {
     }
 
     fn toggle_check(&mut self, _: &ToggleCheck, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.selected_row(cx) else {
+        if let Some(row) = self.selected_row(cx) {
+            self.toggle_checked(row, cx);
+        }
+    }
+
+    fn toggle_checked(&self, row: usize, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().toggle_checked(row);
+            cx.notify();
+        });
+    }
+
+    fn check_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().check_all();
+            cx.notify();
+        });
+    }
+
+    fn clear_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().clear_checked();
+            list.focus(window, cx);
+            cx.notify();
+        });
+    }
+
+    /// The first mark puts the marked rows in the reader's place, and its focus on the list; the
+    /// last one gone shows the message under the cursor again.
+    fn follow_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marked = self.list.read(cx).delegate().any_checked();
+        if std::mem::replace(&mut self.marked, marked) == marked {
             return;
-        };
-        self.list
-            .update(cx, |list, _| list.delegate_mut().toggle_checked(row));
+        }
+        if !marked {
+            self.mark_shown_read_soon(window, cx);
+        } else if self.reader_hidden(cx) && self.reader.focus_handle(cx).contains_focused(window, cx) {
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+        }
+    }
+
+    /// Whether the marked rows are listed in the reader's place.
+    fn lists_marked(&self, cx: &App) -> bool {
+        !self.one_pane && self.list.read(cx).delegate().any_checked()
+    }
+
+    /// The buttons `row` shows while the pointer is on it, for what can be done where it is.
+    fn row_buttons(&self, row: &ThreadRow) -> Vec<RowButton> {
+        if self.listing == Listing::Snoozed {
+            return vec![RowButton::Archive, RowButton::Delete, RowButton::Unsnooze];
+        }
+        if self.holds_junk(row.mailbox) {
+            return vec![RowButton::NotJunk, RowButton::Delete];
+        }
+        match self.account_of(row.mailbox).and_then(|mailbox| mailbox.role) {
+            Some(MailboxRole::Trash) => vec![RowButton::MoveToInbox, RowButton::DeleteForever],
+            Some(MailboxRole::Drafts) => vec![RowButton::Delete],
+            Some(MailboxRole::Archive) => {
+                vec![RowButton::MoveToInbox, RowButton::Delete, RowButton::Snooze]
+            }
+            _ => vec![RowButton::Archive, RowButton::Delete, RowButton::Snooze],
+        }
+    }
+
+    /// Runs `button` on the row it is on, and on that row alone.
+    fn on_row_button(
+        &mut self,
+        button: RowButton,
+        row: ThreadRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.targets_of(vec![row], cx);
+        if targets.is_empty() {
+            window.push_notification(STILL_MOVING, cx);
+            return;
+        }
+        match button {
+            RowButton::Archive => self.move_to(targets, MailboxRole::Archive, window, cx),
+            RowButton::Delete | RowButton::DeleteForever => self.delete_targets(targets, window, cx),
+            RowButton::MoveToInbox => self.move_to(targets, MailboxRole::Inbox, window, cx),
+            RowButton::NotJunk => self.mark_junk(targets, false, window, cx),
+            RowButton::Snooze => self.snooze_targets(targets, window, cx),
+            RowButton::Unsnooze => self.unsnooze_targets(targets, window, cx),
+        }
     }
 
     fn mark_all_read(&mut self, _: &MarkAllRead, window: &mut Window, cx: &mut Context<Self>) {
@@ -2219,9 +2381,13 @@ impl Inbox {
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
     fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.targets(window, cx);
-        let subject = subject_of(&selected);
-        let targets: Vec<_> = selected
+        let targets = self.targets(window, cx);
+        self.snooze_targets(targets, window, cx);
+    }
+
+    fn snooze_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        let subject = subject_of(&targets);
+        let targets: Vec<_> = targets
             .into_iter()
             .map(|(row, account, _)| (account, row.mailbox, row.thread))
             .collect();
@@ -2285,7 +2451,12 @@ impl Inbox {
         if self.listing != Listing::Snoozed {
             return;
         }
-        for (row, account, _) in self.targets(window, cx) {
+        let targets = self.targets(window, cx);
+        self.unsnooze_targets(targets, window, cx);
+    }
+
+    fn unsnooze_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        for (row, account, _) in targets {
             let unsnoozed = self
                 .mail
                 .update(cx, |mail, cx| mail.unsnooze(account, row.mailbox, row.thread, cx));
@@ -2299,7 +2470,7 @@ impl Inbox {
     /// The scheduled message selected in the list, with when it goes.
     fn selected_scheduled(&self, cx: &App) -> Option<(LocalDraft, SystemTime)> {
         let list = self.list.read(cx);
-        let row = list.selected_index()?.row;
+        let row = list.delegate().cursor()?;
         list.delegate().scheduled(row).cloned()
     }
 
@@ -2591,13 +2762,16 @@ impl Inbox {
     }
 
     /// Whether something else is on screen in the reader's place: a message being written, unless
-    /// it answers the one shown, an agent's send to approve, or the list of a one-pane window.
+    /// it answers the one shown, an agent's send to approve, the marked rows, or the list of a
+    /// one-pane window.
     fn reader_hidden(&self, cx: &App) -> bool {
         if let Some(compose) = &self.compose {
             let shown = self.reader.read(cx).shown().map(|(_, message)| message);
             return shown.is_none() || compose.read(cx).answers() != shown;
         }
-        self.mail.read(cx).pending_agent_send().is_some() || self.one_pane && !self.reading
+        self.mail.read(cx).pending_agent_send().is_some()
+            || self.lists_marked(cx)
+            || self.one_pane && !self.reading
     }
 
     /// Closes a compose pane that hides the message shown, keeping its draft.
@@ -2937,6 +3111,7 @@ impl Inbox {
             Entry::action("Mark as not junk", NotJunk),
             Entry::action("Move to a mailbox", MoveTo),
             Entry::action("Select or unselect", ToggleCheck),
+            Entry::action("Select all", SelectAll),
             Entry::action("Mark all as read", MarkAllRead),
             Entry::action("New folder", NewFolder),
             Entry::action("Flag or unflag", ToggleFlag),
@@ -3010,7 +3185,8 @@ impl Inbox {
     }
 
     /// The Compose button, the folders (Snoozed and Scheduled after the first Inbox) under their
-    /// account's name and sync state, and Settings at the bottom (docs/DESIGN.md, "Shell").
+    /// account's name and sync state, and Settings after them (docs/DESIGN.md, "Shell"). Only the
+    /// folders scroll, so Settings is always in view.
     fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let elsewhere = self.list.read(cx).delegate().searching() || self.setup().is_some();
         let shown = |place| !elsewhere && self.local.is_none() && self.current == Some(place);
@@ -3139,33 +3315,73 @@ impl Inbox {
             .id("open-settings")
             .item(cx)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+        let settings = SidebarMenu::new()
+            .child(settings)
+            .collapsed(compact)
+            .render("settings-menu", window, cx)
+            .into_any_element();
+        let folders = window
+            .use_keyed_state(("folders", usize::from(compact)), cx, |window, _| {
+                let overdraw = window.viewport_size().height;
+                gpui_kit::ListState::new(groups.len(), ListAlignment::Top, overdraw).measure_all()
+            })
+            .read(cx)
+            .clone();
+        if folders.item_count() != groups.len() {
+            folders.reset(groups.len());
+        }
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let icon = Icon::new(IconName::SquarePen).text_color(theme.primary);
         let compose = Button::new("sidebar-compose")
-            .primary()
-            .icon(Icon::new(IconName::SquarePen))
-            .when(!compact, |button| button.label("Compose").w_full())
+            .outline()
+            .rounded(theme::field_radius())
+            .map(|button| match compact {
+                true => button.icon(icon),
+                false => button.w_full().child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme.spacing_tokens().sm)
+                        .child(icon)
+                        .child(div().flex_1().text_role(TextRole::Label).child("Compose"))
+                        .child(
+                            div()
+                                .text_role(TextRole::Meta)
+                                .text_color(theme.muted_foreground)
+                                .child("C"),
+                        ),
+                ),
+            })
             .h(theme::form_control_height())
+            .px(theme.spacing_tokens().sm - theme::hairline())
             .accessibility_label("Compose")
             .tooltip_with_action("Compose", &NewMessage, Some(WINDOW_KEY_CONTEXT))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewMessage), cx));
-        let sidebar = Sidebar::new("mailboxes")
-            .w(theme::sidebar_width())
-            .border_r_0()
-            .collapsed(compact)
-            .header(compose)
-            .children(groups)
-            .footer(
-                div()
-                    .w_full()
-                    .child(SidebarMenu::new().child(settings).collapsed(compact).render(
-                        "settings-menu",
-                        window,
-                        cx,
-                    )),
-            );
-        h_flex()
+        let groups = list(folders.clone(), move |ix, window, cx| {
+            let group = groups[ix].clone().collapsed(compact);
+            div().child(group.render(ix, window, cx)).into_any_element()
+        });
+        v_flex()
             .flex_shrink_0()
-            .when(compact, |rail| rail.w(theme::rail_width()).justify_center())
-            .child(sidebar)
+            .h_full()
+            .w(match compact {
+                true => theme::rail_width(),
+                false => theme::sidebar_width(),
+            })
+            .text_color(theme.sidebar_foreground)
+            .child(div().flex_shrink_0().px(space.md).pt(space.sm).child(compose))
+            .child(
+                v_flex()
+                    .min_h_0()
+                    .mt(match compact {
+                        true => space.md + space.lg,
+                        false => space.md,
+                    })
+                    .px(space.md)
+                    .child(groups.with_sizing_behavior(ListSizingBehavior::Infer))
+                    .vertical_scrollbar(&folders),
+            )
+            .child(div().flex_shrink_0().p(space.md).child(settings))
     }
 
     /// While Settings is open, the sidebar lists its areas under a way back to the mail
@@ -3208,31 +3424,203 @@ impl Inbox {
             )
     }
 
-    fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let strip = self.render_sync_strip(cx);
-        let fetch = self.first_fetch(cx).filter(|_| strip.is_none());
-        let searching = self.list.read(cx).delegate().searching();
-        let in_mailbox = matches!(self.listing, Listing::Place(_));
-        let title = match (self.local, self.current) {
-            _ if searching => "Search".to_owned(),
+    /// The name of what the list shows.
+    fn list_title(&self, cx: &App) -> String {
+        match (self.local, self.current) {
+            _ if self.list.read(cx).delegate().searching() => "Search".to_owned(),
             (Some(view), _) => view.label().to_owned(),
             (None, Some(Place::Mailbox(current))) => {
                 self.account_of(current).map_or_default(MailboxEntry::label)
             }
             (None, Some(Place::Unified(role))) => unified_label(role).to_owned(),
             (None, None) => String::new(),
+        }
+    }
+
+    /// The line under the list's title: how many are marked, or how much is listed and when a
+    /// mailbox was last brought up to date.
+    fn list_status(&self, cx: &App) -> String {
+        let list = self.list.read(cx).delegate();
+        let messages = |count: usize, one: &str, many: &str| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {many}"),
         };
-        let unread = self.current.map_or(0, |place| self.unread_in(place));
+        match (list.checked_count(), self.current) {
+            (0, _) if list.searching() => {
+                format!(
+                    "{} for \u{201c}{}\u{201d}",
+                    list.len(),
+                    self.search.read(cx).value().trim()
+                )
+            }
+            (0, Some(place)) if matches!(self.listing, Listing::Place(_)) => {
+                let count = match (self.count_in(place), self.unread_in(place)) {
+                    (_, unread) if unread > 0 => Some(format!("{unread} unread")),
+                    _ if list.len() == 0 => None,
+                    (Count::Unread(_), _) => Some("All read".to_owned()),
+                    (Count::Total(drafts), _) => Some(messages(drafts, "draft", "drafts")),
+                    (Count::None, _) => Some(messages(list.len(), "message", "messages")),
+                };
+                match (count, self.synced(cx)) {
+                    (Some(count), Some(at)) => format!("{count}, updated {at}"),
+                    (Some(count), None) => count,
+                    (None, Some(at)) => format!("Updated {at}"),
+                    (None, None) => String::new(),
+                }
+            }
+            (0, _) => messages(list.len(), "message", "messages"),
+            (marked, _) => format!("{marked} selected, Esc clears"),
+        }
+    }
+
+    /// When every account listed had been brought up to date.
+    fn synced(&self, cx: &App) -> Option<String> {
+        let accounts = self.mail.read(cx).accounts();
+        let listed = accounts
+            .iter()
+            .filter(|state| self.lists_account(&self.listing, state.account.id));
+        let at = listed.map(|state| state.synced_at).min().flatten()?;
+        Some(dates::short(at, SystemTime::now(), &self.zone))
+    }
+
+    /// The menu behind the list header's `⋯`: how rows are drawn, and what acts on all of them.
+    fn render_list_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let inbox = cx.weak_entity();
+        Button::new("list-options")
+            .ghost()
+            .size(theme::control_height())
+            .icon(Icon::new(IconName::Ellipsis))
+            .accessibility_label("List options")
+            .tooltip("List options")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let menu = [
+                    (Density::Comfortable, "Comfortable rows"),
+                    (Density::Compact, "Compact rows"),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (density, label)| {
+                    let inbox = inbox.clone();
+                    menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(settings::density(cx) == density)
+                            .on_click(move |_, window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.save_density(density, window, cx))
+                                    .ok();
+                            }),
+                    )
+                });
+                let inbox = inbox.clone();
+                menu.separator()
+                    .item(PopupMenuItem::new("Select all").action(Box::new(SelectAll)))
+                    .item(PopupMenuItem::new("Mark all as read").action(Box::new(MarkAllRead)))
+                    .item(
+                        PopupMenuItem::new("Check for new mail").on_click(move |_, _, cx| {
+                            inbox.update(cx, |inbox, cx| inbox.check_mail(cx)).ok();
+                        }),
+                    )
+            })
+    }
+
+    fn save_density(&mut self, density: Density, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.density = density, cx)
+        });
+        if let Err(error) = saved {
+            window.push_notification(format!("That didn't work: {error}"), cx);
+        }
+    }
+
+    /// Syncs every account listed now.
+    fn check_mail(&self, cx: &mut Context<Self>) {
+        let mail = self.mail.read(cx);
+        let accounts: Vec<AccountId> = mail.accounts().iter().map(|state| state.account.id).collect();
+        for account in accounts {
+            if self.lists_account(&self.listing, account) {
+                self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
+            }
+        }
+    }
+
+    fn render_list_header(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, status) = (self.list_title(cx), self.list_status(cx));
+        let list = self.list.read(cx);
+        let (rows, marked) = (list.delegate().len(), list.delegate().any_checked());
+        let scrolled = rows > 0 && list.scroll_handle().base_handle().offset().y < Pixels::ZERO;
+        let in_mailbox = matches!(self.listing, Listing::Place(_));
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let actions: Vec<AnyElement> = if marked {
+            let buttons = match one_pane {
+                true => self.toolbar_buttons(true, cx),
+                false => Vec::new(),
+            };
+            let clear = Button::new("clear-selection")
+                .ghost()
+                .size(theme::control_height())
+                .icon(Icon::new(IconName::Close))
+                .accessibility_label("Clear selection")
+                .tooltip_with_action("Clear selection", &FocusMessageList, Some(WINDOW_KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_checked(window, cx)));
+            buttons.into_iter().chain([clear.into_any_element()]).collect()
+        } else {
+            let empty_trash = (!self.trash_listed().is_empty()).then(|| {
+                ToolbarButton::new(
+                    "empty-trash",
+                    IconName::Trash,
+                    "Empty Trash",
+                    &EmptyTrash,
+                    WINDOW_KEY_CONTEXT,
+                )
+                .disabled_because((rows == 0).then_some("Trash is empty"))
+                .into_any_element()
+            });
+            let options = in_mailbox.then(|| self.render_list_options(cx).into_any_element());
+            empty_trash.into_iter().chain(options).collect()
+        };
+        let theme = cx.theme();
+        h_flex()
+            .id("list-header")
+            .test_support()
+            .flex_shrink_0()
+            .items_start()
+            .h(theme::list_header_height())
+            .pt(space.md)
+            .pl(theme::list_text_inset())
+            .pr(space.sm)
+            .gap(space.xs)
+            .border_b_1()
+            .border_color(match scrolled {
+                true => theme.border,
+                false => theme.transparent,
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_role(TextRole::PaneTitle).truncate().child(title))
+                    .child(
+                        div()
+                            .id("list-status")
+                            .test_support()
+                            .aria_label(status.clone())
+                            .text_role(TextRole::Chrome)
+                            .tabular_figures()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(status),
+                    ),
+            )
+            .child(h_flex().flex_shrink_0().mt(-space.xs).children(actions))
+    }
+
+    fn render_list_column(&self, one_pane: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let strip = self.render_sync_strip(cx);
+        let fetch = self.first_fetch(cx).filter(|_| strip.is_none());
+        let searching = self.list.read(cx).delegate().searching();
         let rows = self.list.read(cx).delegate().len();
-        let checked = self.list.read(cx).delegate().checked_count();
-        let count = match (in_mailbox, rows, unread) {
-            _ if checked > 0 => format!("{checked} selected"),
-            (false, 1, _) => "1 message".to_owned(),
-            (false, rows, _) => format!("{rows} messages"),
-            (true, _, 0) => String::new(),
-            (true, _, unread) => format!("{unread} unread"),
-        };
         let width = self.list_width(cx);
+        let header = self.render_list_header(one_pane, cx).into_any_element();
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let edge = cx.entity().downgrade();
@@ -3248,6 +3636,9 @@ impl Inbox {
                     .child(
                         resize_handle("list-edge", Axis::Horizontal)
                             .inside(HandleEdge::Trailing)
+                            .with_appearance(Rc::new(|edge, _, _| {
+                                (edge.state() == ResizeHandleState::Idle).then(|| div().into_any_element())
+                            }))
                             .on_drag(ResizeList, |drag, _, _, cx| cx.new(|_| drag.clone()))
                             .on_double_click(move |_, _, cx| {
                                 edge.update(cx, |inbox, cx| inbox.save_list_width(DEFAULT_LIST_WIDTH, cx))
@@ -3255,66 +3646,29 @@ impl Inbox {
                             }),
                     )
             })
-            .child(
-                v_flex()
-                    .px(space.md)
-                    .pt(space.md)
-                    .pb(space.sm)
-                    .gap(space.sm)
-                    .child(
-                        h_flex()
-                            .gap(space.sm)
-                            .child(div().text_role(TextRole::PaneTitle).child(title))
-                            .child(
+            .child(header)
+            .when(searching && rows > 0, |column| {
+                column.child(
+                    v_flex()
+                        .pl(theme::list_text_inset())
+                        .pr(space.md)
+                        .pb(space.sm)
+                        .gap(space.sm)
+                        .when(self.any_word, |notices| {
+                            notices.child(
                                 div()
+                                    .id("any-word-notice")
                                     .text_role(TextRole::Chrome)
-                                    .tabular_figures()
                                     .text_color(theme.muted_foreground)
-                                    .child(count),
+                                    .child(
+                                        "No message has all of these words. Showing messages with any of them.",
+                                    )
+                                    .test_support(),
                             )
-                            .child(div().flex_1())
-                            .when(!self.trash_listed().is_empty(), |header| {
-                                header.child(
-                                    ToolbarButton::new(
-                                        "empty-trash",
-                                        IconName::Trash,
-                                        "Empty Trash",
-                                        &EmptyTrash,
-                                        WINDOW_KEY_CONTEXT,
-                                    )
-                                    .disabled_because((rows == 0).then_some("Trash is empty")),
-                                )
-                            })
-                            .when(in_mailbox, |header| {
-                                header.child(
-                                    ToolbarButton::new(
-                                        "mark-all-read",
-                                        IconName::MailCheck,
-                                        "Mark all as read",
-                                        &MarkAllRead,
-                                        WINDOW_KEY_CONTEXT,
-                                    )
-                                    .icon_only(true)
-                                    .disabled_because((unread == 0).then_some("Nothing is unread")),
-                                )
-                            }),
-                    )
-                    .when(searching && self.any_word, |header| {
-                        header.child(
-                            div()
-                                .id("any-word-notice")
-                                .text_role(TextRole::Chrome)
-                                .text_color(theme.muted_foreground)
-                                .child(
-                                    "No message has all of these words. Showing messages with any of them.",
-                                )
-                                .test_support(),
-                        )
-                    })
-                    .when(searching && rows > 0, |header| {
-                        header.child(self.render_server_search(cx))
-                    }),
-            )
+                        })
+                        .child(self.render_server_search(cx)),
+                )
+            })
             .children(fetch.map(|(line, percent)| FetchLine::new(line, percent)))
             .children(strip)
             .child(
@@ -3324,7 +3678,7 @@ impl Inbox {
                         if action.secondary {
                             cx.stop_propagation();
                             this.search_on_server(window, cx);
-                        } else if this.selected_row(cx).is_some() {
+                        } else if this.selected_row(cx).is_some() && !this.lists_marked(cx) {
                             this.reader.focus_handle(cx).focus(window, cx);
                         }
                     }))
@@ -3337,7 +3691,13 @@ impl Inbox {
                         None if searching && rows == 0 => body
                             .track_focus(&self.list.focus_handle(cx))
                             .child(self.render_no_match(cx)),
-                        None => body.child(List::new(&self.list).scrollbar_visible(rows > 0).size_full()),
+                        None => body.child(
+                            List::new(&self.list)
+                                .scrollbar_visible(rows > 0)
+                                .size_full()
+                                .px(theme::list_gutter())
+                                .pb(theme::list_gutter()),
+                        ),
                     }),
             )
     }
@@ -3496,8 +3856,8 @@ impl Inbox {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(space.xl)
-            .py(space.lg)
+            .px(theme::reader_inset())
+            .py(space.lg + space.xs)
             .gap(space.md)
             .child(
                 div()
@@ -3879,11 +4239,15 @@ impl Inbox {
         cx.notify();
     }
 
-    /// The mark, the search field centred, and the account button with its menu. On macOS it is
-    /// the title bar too: the traffic lights sit at its left and it moves the window.
-    fn render_top_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The mark over the sidebar, the search field over the list it searches, and the account
+    /// button with its menu. On macOS it is the title bar too: the traffic lights sit at its left
+    /// and it moves the window.
+    fn render_top_bar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let typing = self.search.focus_handle(cx).is_focused(window);
+        let over_list = theme::message_list_width(self.list_width(cx)).to_pixels(window.rem_size())
+            - theme::list_gutter() * 2.;
         let mark = div()
             .id("mark")
             .test_support()
@@ -3900,34 +4264,62 @@ impl Inbox {
                     .size(theme::top_bar_mark_size())
                     .text_color(theme.primary_foreground),
             );
+        let height = theme::top_bar_wordmark_height();
+        let wordmark = svg()
+            .path(crate::assets::WORDMARK_PATH)
+            .flex_shrink_0()
+            .h(height)
+            .w(height * theme::wordmark_aspect())
+            .text_color(theme.foreground);
         let search = div()
             .id("search")
             .test_support()
-            .w_full()
-            .max_w(theme::search_width())
+            .ml(theme::list_gutter())
+            .map(|search| match self.one_pane {
+                true => search.flex_1().max_w(theme::search_width()),
+                false => search.w(over_list),
+            })
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.clear_search(window, cx)))
             .child(
                 Input::new(&self.search)
                     .min_h(theme::control_height())
-                    .bg(theme.muted)
-                    .prefix(Icon::new(IconName::Search).small())
-                    .suffix(Kbd::label("/"))
+                    .rounded(theme::field_radius())
+                    .when(!typing, |input| {
+                        input.bg(theme.muted).border_color(theme.transparent)
+                    })
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .when(!typing && self.search.read(cx).value().is_empty(), |input| {
+                        input.suffix(Kbd::label("/"))
+                    })
                     .cleanable(true)
                     .aria_label("Search mail"),
             );
+        let brand = h_flex()
+            .flex_shrink_0()
+            .min_w(match compact {
+                true => theme::rail_width(),
+                false => theme::sidebar_width(),
+            })
+            .pl(match cfg!(target_os = "macos") {
+                true => theme::traffic_lights_inset(),
+                false => theme::top_bar_inset(),
+            })
+            .gap(space.sm)
+            .child(mark)
+            .when(!compact, |brand| brand.child(wordmark));
         let account = self.render_account_menu(cx);
         let bar = h_flex()
             .id("top-bar")
             .flex_shrink_0()
             .h(theme::header_height())
-            .px(space.md)
-            .when(cfg!(target_os = "macos"), |bar| {
-                bar.pl(theme::traffic_lights_inset())
-            })
-            .gap(space.md)
-            .child(h_flex().flex_1().min_w_0().child(mark))
-            .child(search)
-            .child(h_flex().flex_1().min_w_0().justify_end().child(account));
+            .pr(space.md)
+            .justify_between()
+            .child(h_flex().flex_1().min_w_0().child(brand).child(search))
+            .child(account);
         crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
@@ -3954,24 +4346,62 @@ impl Inbox {
     }
 
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
-    /// rules, down to their icons in a window narrower than [`theme::toolbar_labels_from`].
+    /// rules, down to their icons beside a list in a window narrower than
+    /// [`theme::toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_threads = self.listing != Listing::Scheduled;
-        let row = self.selected(cx);
-        let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
-        let in_junk = row.as_ref().is_some_and(|row| self.holds_junk(row.mailbox));
-        let in_trash = row.as_ref().is_some_and(|row| self.is_trash(row.mailbox));
-        let unread = row.is_some_and(|row| row.unread);
-        let icon_only =
-            window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
+        let narrow = window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
+        let back = (self.one_pane && self.reading).then(|| {
+            let list = self.list_title(cx);
+            ToolbarButton::new(
+                "back",
+                IconName::ChevronLeft,
+                list,
+                &FocusMessageList,
+                WINDOW_KEY_CONTEXT,
+            )
+        });
+        let buttons = match on_threads {
+            true => self.toolbar_buttons(narrow && !self.one_pane, cx),
+            false => Vec::new(),
+        };
+        let space = cx.theme().spacing_tokens();
+        h_flex()
+            .id("reader-toolbar")
+            .test_support()
+            .flex_shrink_0()
+            .h(theme::header_height())
+            .px(match back {
+                Some(_) => space.md,
+                None => theme::toolbar_inset(),
+            })
+            .gap(space.xs)
+            .when_some(back, |toolbar, back| {
+                toolbar
+                    .child(back)
+                    .when(on_threads, |toolbar| toolbar.child(toolbar_rule(space.xs)))
+            })
+            .children(buttons)
+    }
+
+    /// What can be done to the marked threads, or to the selected one.
+    fn toolbar_buttons(&self, icon_only: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let marked = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().first_checked_rows(cx));
+        let rows = match marked.is_empty() {
+            true => self.selected(cx).into_iter().collect(),
+            false => marked,
+        };
+        let in_junk = rows.iter().any(|row| self.holds_junk(row.mailbox));
+        let in_trash = !rows.is_empty() && rows.iter().all(|row| self.is_trash(row.mailbox));
+        let unread = rows.iter().any(|row| row.unread);
+        let space = cx.theme().spacing_tokens();
         let button = |id: &'static str, icon, label: &'static str, action: &dyn gpui_kit::Action| {
             ToolbarButton::new(id, icon, label, action, WINDOW_KEY_CONTEXT)
                 .icon_only(icon_only)
-                .disabled_because((!selected).then_some("Select a message first"))
+                .disabled_because(rows.is_empty().then_some("Select a message first"))
         };
-        let rule = || Separator::vertical().h(TextRole::List.line_height()).mx(space.xs);
         let snooze = match self.listing {
             Listing::Snoozed => button("unsnooze", IconName::AlarmClockOff, "Unsnooze", &Unsnooze),
             _ => button("snooze", IconName::AlarmClock, "Snooze", &Snooze),
@@ -3988,38 +4418,93 @@ impl Inbox {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
             false => button("read", IconName::Mail, "Mark unread", &ToggleRead),
         };
-        h_flex()
-            .id("reader-toolbar")
-            .test_support()
-            .flex_shrink_0()
-            .h(theme::header_height())
+        vec![
+            button("archive", IconName::Archive, "Archive", &Archive).into_any_element(),
+            button("delete", IconName::Trash, delete, &Delete).into_any_element(),
+            junk.icon_only(true).into_any_element(),
+            toolbar_rule(space.xs),
+            snooze.into_any_element(),
+            button("move", IconName::FolderInput, "Move", &MoveTo).into_any_element(),
+            toolbar_rule(space.xs),
+            read.into_any_element(),
+        ]
+    }
+
+    /// The marked rows in the reader's place, each with a button that unmarks it.
+    fn render_marked(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let marked = self.list.read(cx).delegate().checked_indices();
+        let space = cx.theme().spacing_tokens();
+        let title = match marked.len() {
+            1 => "1 message selected".to_owned(),
+            count => format!("{count} messages selected"),
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(theme::reader_column_width())
             .px(theme::reader_inset())
-            .gap(space.xs)
-            .when(self.one_pane && self.reading, |toolbar| {
-                toolbar
-                    .child(
-                        ToolbarButton::new(
-                            "back",
-                            IconName::ArrowLeft,
-                            "Back",
-                            &FocusMessageList,
-                            WINDOW_KEY_CONTEXT,
-                        )
-                        .icon_only(icon_only),
-                    )
-                    .when(on_threads, |toolbar| toolbar.child(rule()))
-            })
-            .when(on_threads, |toolbar| {
-                toolbar
-                    .child(button("archive", IconName::Archive, "Archive", &Archive))
-                    .child(button("delete", IconName::Trash, delete, &Delete))
-                    .child(junk.icon_only(true))
-                    .child(rule())
-                    .child(snooze)
-                    .child(button("move", IconName::FolderInput, "Move", &MoveTo))
-                    .child(rule())
-                    .child(read)
-            })
+            .pt(space.lg + space.xs)
+            .gap(space.lg)
+            .child(div().text_role(TextRole::Subject).child(title))
+            .child(
+                uniform_list(
+                    "marked-rows",
+                    marked.len(),
+                    cx.processor(move |this, shown: std::ops::Range<usize>, _, cx| {
+                        shown
+                            .filter_map(|at| this.render_marked_row(*marked.get(at)?, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1(),
+            )
+    }
+
+    fn render_marked_row(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().row(at, cx).cloned())?;
+        let outgoing = self.list.read(cx).delegate().outgoing;
+        let (name, person) = thread_list::listed_under(&row, outgoing);
+        let address = person.map_or_default(|person| person.email.clone());
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let unmark = Button::new("unmark")
+            .ghost()
+            .size(theme::control_height())
+            .icon(Icon::new(IconName::Close))
+            .accessibility_label("Remove from the selection")
+            .tooltip("Remove from the selection")
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_checked(at, cx)));
+        Some(
+            h_flex()
+                .id(("marked", row.message.0))
+                .test_support()
+                .w_full()
+                .h(theme::marked_row_height())
+                .gap(space.md)
+                .text_role(TextRole::List)
+                .child(Avatar::new(&name, &address))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(theme::marked_sender_width())
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(labels::subject(row.subject.as_deref())),
+                )
+                .child(unmark)
+                .into_any_element(),
+        )
     }
 }
 
@@ -4054,7 +4539,35 @@ impl Render for Inbox {
         let quiet_folder = self
             .quiet(cx)
             .filter(|quiet| !covered && !matches!(quiet, Quiet::Inbox { .. }));
-        let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
+        let (frame, inset) = (theme.sidebar, theme.spacing_tokens().sm);
+        let reading = self.reader.focus_handle(cx).contains_focused(window, cx);
+        let keyboard = window.last_input_was_keyboard();
+        let edge = match reading && (keyboard || !one_pane) {
+            true => theme.ring,
+            false => theme.border,
+        };
+        let sheet = h_flex()
+            .id("sheet")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .items_stretch()
+            .mr(inset)
+            .mb(inset)
+            .bg(background)
+            .border_1()
+            .border_color(edge)
+            .rounded(theme::sheet_radius())
+            .overflow_hidden();
+        let focus_edge = (reading && keyboard).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(theme::sheet_radius())
+                .border_1()
+                .border_color(theme.ring)
+        });
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
             .on_action(cx.listener(Self::focus_search))
@@ -4072,10 +4585,7 @@ impl Render for Inbox {
                 if this.close_reader(window, cx) {
                     return;
                 }
-                this.list.update(cx, |list, cx| {
-                    list.delegate_mut().clear_checked();
-                    list.focus(window, cx);
-                });
+                this.clear_checked(window, cx);
             }))
             // The sidebar still leads to these beside the account page.
             .when(self.settings.is_none(), |shell| {
@@ -4140,6 +4650,7 @@ impl Render for Inbox {
                     .on_action(cx.listener(Self::toggle_flag))
                     .on_action(cx.listener(Self::toggle_read))
                     .on_action(cx.listener(Self::toggle_check))
+                    .on_action(cx.listener(Self::check_all))
                     .on_action(cx.listener(Self::open_move_picker))
                     .on_action(cx.listener(Self::mark_all_read))
                     .on_action(cx.listener(Self::new_folder))
@@ -4165,7 +4676,7 @@ impl Render for Inbox {
             .size_full()
             .bg(frame)
             .text_color(foreground)
-            .child(self.render_top_bar(window, cx))
+            .child(self.render_top_bar(compact, window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -4177,18 +4688,10 @@ impl Render for Inbox {
                     })
                     .child(
                         h_flex()
-                            .id("sheet")
-                            .test_support()
+                            .id("content")
                             .flex_1()
                             .min_w_0()
                             .items_stretch()
-                            .mr(inset)
-                            .mb(inset)
-                            .bg(background)
-                            .border_1()
-                            .border_color(border)
-                            .rounded(theme::sheet_radius())
-                            .overflow_hidden()
                             .on_drag_move(cx.listener(
                                 |this, event: &DragMoveEvent<ResizeList>, window, cx| {
                                     let from_edge = event.event.position.x - event.bounds.left();
@@ -4210,18 +4713,23 @@ impl Render for Inbox {
                                     }
                                 }),
                             )
-                            .map(|sheet| match (self.setup(), &self.settings) {
-                                (Some(page), _) => sheet.child(page.clone()),
-                                (None, Some(settings)) => sheet.child(settings.clone()),
+                            .map(|content| match (self.setup(), &self.settings) {
+                                (Some(page), _) => content.child(sheet.child(page.clone())),
+                                (None, Some(settings)) => content.child(sheet.child(settings.clone())),
                                 (None, None) if let Some(quiet) = quiet_folder => {
-                                    sheet.child(self.render_quiet_folder(quiet, one_pane, cx))
+                                    content.child(sheet.child(self.render_quiet_folder(quiet, one_pane, cx)))
                                 }
-                                (None, None) => sheet
-                                    .when(!one_pane || !work_open, |sheet| {
-                                        sheet.child(self.render_list_column(one_pane, cx))
+                                (None, None) => content
+                                    .when(!one_pane || !work_open, |content| {
+                                        content.child(self.render_list_column(one_pane, cx))
                                     })
-                                    .when(!one_pane || work_open, |sheet| {
-                                        sheet.child(self.render_work(window, cx))
+                                    .when(!one_pane || work_open, |content| {
+                                        content.child(
+                                            sheet
+                                                .when(!one_pane, |sheet| sheet.ml(theme::list_gutter()))
+                                                .child(self.render_work(window, cx))
+                                                .children(focus_edge),
+                                        )
                                     }),
                             }),
                     ),
@@ -4232,7 +4740,7 @@ impl Render for Inbox {
 
 impl Inbox {
     /// What the sheet shows beside the list: the compose pane, an agent's send to approve, a
-    /// scheduled message or the reader.
+    /// scheduled message, the marked rows or the reader.
     fn render_work(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         match (&self.compose, self.mail.read(cx).pending_agent_send().cloned()) {
             (Some(compose), _) => self.render_compose(compose, cx),
@@ -4249,6 +4757,11 @@ impl Inbox {
                 .flex_1()
                 .min_w_0()
                 .child(QuietPage::new(quiet, theme::quiet_inbox(false)).arrives(self.emptied)),
+            (None, None) if self.lists_marked(cx) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_toolbar(window, cx))
+                .child(self.render_marked(cx)),
             (None, None) => v_flex()
                 .flex_1()
                 .min_w_0()
@@ -4258,6 +4771,14 @@ impl Inbox {
                 .child(self.reader.clone()),
         }
     }
+}
+
+/// A rule between a toolbar's groups, with `beside` on both sides.
+fn toolbar_rule(beside: Pixels) -> AnyElement {
+    Separator::vertical()
+        .h(TextRole::Meta.line_height())
+        .mx(beside)
+        .into_any_element()
 }
 
 /// The draft a saved message in Drafts opens as. Decrypting PGP/MIME hands back the inner entity,
@@ -4449,21 +4970,45 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
     entries
 }
 
-/// Puts the `listed` rows, those a search listed down to the selected one, that it no longer
-/// finds back where they were, as they are now, so acting on one (opening it in an `is:unread`
-/// search marks it read) neither swaps the message on screen for another nor shifts the rows
-/// above it until the search changes. Rows below the selection that it no longer finds leave, and
-/// the list keeps to `limit`, so mail arriving while a search is open doesn't grow it.
-fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], limit: usize) {
-    for (index, row) in listed.iter().enumerate() {
-        if rows.iter().any(|found| found.message == row.message) {
-            continue;
-        }
-        if let Some(message) = store.message(row.message).ok().flatten() {
-            rows.insert(index.min(rows.len()), thread_list::found(message));
-        }
+/// Puts the `selected` row, which was at `index` and which the search no longer lists, back as it
+/// is now, so acting on it (opening it in an `is:unread` search marks it read) doesn't swap the
+/// message on screen for another. It goes to its date among `rows` listed by date, or back to
+/// `index` among rows listed by rank. No row the search lists makes way for it.
+fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow, index: usize) {
+    if rows.iter().any(|row| row.message == selected.message) {
+        return;
     }
-    rows.truncate(limit);
+    let Some(message) = store.message(selected.message).ok().flatten() else {
+        return;
+    };
+    let kept = thread_list::found(message);
+    let age = |row: &ThreadRow| Reverse((row.date, row.message.0));
+    let at = if rows.is_sorted_by_key(age) {
+        rows.partition_point(|row| age(row) < age(&kept))
+    } else {
+        index.min(rows.len())
+    };
+    rows.insert(at, kept);
+}
+
+/// Which row drawn holds the list in place, and where it is listed now, from where each row drawn is
+/// now: the first with another of them still right under it. One that moved alone, as a thread
+/// does when a reply arrives, has none.
+fn steady_row(now: &[Option<usize>]) -> Option<(usize, usize)> {
+    let listed = || now.iter().enumerate().filter_map(|(at, row)| Some((at, (*row)?)));
+    listed()
+        .find(|&(at, row)| now[at..].contains(&Some(row + 1)))
+        .or_else(|| listed().next())
+}
+
+/// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
+/// `first` was the row at the top, and `now` is where it and each row drawn under it are listed.
+fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
+    let Some((at, listed)) = steady_row(now) else {
+        return 0.;
+    };
+    let gone = now[..at].iter().filter(|listed| listed.is_none()).count();
+    (listed + gone) as f32 - (first + at) as f32
 }
 
 #[cfg(test)]
@@ -4475,6 +5020,33 @@ mod tests {
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
     use crate::onboarding::Step as OnboardingStep;
+
+    #[test]
+    fn rows_gained_above_follow_the_rows_drawn_that_stayed_together() {
+        let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
+        assert_eq!(
+            (
+                gained(&[Some(7), Some(8)]),
+                gained(&[Some(3), Some(4)]),
+                gained(&[Some(0), Some(6), Some(7)]),
+                gained(&[None, Some(5), Some(6)]),
+                gained(&[None, None]),
+            ),
+            (2., -2., 0., 0., 0.)
+        );
+    }
+
+    #[test]
+    fn a_reply_to_a_row_in_view_leaves_the_row_above_it_in_place() {
+        let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
+        assert_eq!(
+            (
+                gained(&[Some(6), Some(0), Some(7), Some(8)]),
+                gained(&[Some(5), None, Some(6)]),
+            ),
+            (1., 0.)
+        );
+    }
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
@@ -5862,7 +6434,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn an_offline_account_shows_a_strip_whose_retry_wakes_sync_and_says_so(cx: &mut TestAppContext) {
+    async fn an_offline_account_has_a_strip_under_the_list_header_whose_retry_says_so(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -5904,10 +6478,7 @@ mod tests {
         let (strip, header) = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                (
-                    window.try_find("sync-strip"),
-                    window.find("mark-all-read").bounds(),
-                )
+                (window.try_find("sync-strip"), window.find("list-header").bounds())
             })
             .unwrap();
         let strip = strip.expect("a strip under the list header");
