@@ -7136,7 +7136,11 @@ mod tests {
         let synced = |cx: &mut TestAppContext| {
             mail.update(cx, |mail, cx| mail.report_sync(id, SyncEvent::Watching, cx));
             cx.run_until_parked();
-            strip_and_button(window, cx, "retry-sync")
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("sync-strip").is_none()
+            })
+            .unwrap()
         };
         report(cx, Status::NoPassword);
         let passwordless = strip_and_button(window, cx, "edit-account").is_some();
@@ -7152,9 +7156,9 @@ mod tests {
             (passwordless, after_password, trying, after_retry),
             (
                 true,
-                None,
+                true,
                 Some(labels("Sync stopped: disk full", "Trying\u{2026}")),
-                None
+                true
             )
         );
     }
