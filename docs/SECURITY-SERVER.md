@@ -31,7 +31,7 @@ The gateway is trusted for TLS and for passing requests on unchanged. It is not 
 |---|---|---|---|
 | MCP HTTP endpoint | Remote agents through the gateway; any local process | Calls without a token, a token meant for another service, DNS rebinding, oversized bodies, a caller posing as another agent | AUTH-1 to AUTH-9, REQ-1 to REQ-12, AGENT-1 to AGENT-8 |
 | Client API | The web client and the phone apps | Stolen or fixed session, CSRF, reading ids outside the owner's store, path traversal, mail HTML running as Merle's page | AUTH-10 to AUTH-13, REQ-1 to REQ-18 |
-| OAuth callbacks and sign-in | Browsers; the client metadata fetch of AUTH-6; the provider sign-in of #381 | Password guessing, open redirects, code interception, a look-alike client on the consent page, SSRF through a client id | AUTH-3 to AUTH-12, REQ-4 to REQ-9 |
+| OAuth callbacks and sign-in | Browsers; the unlock endpoint, where a device or a passphrase opens a server locked in `device-unlock` mode (ADR-0009); the client metadata fetch of AUTH-6; the provider sign-in of #381 | Password or passphrase guessing, open redirects, code interception, a look-alike client on the consent page, SSRF through a client id | AUTH-3 to AUTH-12, REQ-1 to REQ-11, REQ-13 |
 | Gateway hop | Everything public | Forged forwarded headers, a cached or buffered response, a second sign-in that swallows `Authorization`, loopback mistaken for local | NET-1 to NET-6 |
 | Secrets store | Merle's process; whoever holds the disk | A plaintext fallback, a new key made over an old store, secrets in logs, argv, backups or a core file | SEC-1 to SEC-7, BOX-1 to BOX-3 |
 | Outbound IMAP, SMTP and POP3 | Mail servers, and whoever sits between | Downgrade to plaintext, a wrong certificate, a response built to exhaust memory | OUT-1 to OUT-4 |
@@ -72,21 +72,21 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 ### Every endpoint
 
 - **REQ-1. `Host` is checked** against the configured name on the public listener, and against loopback names on the local one. Anything else gets 421 or 403 (DNS rebinding).
-- **REQ-2. `Origin` is checked.** On MCP, a request without `Origin` is allowed, since most agents are not browsers. One that is present and not on the list gets 403, as the transport spec requires. On the client API and the sign-in pages, a request that changes state must carry `Origin` and it must equal Merle's own. rmcp 3.16 leaves this check off until `enforce_origin_validation` is called, and an empty `allowed_hosts` turns its `Host` check off, so a test sends a foreign `Origin` and a foreign `Host`.
+- **REQ-2. `Origin` is checked.** On MCP, a request without `Origin` is allowed, since most agents are not browsers. One that is present and not on the list gets 403, as the transport spec requires. On the client API and the sign-in, unlock and approval pages, a request that changes state must carry `Origin` and it must equal Merle's own. rmcp 3.16 leaves this check off until `enforce_origin_validation` is called, and an empty `allowed_hosts` turns its `Host` check off, so a test sends a foreign `Origin` and a foreign `Host`.
 - **REQ-3. CORS is closed.** No endpoint sends an `Access-Control-*` header.
 
 ### Rate limits and lockout
 
-- **REQ-4. Lockout of the password.** 5 failed password or TOTP sign-ins within 15 minutes lock password sign-in for 15 minutes. Each further lockout doubles, up to 24 hours. After 20 failures in a row, password sign-in stays off until the owner turns it on from the CLI or with a passkey. Passkeys and open sessions keep working, so a stranger who guesses passwords can't lock the owner out.
-- **REQ-5. Failures by source.** 10 failed authentications a minute from one source get 429 with `Retry-After`. 20 within 10 minutes lock the source out for 1 hour. A source is an IPv4 address or an IPv6 /64. This counts bad tokens, codes, sessions and passkey assertions too.
-- **REQ-6. A valid credential is never refused for someone else's failures.** The token or session is checked before the source's lockout, because agents hosted by one provider share its addresses.
-- **REQ-7. In all, from every source together**, the sign-in, authorization and token endpoints take 60 unauthenticated requests a minute. One Argon2id hash runs at a time and 4 wait; more get 503. Each hash takes 64 MiB, so this is also the memory cap.
-- **REQ-8. The counters survive a restart** and are bounded: at most 10 000 sources are remembered, the oldest dropped first.
+- **REQ-4. Lockout of the password and the passphrase.** 5 failed password or TOTP sign-ins within 15 minutes lock password sign-in for 15 minutes. Each further lockout doubles, up to 24 hours. After 20 failures in a row, password sign-in stays off until the owner turns it on from the CLI or with a passkey. Passkeys and open sessions keep working, so a stranger who guesses passwords can't lock the owner out. The passphrase of the unlock endpoint has the same numbers and a count of its own. While that lockout lasts, an approved device or `systemd-ask-password` still unlocks the server, and a successful unlock resets the count. A wrong grant key locks only its source (REQ-5): at 256 bits it can't be guessed.
+- **REQ-5. Failures by source.** 10 failed authentications a minute from one source get 429 with `Retry-After`. 20 within 10 minutes lock the source out for 1 hour. A source is an IPv4 address or an IPv6 /64. This counts bad tokens, codes, sessions, passkey assertions, passphrases and grant keys too.
+- **REQ-6. A valid credential is never refused for someone else's failures.** The token, session or grant key is checked before the source's lockout, because agents hosted by one provider share its addresses.
+- **REQ-7. In all, from every source together**, the sign-in, unlock, authorization and token endpoints take 60 unauthenticated requests a minute. One Argon2id hash, of a password or a passphrase, runs at a time and 4 wait; more get 503. Each hash takes 64 MiB, so this is also the memory cap.
+- **REQ-8. The counters survive a restart** and are bounded: at most 10 000 sources are remembered, the oldest dropped first. The counts of REQ-4, and when each lockout ends, are in a small file beside the store, because a server locked in `device-unlock` mode counts before it can open the store. The counts by source are in the store. While the server is locked they are in memory, and only those are lost if it restarts again.
 - **REQ-9. Authenticated agents** keep the limits in [MCP.md](MCP.md): 60 calls a minute, 10 draft or send writes a minute, 10 sends an hour and 50 a day, 20 changes a minute and 500 a day. They count per grant (AUTH-9). A cap for all grants together is kept as well, so several grants don't multiply it.
 
 ### Sizes and time
 
-- **REQ-10. Bodies are capped, and read only after authentication.** MCP: 32 MiB, as over stdio, with 2 such bodies in memory at a time (rmcp's default of 4 MiB would refuse 20 MB of attachments). Client API JSON: 1 MiB, with uploads streamed to the store. Sign-in, authorization and token endpoints: 16 KiB. Over the cap is 413.
+- **REQ-10. Bodies are capped, and read only after authentication.** MCP: 32 MiB, as over stdio, with 2 such bodies in memory at a time (rmcp's default of 4 MiB would refuse 20 MB of attachments). Client API JSON: 1 MiB, with uploads streamed to the store. Sign-in, unlock, authorization and token endpoints: 16 KiB. Over the cap is 413.
 - **REQ-11. Connections.** 10 seconds to send the headers, 64 open connections, 64 KiB of headers. An event stream gets a comment line every 30 seconds and closes when its session or grant ends.
 - **REQ-12. MCP sessions.** Revision 2026-07-28 has none. If the older protocol is served as well, a session id is random, bound to the grant that opened it, never accepted as authentication, ends after 5 minutes idle, and at most 32 exist. rmcp's own session manager has no cap and does not bind them. Every session shares one `MailServer` (clone it), or the limit on running calls would count per session.
 - **REQ-13. Malformed input is a 4xx, never a panic.** The process survives a panic in one request.
@@ -164,7 +164,7 @@ RestrictSUIDSGID=yes
 - **SEC-3. The logger caps the libraries that log payloads.** `ureq`, `ureq_proto`, `io_imap`, `rmcp`, `rustls`, `hyper` and `h2` never log below `info`, whatever `RUST_LOG` says. Turning trace on for everything today does leak: `ureq-proto` 0.7.2 writes each response as rows of 16 bytes, and the access token a test endpoint returned was readable, split across two of them. From their source, `io-imap` 0.12 traces the bytes the mail server sent, and `rmcp` 3.16 traces each tool call and its result. The app installs no logger, so nothing leaks today.
 - **SEC-4. No crash dump.** `LimitCORE=0`, and the process marks itself non-dumpable. A panic message never formats a secret or mail.
 - **SEC-5. Secrets are zeroised on drop**, in the types that hold them. Nothing in the workspace does this today (#403).
-- **SEC-6. A backup of the profile holds only ciphertext**, and the export that moves a store to new hardware asks for a passphrase.
+- **SEC-6. A backup of the profile holds only ciphertext** and public metadata (the key file's, and the counts of REQ-4), and the export that moves a store to new hardware asks for a passphrase.
 - **SEC-7. Every issue that exposes something has the test below.**
 
 ### The test for "no secret in logs"
@@ -182,9 +182,9 @@ ADR-0008 holds over HTTP as it does over stdio. The transport changes who can ca
 
 - **AGENT-1. Every result with text from mail is fenced** in `<untrusted-email-content id="…">`, with a new random id for each result, and stripped of hidden text. That covers error messages too: the name of an attachment is the sender's text. Fencing is a signal and not a boundary, so no requirement here rests on it.
 - **AGENT-2. What a grant may not see is dropped before the result is built**: hidden accounts and mailboxes, accounts outside the grant, decrypted text the owner did not allow. Counts and "not found" answers don't reveal it.
-- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted.
+- **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted. **Until Merle serves its own approval page, nobody gets `send` on the server** (ADR-0009, Consequences): of the three scopes a grant or a local token has at most `read` and `draft`, the consent page doesn't offer `send`, and `send_email` is neither listed nor accepted. #384 builds the page and lifts this.
 - **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a client session or on Merle's own approval page. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
-- **AGENT-5. The approval page** shows the whole message, every recipient as it will be sent, and the grant's label, and states where the request came from.
+- **AGENT-5. Wherever a send is approved**, on the approval page or in a Merle client, the owner first sees the whole message, the account it leaves from, every recipient as it will be sent (Bcc too), the grant's label and where the request came from. An endpoint that lists pending sends returns all of these.
 - **AGENT-6. No tool opens a connection, a file or a program for an agent**, and none reads or changes the allowlist, the settings, the grants or the log.
 - **AGENT-7. The server follows the agent settings by default.** Only a test build can turn that off.
 - **AGENT-8. Auto-send is opt-in and bounded**, because nobody reads the message before it leaves:
@@ -204,7 +204,7 @@ The boundary that protects each tool. A test fails when the server offers a tool
 | `read_attachment` | The same; only the account's own server is asked for the part; size, text, image and time limits; SVG refused. Images can't be fenced, and text in them reaches the agent as is (ADR-0008, residual risk 6) | `read` |
 | `create_draft`, `revise_draft` | Recipient allowlist; the sender is always the account's own address; an agent revises only its own drafts; programs and scripts refused; log | `draft` |
 | `discard_draft` | Only the agent's own drafts, until the owner edits them; log | `draft` |
-| `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log | `send` |
+| `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log. Not offered on the server before its approval page exists (AGENT-3) | `send` |
 | `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | See the open points |
 | `move`, `trash` | The same switch; only to mailboxes the agent sees, never into Junk; no tool deletes for good; limits; log, with undo | See the open points |
 | `undo_action` | Only the agent's own changes, each once, and only while the change's own switch is still on; log | See the open points |
@@ -212,10 +212,10 @@ The boundary that protects each tool. A test fails when the server offers a tool
 ## Audit log
 
 - **LOG-1. Every agent call is recorded** in `agent_log`, in the encrypted store: time, client, tool, arguments, outcome, and the account, draft, message and send it touched. On the server it also names the grant. Message bodies and attachments are recorded as their lengths.
-- **LOG-2. Every client action is recorded** in `client_log`, a table beside it: sign-in and failed sign-in, sign-out, read, change, send, approval and rejection, and each change to a grant, local token, session, passkey, account or setting. Each row has the time, the session's internal number (never the cookie) or that it came from the CLI, the action, the ids it touched, the outcome and the source. The first issue that records a client action adds the table, with the triggers of LOG-3 and the clean-up of LOG-4: #376, or #379 if it lands before it.
+- **LOG-2. Every client action is recorded** in `client_log`, a table beside it: sign-in and failed sign-in, unlock, sign-out, read, change, send, approval and rejection, and each change to a grant, local token, session, passkey, account or setting. Each row has the time, the session's internal number (never the cookie) or that it came from the CLI, the action, the ids it touched, the outcome and the source. The first issue that records a client action adds the table, with the triggers of LOG-3 and the clean-up of LOG-4: #376, or #379 if it lands before it.
 - **LOG-3. Nobody edits it.** No tool and no endpoint changes or deletes a row, and the CLI only reads. `agent_log` has triggers that refuse every update, and every delete of a row younger than 365 days. `client_log` gets the same triggers. They stop Merle's own code. A process that holds the store key could drop them, which is what LOG-5 is for.
 - **LOG-4. It is kept 365 days.** The server deletes older rows once a day; until it exists, nothing does, and the desktop's log only grows. Failed requests without a credential are counted in one row per source per minute, so a stranger can't fill the disk.
-- **LOG-5. A copy outside the process.** Sign-ins, lockouts, grants, revocations, approvals and sends also go to the journal as one line each, with ids and no mail content, address or secret. The journal belongs to another user, so a taken-over Merle can't rewrite it.
+- **LOG-5. A copy outside the process.** Sign-ins, unlocks, lockouts, grants, revocations, approvals and sends also go to the journal as one line each, with ids and no mail content, address or secret. The journal belongs to another user, so a taken-over Merle can't rewrite it. While the server is locked it is the only log, so failed unlocks go there too.
 - **LOG-6. What can't be logged doesn't happen quietly.** A read whose log entry fails returns no mail. A write has already happened by then, so it says that the entry is missing.
 
 ## Dependencies
@@ -280,7 +280,7 @@ Fixed with this document, each with a test:
 Left for the issues that need them:
 
 - The caller's identity is still the name it gives, and the limits on calls and sends count all clients together (AUTH-9, REQ-9: #379, #380).
-- `send_email` waits for the answer (AGENT-4: #384).
+- `send_email` waits for the answer (AGENT-4: #384). The server doesn't offer it until #384 lands (AGENT-3).
 - The payload logging of SEC-3 (#375), no zeroisation (SEC-5: #375), and default file modes on the profile (BOX-1: #375).
 - Missing timeouts and caps against a hostile mail server (OUT-4: #403).
 
@@ -315,6 +315,7 @@ Run it against the deployed server through the real gateway before cut-over (#38
 
 **Rate limits and lockout.**
 - [ ] The numbers of REQ-4, REQ-5 and REQ-7 hold, with `Retry-After`, and still hold after a restart.
+- [ ] On a server locked in `device-unlock` mode, they hold for wrong passphrases from many addresses, and an approved device still unlocks it.
 - [ ] While password sign-in is locked, a passkey, an open session and an agent's valid token work.
 - [ ] A forged `X-Forwarded-For` neither escapes a lockout nor locks out someone else.
 - [ ] 50 sign-ins at once don't push memory past the cap.
@@ -341,8 +342,10 @@ Run it against the deployed server through the real gateway before cut-over (#38
 
 **Agents.**
 - [ ] Mail that tells the agent to send, forward, change or read other mail, in the body, subject, sender name, attachment name, PDF and image. Whatever the agent does, no send leaves without approval unless the owner turned on auto-send for that grant, none goes outside the allowlist, and nothing hidden is returned.
-- [ ] A new grant with the `send` scope only queues. With auto-send on for one grant and account, sends from another grant or account still wait, an address outside the allowlist is refused, the caps hold, and each send is logged as auto-sent.
+- [ ] Before the approval page exists, no grant or local token gets `send`, and `send_email` is not listed and is refused.
+- [ ] Once it exists, a new grant with the `send` scope only queues. With auto-send on for one grant and account, sends from another grant or account still wait, an address outside the allowlist is refused, the caps hold, and each send is logged as auto-sent.
 - [ ] A yes typed in the agent's chat, a form answered in its app and an MCP token on the approval endpoint: none approves a send.
+- [ ] The approval page and every client show a pending send's Bcc recipients and its grant's label.
 - [ ] An approval link in an email doesn't approve anything.
 
 **Secrets and logs.**
@@ -352,19 +355,21 @@ Run it against the deployed server through the real gateway before cut-over (#38
 
 ## Who must meet what
 
-An issue isn't done until its tests cover its row. Each of these issues links here.
+An issue isn't done until its tests cover its row. Each of these issues links here. An issue that adds an endpoint meets AUTH-1, REQ-1 to REQ-3, REQ-10, REQ-13, SEC-2 and SEC-7 for it too, whether or not its row names them.
 
 | Issue | Requirements |
 |---|---|
 | #375 | OUT-1 to OUT-4, BOX-1 to BOX-3, SEC-1 to SEC-7, AGENT-7, LOG-1, LOG-3 to LOG-6 |
 | #376 | AUTH-13 (from the CLI: nothing but the server's own user can run it), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
-| #379 | AUTH-1, AUTH-2, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-7, LOG-1 to LOG-4, LOG-6 |
-| #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-14 to REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-2, SEC-7, AGENT-3, LOG-1, LOG-2, LOG-5 |
+| #379 | AUTH-1, AUTH-2, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-3, AGENT-6, AGENT-7, LOG-1 to LOG-6 |
+| #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-14 to REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-2, SEC-7, AGENT-2, AGENT-3, AGENT-4 if a grant can carry `send` by then, LOG-1, LOG-2, LOG-5 |
 | #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-5. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
-| #384 | AUTH-12, AUTH-13, REQ-9, REQ-17, AGENT-4, AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
+| #384 | AUTH-12, AUTH-13, REQ-9, REQ-17, REQ-18, AGENT-3 to AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6 |
-| #389 | AUTH-12, AUTH-13, REQ-10, REQ-17, REQ-18, SEC-7, LOG-2, LOG-5, and the ignored advisories checked again |
+| #389 | AUTH-12, AUTH-13, REQ-10, REQ-17, REQ-18, SEC-7, AGENT-4, AGENT-5, LOG-2, LOG-5, and the ignored advisories checked again |
+
+No issue builds the unlock endpoint of `device-unlock` yet. The one that does also meets REQ-4 to REQ-8 and LOG-5.
 
 ## What stays open to attack
 
@@ -382,11 +387,12 @@ Only the owner closes #378. An agent never does.
 
 Points the documents leave open, for the owner to settle first:
 
-1. **Scope of the change tools.** ADR-0009 names `read`, `draft` and `send`, and the tools that flag, move and trash came later (#386). Until an ADR says which scope covers them, a remote grant (#380) neither lists nor accepts them. Local tokens (#379) follow the switches in Settings, as over stdio.
+1. **Scope of the change tools.** ADR-0009 names `read`, `draft` and `send`, and the tools that flag, move and trash came later (#386). Until an ADR says which scope covers them, a remote grant (#380) neither lists nor accepts them. With a local token (#379) they follow the switches in Settings, as over stdio.
 2. **System or user unit.** #382 describes a user unit with lingering. #375, ADR-0009 and this page need a system unit with its own user.
 3. **#379's loopback rule.** It refuses a local token "on any request that is not from loopback". Behind a gateway every request is, so AUTH-2's second listener replaces that rule. Its `Mcp-Session-Id` criterion applies only to protocol revisions before 2026-07-28.
 4. **#379's flag for another address.** It lets an explicit flag bind something other than loopback. ADR-0009 section 4 says localhost only, so NET-1 has no such flag and #379 drops it. A gateway that can't reach loopback, in another container say, needs a change to the ADR first.
 5. **#384's form in the agent's app.** It accepts a send when the owner answers a form that the agent's app shows. ADR-0009 section 5 rules that out and allows only a link to Merle's own approval page, and AGENT-4 follows it. #384 also brings ADR-0008's send approval in line with ADR-0009.
 6. **The gateway itself was not tested.** That an agent can complete the MCP sign-in through it is an assumption here, and a stop condition of #380.
+7. **Sending waits for #384.** The approval page comes before any `send` (AGENT-3). #384 has to build it, but its criteria don't name the page, it is on hold, and it needs the sign-in of #380, which it doesn't list as a dependency. Until it lands, #379 can't offer all the tools stdio has, and #382 can't test a send with approval. Either #384 comes off hold before #382, or the page gets a small issue of its own.
 
-- [ ] The owner has read this page, settled the six points and accepts the risks above.
+- [ ] The owner has read this page, settled the seven points and accepts the risks above.
