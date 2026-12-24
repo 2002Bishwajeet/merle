@@ -6,7 +6,7 @@ Needs `podman` and `curl`. `python3` is only needed to regenerate the corpus.
 
 ```sh
 scripts/fixture/up.sh     # start (pulls the image the first time; ~40 s cold, instant when running)
-scripts/fixture/seed.sh   # reset accounts and load the corpus (~3 s)
+scripts/fixture/seed.sh   # reset accounts and load the corpus (~1 s)
 scripts/fixture/stop.sh   # stop but keep the data, as an outage would (up.sh resumes, ~2 s)
 scripts/fixture/down.sh   # stop and delete all data
 ```

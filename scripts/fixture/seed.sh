@@ -16,12 +16,14 @@ jmap '[
 
 imap=(curl -sSf --insecure -u "alice@$DOMAIN:alice-fixture-pw")
 "${imap[@]}" "imaps://127.0.0.1:$IMAPS_PORT/" -X 'CREATE Archive (USE (\Archive))' >/dev/null
-count=0
+# One curl for every message: it keeps the connection, and a login per message is most of a reset.
+uploads=()
 for eml in "$DIR"/corpus/*/*.eml; do
   mailbox=$(basename "$(dirname "$eml")")
   # Stalwart names the \Sent mailbox "Sent Items".
   [ "$mailbox" = Sent ] && mailbox=Sent%20Items
-  "${imap[@]}" -T "$eml" "imaps://127.0.0.1:$IMAPS_PORT/$mailbox"
-  count=$((count + 1))
+  uploads+=(-T "$eml" "imaps://127.0.0.1:$IMAPS_PORT/$mailbox")
 done
+"${imap[@]}" --fail-early "${uploads[@]}"
+count=$((${#uploads[@]} / 3))
 echo "fixture: seeded alice@$DOMAIN with $count messages, bob@$DOMAIN empty"

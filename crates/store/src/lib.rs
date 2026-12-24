@@ -271,6 +271,28 @@ mod tests {
         TestKey.key().unwrap()
     }
 
+    /// A profile at `path` as a version of the app with only the first `applied` migrations left it.
+    /// One transaction, like [`Store::migrate`]: syncing the disk per statement is slow on Windows.
+    pub(crate) fn old_profile(path: &Path, applied: usize) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\"; BEGIN;", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..applied] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", applied).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+        conn
+    }
+
+    /// How many migrations come before the one containing `sql`.
+    pub(crate) fn migrations_before(sql: &str) -> usize {
+        MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains(sql))
+            .unwrap()
+    }
+
     fn create(dir: &TempDir) -> std::path::PathBuf {
         let path = dir.path().join("mail.db");
         Store::open(&path, &test_key()).unwrap();
@@ -279,18 +301,9 @@ mod tests {
 
     /// A store at the schema version before snippets, holding a body for each of `texts`.
     fn store_from_before_snippets(dir: &TempDir, texts: &[&str]) -> std::path::PathBuf {
-        let before = MIGRATIONS
-            .iter()
-            .position(|sql| sql.contains("ADD COLUMN snippet"))
-            .unwrap();
+        let before = migrations_before("ADD COLUMN snippet");
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, before);
         conn.execute(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
             [],
@@ -403,13 +416,7 @@ mod tests {
         for applied in 1..MIGRATIONS.len() {
             let dir = TempDir::new().unwrap();
             let path = dir.path().join("mail.db");
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-                .unwrap();
-            for sql in &MIGRATIONS[..applied] {
-                conn.execute_batch(sql).unwrap();
-            }
-            conn.pragma_update(None, "user_version", applied).unwrap();
+            let conn = old_profile(&path, applied);
             conn.execute_batch(
                 "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
                  INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
@@ -493,19 +500,10 @@ mod tests {
 
     #[test]
     fn an_account_from_before_smtp_servers_submits_where_it_did() {
-        let before = MIGRATIONS
-            .iter()
-            .position(|sql| sql.contains("ADD COLUMN smtp_host"))
-            .unwrap();
+        let before = migrations_before("ADD COLUMN smtp_host");
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, before);
         let logins = [
             ("imap.example.org", "ada"),
             ("mail.example.org", "grace@example.org"),
@@ -555,14 +553,7 @@ mod tests {
     /// A store from before contacts were ranked, holding `sql`'s rows, opened and upgraded.
     fn upgraded_from_before_contact_ranking(dir: &TempDir, sql: &str) -> Store {
         let path = dir.path().join("mail.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..CONTACTS_BACKFILLED - 1] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", CONTACTS_BACKFILLED - 1)
-            .unwrap();
+        let conn = old_profile(&path, CONTACTS_BACKFILLED - 1);
         conn.execute_batch(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
              INSERT INTO mailboxes (id, account_id, name, role) VALUES (1, 1, 'INBOX', 'inbox');",
