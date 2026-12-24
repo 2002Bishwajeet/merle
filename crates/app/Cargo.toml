@@ -45,6 +45,7 @@ minisign-verify = "0.2"
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-render = { path = "../render" }
+mail-service = { path = "../service" }
 mail-smime = { path = "../smime" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
@@ -53,10 +54,9 @@ png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Reads the update manifest once its signature checks out (src/update.rs).
 serde_json = "1"
-# Private directories for attachments handed to the system's default app, and the file a save
-# downloads to before it replaces the chosen one.
+# Private directories for attachments handed to the system's default app.
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -94,6 +94,7 @@ gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 mail-mcp = { path = "../mcp" }
 mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-render = { path = "../render", features = ["testing"] }
+mail-service = { path = "../service", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }
 mail-store = { path = "../store", features = ["testing"] }

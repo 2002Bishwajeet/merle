@@ -18,7 +18,7 @@ mail-pgp = { path = "../pgp" }
 mail-smime = { path = "../smime" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The file a download is written to before it replaces the chosen one.
 tempfile = "3"
 thiserror = "2"

@@ -442,6 +442,7 @@ dependencies = [
  "mail-mime",
  "mail-pgp",
  "mail-render",
+ "mail-service",
  "mail-smime",
  "mail-smtp",
  "mail-store",
