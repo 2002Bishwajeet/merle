@@ -5,6 +5,9 @@ same encrypted store as the app (`$RUST_MAIL_HOME`, else `rust-mail` in the plat
 directory, file `mail.db`) with the key from the OS keyring, and exits when the client closes
 stdin. Start the app and add an account first: the server refuses to create a store.
 
+It has no network endpoint. What MCP over HTTP must do before `merle serve` offers it, and which
+boundary protects each tool, is in [SECURITY-SERVER.md](SECURITY-SERVER.md).
+
 Agent access is off until you turn it on in the app's Settings. Until then every tool answers
 that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
 hidden by default); the server reads them on every call. An account added while agent access is
@@ -136,6 +139,8 @@ own keys or a sender key the user accepted. No key material is returned.
 
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
+Nothing in Merle changes an entry, or deletes one before it is a year old. When the log can't be
+written, a read returns no mail, and a write says that its entry is missing.
 
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
 on agent access and that account's decryption switch in the app's Settings; the server
