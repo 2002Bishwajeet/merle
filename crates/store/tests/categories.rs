@@ -142,13 +142,18 @@ async fn every_new_message_gets_one_category_of_the_fixed_list() {
                 .iter()
                 .map(|&category| listed(category))
                 .collect::<Vec<_>>(),
-            fixture.store.threads_in(&inbox).unwrap().len(),
+            fixture.store.threads_filed(&inbox, Category::ALL).unwrap(),
             fixture
                 .store
                 .unread_uids_filed(inbox[0], Category::Promotions)
                 .unwrap(),
         ),
-        (Category::ALL, vec![2, 1, 1, 1, 1], 6, vec![Uid::new(4).unwrap()],)
+        (
+            Category::ALL,
+            vec![2, 1, 1, 1, 1],
+            fixture.store.dated_threads_in(&inbox).unwrap(),
+            vec![Uid::new(4).unwrap()],
+        )
     );
 }
 

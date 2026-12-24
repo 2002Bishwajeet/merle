@@ -52,14 +52,14 @@ wait 500
 expect-label quiet Nothing in Promotions.
 expect category-promotions
 expect undo
-expect always-file
+expect toast-offer
 screenshot categories-07-moved-light.png
 appearance dark
 screenshot categories-07-moved-dark.png
-click always-file
+click toast-offer
 wait 500
 expect undo
-expect-gone always-file
+expect-gone toast-offer
 screenshot categories-08-always-dark.png
 appearance light
 screenshot categories-08-always-light.png

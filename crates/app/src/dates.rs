@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
@@ -20,9 +21,32 @@ pub(crate) fn short(date: SystemTime, now: SystemTime, zone: &TimeZone) -> Strin
     date.strftime(format).to_string()
 }
 
-/// "Dec 8, 2025, 18:00".
-pub(crate) fn full(date: SystemTime, zone: &TimeZone) -> String {
-    local(date, zone).map_or_default(|date| date.strftime("%b %-d, %Y, %H:%M").to_string())
+/// "18:00", whatever the day.
+pub(crate) fn time(date: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|date| date.strftime("%H:%M").to_string())
+}
+
+/// A day as the list heads it: "Today", "Yesterday", "Tuesday 8 December", and with the year
+/// outside this one.
+pub(crate) fn day(date: Date, now: SystemTime, zone: &TimeZone) -> String {
+    let today = local(now, zone).map(|now| now.date());
+    let format = match today {
+        Some(today) if today == date => return "Today".to_owned(),
+        Some(today) if today.yesterday().is_ok_and(|yesterday| yesterday == date) => {
+            return "Yesterday".to_owned();
+        }
+        Some(today) if today.year() == date.year() => "%A %-d %B",
+        _ => "%A %-d %B %Y",
+    };
+    date.strftime(format).to_string()
+}
+
+/// When a message was sent, as the reader shows it: "Today, 18:00", "Tuesday 8 December, 18:00".
+pub(crate) fn sent(date: SystemTime, now: SystemTime, zone: &TimeZone) -> String {
+    local(date, zone).map_or_default(|local| {
+        let (day, time) = (day(local.date(), now, zone), time(date, zone));
+        format!("{day}, {time}")
+    })
 }
 
 /// A time to come, as a snooze or a scheduled send shows it: "Today, 18:00", "Tomorrow, 08:00",
@@ -62,6 +86,23 @@ mod tests {
 
     fn minutes_ago(minutes: u64) -> SystemTime {
         now() - Duration::from_secs(minutes * 60)
+    }
+
+    #[test]
+    fn a_day_is_named_near_today_and_dated_before() {
+        let day_of = |days: u64| {
+            let date = local(minutes_ago(days * 24 * 60), &TimeZone::UTC).unwrap().date();
+            day(date, now(), &TimeZone::UTC)
+        };
+        assert_eq!(
+            [0, 1, 2, 400].map(day_of),
+            [
+                "Today",
+                "Yesterday",
+                "Tuesday 8 December",
+                "Wednesday 5 November 2025"
+            ]
+        );
     }
 
     #[test]
@@ -118,10 +159,5 @@ mod tests {
             when(hours_on(30 * 24), now(), &TimeZone::UTC),
             "Jan 9, 2027, 18:00"
         );
-    }
-
-    #[test]
-    fn the_full_date_has_the_year_and_time() {
-        assert_eq!(full(now(), &TimeZone::UTC), "Dec 10, 2026, 18:00");
     }
 }

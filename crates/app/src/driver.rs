@@ -804,6 +804,7 @@ impl Driver {
                 Ok(format!(",\"scroll\":{target:?}"))
             }
             Command::Hover(id) => {
+                let id = self.row("hover", id)?;
                 self.on_window(|window, cx| {
                     let element = target(window, "hover", &id)?;
                     window.hover(element, cx);

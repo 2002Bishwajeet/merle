@@ -1,12 +1,14 @@
 use std::rc::Rc;
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Anchor, App, ParentElement as _, SharedString, Styled as _, Window};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    Anchor, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+};
 
-use crate::theme;
+use crate::theme::{self, StyledText as _, TextRole};
 
 struct UndoToast;
 
@@ -27,8 +29,8 @@ pub fn toast_text(verb: &str, subject: Option<&str>) -> String {
 }
 
 /// The toast after an undoable action such as Archive: `message`, an Undo button and its key for
-/// five seconds (docs/DESIGN.md, "Motion"), or until closed after `.autohide(false)`, at the
-/// bottom centre of the content area (the window less the sidebar).
+/// five seconds (docs/DESIGN.md, "Motion"), or until closed after `.autohide(false)`, under the
+/// list, clear of the reader's Reply.
 /// Undo closes the toast and then runs `on_undo`, which may close it too; a newer toast of
 /// either kind replaces an older one.
 /// Show it with `window.push_notification(undo_toast(…), cx)`.
@@ -42,7 +44,14 @@ pub fn undo_toast(
         .action(move |_, _, cx| {
             let on_undo = on_undo.clone();
             Button::new("undo")
-                .label("Undo")
+                .ghost()
+                .child(
+                    div()
+                        .text_role(TextRole::Label)
+                        .text_color(cx.theme().primary)
+                        .child("Undo"),
+                )
+                .accessibility_label("Undo")
                 .child(Kbd::label(UNDO_HINT))
                 .on_click(cx.listener(move |toast, _, window, cx| {
                     toast.dismiss(window, cx);
@@ -56,12 +65,46 @@ pub fn undo_toast(
 /// A toast with no Undo, in the undo toast's place: it replaces the undo toast, so one action
 /// never shows two.
 pub fn status_toast(window: &Window, message: impl Into<SharedString>) -> Notification {
+    let message = message.into();
     Notification::new()
         .id::<UndoToast>()
-        .placement(Anchor::BottomCenter)
-        .left(theme::content_centre_shift(window))
-        .message(message)
+        .placement(Anchor::BottomLeft)
+        .left(theme::toast_left(window))
+        .h(theme::toast_height())
+        .content(move |_, _, _| sentence(&message).into_any_element())
         .autohide(true)
+}
+
+/// `toast`, which says `message`, grown by a button under the message for one more thing to do.
+pub fn with_offer(
+    toast: Notification,
+    message: impl Into<SharedString>,
+    offer: impl Into<SharedString>,
+    on_accept: impl Fn(&mut Window, &mut App) + 'static,
+) -> Notification {
+    let (message, offer, on_accept) = (message.into(), offer.into(), Rc::new(on_accept));
+    toast.h_auto().content(move |_, _, cx| {
+        let on_accept = on_accept.clone();
+        v_flex()
+            .gap(cx.theme().spacing_tokens().sm)
+            .child(sentence(&message))
+            .child(
+                h_flex().child(
+                    Button::new("toast-offer")
+                        .outline()
+                        .small()
+                        .max_w_full()
+                        .label(offer.clone())
+                        .tooltip(offer.clone())
+                        .on_click(move |_, window, cx| on_accept(window, cx)),
+                ),
+            )
+            .into_any_element()
+    })
+}
+
+fn sentence(message: &SharedString) -> Div {
+    div().text_role(TextRole::List).truncate().child(message.clone())
 }
 
 /// Closes the undo toast, once what it offers to undo was undone or can no longer be.

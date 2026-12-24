@@ -13,20 +13,21 @@ pub struct Roles {
     pub field: &'static str,
     /// Dividers, row rules, the sheet edge, input and outline-button borders.
     pub line: &'static str,
-    /// Primary text, unread rows, the focus ring.
+    /// Primary text.
     pub ink: &'static str,
-    /// Secondary text: read rows, snippets, meta, group labels, icons.
+    /// Secondary text: snippets, meta, group labels, icons.
     pub mute: &'static str,
-    /// The selected row (the cursor), the active nav pill.
+    /// Checked rows, the active nav pill.
     pub selected: &'static str,
-    /// Hover, pressed, checked rows.
+    /// Hover, pressed.
     pub active: &'static str,
     /// Key-hint chips. GPUI Kit's `Kbd` draws on `muted.background`, which `field` sets, so
     /// this equals `field` until GPUI Kit has a key of its own for it.
     pub kbd: &'static str,
     /// Label chips, the folder chip, the thread count.
     pub chip: &'static str,
-    /// Compose, the one filled button per screen, toggles on, the active tab underline, the mark.
+    /// The one filled button per screen, the focus ring, checks, toggles on, the active tab
+    /// underline, the mark.
     pub cta: &'static str,
     /// Text on `cta`.
     pub cta_ink: &'static str,
@@ -35,7 +36,7 @@ pub struct Roles {
     pub unread_dot: &'static str,
     /// A valid signature, "Saved".
     pub ok: &'static str,
-    /// `label-1` to `label-4`: user label colours and sender avatar tints.
+    /// `label-1` to `label-4`: user label colours.
     pub labels: [&'static str; 4],
     /// Errors, a failed signature, confirmed destruction.
     pub error: &'static str,
@@ -60,7 +61,7 @@ pub const PALETTE: Palette = Palette {
         ink: "#19202a",
         mute: "#57616e",
         selected: "#e3ecf6",
-        active: "#eff2f6",
+        active: "#e9eef4",
         kbd: "#edf1f6",
         chip: "#eaeef4",
         cta: "#1f5fa6",
@@ -107,3 +108,22 @@ pub const PALETTE: Palette = Palette {
         error: "#f2a7a7",
     },
 };
+
+/// A sender's avatar: its fill and its initial, `avatar-1` to `avatar-4`.
+pub type Avatars = [(&'static str, &'static str); 4];
+
+/// Green, burgundy, olive and blue on paper.
+pub const LIGHT_AVATARS: Avatars = [
+    ("#d3e5dc", "#2e5e4e"),
+    ("#f1d9dc", "#7a1f2b"),
+    ("#dfe6cf", "#4f552d"),
+    ("#d2e2f3", "#1b558f"),
+];
+
+/// The same four in Dark and Dusk.
+pub const DARK_AVATARS: Avatars = [
+    ("#1f3b31", "#a6d8c4"),
+    ("#46242c", "#efb9c0"),
+    ("#323a20", "#d0d7a4"),
+    ("#203a57", "#b9d6f5"),
+];

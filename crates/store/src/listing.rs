@@ -31,6 +31,15 @@ fn newest<'s>(
     }
 }
 
+/// A thread and the mailbox it is listed in, with the date of its newest message there.
+pub type DatedThread = ((MailboxId, ThreadId), Option<SystemTime>);
+
+/// The date `mailbox_threads` keeps as seconds since the epoch, -1 for an undated message.
+fn sent(seconds: i64) -> Option<SystemTime> {
+    let seconds = u64::try_from(seconds).ok()?;
+    Some(UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
 /// A thread as one mailbox lists it: its newest message there, and what its messages there are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
@@ -82,17 +91,23 @@ impl Store {
     /// it is listed in, newest first by their newest message there, as one list; undated messages
     /// sort last, and a thread as new in two mailboxes comes first in the higher mailbox id.
     pub fn threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<(MailboxId, ThreadId)>> {
+        let threads = self.dated_threads_in(mailboxes)?;
+        Ok(threads.into_iter().map(|(thread, _)| thread).collect())
+    }
+
+    /// [`Store::threads_in`], each thread with the date of its newest message there.
+    pub fn dated_threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<DatedThread>> {
         let lists: Vec<_> = mailboxes.iter().map(|&mailbox| (mailbox, None)).collect();
         self.merged(&lists)
     }
 
-    /// [`Store::threads_in`], of the threads filed under any of `categories`: a thread goes by
+    /// [`Store::dated_threads_in`], of the threads filed under any of `categories`: a thread goes by
     /// its newest message in the mailbox.
     pub fn threads_filed(
         &self,
         mailboxes: &[MailboxId],
         categories: &[Category],
-    ) -> Result<Vec<(MailboxId, ThreadId)>> {
+    ) -> Result<Vec<DatedThread>> {
         let lists: Vec<_> = mailboxes
             .iter()
             .flat_map(|&mailbox| categories.iter().map(move |&category| (mailbox, Some(category))))
@@ -114,16 +129,16 @@ impl Store {
     }
 
     /// The threads of `lists`, each a mailbox or one category of it, as one list.
-    fn merged(&self, lists: &[(MailboxId, Option<Category>)]) -> Result<Vec<(MailboxId, ThreadId)>> {
+    fn merged(&self, lists: &[(MailboxId, Option<Category>)]) -> Result<Vec<DatedThread>> {
         let mut all = self.conn.prepare_cached(NEWEST_THREADS)?;
         let mut filed = self.conn.prepare_cached(NEWEST_IN_CATEGORY)?;
-        // One list comes in order from its index: reading only the ids keeps a 60,000-message
+        // One list comes in order from its index: reading only it keeps a 60,000-message
         // inbox within 10 ms.
         if let [list @ (mailbox, _)] = *lists {
             let mut rows = newest(&mut all, &mut filed, list)?;
             let mut threads = Vec::new();
             while let Some(row) = rows.next()? {
-                threads.push((mailbox, ThreadId(row.get(0)?)));
+                threads.push(((mailbox, ThreadId(row.get(0)?)), sent(row.get(1)?)));
             }
             return Ok(threads);
         }
@@ -140,7 +155,10 @@ impl Store {
             }
         }
         listed.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(listed.into_iter().map(|(_, thread)| thread).collect())
+        Ok(listed
+            .into_iter()
+            .map(|((date, ..), thread)| (thread, sent(date)))
+            .collect())
     }
 
     /// The rows of `threads` in `mailbox`, in the order given. A thread with no message there is
