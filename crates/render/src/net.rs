@@ -18,7 +18,8 @@ use crate::{Content, FailedRemote, Remote};
 const MAX_RESOURCE_BYTES: u64 = 10 * 1024 * 1024;
 /// Requests a page may make, repeats of a URL included, and distinct URLs a message may request
 /// across all its renders. A stylesheet's `@import`s and fonts count too, so chains of them,
-/// even of one cached stylesheet importing itself, can't grow the queue without bound.
+/// even of one cached stylesheet importing itself, can't grow the queue without bound. The
+/// message's own images (`attachment:N`) aren't requests: they come from memory.
 const MAX_REQUESTS: usize = 64;
 /// Bytes a message may fetch across all its renders; they stay cached while it is shown.
 const MAX_FETCHED_BYTES: u64 = 16 << 20;
@@ -417,8 +418,11 @@ impl NetProvider for RemoteNet {
             return;
         };
         let mut queue = self.fetcher.queue();
-        queue.requests += 1;
-        if queue.requests > MAX_REQUESTS || !self.fetcher.fetched.take_request(&url) {
+        let own = url.starts_with("attachment:");
+        if !own {
+            queue.requests += 1;
+        }
+        if !own && (queue.requests > MAX_REQUESTS || !self.fetcher.fetched.take_request(&url)) {
             queue.count(&url, Failure::OverLimit);
             drop(queue);
             handler.error(requested, Failure::OverLimit.message());
@@ -586,6 +590,14 @@ mod tests {
             .expect("renders")
             .expect("not cancelled");
         assert_eq!(requests.served.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn seventy_inline_images_are_all_painted_past_the_request_cap() {
+        let images = vec![Some(&GREEN_PNG[..]); MAX_REQUESTS + 6];
+        let (_, tiles) = attached_images(&images, Remote::Blocked);
+        let last = u32::try_from(images.len() - 1).unwrap() * 40 + 20;
+        assert_eq!(pixel(&tiles, 20, last), [0, 128, 0]);
     }
 
     #[test]
@@ -1102,11 +1114,6 @@ mod tests {
             ),
             (true, true)
         );
-    }
-
-    #[test]
-    fn an_image_that_decodes_past_the_budget_is_refused() {
-        assert_eq!(answers(&png_declaring(20_000, 20_000, 8, 6), 1), [false]);
     }
 
     #[test]

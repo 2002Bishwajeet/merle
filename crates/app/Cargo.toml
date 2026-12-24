@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -18,6 +18,11 @@ driver = ["gpui-kit/test-support", "dep:fixture", "mail-smtp/testing"]
 [dependencies]
 # Tray and notification threads hand their events to the UI thread.
 async-channel = "2"
+# Checks a downloaded update's minisign signature (with minisign-verify) again before installing it.
+base64 = "0.22"
+# Updates from GitHub Releases (#273): reads the release manifest, downloads and verifies the package,
+# and installs it on restart.
+cargo-packager-updater = "0.2"
 dirs = "6"
 engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
@@ -28,13 +33,15 @@ hickory-resolver = "0.26"
 # GPUI's `RenderImage` is built from `image` frames; GPUI itself already depends on it, with
 # these formats.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Punycode for the domains in the approval card.
+idna = "1"
 imap = { path = "../imap" }
 # Scaled JPEG decoding for attachment previews (`src/thumbnail.rs`).
 jpeg-decoder = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-keyring = "4"
-keyring-core = "1"
 log = "0.4"
+# The version cargo-packager-updater verifies with.
+minisign-verify = "0.2"
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-render = { path = "../render" }
@@ -44,6 +51,8 @@ mail-store = { path = "../store" }
 # Row-by-row PNG decoding for attachment previews; the version `image` already builds.
 png = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Reads the update manifest once its signature checks out (src/update.rs).
+serde_json = "1"
 # Private directories for attachments handed to the system's default app, and the file a save
 # downloads to before it replaces the chosen one.
 tempfile = "3"
@@ -54,23 +63,43 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # `async-io`, not ksni's default `tokio`: that would switch zbus to tokio for GPUI's accesskit and
 # notify-rust too, which then panic on threads without a tokio runtime (Aviary, Cargo.toml).
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
-# The version GPUI already builds; its zbus 6 also closes a notification by id.
-notify-rust = "4.19"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
+[target.'cfg(windows)'.dependencies]
+# The pipe a second launch opens to bring up the running instance's window.
+tokio = { version = "1", features = ["net"] }
+# The notification-area icon and its menu (muda, re-exported).
+tray-icon = { version = "0.28", default-features = false }
+# Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows-registry = "0.6"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# D-Bus on Linux, whose zbus 6 (the version GPUI already builds) also closes a notification by id;
+# the notification centre on macOS.
+notify-rust = "4.19"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system's About panel, with the AppKit bindings GPUI already builds.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString"] }
+
 [dev-dependencies]
-base64 = "0.22"
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 # The end-to-end test of an agent's send (tests/fixture_agent_send.rs) runs the MCP server and a
 # client in-process; the app itself never depends on it (ADR-0006).
 mail-mcp = { path = "../mcp" }
+mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }
+mail-store = { path = "../store", features = ["testing"] }
+# Signs test updates with a key pair made in the test (src/update.rs); never a release key.
+minisign = "0.7"
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-io"] }
-serde_json = "1"
 tempfile = "3"
 # Reads the bundled fonts' own names and advances, to check what the text system resolves; the
 # version and features Blitz already builds.
@@ -79,3 +108,39 @@ tokio = { version = "1", features = ["io-util", "rt"] }
 
 [lints]
 workspace = true
+
+# Installers, built by scripts/release/package.sh (docs/RELEASING.md). Paths are relative to this crate.
+[package.metadata.packager]
+product-name = "Merle"
+identifier = "io.github.2002bishwajeet.merle"
+description = "A desktop email client with OpenPGP and an MCP server for agents"
+long-description = """\
+A desktop email client written in Rust, with IMAP and SMTP, OpenPGP, an encrypted local store with \
+instant search, and an MCP server (merle-mcp) so agents can use your mail with your permission."""
+homepage = "https://github.com/2002Bishwajeet/merle"
+authors = ["Merle contributors"]
+publisher = "Merle"
+category = "Productivity"
+# The MCP server ships beside the app, so agents find `merle-mcp` where Merle is installed.
+binaries = [{ path = "merle", main = true }, { path = "merle-mcp" }]
+icons = [
+  "../../packaging/icons/merle-*.png",
+  "../../packaging/icons/merle.icns",
+]
+
+[package.metadata.packager.deb]
+desktop-template = "../../packaging/linux/merle.desktop"
+section = "mail"
+# What `merle` links, plus what GPUI loads at run time (Vulkan, Wayland).
+depends = [
+  "libfontconfig1",
+  "libfreetype6",
+  "libvulkan1",
+  "libwayland-client0",
+  "libxcb1",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+]
+
+[package.metadata.packager.nsis]
+installer-icon = "../../packaging/icons/merle.ico"

@@ -3,14 +3,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, SmtpServer, StoreMode, SyncState, ThreadId,
-    TlsMode, Uid, UidValidity, WantedBody,
+    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
+    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::outbox::queued_on;
-use crate::{Error, Result, Store, contacts, thread};
+use crate::parts::section;
+use crate::places::encoding_name;
+use crate::settings::AGENTS;
+use crate::{Error, Result, Store, contacts, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
 /// `modseq` are that copy's.
@@ -25,27 +28,54 @@ pub struct StoredMessage {
     pub flags: Flags,
     pub modseq: Option<ModSeq>,
     pub envelope: Envelope,
+    /// The start of its text, on one line, for the message list; empty until its body is stored.
+    pub snippet: String,
+}
+
+#[cfg(any(test, feature = "testing"))]
+static BODIES_LOADED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many stored bodies this process has loaded whole, so a test can tell reading a part by
+/// its place from loading the message it is in.
+#[cfg(any(test, feature = "testing"))]
+pub fn bodies_loaded() -> usize {
+    BODIES_LOADED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs";
+    m.in_reply_to, m.refs, m.snippet";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
 
-pub(crate) const MAILBOX_COLUMNS: &str =
-    "b.id, b.name, b.delimiter, b.role, b.uid_validity, b.uid_next, b.message_count, b.highest_modseq";
+pub(crate) const MAILBOX_COLUMNS: &str = "b.id, b.name, b.delimiter, b.role, b.uid_validity, b.uid_next, \
+    IIF((SELECT protocol FROM accounts WHERE id = b.account_id) = 'pop3', \
+        (SELECT count(*) FROM mailbox_messages WHERE mailbox_id = b.id), b.message_count), \
+    b.highest_modseq";
 
 impl Store {
-    /// Inserts or replaces the account and its identities.
+    /// Inserts or replaces the account and its identities. A POP3 account gets its local
+    /// mailboxes. An account new to the store while agent access is on starts hidden from agents.
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
+        let hide_from_agents: bool = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
+             AND EXISTS (SELECT 1 FROM settings WHERE name = ?2 AND value = '1')",
+            params![account.id.0, AGENTS],
+            |row| row.get(0),
+        )?;
+        let (protocol, delete_after_days) = match account.protocol {
+            Protocol::Imap => ("imap", None),
+            Protocol::Pop3 { delete_after_days } => ("pop3", delete_after_days),
+        };
         tx.execute(
             "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
-             smtp_username) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             smtp_username, protocol, pop3_delete_after_days, oauth)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (id) DO UPDATE SET host = ?2, port = ?3, tls = ?4, username = ?5, name = ?6,
-             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10",
+             smtp_host = ?7, smtp_port = ?8, smtp_tls = ?9, smtp_username = ?10, protocol = ?11,
+             pop3_delete_after_days = ?12, oauth = ?13",
             params![
                 account.id.0,
                 account.host,
@@ -56,9 +86,21 @@ impl Store {
                 account.smtp.host,
                 account.smtp.port,
                 tls_name(account.smtp.tls),
-                account.smtp.username
+                account.smtp.username,
+                protocol,
+                delete_after_days,
+                account.oauth.map(Provider::key),
             ],
         )?;
+        if hide_from_agents {
+            tx.execute(
+                "INSERT INTO agent_accounts (account_id, hidden, decrypt) VALUES (?1, TRUE, FALSE)",
+                [account.id.0],
+            )?;
+        }
+        if matches!(account.protocol, Protocol::Pop3 { .. }) {
+            pop3::create_local_mailboxes(&tx, account.id)?;
+        }
         tx.execute("DELETE FROM identities WHERE account_id = ?1", [account.id.0])?;
         let default = account.identities.default_identity();
         for (position, identity) in account.identities.all().iter().enumerate() {
@@ -88,10 +130,16 @@ impl Store {
              FROM identities WHERE account_id = ?1 ORDER BY position",
         )?;
         let mut accounts = self.conn.prepare(
-            "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username
-             FROM accounts ORDER BY id",
+            "SELECT id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls, smtp_username,
+             protocol, pop3_delete_after_days, oauth FROM accounts ORDER BY id",
         )?;
         let rows = accounts.query_map([], |row| {
+            let protocol = match row.get_ref(10)?.as_str()? {
+                "pop3" => Protocol::Pop3 {
+                    delete_after_days: row.get(11)?,
+                },
+                _ => Protocol::Imap,
+            };
             Ok((
                 (
                     AccountId(row.get(0)?),
@@ -107,12 +155,23 @@ impl Store {
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
                 ),
+                (protocol, row.get::<_, Option<String>>(12)?),
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let ((id, host, port, tls, username, name), (smtp_host, smtp_port, smtp_tls, smtp_username)) =
-                row?;
+            let (
+                (id, host, port, tls, username, name),
+                (smtp_host, smtp_port, smtp_tls, smtp_username),
+                (protocol, oauth),
+            ) = row?;
+            let oauth = match oauth.as_deref() {
+                None => None,
+                Some(key) => Some(
+                    Provider::from_key(key)
+                        .ok_or_else(|| Error::Database(format!("account {} signs in with {key}", id.0)))?,
+                ),
+            };
             let mut list = identities.query_map([id.0], |row| {
                 let reply_to = match row.get::<_, Option<String>>(3)? {
                     Some(email) => Some(Address {
@@ -147,6 +206,7 @@ impl Store {
             result.push(Account {
                 id,
                 name,
+                protocol,
                 host,
                 port,
                 tls: parse_tls(&tls)?,
@@ -158,6 +218,7 @@ impl Store {
                     username: smtp_username,
                 },
                 identities: all,
+                oauth,
             });
         }
         Ok(result)
@@ -250,7 +311,8 @@ impl Store {
             if let Action::Move { messages, .. }
             | Action::Delete { messages }
             | Action::Trash { messages }
-            | Action::Archive { messages } = action
+            | Action::Archive { messages }
+            | Action::Junk { messages, .. } = action
             {
                 uids.extend(messages.uids);
             }
@@ -260,7 +322,8 @@ impl Store {
         Ok(uids)
     }
 
-    pub(crate) fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
+    /// The UID below which `mailbox`'s older messages are still to be fetched; `None` when none are.
+    pub fn history_below(&self, mailbox: MailboxId) -> Result<Option<Uid>> {
         let below: Option<u32> = self.conn.query_row(
             "SELECT history_below FROM mailboxes WHERE id = ?1",
             [mailbox.0],
@@ -277,6 +340,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn full_compare_owed(&self, mailbox: MailboxId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT full_compare_owed FROM mailboxes WHERE id = ?1",
+            [mailbox.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn set_full_compare_owed(&mut self, mailbox: MailboxId, owed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE mailboxes SET full_compare_owed = ?2 WHERE id = ?1",
+            params![mailbox.0, owed],
+        )?;
+        Ok(())
+    }
+
     /// Records whether the server keeps keywords a client makes up in `mailbox`; until told
     /// otherwise the store assumes it does.
     pub fn set_keywords_allowed(&mut self, mailbox: MailboxId, allowed: bool) -> Result<()> {
@@ -288,8 +367,9 @@ impl Store {
     }
 
     /// Sets the flags of the stored copies among `updates`, with the flag changes still queued
-    /// for them made again on top; other UIDs are skipped.
-    pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<()> {
+    /// for them made again on top; other UIDs are skipped. Returns the UIDs of the copies that
+    /// were unread and not deleted, and are now read or deleted.
+    pub fn update_flags(&mut self, mailbox: MailboxId, updates: &[FlagUpdate]) -> Result<Vec<Uid>> {
         let tx = self.write()?;
         let queued = queued_on(&tx, mailbox)?;
         let mut changes: HashMap<Uid, Vec<(StoreMode, &Flags)>> = HashMap::new();
@@ -305,15 +385,25 @@ impl Store {
                 }
             }
         }
+        let mut gone = Vec::new();
+        let mut unread = tx.prepare_cached(&format!(
+            "SELECT 1 FROM mailbox_messages
+             WHERE mailbox_id = ?1 AND uid = ?2 AND flags & {} = 0",
+            SEEN | DELETED
+        ))?;
         for update in updates {
             let mut flags = update.flags.clone();
             for &(mode, change) in changes.get(&update.uid).into_iter().flatten() {
                 flags.apply(mode, change);
             }
+            if (flags.seen || flags.deleted) && unread.exists(params![mailbox.0, update.uid.get()])? {
+                gone.push(update.uid);
+            }
             set_flags(&tx, mailbox, update.uid, &flags, update.modseq)?;
         }
+        drop(unread);
         tx.commit()?;
-        Ok(())
+        Ok(gone)
     }
 
     /// Takes `uids` out of `mailbox`, and deletes every message left in no mailbox.
@@ -356,49 +446,20 @@ impl Store {
         mailbox: MailboxId,
         messages: &[MessageSummary],
     ) -> Result<Vec<MessageId>> {
+        Ok(self.add_copies(mailbox, messages)?.0)
+    }
+
+    /// [`Store::add_messages`], with the UIDs among `messages` that replaced the copy a queued
+    /// move put in the mailbox.
+    pub(crate) fn add_copies(
+        &mut self,
+        mailbox: MailboxId,
+        messages: &[MessageSummary],
+    ) -> Result<(Vec<MessageId>, Vec<Uid>)> {
         let tx = self.write()?;
-        let (account, role) = tx.query_row(
-            "SELECT account_id, role FROM mailboxes WHERE id = ?1",
-            [mailbox.0],
-            |row| {
-                let role: Option<String> = row.get(1)?;
-                Ok((AccountId(row.get(0)?), role.as_deref().and_then(parse_role)))
-            },
-        )?;
-        let mut ids = Vec::with_capacity(messages.len());
-        for message in messages {
-            let envelope = &message.envelope;
-            if let Some(id) = copy_at(&tx, mailbox, message.uid)? {
-                ids.push(MessageId(id));
-                continue;
-            }
-            let id = match existing(&tx, account, envelope)? {
-                Some(id) => {
-                    tx.prepare_cached(
-                        "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2
-                         AND uid IS NULL",
-                    )?
-                    .execute(params![mailbox.0, id])?;
-                    id
-                }
-                None => {
-                    let id = insert_message(&tx, account, envelope)?;
-                    thread::assign(&tx, account, id, envelope)?;
-                    let mut add_ref =
-                        tx.prepare_cached("INSERT INTO message_refs (message_id, ref) VALUES (?1, ?2)")?;
-                    for reference in envelope.in_reply_to.iter().chain(&envelope.references) {
-                        add_ref.execute(params![id, reference])?;
-                    }
-                    index(&tx, id, envelope, "")?;
-                    id
-                }
-            };
-            contacts::record_envelope(&tx, role, envelope)?;
-            insert_copy(&tx, id, mailbox, message)?;
-            ids.push(MessageId(id));
-        }
+        let copies = add_messages(&tx, mailbox, messages)?;
         tx.commit()?;
-        Ok(ids)
+        Ok(copies)
     }
 
     pub fn message(&self, id: MessageId) -> Result<Option<StoredMessage>> {
@@ -447,13 +508,111 @@ impl Store {
     /// Stores the raw message compressed and indexes `text`, its readable body, as a message
     /// without attachments.
     pub fn set_body(&mut self, id: MessageId, raw: &[u8], text: &str) -> Result<()> {
-        self.write_body(id, raw, text, &[], true)
+        self.write_body(id, raw, text, &[], false, true)
+    }
+
+    /// Whether bodies stored before messages had a snippet may still lack one, for
+    /// [`Store::fill_owed_snippets`] to fill.
+    pub fn owes_snippets(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM settings WHERE name = ?1", [SNIPPETS_OWED], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// Fills the snippets of up to `limit` messages whose bodies were stored before messages had
+    /// one (#252), decompressing and parsing one body at a time, and answers how many it went
+    /// through; a body that does not inflate keeps no snippet. Store open only marks them owed,
+    /// since parsing every stored body there would hold up the first open after an upgrade: call
+    /// this off the UI thread until it answers fewer than `limit`. Other connections can write
+    /// while it parses; pause between calls so that they also get in between its own writes.
+    pub fn fill_owed_snippets(&mut self, limit: usize) -> Result<usize> {
+        self.fill_owed_snippets_with(limit, |raw| snippet(&mail_mime::parse(raw).agent_text().text))
+    }
+
+    pub(crate) fn fill_owed_snippets_with(
+        &mut self,
+        limit: usize,
+        mut snippet_of: impl FnMut(&[u8]) -> String,
+    ) -> Result<usize> {
+        let after: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [SNIPPETS_OWED],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
+            return Ok(0);
+        };
+        let ids: Vec<u64> = self
+            .conn
+            .prepare(
+                "SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id
+                 WHERE m.id > ?1 AND m.snippet = '' ORDER BY m.id LIMIT ?2",
+            )?
+            .query_map(params![after, limit], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut snippets = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let compressed: Option<Vec<u8>> = self
+                .conn
+                .prepare_cached("SELECT raw FROM bodies WHERE message_id = ?1")?
+                .query_row([id], |row| row.get(0))
+                .optional()?;
+            let raw = compressed.and_then(|raw| miniz_oxide::inflate::decompress_to_vec(&raw).ok());
+            if let Some(raw) = raw {
+                snippets.push((id, snippet_of(&raw)));
+            }
+        }
+
+        let tx = self.write()?;
+        {
+            let mut write = tx.prepare(
+                "UPDATE messages SET snippet = ?2 WHERE id = ?1 AND snippet = ''
+                 AND EXISTS (SELECT 1 FROM bodies WHERE message_id = ?1)",
+            )?;
+            for (id, snippet) in &snippets {
+                write.execute(params![id, snippet])?;
+            }
+        }
+        match ids.last() {
+            Some(last) if ids.len() == limit => {
+                tx.execute(
+                    "UPDATE settings SET value = ?2 WHERE name = ?1",
+                    params![SNIPPETS_OWED, last.to_string()],
+                )?;
+            }
+            _ => {
+                tx.execute("DELETE FROM settings WHERE name = ?1", [SNIPPETS_OWED])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Forgets every snippet and marks them owed, as in a store from before messages had one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn forget_snippets(&mut self) -> Result<()> {
+        self.conn.execute("UPDATE messages SET snippet = ''", [])?;
+        mark_snippets_owed(&self.conn)
     }
 
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
-        self.write_body(id, raw, &parsed.agent_text().text, &parsed.attachments, true)
+        self.write_body(
+            id,
+            raw,
+            &parsed.agent_text().text,
+            &parsed.attachments,
+            parsed.is_encrypted(),
+            true,
+        )
     }
 
     /// Stores `readable`, the message without its attachments, indexes its text and lists its
@@ -465,6 +624,7 @@ impl Store {
             readable,
             &parsed.agent_text().text,
             &parsed.attachments,
+            parsed.is_encrypted(),
             false,
         )
     }
@@ -475,46 +635,24 @@ impl Store {
         body: &[u8],
         text: &str,
         attachments: &[Attachment],
+        sealed: bool,
         complete: bool,
     ) -> Result<()> {
         let tx = self.write()?;
-        let message = load(&tx, id)?.ok_or(Error::NoSuchMessage(id.0))?;
-        let written = tx.execute(
-            "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, ?3)
-             ON CONFLICT (message_id) DO UPDATE SET raw = ?2, complete = ?3 WHERE ?3 OR NOT complete",
-            params![id.0, miniz_oxide::deflate::compress_to_vec(body, 6), complete],
-        )?;
-        if written > 0 {
-            tx.execute(
-                "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL
-                 WHERE id = ?1",
-                [id.0],
-            )?;
-            index(&tx, id.0, &message.envelope, text)?;
-            list_attachments(&tx, id, attachments)?;
-        }
+        write_body(&tx, id, body, text, attachments, sealed, complete)?;
         tx.commit()?;
         Ok(())
     }
 
     /// The stored message to read: the raw message, or the message without its attachments.
     pub fn body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1")
+        inflated_body(&self.conn, id)
     }
 
     /// The raw message, if it is stored whole.
     pub fn source(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1 AND complete")
-    }
-
-    fn stored_body(&self, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
-        let compressed: Option<Vec<u8>> = self.conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
-        compressed
-            .map(|data| {
-                miniz_oxide::inflate::decompress_to_vec(&data)
-                    .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
-            })
-            .transpose()
+        let sql = "SELECT raw FROM bodies WHERE message_id = ?1 AND complete";
+        inflated(&self.conn, id, sql)
     }
 
     /// Up to `limit` messages of `mailbox` without a body whose next background fetch is due at
@@ -552,25 +690,190 @@ impl Store {
     }
 }
 
-fn list_attachments(tx: &Transaction, id: MessageId, attachments: &[Attachment]) -> Result<()> {
+/// [`Store::body`], in a transaction or out of one.
+pub(crate) fn inflated_body(conn: &Connection, id: MessageId) -> Result<Option<Vec<u8>>> {
+    inflated(conn, id, "SELECT raw FROM bodies WHERE message_id = ?1")
+}
+
+fn inflated(conn: &Connection, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
+    #[cfg(any(test, feature = "testing"))]
+    BODIES_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let compressed: Option<Vec<u8>> = conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
+    compressed
+        .map(|data| {
+            miniz_oxide::inflate::decompress_to_vec(&data)
+                .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
+        })
+        .transpose()
+}
+
+/// Lists the `attachments` of message `id` in place of those listed before, with where each
+/// sits; `sealed` when the message is encrypted.
+pub(crate) fn list_attachments(
+    tx: &Transaction,
+    id: MessageId,
+    attachments: &[Attachment],
+    sealed: bool,
+) -> Result<()> {
     tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id.0])?;
     for (position, attachment) in (1..).zip(attachments) {
+        let body = attachment.stored.then_some(&attachment.body);
         tx.execute(
-            "INSERT INTO attachments (message_id, part, filename, mime_type, size)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding,
+                 sealed, body_start, body_end, charset)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id.0,
                 position.to_string(),
                 attachment.name,
                 attachment.content_type,
-                attachment.size
+                attachment.size,
+                section(&attachment.part),
+                encoding_name(attachment.encoding),
+                sealed,
+                body.map(|range| range.start),
+                body.map(|range| range.end),
+                attachment.charset,
             ],
         )?;
     }
     Ok(())
 }
 
-fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
+fn add_messages(
+    tx: &Transaction,
+    mailbox: MailboxId,
+    messages: &[MessageSummary],
+) -> Result<(Vec<MessageId>, Vec<Uid>)> {
+    let (account, role) = owner(tx, mailbox)?;
+    let mut ids = Vec::with_capacity(messages.len());
+    let mut moved = Vec::new();
+    for message in messages {
+        let envelope = &message.envelope;
+        if let Some(id) = copy_at(tx, mailbox, message.uid)? {
+            ids.push(MessageId(id));
+            continue;
+        }
+        let (id, settles_move) = match existing(tx, account, envelope)? {
+            Some(id) => {
+                let placeholders = tx
+                    .prepare_cached(
+                        "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2
+                         AND uid IS NULL",
+                    )?
+                    .execute(params![mailbox.0, id])?;
+                (id, placeholders > 0)
+            }
+            None => (new_message(tx, account, envelope)?, false),
+        };
+        if settles_move {
+            moved.push(message.uid);
+        } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
+            junk_due(tx, mailbox, message.uid, id)?;
+        }
+        contacts::record_envelope(tx, role, envelope)?;
+        insert_copy(tx, id, mailbox, message)?;
+        ids.push(MessageId(id));
+    }
+    Ok((ids, moved))
+}
+
+/// Leaves the message arriving as `uid` in the Inbox `mailbox` for the junk filter, unless it is
+/// history, mail that was there before the account was, or was judged already: by the filter, by
+/// the user, or by whoever filed it in Junk.
+fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
+    if in_junk(tx, id)? {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND junk_due IS NULL
+         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1)
+         AND EXISTS (SELECT 1 FROM mailboxes
+             WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
+    )?
+    .execute(params![id, mailbox.0, uid.get()])?;
+    Ok(())
+}
+
+fn in_junk(tx: &Transaction, id: u64) -> Result<bool> {
+    let mut mailboxes = tx.prepare_cached(
+        "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1",
+    )?;
+    let mut rows = mailboxes.query([id])?;
+    while let Some(row) = rows.next()? {
+        let (name, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if holds_junk(&name, role.as_deref().and_then(parse_role)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Stores `message` in `mailbox` as a message of its own, even when the account has another with
+/// its Message-ID: a local copy is all there is of it, so it must not replace another's body.
+pub(crate) fn add_own_message(
+    tx: &Transaction,
+    mailbox: MailboxId,
+    message: &MessageSummary,
+) -> Result<MessageId> {
+    let (account, role) = owner(tx, mailbox)?;
+    let id = new_message(tx, account, &message.envelope)?;
+    contacts::record_envelope(tx, role, &message.envelope)?;
+    insert_copy(tx, id, mailbox, message)?;
+    Ok(MessageId(id))
+}
+
+fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, Option<MailboxRole>)> {
+    Ok(tx.query_row(
+        "SELECT account_id, role FROM mailboxes WHERE id = ?1",
+        [mailbox.0],
+        |row| {
+            let role: Option<String> = row.get(1)?;
+            Ok((AccountId(row.get(0)?), role.as_deref().and_then(parse_role)))
+        },
+    )?)
+}
+
+fn new_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result<u64> {
+    let id = insert_message(tx, account, envelope)?;
+    thread::assign(tx, account, id, envelope)?;
+    let mut add_ref = tx.prepare_cached("INSERT INTO message_refs (message_id, ref) VALUES (?1, ?2)")?;
+    for reference in envelope.in_reply_to.iter().chain(&envelope.references) {
+        add_ref.execute(params![id, reference])?;
+    }
+    index(tx, id, envelope, "")?;
+    Ok(id)
+}
+
+pub(crate) fn write_body(
+    tx: &Transaction,
+    id: MessageId,
+    body: &[u8],
+    text: &str,
+    attachments: &[Attachment],
+    sealed: bool,
+    complete: bool,
+) -> Result<()> {
+    let message = load(tx, id)?.ok_or(Error::NoSuchMessage(id.0))?;
+    let written = tx.execute(
+        "INSERT INTO bodies (message_id, raw, complete) VALUES (?1, ?2, ?3)
+         ON CONFLICT (message_id) DO UPDATE SET raw = ?2, complete = ?3 WHERE ?3 OR NOT complete",
+        params![id.0, miniz_oxide::deflate::compress_to_vec(body, 6), complete],
+    )?;
+    if written > 0 {
+        tx.execute(
+            "UPDATE messages SET body_fetched = 1, body_failures = 0, body_retry_at = NULL,
+             snippet = ?2 WHERE id = ?1",
+            params![id.0, snippet(text)],
+        )?;
+        index(tx, id.0, &message.envelope, text)?;
+        list_attachments(tx, id, attachments, sealed)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
     Ok(conn
         .query_row(
             &format!("SELECT {MESSAGE_COLUMNS} FROM messages m {FIRST_COPY} WHERE m.id = ?1"),
@@ -769,10 +1072,58 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             references: refs.split_whitespace().map(String::from).collect(),
             bulk: false,
         },
+        snippet: row.get(16)?,
     })
 }
 
 pub(crate) const SEEN: u8 = 1;
+/// The most characters of a message's text a thread row carries as its snippet: more than one
+/// line of the widest message list shows.
+pub const SNIPPET_CHARS: usize = 140;
+
+/// The `settings` row naming the message after which bodies stored before messages had a snippet
+/// (#252) may still lack one. Opening a store from before then adds it; filling the last of them
+/// removes it.
+const SNIPPETS_OWED: &str = "snippets_owed";
+
+pub(crate) fn mark_snippets_owed(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
+        [SNIPPETS_OWED],
+    )?;
+    Ok(())
+}
+
+/// The start of `text` for the message list: its lines other than quoted ones and those that are
+/// only an image's or a link's text in brackets (a newsletter's logo), without the `#` an HTML
+/// heading becomes, on one line with runs of whitespace as one space.
+fn snippet(text: &str) -> String {
+    let words = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('>') && !(line.starts_with('[') && line.ends_with(']')))
+        .map(|line| {
+            let heading = line.trim_start_matches('#');
+            if heading.len() < line.len() && heading.starts_with(' ') {
+                heading
+            } else {
+                line
+            }
+        })
+        .flat_map(str::split_whitespace);
+    let mut snippet = String::new();
+    for word in words {
+        if !snippet.is_empty() {
+            snippet.push(' ');
+        }
+        snippet.push_str(word);
+        if snippet.len() >= SNIPPET_CHARS {
+            break;
+        }
+    }
+    snippet.chars().take(SNIPPET_CHARS).collect()
+}
+
 const ANSWERED: u8 = 2;
 pub(crate) const FLAGGED: u8 = 4;
 const DELETED: u8 = 8;
@@ -899,12 +1250,14 @@ mod tests {
         let account = Account {
             id: AccountId(1),
             name: None,
+            protocol: Protocol::Imap,
             host: "localhost".into(),
             port: 993,
             tls: TlsMode::Implicit,
             username: "a".into(),
             smtp: engine::SmtpServer::named_like("localhost", "a"),
             identities: Identities::new(identity),
+            oauth: None,
         };
         store.save_account(&account).unwrap();
         let inbox = Mailbox {
@@ -952,6 +1305,17 @@ mod tests {
             )
             .unwrap();
         assert!(stored < raw.len() / 10, "{stored} of {}", raw.len());
+    }
+
+    #[test]
+    fn search_results_carry_the_stored_snippet() {
+        let (_dir, mut store, _, id) = store_with_one_message();
+        store.set_body(id, b"raw", "Noon works for me.").unwrap();
+        let found = store
+            .search(&engine::Query::parse("noon"), crate::Order::Newest, 10)
+            .unwrap();
+        let snippets: Vec<&str> = found.messages.iter().map(|m| m.snippet.as_str()).collect();
+        assert_eq!(snippets, ["Noon works for me."]);
     }
 
     #[test]

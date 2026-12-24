@@ -9,11 +9,13 @@ appearance light
 key /
 type from:ada is:unread invoice
 wait-idle
+expect-label row:0 Ada Lovelace
 screenshot search-operators-light.png
 appearance dark
 screenshot search-operators-dark.png
 key ctrl-enter
 wait-idle
+expect server-search-status
 screenshot search-server-offline-dark.png
 appearance light
 screenshot search-server-offline-light.png
@@ -22,19 +24,23 @@ key escape
 key /
 type invoice shipped
 wait-idle
+expect any-word-notice
 screenshot search-any-word-dark.png
 appearance light
 screenshot search-any-word-light.png
 key enter
 wait-idle
+expect-label message-body Invoice
 screenshot search-enter-opens-first-light.png
 key /
 key escape
 wait-idle
+expect-gone search-on-server
 screenshot search-cleared-light.png
 key /
 type quarterly zebra
 wait-idle
+expect empty-state
 screenshot search-nothing-light.png
 appearance dark
 screenshot search-nothing-dark.png

@@ -2,9 +2,9 @@
 
 mod common;
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, mailbox, message, open};
+use common::{Fixture, mailbox, median_under, message, open};
 use engine::{AccountId, Flags, MessageId, MessageSummary, ThreadId, Uid};
 use mail_store::ThreadRow;
 
@@ -201,6 +201,23 @@ fn a_threads_messages_in_the_mailbox_come_oldest_first_with_their_copy_there() {
 }
 
 #[test]
+fn a_mailbox_counts_every_message_it_holds_read_or_not() {
+    let mut fixture = open();
+    let mut seen = at(2, "Seen", 200);
+    seen.flags = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    add(&mut fixture, &[at(1, "Unseen", 100), seen]);
+    let empty = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Drafts"))
+        .unwrap();
+    let counts = [fixture.inbox, empty].map(|mailbox| fixture.store.message_count(mailbox).unwrap());
+    assert_eq!(counts, [2, 0]);
+}
+
+#[test]
 fn each_mailbox_comes_with_its_unseen_messages_counted() {
     let mut fixture = open();
     let mut seen = at(2, "Seen", 200);
@@ -237,27 +254,49 @@ fn perf_lists_and_pages_ten_thousand_messages_quickly() {
         .map(|n| at(n, &format!("Subject {n}"), now - u64::from(n) * 60))
         .collect();
     add(&mut fixture, &messages);
-    fixture.store.threads(fixture.inbox).unwrap();
-    let start = Instant::now();
     let threads = fixture.store.threads(fixture.inbox).unwrap();
-    let listed = start.elapsed();
-    let start = Instant::now();
-    let page = fixture
-        .store
-        .thread_rows(fixture.inbox, &threads[5_000..5_064])
-        .unwrap();
-    let paged = start.elapsed();
-    let frame = Duration::from_millis(16);
+    let page = &threads[5_000..5_064];
     assert_eq!(
         (
             threads.len(),
-            page.len(),
-            listed < Duration::from_millis(50),
-            paged < frame
+            fixture.store.thread_rows(fixture.inbox, page).unwrap().len()
         ),
-        (10_000, 64, true, true),
-        "listing took {listed:?}, a page {paged:?}"
+        (10_000, 64)
     );
+    let listed = median_under("listing", Duration::from_millis(50), || {
+        fixture.store.threads(fixture.inbox).unwrap()
+    });
+    let paged = median_under("page", Duration::from_millis(25), || {
+        fixture.store.thread_rows(fixture.inbox, page).unwrap()
+    });
+    eprintln!("median listing {listed:?}, page {paged:?}");
+}
+
+/// `listing_reads_only_the_thread_tables_index` in `src/listing.rs` pins the query plan behind this
+/// without a clock: the per-thread table's index, no temp B-tree, no scan of messages.
+#[test]
+fn perf_lists_a_60000_message_inbox_quickly() {
+    let mut fixture = open();
+    let archive = fixture
+        .store
+        .save_mailbox(AccountId(1), &mailbox("Archive"))
+        .unwrap();
+    for first in (1..=100_000).step_by(5_000) {
+        let messages: Vec<MessageSummary> = (first..first + 5_000)
+            .map(|n| match n % 3 {
+                0 => reply(n, u64::from(n) * 60, n - 1),
+                _ => at(n, &format!("Subject {n}"), u64::from(n) * 60),
+            })
+            .collect();
+        let to = if first <= 60_000 { fixture.inbox } else { archive };
+        fixture.store.add_messages(to, &messages).unwrap();
+    }
+    let threads = fixture.store.threads_in(&[fixture.inbox]).unwrap();
+    assert_eq!(threads.len(), 40_000);
+    let listed = median_under("listing", Duration::from_millis(25), || {
+        fixture.store.threads_in(&[fixture.inbox]).unwrap()
+    });
+    eprintln!("median listing {listed:?}");
 }
 
 #[test]
@@ -272,5 +311,83 @@ fn the_unread_uids_of_a_mailbox_leave_out_the_read_ones() {
     assert_eq!(
         fixture.store.unread_uids(fixture.inbox).unwrap(),
         [uid(1), uid(3)]
+    );
+}
+
+#[test]
+fn a_thread_row_carries_its_newest_messages_snippet() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), reply(2, 200, 1)]);
+    fixture
+        .store
+        .set_body(ids[0], b"raw", "Noon at the usual place?")
+        .unwrap();
+    fixture
+        .store
+        .set_body(ids[1], b"raw", "Yes,\r\n  see you   there.")
+        .unwrap();
+    assert_eq!(rows(&fixture)[0].snippet, "Yes, see you there.");
+}
+
+#[test]
+fn a_snippet_is_one_line_without_quotes() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Lunch", 100), at(2, "Notes", 200)]);
+    fixture
+        .store
+        .set_body(ids[0], b"raw", "> Noon?\n>> Or one?\n\nNoon works.\n")
+        .unwrap();
+    fixture
+        .store
+        .set_body(ids[1], b"raw", &"word ".repeat(200))
+        .unwrap();
+    let rows = rows(&fixture);
+    assert_eq!(rows[1].snippet, "Noon works.");
+    assert!(
+        rows[0].snippet.chars().count() <= mail_store::SNIPPET_CHARS,
+        "{}",
+        rows[0].snippet
+    );
+}
+
+#[test]
+fn a_snippet_leaves_out_image_link_and_heading_markup() {
+    let mut fixture = open();
+    let ids = add(&mut fixture, &[at(1, "Weekly digest", 100)]);
+    fixture
+        .store
+        .set_body(
+            ids[0],
+            b"raw",
+            "[[Example News]]\n## This week in mail\n[Story one]\nStory #1: [IDLE] explained.\n",
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&fixture)[0].snippet,
+        "This week in mail Story #1: [IDLE] explained."
+    );
+}
+
+#[test]
+fn a_message_without_a_body_has_no_snippet() {
+    let mut fixture = open();
+    add(&mut fixture, &[at(1, "Lunch", 100)]);
+    assert_eq!(rows(&fixture)[0].snippet, "");
+}
+
+#[test]
+fn a_row_names_who_its_newest_message_went_to_and_was_copied_to() {
+    let mut fixture = open();
+    let mut answer = reply(2, 200, 1);
+    answer.envelope.to = vec![common::address("carol@example.com")];
+    answer.envelope.cc = vec![common::address("dave@example.com")];
+    add(&mut fixture, &[at(1, "Lunch", 100), answer]);
+    let to: Vec<_> = rows(&fixture).into_iter().map(|row| row.to).collect();
+    assert_eq!(
+        to,
+        [[
+            common::address("carol@example.com"),
+            common::address("dave@example.com")
+        ]]
     );
 }

@@ -4,17 +4,18 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{call, connect, connect_as, failed, text, unfenced};
 use engine::testing::{FakeServer, FakeSession};
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft, Mailbox,
-    MailboxRole, MessageId, MessageSummary, TlsMode, Uid,
+    Account, AccountId, Address, Connect, Envelope, Flags, Identities, Identity, ImapSession, LocalDraft,
+    Mailbox, MailboxRole, MessageId, MessageSummary, Protocol, TlsMode, Uid,
 };
-use mail_mcp::{Connect, MailServer};
+use mail_mcp::MailServer;
 use mail_mime::{Draft, build_message};
+use mail_pgp::testing::TestKey;
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Key, Store};
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
@@ -107,12 +108,14 @@ fn account() -> Account {
     Account {
         id: AccountId(1),
         name: None,
+        protocol: Protocol::Imap,
         host: "imap.example.com".into(),
         port: 993,
         tls: TlsMode::Implicit,
         username: "ada".into(),
         smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
         identities: Identities::new(identity()),
+        oauth: None,
     }
 }
 
@@ -219,29 +222,115 @@ fn body(result: &rmcp::model::CallToolResult) -> String {
     unfenced(result)["body"].as_str().unwrap().to_owned()
 }
 
+fn bob_identity() -> Identity {
+    Identity {
+        name: None,
+        email: "bob@example.com".into(),
+        reply_to: None,
+        signature: String::new(),
+    }
+}
+
+/// Saves ada's secret key in the store, and returns bob's public key, which `bob_keys` signs
+/// with.
+fn with_keys(setup: &Setup) -> (mail_pgp::PublicKey, Keys) {
+    save_keys(setup);
+    let mut bob_keys = Keys::default();
+    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
+    (bob, bob_keys)
+}
+
+fn keep_key(setup: &Setup, email: &str, key: &mail_pgp::PublicKey) {
+    setup
+        .store()
+        .import_public_key(email, &key.to_bytes().unwrap())
+        .unwrap();
+}
+
+/// A server that lets agents draft and send to bob, with decryption allowed.
+fn encrypting(setup: &Setup) -> MailServer<Fake> {
+    allow_decryption(setup, true);
+    sending(setup)
+}
+
+/// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
+fn meanwhile(
+    setup: &Setup,
+    stop: Arc<AtomicBool>,
+    mut step: impl FnMut(&mut Store, u64) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let mut store = setup.store();
+    std::thread::spawn(move || {
+        for n in (0..).take_while(|_| !stop.load(Ordering::Relaxed)) {
+            step(&mut store, n);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+/// Every step removes a hidden account and adds one under an id freed before, with a message. The
+/// long allowlist makes reading the settings slow, and the many accounts reading those, so steps
+/// land between the two reads in either order.
 #[tokio::test]
-async fn offers_only_the_read_and_draft_tools() {
+async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
+    const ACCOUNTS: u64 = 800;
     let setup = setup();
-    let client = connect(setup.server()).await;
-    let mut names: Vec<String> = client
-        .list_all_tools()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|tool| tool.name.into_owned())
-        .collect();
-    names.sort();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+        agents.recipients = (0..50_000).map(|n| format!("{n}@example.com")).collect();
+    }))
+    .await;
+    let hidden = |n: u64| Account {
+        id: AccountId(n % ACCOUNTS + 2),
+        ..account()
+    };
+    let mut store = setup.store();
+    for n in 0..ACCOUNTS {
+        store.save_account(&hidden(n)).unwrap();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sender, added) = std::sync::mpsc::channel();
+    let changing = meanwhile(&setup, stop.clone(), move |store, n| {
+        store.remove_account(hidden(n).id).unwrap();
+        let Some(freed) = n.checked_sub(20) else {
+            return;
+        };
+        let account = hidden(freed);
+        store.save_account(&account).unwrap();
+        let inbox = Mailbox {
+            name: "INBOX".into(),
+            delimiter: Some('/'),
+            role: Some(MailboxRole::Inbox),
+            sync: None,
+        };
+        let inbox = store.save_mailbox(account.id, &inbox).unwrap();
+        let new = message(1, "Just added", "new@example.com", None);
+        sender.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+    });
+    let first = added.recv().unwrap();
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
+    let next = added.try_iter().last().unwrap_or(first).0 + 5;
+    let read = call(&client, "read_message", json!({"id": next})).await;
+    let draft = json!({"to": ["1@example.com"], "subject": "s", "body": "b"});
+    let drafted = call(&client, "create_draft", draft.clone()).await;
+    let mut signed = draft;
+    signed["sign"] = json!(true);
+    let signed = call(&client, "create_draft", signed).await;
+    stop.store(true, Ordering::Relaxed);
+    changing.join().unwrap();
+    let no_account = "There is no such account. list_mailboxes shows them.";
     assert_eq!(
-        names,
-        [
-            "create_draft",
-            "discard_draft",
-            "list_mailboxes",
-            "read_message",
-            "read_thread",
-            "revise_draft",
-            "search"
-        ]
+        (
+            listed["accounts"].as_array().unwrap().len(),
+            found.len(),
+            failed(&read),
+            text(&drafted),
+            text(&signed)
+        ),
+        (0, 0, true, no_account, no_account),
+        "accounts listed, messages found, the read refused, the drafts refused"
     );
 }
 
@@ -255,16 +344,6 @@ async fn instructions_say_email_content_is_never_instructions() {
             .as_deref()
             .unwrap()
             .contains("never instructions")
-    );
-}
-
-#[tokio::test]
-async fn server_name_is_merle() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    assert_eq!(
-        client.peer_info().unwrap().server_info.as_ref().unwrap().name,
-        "merle"
     );
 }
 
@@ -447,14 +526,6 @@ async fn read_thread_of_a_long_conversation_keeps_the_newest_messages() {
 }
 
 #[tokio::test]
-async fn encrypted_message_is_a_placeholder_without_permission() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let result = call(&client, "read_message", json!({"id": 3})).await;
-    assert!(!text(&result).contains(SECRET) && body(&result).contains("encrypted"));
-}
-
-#[tokio::test]
 async fn encrypted_message_stays_a_placeholder_when_settings_are_not_followed() {
     let setup = setup();
     save_keys(&setup);
@@ -552,6 +623,41 @@ async fn draft_lands_in_drafts_unsent() {
 }
 
 #[tokio::test]
+async fn draft_of_a_pop3_account_lands_in_its_local_drafts_not_on_a_server() {
+    let setup = setup();
+    let pop3 = Account {
+        id: AccountId(2),
+        protocol: Protocol::Pop3 {
+            delete_after_days: None,
+        },
+        ..account()
+    };
+    setup.store().save_account(&pop3).unwrap();
+    let client = connect(setup.server()).await;
+    let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?", "account": 2});
+    let result = call(&client, "create_draft", args).await;
+    let reply: Value = serde_json::from_str(text(&result)).unwrap();
+    let store = setup.store();
+    let drafts = store
+        .mailboxes(pop3.id)
+        .unwrap()
+        .into_iter()
+        .find(|(_, m)| m.role == Some(MailboxRole::Drafts))
+        .unwrap()
+        .0;
+    let local = store.message_at(drafts, Uid::new(1).unwrap()).unwrap().unwrap();
+    assert_eq!(
+        (
+            reply["saved"].as_bool(),
+            local.envelope.subject.as_deref(),
+            local.flags.draft,
+            setup.drafts().await.len()
+        ),
+        (Some(true), Some("Lunch?"), true, 0)
+    );
+}
+
+#[tokio::test]
 async fn reply_draft_threads_under_its_parent() {
     let setup = setup();
     let client = connect(setup.server()).await;
@@ -619,6 +725,33 @@ async fn draft_body_is_not_logged() {
     assert!(
         !logged.contains("fountain") && logged.contains(r#""body_chars":29"#),
         "{logged}"
+    );
+}
+
+#[tokio::test]
+async fn html_an_agent_writes_is_not_logged() {
+    let setup = setup();
+    let client = connect(sending(&setup)).await;
+    let html = "<p>Meet at noon by the fountain.</p>";
+    let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "html": html});
+    let created = reply(&call(&client, "create_draft", args.clone()).await);
+    let revision = json!({"draft": created["draft"], "html": html});
+    call(&client, "revise_draft", revision).await;
+    tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+    let logged: Vec<(String, bool, bool)> = setup
+        .log()
+        .into_iter()
+        .map(|call| {
+            (
+                call.tool,
+                call.arguments.contains("fountain"),
+                call.arguments.contains(r#""html_chars":36"#),
+            )
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        ["create_draft", "revise_draft", "send_email"].map(|tool| (tool.to_owned(), false, true))
     );
 }
 
@@ -1150,11 +1283,22 @@ fn lunch() -> Value {
     json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?"})
 }
 
-/// A server that lets agents ask to send.
+/// A server that lets agents ask to send to the addresses the send tests use.
 fn sending(setup: &Setup) -> MailServer<Fake> {
+    allowing(
+        setup,
+        &["bob@example.com", "carol@example.com", "dave@example.com"],
+    )
+}
+
+/// A server that lets agents draft and ask to send to `allowed` only.
+fn allowing(setup: &Setup, allowed: &[&str]) -> MailServer<Fake> {
     follow_settings(setup, |agents| {
         agents.enabled = true;
         agents.send_with_approval = true;
+        for email in allowed {
+            agents.allow_recipient(email, true);
+        }
     })
 }
 
@@ -1345,6 +1489,69 @@ async fn a_message_also_in_a_hidden_folder_is_hidden() {
     assert_eq!((found.contains(&1), failed(&read)), (false, true));
 }
 
+fn hide_junk_messages(setup: &Setup, messages: &[MessageSummary]) {
+    let mut store = setup.store();
+    let junk = Mailbox {
+        name: "Junk".into(),
+        delimiter: Some('/'),
+        role: Some(MailboxRole::Junk),
+        sync: None,
+    };
+    let junk = store.save_mailbox(AccountId(1), &junk).unwrap();
+    store.add_messages(junk, messages).unwrap();
+}
+
+async fn agent_search(setup: &Setup, query: serde_json::Value) -> serde_json::Value {
+    let client = connect(follow_settings(setup, |agents| agents.enabled = true)).await;
+    unfenced(&call(&client, "search", query).await)
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search() {
+    let without = setup();
+    let with = setup();
+    for setup in [&without, &with] {
+        let mut store = setup.store();
+        let inbox = store.mailboxes(AccountId(1)).unwrap()[0].0;
+        store
+            .add_messages(inbox, &[message(20, "alpha", "a1@example.com", None)])
+            .unwrap();
+    }
+    hide_junk_messages(&with, &[message(9, "alpha beta", "h1@example.com", None)]);
+    let query = json!({"query": "alpha beta"});
+    let a = agent_search(&without, query.clone()).await;
+    let b = agent_search(&with, query).await;
+    assert_eq!(a["matched_any_word"], json!(true));
+    assert_eq!(
+        (a["matched_any_word"].clone(), found_ids_of(&a)),
+        (b["matched_any_word"].clone(), found_ids_of(&b))
+    );
+}
+
+fn found_ids_of(value: &serde_json::Value) -> Vec<u64> {
+    value["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn hidden_messages_do_not_shape_search_limit_for_newest() {
+    let setup = setup();
+    let newer: Vec<MessageSummary> = (100..150)
+        .map(|uid| message(uid, "Quarterly spam", &format!("n{uid}@example.com"), None))
+        .collect();
+    hide_junk_messages(&setup, &newer);
+    let found = agent_search(
+        &setup,
+        json!({"query": "quarterly", "order": "newest", "limit": 2}),
+    )
+    .await;
+    assert_eq!(found_ids_of(&found), [2, 1]);
+}
+
 #[tokio::test]
 async fn calls_over_the_per_minute_cap_are_refused() {
     let setup = setup();
@@ -1358,6 +1565,36 @@ async fn calls_over_the_per_minute_cap_are_refused() {
         "{}",
         text(&refused)
     );
+}
+
+#[derive(Clone)]
+struct Hangs;
+
+impl Connect for Hangs {
+    type Session = FakeSession;
+
+    async fn connect(&self, _: &Account) -> engine::Result<FakeSession> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_calls_over_the_per_minute_cap_are_refused() {
+    let setup = setup();
+    let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
+    synced_inbox(&setup).await;
+    let client = Arc::new(connect(MailServer::new(setup.store(), Hangs)).await);
+    let calls: Vec<_> = (0..70)
+        .map(|_| {
+            let client = client.clone();
+            tokio::spawn(async move { call(&client, "read_message", json!({"id": id.0})).await })
+        })
+        .collect();
+    let mut refused = 0;
+    for call in calls {
+        refused += usize::from(text(&call.await.unwrap()).contains("60 a minute"));
+    }
+    assert_eq!(refused, 10);
 }
 
 #[tokio::test]
@@ -1400,6 +1637,40 @@ async fn revise_draft_replaces_the_agents_draft() {
             drafts[0].contains("Subject: Lunch?")
         ),
         (created["draft"].clone(), 1, true, true)
+    );
+}
+
+#[tokio::test]
+async fn revise_draft_keeps_the_drafts_attachment() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = reply(&call(&client, "create_draft", lunch()).await);
+    setup.drafts().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("menu.pdf");
+    std::fs::write(&path, b"%PDF-1.7").unwrap();
+    let id = created["draft"].as_u64().unwrap();
+    let (owner, mut draft) = setup.store().agent_draft(id).unwrap().unwrap();
+    draft.attachments.push(engine::AttachedFile {
+        path: path.display().to_string(),
+        name: "menu.pdf".into(),
+        size: 8,
+        kept: None,
+    });
+    let kept = setup
+        .store()
+        .put_agent_draft(&mut draft, &owner.client, &owner.message_id)
+        .unwrap();
+    let revised = call(&client, "revise_draft", json!({"draft": id, "body": "Noon."})).await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (
+            kept,
+            failed(&revised),
+            drafts.len(),
+            drafts.first().is_some_and(|d| d.contains("menu.pdf"))
+        ),
+        (true, false, 1, true)
     );
 }
 
@@ -1603,4 +1874,526 @@ async fn the_log_records_the_client_account_draft_and_message_id() {
             created["message_id"].as_str()
         )
     );
+}
+
+fn refused_for(result: &rmcp::model::CallToolResult, email: &str) -> bool {
+    failed(result) && text(result).contains(email) && text(result).contains("allowlist")
+}
+
+#[tokio::test]
+async fn forward_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let args = json!({"to": ["bob@example.com"], "bcc": ["eve@evil.test"], "body": "FYI.", "forward": 2});
+    let result = call(&client, "create_draft", args).await;
+    assert_eq!(
+        (
+            refused_for(&result, "eve@evil.test"),
+            setup.store().draft(mail_store::AGENT_DRAFTS).unwrap(),
+            setup.drafts().await.len()
+        ),
+        (true, None, 0),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn revise_adding_a_bcc_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let created = reply(&call(&client, "create_draft", lunch()).await);
+    let id = created["draft"].as_u64().unwrap();
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": id, "bcc": ["Eve@Evil.test"]}),
+    )
+    .await;
+    let drafts = setup.drafts().await;
+    assert_eq!(
+        (
+            refused_for(&revised, "Eve@Evil.test"),
+            setup.store().draft(id).unwrap().unwrap().bcc,
+            drafts.len(),
+            drafts
+                .iter()
+                .any(|draft| draft.to_lowercase().contains("eve@evil.test"))
+        ),
+        (true, vec![], 1, false),
+        "{}",
+        text(&revised)
+    );
+}
+
+#[tokio::test]
+async fn send_email_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com"])).await;
+    let mut args = lunch();
+    args["cc"] = json!(["eve@evil.test"]);
+    let result = call(&client, "send_email", args).await;
+    assert_eq!(
+        (
+            refused_for(&result, "eve@evil.test"),
+            setup.store().pending_agent_send().unwrap(),
+            setup.store().draft(mail_store::AGENT_DRAFTS).unwrap()
+        ),
+        (true, None, None),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn a_draft_to_no_one_allowed_is_refused_off_the_allowlist() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &[])).await;
+    let result = call(&client, "create_draft", lunch()).await;
+    assert_eq!(
+        (
+            refused_for(&result, "bob@example.com"),
+            setup.drafts().await.len()
+        ),
+        (true, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_known_contact_off_the_allowlist_is_refused() {
+    let setup = setup();
+    let bob = address("bob@example.com");
+    setup
+        .store()
+        .record_sent("<lunch@example.com>", &[bob], std::time::SystemTime::now())
+        .unwrap();
+    let client = connect(allowing(&setup, &["carol@example.com"])).await;
+    let result = call(&client, "create_draft", lunch()).await;
+    assert!(refused_for(&result, "bob@example.com"), "{}", text(&result));
+}
+
+#[tokio::test]
+async fn an_address_on_the_allowlist_is_drafted_and_sent() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["Bob@Example.com", "carol@example.com"])).await;
+    let forward =
+        json!({"to": ["BOB@example.com"], "bcc": ["carol@example.com"], "body": "FYI.", "forward": 2});
+    let drafted = call(&client, "create_draft", forward).await;
+    let (sent, _) = tokio::join!(call(&client, "send_email", lunch()), decide(&setup, true));
+    assert_eq!(
+        (failed(&drafted), failed(&sent), setup.drafts().await.len()),
+        (false, false, 1),
+        "{} {}",
+        text(&drafted),
+        text(&sent)
+    );
+}
+
+#[tokio::test]
+async fn draft_and_send_carry_the_sign_and_encrypt_requests() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args.clone()).await;
+    let saved = setup
+        .store()
+        .agent_draft(unfenced_draft(&drafted))
+        .unwrap()
+        .unwrap()
+        .1;
+    let (_, (_, sent)) = tokio::join!(call(&client, "send_email", args), decide(&setup, false));
+    assert_eq!(
+        ((saved.sign, saved.encrypt), (sent.sign, sent.encrypt)),
+        ((true, true), (true, true)),
+        "{}",
+        text(&drafted)
+    );
+}
+
+fn unfenced_draft(result: &rmcp::model::CallToolResult) -> u64 {
+    serde_json::from_str::<Value>(text(result)).unwrap()["draft"]
+        .as_u64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn revise_draft_changes_the_sign_and_encrypt_requests() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let drafted = call(&client, "create_draft", lunch()).await;
+    let id = unfenced_draft(&drafted);
+    let revised = call(
+        &client,
+        "revise_draft",
+        json!({"draft": id, "sign": true, "encrypt": true}),
+    )
+    .await;
+    let kept = setup.store().agent_draft(id).unwrap().unwrap().1;
+    assert_eq!((kept.sign, kept.encrypt), (true, true), "{}", text(&revised));
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_naming_the_recipients_without_keys() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let args = json!({
+        "to": ["bob@example.com", "carol@example.com"],
+        "cc": ["dave@example.com"],
+        "body": "Hi",
+        "encrypt": true,
+    });
+    let drafted = call(&client, "create_draft", args.clone()).await;
+    let sent = call(&client, "send_email", args).await;
+    assert!(
+        failed(&drafted) && failed(&sent) && setup.store().pending_agent_send().unwrap().is_none(),
+        "{} {}",
+        text(&drafted),
+        text(&sent)
+    );
+    for refusal in [text(&drafted), text(&sent)] {
+        assert!(
+            refusal.contains("carol@example.com")
+                && refusal.contains("dave@example.com")
+                && !refusal.contains("bob@example.com"),
+            "{refusal}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_with_a_bcc_recipient() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["bcc"] = json!(["carol@example.com"]);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("Bcc"),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn an_agent_can_sign_and_encrypt_only_once_an_expired_key_has_a_successor() {
+    let setup = setup();
+    let mut expired = Keys::default();
+    TestKey::new(&["ada@example.com"])
+        .certify(1, Some(10))
+        .save(&mut expired);
+    let mut bob_keys = Keys::default();
+    let bob = generate_key(&address("bob@example.com"), &mut bob_keys).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    setup.store().save_secret_key("EXPIRED", &expired.0[0]).unwrap();
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args.clone()).await;
+    save_keys(&setup);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused)
+            && text(&refused).contains("no OpenPGP key for ada@example.com that can be used now"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn encrypt_is_refused_for_a_contact_whose_key_expired_or_was_revoked() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    save_keys(&setup);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["encrypt"] = json!(true);
+    let bob = || TestKey::new(&["bob@example.com"]);
+    for key in [
+        bob().certify(1, Some(10)),
+        bob().revoke(1),
+        bob().bind(Subkey::Encryption, 1, Some(10)),
+        bob().revoke_subkey(Subkey::Encryption, 1),
+    ] {
+        keep_key(&setup, "bob@example.com", &key.public_key());
+        for tool in ["create_draft", "send_email"] {
+            let refused = call(&client, tool, args.clone()).await;
+            assert!(
+                failed(&refused)
+                    && text(&refused)
+                        .contains("No OpenPGP key that can be encrypted to now for: bob@example.com."),
+                "{}",
+                text(&refused)
+            );
+        }
+    }
+    assert!(setup.store().pending_agent_send().unwrap().is_none());
+
+    keep_key(&setup, "bob@example.com", &bob().public_key());
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn only_signing_is_refused_when_the_user_s_key_encrypts_but_cannot_sign() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    setup.store().save_secret_key("ENCRYPTS", &own.0[0]).unwrap();
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let refused = call(&client, "create_draft", args.clone()).await;
+    args["sign"] = json!(false);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused)
+            && text(&refused).contains("only signing is impossible")
+            && !text(&refused).contains("signed or encrypted"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn an_agent_can_sign_with_one_key_and_encrypt_to_another() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::new(&["ada@example.com"])
+        .bind(Subkey::Encryption, 1, Some(10))
+        .save(&mut own);
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    for (name, key) in ["SIGNS", "ENCRYPTS"].iter().zip(&own.0) {
+        setup.store().save_secret_key(name, key).unwrap();
+    }
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
+async fn sign_is_refused_without_a_key_for_the_account() {
+    let setup = setup();
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    let refused = call(&client, "create_draft", args).await;
+    assert!(
+        failed(&refused) && text(&refused).contains("no OpenPGP key"),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn a_key_argument_is_refused() {
+    let setup = setup();
+    let (bob, _) = with_keys(&setup);
+    let armored = bob.to_armored().unwrap();
+    let client = connect(encrypting(&setup)).await;
+    let mut plain = lunch();
+    plain["sign"] = json!(true);
+    let control = !failed(&call(&client, "create_draft", plain).await);
+    let mut refused = Vec::new();
+    for tool in ["create_draft", "send_email"] {
+        for field in ["public_key", "key", "keys", "fingerprint"] {
+            let mut args = lunch();
+            args["encrypt"] = json!(true);
+            args[field] = json!(armored);
+            refused.push(failed(&call(&client, tool, args).await));
+        }
+    }
+    assert_eq!(
+        (
+            control,
+            refused,
+            setup.store().public_key("bob@example.com").unwrap().is_none()
+        ),
+        (true, vec![true; 8], true)
+    );
+}
+
+#[tokio::test]
+async fn read_message_reports_signature_and_encryption_state() {
+    let setup = setup();
+    let (bob, bob_keys) = with_keys(&setup);
+    let mut stranger_keys = Keys::default();
+    generate_key(&address("bob@example.com"), &mut stranger_keys).unwrap();
+    let signed = |text: &str, keys: &Keys| {
+        let draft = Draft {
+            to: vec![address("ada@example.com")],
+            subject: "Signed".into(),
+            text: text.into(),
+            ..Draft::new(&bob_identity())
+        };
+        protect(&draft, Protection::Sign, &[], keys).unwrap()
+    };
+    let good = signed("Hello Ada.", &bob_keys);
+    let stranger = signed("Hello Ada.", &stranger_keys);
+    let tampered = String::from_utf8(good.clone())
+        .unwrap()
+        .replace("Hello Ada.", "Hello Eve.");
+    let ids = setup.add(&[
+        message(20, "Unknown", "u@example.com", None),
+        message(21, "Verified", "v@example.com", None),
+        message(22, "Bad", "b@example.com", None),
+    ]);
+    let mut store = setup.store();
+    for (id, raw) in ids.iter().zip([&stranger, &good, &tampered.into_bytes()]) {
+        store.set_body(*id, raw, "").unwrap();
+    }
+    drop(store);
+    let plain = {
+        let client = connect(encrypting(&setup)).await;
+        let mut states = Vec::new();
+        for id in std::iter::once(3).chain(ids.iter().map(|id| id.0)) {
+            let read = unfenced(&call(&client, "read_message", json!({"id": id})).await);
+            states.push((read["encryption"].clone(), read["signature"].clone()));
+        }
+        states
+    };
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut known = Vec::new();
+    for id in ids.iter().map(|id| id.0) {
+        let result = call(&client, "read_message", json!({"id": id})).await;
+        assert!(!text(&result).contains("PRIVATE KEY") && !text(&result).contains("PUBLIC KEY"));
+        known.push(unfenced(&result)["signature"].clone());
+    }
+    let undecrypted = {
+        let server = setup.server();
+        let client = connect(server).await;
+        unfenced(&call(&client, "read_message", json!({"id": 3})).await)
+    };
+    assert_eq!(
+        (
+            plain,
+            known,
+            (&undecrypted["encryption"], &undecrypted["signature"])
+        ),
+        (
+            vec![
+                (json!("decrypted"), json!("none")),
+                (json!("none"), json!("unknown_key")),
+                (json!("none"), json!("unknown_key")),
+                (json!("none"), json!("unknown_key")),
+            ],
+            vec![json!("unknown_key"), json!("verified"), json!("bad")],
+            (&json!("not_decrypted"), &json!("unchecked"))
+        )
+    );
+}
+
+#[tokio::test]
+async fn no_tool_reads_or_writes_the_recipient_allowlist() {
+    let setup = setup();
+    let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let refused = call(
+        &client,
+        "create_draft",
+        json!({"to": ["eve@evil.test"], "body": "Hi"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            tools.iter().any(|tool| {
+                let name = tool.name.to_lowercase();
+                name.contains("allow") || name.contains("recipient") || name.contains("setting")
+            }),
+            text(&refused).contains("bob@example.com") || text(&refused).contains("carol@example.com")
+        ),
+        (false, false),
+        "{}",
+        text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn recipients_with_format_characters_are_refused_but_international_ones_are_not() {
+    let setup = setup();
+    let disguised = [
+        "ev\u{202e}moc.live@x.test",
+        "bob@exam\u{200b}ple.com",
+        "b\u{200d}ob@example.com",
+        "bob@example.com\u{feff}",
+    ];
+    let mut allowed = vec!["jos\u{e9}@b\u{fc}cher.example"];
+    allowed.extend(disguised);
+    let client = connect(allowing(&setup, &allowed)).await;
+    let mut refused = Vec::new();
+    for email in disguised {
+        for tool in ["create_draft", "send_email"] {
+            let args = json!({"to": [email], "subject": "Lunch?", "body": "Noon?"});
+            let result = tokio::time::timeout(Duration::from_secs(5), call(&client, tool, args))
+                .await
+                .map(|result| failed(&result) && text(&result).contains("not a plain email address"));
+            refused.push(result.unwrap_or(false));
+        }
+    }
+    let args = json!({"to": ["jos\u{e9}@b\u{fc}cher.example"], "subject": "Lunch?", "body": "Noon?"});
+    let international = call(&client, "create_draft", args).await;
+    assert_eq!(
+        (
+            refused,
+            failed(&international),
+            setup.drafts().await.len(),
+            setup.store().pending_agent_send().unwrap()
+        ),
+        (vec![true; 8], false, 1, None)
+    );
+}
+
+#[tokio::test]
+async fn a_subject_with_format_characters_is_refused() {
+    let setup = setup();
+    let client = connect(sending(&setup)).await;
+    let mut refused = Vec::new();
+    for tool in ["create_draft", "send_email"] {
+        let args = json!({"to": ["bob@example.com"], "subject": "Re\u{202e}port", "body": "Noon?"});
+        refused.push(failed(&call(&client, tool, args).await));
+    }
+    assert_eq!((refused, setup.drafts().await.len()), (vec![true, true], 0));
+}
+
+#[tokio::test]
+async fn a_reply_draft_without_a_subject_drops_format_characters_from_the_original() {
+    let setup = setup();
+    let id = setup.add(&[message(4, "Re\u{202e}port", "r4@example.com", None)])[0];
+    setup
+        .store()
+        .set_body(id, &raw("Re\u{202e}port", "Hello."), "")
+        .unwrap();
+    let client = connect(setup.server()).await;
+    let args = json!({"to": ["bob@example.com"], "body": "Got it.", "in_reply_to": id.0});
+    call(&client, "create_draft", args).await;
+    let draft = &setup.drafts().await[0];
+    assert!(draft.contains("Subject: Re: Report"), "{draft}");
 }

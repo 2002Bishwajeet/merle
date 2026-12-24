@@ -20,15 +20,24 @@ env:
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
   CARGO_TARGET_DIR: target
+  # What the gate and test jobs cache (as Swatinem/rust-cache did): the registry, git deps and target/. One value, so
+  # the gate's restore of the test cache matches the test job's save (the paths are part of a cache's version).
+  CARGO_CACHE_PATHS: |
+    ~/.cargo/registry/index
+    ~/.cargo/registry/cache
+    ~/.cargo/git/db
+    target
 
 jobs:
-  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, main sync, diff guard) and test.
+  # The gate runs as two parallel jobs: lint (migrations, fmt, clippy, deny, boundaries, pinned actions, main sync,
+  # diff guard) and test. The gate job holds the Ergane deploy key, so it runs only GitHub-owned actions and this
+  # repo's scripts, never a third-party action (#402).
   gate:
     name: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # Main sync and the diff guard are Ergane's, and Ergane is private: never committed here, they are cloned at run
@@ -52,30 +61,29 @@ jobs:
           GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "git@github.com:$repo.git" "$dir"
           echo "Ergane helpers: $repo $ref"
           echo "bin=$dir/bin" >> "$GITHUB_OUTPUT"
-      - name: System libraries (GPUI)
-        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@v1
+      - name: System libraries (GPUI, mold)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config mold
+      - name: Make mold the default linker
+        run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
       # Red/green (in the diff guard) builds the PR's new tests on the branch and on the base commit. It gets the
       # test job's compiled dependencies, in their own target dir: restored into the lint cache's dir, they'd leave
-      # clippy's artifacts stale. `test-test` and the env reproduce the test job's cache key (key `test` + job
-      # `test`). Read-only, and skipped on main, where red/green never runs.
+      # clippy's artifacts stale. The key is the test job's. Read-only, and skipped on main, where red/green never runs.
       - if: github.event_name != 'push'
-        uses: Swatinem/rust-cache@v2
-        env:
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          shared-key: test-test
-          save-if: false
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-test-${{ runner.os }}-
       - if: github.event_name != 'push'
         run: if [ -d target ]; then mv target target-redgreen; fi
-      - uses: Swatinem/rust-cache@v2
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny,cargo-nextest
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-lint-${{ runner.os }}-
+      - run: scripts/ci-tools.sh cargo-deny cargo-nextest
       # PRs and harness runs (workflow_dispatch from `ergane ci-gate`) check only the crates they
       # affect (scripts/affected.sh); main gets the full gate after each merge.
       - run: GATE_PART=lint scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
@@ -83,6 +91,13 @@ jobs:
           ERGANE_BIN: ${{ steps.ergane.outputs.bin }}
           # Absolute: red-green.mjs builds the base commit in a worktree under /tmp.
           REDGREEN_TARGET_DIR: ${{ github.workspace }}/target-redgreen
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   test:
     name: test
@@ -92,50 +107,60 @@ jobs:
       # Line tables are enough for backtraces; full debug info makes GPUI test binaries slow to link.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: System libraries (GPUI)
-        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config
-      - uses: rui314/setup-mold@v1
+      - name: System libraries (GPUI, mold)
+        run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config mold
+      - name: Make mold the default linker
+        run: sudo ln -sf /usr/bin/mold "$(realpath /usr/bin/ld)"
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: cargo-test-${{ runner.os }}-
+      - run: scripts/ci-tools.sh cargo-nextest
       - run: GATE_PART=test scripts/gate.sh ${{ github.event_name != 'push' && '--changed' || '' }}
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   ui:
     name: ui
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Does this change touch the app?
+      - name: Does this change touch the UI?
         id: scope
-        # Fails closed: when the scope can't be worked out, the UI checks run. A skipped check reports green.
+        # PRs run the screenshot and RSS checks only when UI code or the UI scripts change; a change elsewhere (engine,
+        # store, protocols) is covered by gate and test, and main runs the UI checks after every merge. Fails closed:
+        # if the diff can't be computed, the checks run.
         run: |
-          if [ "${{ github.event_name }}" = push ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
-          if ! affected=$(scripts/affected.sh); then
-            echo "affected.sh failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          if [ "${{ github.event_name }}" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
+            echo "diff failed; running UI checks"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
           fi
-          ui_files=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD | grep -E '^scripts/(ui-check\.sh|rss\.sh|ci-apt\.sh|ui/|fixture/)' || true)
-          if grep -qwE 'ALL|app' <<<"$affected" || [ -n "$ui_files" ]; then echo run=true >> "$GITHUB_OUTPUT"
-          else echo "app not affected; skipping UI checks"; fi
+          if grep -qE '^(crates/(app|render)/|scripts/(ui-check\.sh|rss\.sh|ui/)|docs/brand/|packaging/icons/)' <<<"$changed"; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else echo "no UI change; skipping UI checks"; fi
       - name: System libraries (GPUI, xvfb, lavapipe)
         if: steps.scope.outputs.run == 'true'
         run: scripts/ci-apt.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config xvfb xauth mesa-vulkan-drivers fonts-dejavu-core fonts-noto-core fonts-noto-cjk
       - if: steps.scope.outputs.run == 'true'
-        uses: rui314/setup-mold@v1
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
       - if: steps.scope.outputs.run == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - if: steps.scope.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ui
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -144,12 +169,85 @@ jobs:
         run: |
           if [ -x scripts/ui-check.sh ]; then scripts/ui-check.sh
           else echo "no UI yet"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: evidence
           path: evidence/
           if-no-files-found: ignore
+
+  # Shows the UI check's screenshots on the PR: the PNGs go to the `ci-screenshots` branch and one comment embeds them.
+  # It runs no code from the PR, only GitHub's own actions and git, so the write token never meets PR code. PRs from
+  # forks get a read-only token and skip it.
+  screenshots:
+    name: screenshots
+    needs: ui
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ci-screenshots-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evidence
+          path: evidence
+        continue-on-error: true
+      - name: Publish and comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t pngs < <(find evidence -name '*.png' 2>/dev/null | sort | head -40)
+          [ ${#pngs[@]} -gt 0 ] || { echo "no screenshots"; exit 0; }
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git init -q shots && cd shots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          publish() {
+            git reset -q --hard 2>/dev/null || true
+            if git fetch -q --depth 1 "$repo" ci-screenshots; then git checkout -q -B ci-screenshots FETCH_HEAD; else git checkout -q --orphan ci-screenshots; fi
+            rm -rf "pr-$PR" && mkdir -p "pr-$PR"
+            for f in "${pngs[@]}"; do
+              rel=${f#evidence/}; mkdir -p "pr-$PR/$(dirname "$rel")"; cp "../$f" "pr-$PR/$rel"
+            done
+            git add -A && git commit -qm "screenshots for #$PR at ${SHA:0:7}" && git push -q "$repo" HEAD:ci-screenshots
+          }
+          pushed=
+          for _ in 1 2 3 4 5; do publish && { pushed=1; break; }; sleep $((RANDOM % 10 + 5)); done
+          [ -n "$pushed" ] || { echo "::warning::could not publish screenshots"; exit 0; }
+          base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/$(git rev-parse HEAD)/pr-$PR"
+          {
+            echo "<!-- ci-screenshots -->"
+            echo "### UI screenshots at ${SHA:0:7}"
+            echo
+            # A grid: one row per screen, light and dark side by side; each picture links to the full size.
+            cell() { [ -n "$1" ] && echo "<td width=\"50%\"><a href=\"${base}/$1\"><img src=\"${base}/$1\" width=\"100%\" alt=\"${1%.png}\"></a></td>" || echo "<td></td>"; }
+            declare -A seen=()
+            echo "<table>"
+            echo "<tr><th></th><th>Light</th><th>Dark</th></tr>"
+            for f in "${pngs[@]}"; do
+              rel=${f#evidence/}; stem=${rel%.png}; key=${stem%-light}; key=${key%-dark}
+              [ -n "${seen[$key]:-}" ] && continue; seen[$key]=1
+              light= dark= other=
+              [ -f "../evidence/$key-light.png" ] && light="$key-light.png"
+              [ -f "../evidence/$key-dark.png" ] && dark="$key-dark.png"
+              [ -z "$light$dark" ] && other="$rel"
+              echo "<tr><td><sub>${key}</sub></td>"
+              if [ -n "$other" ]; then cell "$other"; echo "<td></td>"; else cell "$light"; cell "$dark"; fi
+              echo "</tr>"
+            done
+            echo "</table>"
+          } > ../comment.md
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- ci-screenshots -->")) | .id' | tail -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@../comment.md >/dev/null
+          else gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file ../comment.md; fi
 
   # macOS and Windows: the app must build and the platform-neutral crates' tests must pass. Not a required check yet
   # (gate.ci_jobs), so a red platform job shows up on the PR without blocking the lander, until the platform epic lands.
@@ -164,20 +262,42 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # PRs build here only when platform-specific code can change: the app (notifications, tray, paths, single
+      # instance), the store (data directory, keyring), packaging, dependencies, toolchain or this workflow. Main runs
+      # it after every merge. Fails closed: if the diff can't be computed, it runs.
+      - name: Does this change touch platform code?
+        id: scope
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
+            echo "diff failed; running"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if grep -qE '^(crates/(app|store)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|packaging/|scripts/release/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else echo "no platform-relevant change; skipping"; fi
+      - if: steps.scope.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
         with:
           key: platforms
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-nextest
       # Windows doesn't build yet (#271, on hold): its steps may fail without turning the check red, so the lander and
       # main's status ignore it. Drop the continue-on-error once #271 lands.
       - name: Build the app
+        if: steps.scope.outputs.run == 'true'
         continue-on-error: ${{ matrix.os == 'windows-2025' }}
         run: cargo build -p app --locked
       - name: Test the platform-neutral crates
+        if: steps.scope.outputs.run == 'true'
         continue-on-error: ${{ matrix.os == 'windows-2025' }}
-        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp
+        # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.
+        run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp -E 'not test(/(^|::)perf_/)'

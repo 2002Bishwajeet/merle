@@ -1,10 +1,17 @@
 # Every shared component in every state (#18), in light and dark, with the Archive toolbar
 # button hovered so its tooltip shows the bound key. The wait lets the undo toast finish sliding
-# in and the tooltip pass its show delay.
+# in and the tooltip pass its show delay. Then a read message row hovered, beside the cursor,
+# checked and focused rows (#252).
 open gallery
 hover archive
 wait 1000
+expect undo
 appearance light
 screenshot gallery-light.png
 appearance dark
 screenshot gallery-dark.png
+hover comfortable-row-1
+wait 200
+screenshot gallery-row-hover-dark.png
+appearance light
+screenshot gallery-row-hover-light.png

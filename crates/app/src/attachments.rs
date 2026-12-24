@@ -76,7 +76,7 @@ impl File {
     /// Whether the system's default app may be handed it: opening a program or script would run
     /// it rather than show it.
     pub fn opens(&self) -> bool {
-        !is_executable(
+        !mail_mime::is_executable(
             self.attachment.name.as_deref().unwrap_or_default(),
             &self.attachment.content_type,
         )
@@ -327,178 +327,9 @@ fn private_dir() -> tempfile::Builder<'static, 'static> {
     builder
 }
 
-// Adapted from Aviary's `src/ui/attachments.rs` (`sanitize_filename_for`,
-// `is_executable_attachment`, Apache-2.0), see THIRD_PARTY_NOTICES.md.
-
-/// `name` made safe to save under: no path separators, control or bidirectional formatting
-/// characters (U+202E shows `invoice\u{202E}fdp.exe` as "invoiceexe.pdf"), and on Windows none
-/// of its forbidden characters, device names or trailing dots and spaces.
+/// `name` made safe to save under on this platform, as [`mail_mime::sanitize_filename`] says.
 pub fn sanitize_filename(name: &str) -> String {
-    sanitize_filename_for(name, cfg!(windows))
-}
-
-fn sanitize_filename_for(name: &str, windows: bool) -> String {
-    let mut cleaned: String = name
-        .chars()
-        .filter(|&character| !is_invisible_or_control(character))
-        .map(|character| {
-            let forbidden_on_windows = matches!(character, '<' | '>' | '"' | '|' | '?' | '*');
-            if matches!(character, '/' | '\\' | ':') || (windows && forbidden_on_windows) {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect();
-    if windows {
-        let trimmed = cleaned.trim_end_matches(['.', ' ']).len();
-        cleaned.truncate(trimmed);
-        if is_reserved_windows_name(&cleaned) {
-            cleaned.insert(0, '_');
-        }
-    }
-    if cleaned.trim().is_empty() || cleaned == "." || cleaned == ".." {
-        "attachment".to_owned()
-    } else {
-        cleaned
-    }
-}
-
-fn is_invisible_or_control(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
-/// `CON`, `NUL.txt`, `com1.tar.gz`: Windows opens a device under these names, whatever the
-/// extension or case.
-fn is_reserved_windows_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.len() == 4
-            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
-}
-
-/// What a double click runs, installs, mounts or interprets rather than shows, macro documents
-/// included.
-const EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "exe",
-    "com",
-    "bat",
-    "cmd",
-    "msi",
-    "msp",
-    "mst",
-    "scr",
-    "pif",
-    "cpl",
-    "hta",
-    "js",
-    "jse",
-    "vbs",
-    "vbe",
-    "wsf",
-    "wsc",
-    "wsh",
-    "ps1",
-    "ps1xml",
-    "psc1",
-    "psd1",
-    "psm1",
-    "msc",
-    "lnk",
-    "url",
-    "inf",
-    "reg",
-    "scf",
-    "chm",
-    "gadget",
-    "application",
-    "appref-ms",
-    "settingcontent-ms",
-    "library-ms",
-    "search-ms",
-    "appx",
-    "appxbundle",
-    "msix",
-    "msixbundle",
-    "jar",
-    "py",
-    "pyw",
-    "pl",
-    "app",
-    "command",
-    "tool",
-    "workflow",
-    "sh",
-    "bash",
-    "csh",
-    "ksh",
-    "zsh",
-    "run",
-    "bin",
-    "appimage",
-    "desktop",
-    "deb",
-    "rpm",
-    "snap",
-    "flatpakref",
-    "pkg",
-    "mpkg",
-    "dmg",
-    "iso",
-    "img",
-    "vhd",
-    "vhdx",
-    "xll",
-    "xla",
-    "xlam",
-    "docm",
-    "dotm",
-    "xlsm",
-    "xltm",
-    "xlsb",
-    "pptm",
-    "potm",
-    "ppam",
-    "ppsm",
-    "sldm",
-];
-
-/// Program types, for a file whose name says nothing.
-const EXECUTABLE_TYPES: &[&str] = &[
-    "application/x-msdownload",
-    "application/x-dosexec",
-    "application/x-executable",
-    "application/x-msi",
-    "application/x-ms-installer",
-    "application/x-sh",
-    "application/x-shellscript",
-    "application/x-apple-diskimage",
-    "application/java-archive",
-    "application/hta",
-    "application/x-ms-shortcut",
-    "application/vnd.microsoft.portable-executable",
-];
-
-/// Read from the name cleaned by Windows rules on every platform: Windows runs `virus.exe.` as
-/// `virus.exe`.
-fn is_executable(name: &str, content_type: &str) -> bool {
-    let cleaned = sanitize_filename_for(name, true);
-    let extension = Path::new(&cleaned)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    extension
-        .as_deref()
-        .is_some_and(|extension| EXECUTABLE_EXTENSIONS.contains(&extension))
-        || EXECUTABLE_TYPES
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(content_type))
+    mail_mime::sanitize_filename(name, cfg!(windows))
 }
 
 #[cfg(test)]
@@ -775,49 +606,6 @@ mod tests {
         assert_eq!(attachments.files[1].description(), "PDF · 8 bytes");
         assert_eq!(attachments.files[1].icon(), IconName::FileText);
         assert_eq!(attachments.files[0].icon(), IconName::FileImage);
-    }
-
-    #[test]
-    fn sanitizes_path_separators() {
-        assert_eq!(
-            sanitize_filename_for("../../etc/passwd", false),
-            ".._.._etc_passwd"
-        );
-        assert_eq!(sanitize_filename_for("C:\\evil.txt", false), "C__evil.txt");
-    }
-
-    #[test]
-    fn strips_control_and_bidi_formatting_characters() {
-        assert_eq!(
-            sanitize_filename_for("invoice\u{202E}fdp.exe", false),
-            "invoicefdp.exe"
-        );
-        assert_eq!(sanitize_filename_for("a\u{0}b\nc", false), "abc");
-    }
-
-    #[test]
-    fn applies_windows_rules_only_when_asked() {
-        assert_eq!(sanitize_filename_for("what?.txt", false), "what?.txt");
-        assert_eq!(sanitize_filename_for("what?.txt", true), "what_.txt");
-        assert_eq!(sanitize_filename_for("virus.exe. ", true), "virus.exe");
-        assert_eq!(sanitize_filename_for("con.txt", true), "_con.txt");
-    }
-
-    #[test]
-    fn never_yields_a_directory_reference_or_an_empty_name() {
-        for name in ["", ".", "..", "\u{202E}", " "] {
-            assert_eq!(sanitize_filename_for(name, false), "attachment");
-        }
-    }
-
-    #[test]
-    fn flags_programs_scripts_and_macro_documents() {
-        assert!(is_executable("setup.EXE", "application/octet-stream"));
-        assert!(is_executable("virus.exe.", "application/octet-stream"));
-        assert!(is_executable("budget.xlsm", "application/vnd.ms-excel"));
-        assert!(is_executable("noname", "application/x-msdownload"));
-        assert!(!is_executable("photo.jpg", "image/jpeg"));
-        assert!(!is_executable("agenda.pdf", "application/pdf"));
     }
 
     #[test]

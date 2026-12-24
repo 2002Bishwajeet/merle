@@ -1,11 +1,15 @@
 # Against the local mail fixture (scripts/fixture/, seeded), next to a demo account of 10,000
-# messages: add alice's account, go to her seeded Inbox from the command palette, open a thread,
+# messages: add alice's account, first with a wrong password (the auth error under the password,
+# #257), go to her seeded Inbox from the command palette, open a thread,
 # archive it, mark the next one unread (the fixture seeds alice's mail read), flag it, delete it,
 # search for a subject, then filter the palette (#13). Light and dark at each step.
 # ui-check.sh then measures idle RSS with this profile, the 10,000-message Inbox open.
 seed 10000
 wait-idle
-click add-account
+key ctrl-k
+type add an account
+key enter
+expect setup-email
 appearance light
 screenshot alice-01-setup-light.png
 appearance dark
@@ -13,52 +17,72 @@ screenshot alice-01-setup-dark.png
 click setup-email
 type alice@rust-mail.test
 click setup-password
-type alice-fixture-pw
+type not-alice-fixture-pw
+wait-idle
 click setup-host
 type 127.0.0.1
 click setup-port
 key backspace 3
 type 31993
+key enter
+wait-idle 60000
+expect setup-error-password
+appearance light
+screenshot setup-auth-error-light.png
+appearance dark
+screenshot setup-auth-error-dark.png
+click setup-password
+key ctrl-a
+type alice-fixture-pw
 screenshot alice-02-filled-dark.png
 appearance light
 screenshot alice-02-filled-light.png
-click add-account
+click setup-password
+key enter
 wait-idle 60000
+expect-gone setup-email
 key ctrl-k
 type alice
 key enter
 wait-idle 60000
+expect-label row:0 Plans for the release
 screenshot alice-03-inbox-light.png
 appearance dark
 screenshot alice-03-inbox-dark.png
 key enter
 wait-idle 60000
+expect-label message-body Plans for the release
 screenshot alice-04-open-dark.png
 appearance light
 screenshot alice-04-open-light.png
 key e
 wait-idle 60000
+expect-label row:0 quarterly numbers
 screenshot alice-05-archived-light.png
 appearance dark
 screenshot alice-05-archived-dark.png
 key u
 wait-idle 60000
+expect-label row:0 Unread
 screenshot alice-06-unread-dark.png
 appearance light
 screenshot alice-06-unread-light.png
 key s
 wait-idle 60000
+expect-label row:0 Flagged
 screenshot alice-07-flagged-light.png
 appearance dark
 screenshot alice-07-flagged-dark.png
 key #
 wait-idle 60000
+expect-label row:0 Party time
 screenshot alice-08-deleted-dark.png
 appearance light
 screenshot alice-08-deleted-light.png
 key /
 type Holiday
 wait-idle 60000
+expect-label row:0 Holiday photos
 screenshot alice-09-search-light.png
 appearance dark
 screenshot alice-09-search-dark.png
@@ -67,6 +91,7 @@ key ctrl-k
 type arch
 # The dialog fades in.
 wait 500
+expect dialog
 screenshot alice-10-palette-dark.png
 appearance light
 screenshot alice-10-palette-light.png

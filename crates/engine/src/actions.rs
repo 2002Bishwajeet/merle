@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use crate::imap::delete_messages;
+use crate::junk::{JUNK, NOT_JUNK, holds_junk};
 use crate::sync::stored_mailbox;
 use crate::{
     AccountId, DraftSave, Error, Flags, ImapSession, LocalStore, Mailbox, MailboxRole, Result, SavedDraft,
@@ -42,6 +43,8 @@ pub enum Action {
         from: String,
         message_ids: Vec<String>,
         to: String,
+        /// The keyword the undone move had put on them, such as [`JUNK`], taken off again.
+        keyword: Option<String>,
     },
     /// Removes the messages for good: `\Deleted`, then UID EXPUNGE (RFC 4315). Use [`Action::Trash`]
     /// for a user's delete; this is for "delete forever".
@@ -69,6 +72,14 @@ pub enum Action {
     Archive {
         messages: Messages,
     },
+    /// Marks the messages [`JUNK`] and moves them to the mailbox with the `\Junk` role, or to a
+    /// "Junk" mailbox it creates when the server has none. With `junk` false it marks them
+    /// [`NOT_JUNK`], and moves those in Junk to the Inbox. The marks are left out where the
+    /// server keeps no keywords.
+    Junk {
+        messages: Messages,
+        junk: bool,
+    },
     /// Saves a version of a draft in the Drafts mailbox and deletes the versions it supersedes,
     /// as [`save_draft`] does.
     AppendDraft {
@@ -94,7 +105,8 @@ impl Action {
             | Self::Move { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
-            | Self::Archive { messages } => Some(messages),
+            | Self::Archive { messages }
+            | Self::Junk { messages, .. } => Some(messages),
             Self::MoveBack { .. }
             | Self::AppendDraft { .. }
             | Self::CreateMailbox { .. }
@@ -109,7 +121,8 @@ impl Action {
             Self::Flag { messages, .. }
             | Self::Delete { messages }
             | Self::Trash { messages }
-            | Self::Archive { messages } => vec![messages.mailbox.as_str()],
+            | Self::Archive { messages }
+            | Self::Junk { messages, .. } => vec![messages.mailbox.as_str()],
             Self::Move { messages, to } => vec![messages.mailbox.as_str(), to.as_str()],
             Self::MoveBack { from, to, .. } => vec![from.as_str(), to.as_str()],
             Self::AppendDraft { .. }
@@ -144,6 +157,10 @@ impl Action {
             Self::Delete { messages } => format!("delete {}", count(messages.uids.len())),
             Self::Trash { messages } => format!("move {} to Trash", count(messages.uids.len())),
             Self::Archive { messages } => format!("archive {}", count(messages.uids.len())),
+            Self::Junk { messages, junk } => {
+                let kind = if *junk { "junk" } else { "not junk" };
+                format!("mark {} as {kind}", count(messages.uids.len()))
+            }
             Self::AppendDraft { .. } => "save the draft".to_owned(),
             Self::CreateMailbox { name } => format!("create the folder {name}"),
             Self::RenameMailbox { from, to } => format!("rename the folder {from} to {to}"),
@@ -231,8 +248,8 @@ pub struct Replay {
     pub moved_to: Vec<String>,
     /// A mailbox was created, renamed or deleted: the server's list of mailboxes has changed.
     pub relist: bool,
-    /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded:
-    /// call [`cancel_draft`] with each to retry.
+    /// Cancelled drafts whose saved versions could not be deleted from Drafts, still recorded
+    /// ([`LocalStore::cancelled_drafts`]): call [`cancel_draft`] with each to retry.
     pub undeleted: Vec<u64>,
     /// The error that stopped the replay, leaving the action it hit and the later ones queued.
     pub stopped: Option<Error>,
@@ -396,11 +413,15 @@ async fn perform(
             from,
             message_ids,
             to,
+            keyword,
         } => {
             imap.select(from).await?;
             let found = find(imap, message_ids).await?;
             if !found.is_empty() {
                 let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
+                if let Some(keyword) = keyword {
+                    set_keyword(imap, &uids, StoreMode::Remove, keyword).await?;
+                }
                 imap.move_messages(&uids, to).await?;
                 done.note_moved_to(to);
             }
@@ -427,6 +448,7 @@ async fn perform(
         Action::DeleteMailbox { name } => imap.delete_mailbox(name).await,
         Action::Trash { messages } => file_under(imap, messages, MailboxRole::Trash, done).await,
         Action::Archive { messages } => file_under(imap, messages, MailboxRole::Archive, done).await,
+        Action::Junk { messages, junk } => mark_junk(imap, messages, *junk, done).await,
         Action::AppendDraft {
             message, replaces, ..
         } => return save_draft(imap, message, replaces).await.map(Some),
@@ -440,7 +462,8 @@ async fn clear_deleted(imap: &mut impl ImapSession, action: &Action) {
     let (Action::Move { messages, .. }
     | Action::Delete { messages }
     | Action::Trash { messages }
-    | Action::Archive { messages }) = action
+    | Action::Archive { messages }
+    | Action::Junk { messages, .. }) = action
     else {
         return;
     };
@@ -452,6 +475,52 @@ async fn clear_deleted(imap: &mut impl ImapSession, action: &Action) {
         let _ = imap
             .store_flags(&messages.uids, StoreMode::Remove, &deleted)
             .await;
+    }
+}
+
+async fn mark_junk(
+    imap: &mut impl ImapSession,
+    messages: &Messages,
+    junk: bool,
+    done: &mut Replay,
+) -> Result<()> {
+    select(imap, messages).await?;
+    let (on, off) = if junk { (JUNK, NOT_JUNK) } else { (NOT_JUNK, JUNK) };
+    set_keyword(imap, &messages.uids, StoreMode::Remove, off).await?;
+    set_keyword(imap, &messages.uids, StoreMode::Add, on).await?;
+    let in_junk = imap
+        .list_mailboxes()
+        .await?
+        .iter()
+        .any(|m| m.name == messages.mailbox && holds_junk(&m.name, m.role));
+    if junk && !in_junk {
+        file_under(imap, messages, MailboxRole::Junk, done).await?;
+    } else if in_junk && !junk {
+        let inbox = role_folder_name(MailboxRole::Inbox);
+        imap.move_messages(&messages.uids, inbox).await?;
+        done.note_moved_to(inbox);
+    }
+    Ok(())
+}
+
+/// Changes a keyword of `uids`, where the server keeps keywords. One it refuses is left as it
+/// was: the mark is a hint to other clients, not worth giving up the move it goes with.
+async fn set_keyword(
+    imap: &mut impl ImapSession,
+    uids: &[Uid],
+    mode: StoreMode,
+    keyword: &str,
+) -> Result<()> {
+    if !imap.keywords_allowed() {
+        return Ok(());
+    }
+    let flags = Flags {
+        keywords: vec![keyword.to_owned()],
+        ..Flags::default()
+    };
+    match imap.store_flags(uids, mode, &flags).await {
+        Err(error) if error.ends_session() => Err(error),
+        Ok(()) | Err(_) => Ok(()),
     }
 }
 
@@ -538,12 +607,13 @@ async fn select(imap: &mut impl ImapSession, messages: &Messages) -> Result<()> 
 }
 
 fn forget_sync_state(store: &mut impl LocalStore, account: AccountId, name: &str) -> Result<()> {
-    if let Some((_, mailbox)) = stored_mailbox(store, account, name)? {
+    if let Some((id, mailbox)) = stored_mailbox(store, account, name)? {
         let sync = mailbox.sync.map(|state| SyncState {
             highest_modseq: None,
             ..state
         });
         store.save_mailbox(account, &Mailbox { sync, ..mailbox })?;
+        store.set_full_compare_owed(id, true)?;
     }
     Ok(())
 }
@@ -551,6 +621,7 @@ fn forget_sync_state(store: &mut impl LocalStore, account: AccountId, name: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::FakeServer;
 
     fn inbox(uids: &[u32]) -> Messages {
         Messages {
@@ -587,6 +658,134 @@ mod tests {
         assert_eq!(
             read.refusal(&refused),
             "Couldn't mark 1 message as read: no permission"
+        );
+    }
+
+    const WON: &str = "From: win@lottery.example\r\nMessage-ID: <1@x>\r\nSubject: Won\r\n\r\nHi\r\n";
+
+    fn server(mailboxes: &[(&str, Option<MailboxRole>)]) -> FakeServer {
+        let server = FakeServer::new("ada", "secret");
+        for (name, role) in mailboxes {
+            server.add_mailbox(name, *role);
+        }
+        server
+    }
+
+    async fn run(server: &FakeServer, action: &Action) -> Result<Replay> {
+        let mut imap = server.session();
+        imap.login("ada", "secret").await?;
+        let mut done = Replay::default();
+        perform(&mut imap, action, &mut done).await?;
+        Ok(done)
+    }
+
+    async fn keywords_in(server: &FakeServer, mailbox: &str) -> Vec<Vec<String>> {
+        let mut imap = server.session();
+        imap.login("ada", "secret").await.unwrap();
+        imap.select(mailbox).await.unwrap();
+        let uids = imap.list_uids().await.unwrap();
+        let found = imap.fetch_summaries_of(&uids).await.unwrap();
+        found.into_iter().map(|m| m.flags.keywords).collect()
+    }
+
+    fn mark(mailbox: &str, junk: bool) -> Action {
+        Action::Junk {
+            messages: Messages {
+                mailbox: mailbox.into(),
+                ..inbox(&[1])
+            },
+            junk,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_goes_to_the_junk_mailbox_with_its_keyword() {
+        let server = server(&[("Spam", Some(MailboxRole::Junk))]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        let done = run(&server, &mark("INBOX", true)).await.unwrap();
+        assert_eq!(
+            (
+                keywords_in(&server, "INBOX").await,
+                keywords_in(&server, "Spam").await,
+                done.moved_to
+            ),
+            (vec![], vec![vec![JUNK.to_owned()]], vec!["Spam".to_owned()])
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_marked_not_junk_goes_to_the_inbox_and_swaps_its_keyword() {
+        let server = server(&[("Spam", Some(MailboxRole::Junk))]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &mark("INBOX", true)).await.unwrap();
+        run(&server, &mark("Spam", false)).await.unwrap();
+        assert_eq!(
+            (
+                keywords_in(&server, "INBOX").await,
+                keywords_in(&server, "Spam").await
+            ),
+            (vec![vec![NOT_JUNK.to_owned()]], vec![])
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_marked_not_junk_outside_junk_stays_where_it_is() {
+        let server = server(&[("Projects", None)]);
+        server.deliver("Projects", WON.as_bytes()).unwrap();
+        run(&server, &mark("Projects", false)).await.unwrap();
+        assert_eq!(keywords_in(&server, "Projects").await, [[NOT_JUNK.to_owned()]]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_moves_without_a_keyword_where_the_server_keeps_none() {
+        let server = server(&[("Junk", Some(MailboxRole::Junk))]);
+        server.without_keywords();
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &mark("INBOX", true)).await.unwrap();
+        assert_eq!(keywords_in(&server, "Junk").await, [Vec::<String>::new()]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_moves_when_the_server_refuses_its_keyword() {
+        let server = server(&[("Junk", Some(MailboxRole::Junk))]);
+        server.fail_next(
+            "store_flags",
+            Error::Protocol("NO [LIMIT] too many keywords".into()),
+        );
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &mark("INBOX", true)).await.unwrap();
+        assert_eq!(keywords_in(&server, "Junk").await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_gets_a_mailbox_where_the_server_has_none() {
+        let server = server(&[]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &mark("INBOX", true)).await.unwrap();
+        run(&server, &mark("Junk", false)).await.unwrap();
+        assert_eq!(keywords_in(&server, "INBOX").await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_moved_back_loses_its_keyword() {
+        let server = server(&[("Junk", Some(MailboxRole::Junk))]);
+        server.deliver("INBOX", WON.as_bytes()).unwrap();
+        run(&server, &mark("INBOX", true)).await.unwrap();
+        let back = Action::MoveBack {
+            from: "Junk".into(),
+            message_ids: vec!["1@x".into()],
+            to: "INBOX".into(),
+            keyword: Some(JUNK.into()),
+        };
+        run(&server, &back).await.unwrap();
+        assert_eq!(keywords_in(&server, "INBOX").await, [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn junk_refused_says_what_was_refused() {
+        assert_eq!(
+            mark("INBOX", true).refusal(&Error::Deferred("[OVERQUOTA] NO".into())),
+            "Couldn't mark 1 message as junk: mailbox is over quota"
         );
     }
 

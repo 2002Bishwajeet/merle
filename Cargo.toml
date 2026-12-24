@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
+version = "0.2.0-alpha.3"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -51,6 +52,11 @@ needless_collect = "warn"
 
 # Tests time FTS5 searches against the spec's 50 ms; an unoptimised SQLite has no margin on CI (#6).
 [profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# Listing a 60,000-message inbox steps through 40,000 rows within 10 ms (#426); unoptimised
+# rusqlite spends longer on them than SQLite does.
+[profile.dev.package.rusqlite]
 opt-level = 3
 
 # S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.

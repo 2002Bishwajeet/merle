@@ -1,0 +1,293 @@
+//! What of an HTML body Blitz and html2text don't draw: a table's caption, what stands in for an
+//! image that isn't there, and the images nobody can see.
+
+use std::borrow::Cow;
+
+use crate::sanitize::{hides_content, tag_len, tag_name};
+use crate::written::{attribute, unescape};
+
+const CAPTION: &str = "<caption";
+
+/// Ends the style a table's captions take from it: what hides the table hides them, but its box is
+/// not drawn a second time.
+const NO_BOX: &str = ";border:0;background:none;box-shadow:none;margin:0;padding:0;width:auto";
+
+/// An element [`lift_captions`] is inside of: a table, one of its captions, or the body itself.
+#[derive(Default)]
+struct Open {
+    captions: String,
+    content: String,
+    is_caption: bool,
+}
+
+/// `html` as ammonia writes it, with each caption as a block above its table, where a browser draws
+/// it, in the table's own `style`, so what hid the table hides the caption.
+pub(crate) fn lift_captions(html: &str) -> Cow<'_, str> {
+    if !html
+        .as_bytes()
+        .windows(CAPTION.len())
+        .any(|bytes| bytes.eq_ignore_ascii_case(CAPTION.as_bytes()))
+    {
+        return Cow::Borrowed(html);
+    }
+    let mut body = Open::default();
+    let mut open: Vec<Open> = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        open.last_mut()
+            .unwrap_or(&mut body)
+            .content
+            .push_str(&rest[..start]);
+        rest = after;
+        let closes = tag.starts_with("</");
+        let name = tag_name(tag.trim_start_matches(['<', '/']));
+        let is_caption = name.eq_ignore_ascii_case("caption");
+        let in_caption = open.last().is_some_and(|open| open.is_caption);
+        if (is_caption || name.eq_ignore_ascii_case("table") && closes) && in_caption {
+            close(&mut open, &mut body);
+        }
+        if is_caption {
+            if !closes && !open.is_empty() {
+                open.push(Open {
+                    content: format!("<div{}", &tag[CAPTION.len()..]),
+                    is_caption: true,
+                    ..Open::default()
+                });
+            }
+        } else if name.eq_ignore_ascii_case("table") && !closes {
+            open.push(Open {
+                content: tag.to_owned(),
+                ..Open::default()
+            });
+        } else {
+            open.last_mut().unwrap_or(&mut body).content.push_str(tag);
+            if name.eq_ignore_ascii_case("table") {
+                close(&mut open, &mut body);
+            }
+        }
+    }
+    open.last_mut().unwrap_or(&mut body).content.push_str(rest);
+    while !open.is_empty() {
+        close(&mut open, &mut body);
+    }
+    Cow::Owned(body.content)
+}
+
+/// Ends the innermost of `open`: a caption goes to its table, a table with its captions above it
+/// into what holds it.
+fn close(open: &mut Vec<Open>, body: &mut Open) {
+    let Some(closed) = open.pop() else {
+        return;
+    };
+    let parent = open.last_mut().unwrap_or(body);
+    if closed.is_caption {
+        parent.captions.push_str(&closed.content);
+        parent.captions.push_str("</div>");
+    } else {
+        let table = &closed.content[..tag_len(&closed.content)];
+        match attribute(table, "style").filter(|_| !closed.captions.is_empty()) {
+            Some(style) => {
+                parent
+                    .content
+                    .extend(["<div style=\"", style, NO_BOX, "\">", &closed.captions, "</div>"]);
+            }
+            None => parent.content.push_str(&closed.captions),
+        }
+        parent.content.push_str(&closed.content);
+    }
+}
+
+/// `html` as ammonia writes it, with the `alt` text of each image left without a `src` in the
+/// image's place, as a browser shows it: in the image's own `style`, so what hid it hides the text.
+pub(crate) fn show_missing_images(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<img ") {
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        out.push_str(&rest[..start]);
+        rest = after;
+        match attribute(tag, "alt").filter(|_| attribute(tag, "src").is_none()) {
+            Some(alt) if !alt.trim().is_empty() => match attribute(tag, "style") {
+                Some(style) => out.extend(["<span style=\"", style, "\">", alt, "</span>"]),
+                None => out.push_str(alt),
+            },
+            _ => out.push_str(tag),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The widest and tallest an image is still taken for a tracking pixel, in pixels.
+const PIXEL: f64 = 2.;
+
+/// `html` as ammonia writes it, without the remote images nobody can see: loading one shows the
+/// reader nothing, and tells the sender the message was opened.
+pub(crate) fn drop_tracking_pixels(html: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for (start, _) in html.match_indices("<img ") {
+        let tag = &html[start..start + tag_len(&html[start..])];
+        let remote = attribute(tag, "src").is_some_and(|src| src.starts_with("remote:"));
+        if remote && unseen(tag) {
+            out.push_str(&html[kept..start]);
+            kept = start + tag.len();
+        }
+    }
+    if kept == 0 {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[kept..]);
+    Cow::Owned(out)
+}
+
+/// Whether the image `tag` says it is hidden, or no larger than [`PIXEL`] on the sides it gives.
+fn unseen(tag: &str) -> bool {
+    let style = attribute(tag, "style").unwrap_or_default();
+    let declarations = || {
+        style
+            .split(';')
+            .filter_map(|declaration| declaration.split_once(':'))
+            .map(|(name, value)| (name.trim(), value))
+    };
+    let hidden = declarations()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("font-size"))
+        .any(|(name, value)| hides_content(&format!("{name}:{value}")));
+    let tiny = |side: &str| {
+        let styled = declarations().find(|(name, _)| name.eq_ignore_ascii_case(side));
+        let length = styled.map(|(_, value)| value).or_else(|| attribute(tag, side))?;
+        let length = length.split('!').next().unwrap_or_default().trim();
+        let length = length.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        Some(length.parse::<f64>().is_ok_and(|length| length <= PIXEL))
+    };
+    let sides = [tiny("width"), tiny("height")];
+    hidden || sides.contains(&Some(true)) && !sides.contains(&Some(false))
+}
+
+/// The `alt` text of every image of `html` as [`sanitize_agent_html`](crate::sanitize_agent_html)
+/// writes it: a mail program reads it out, and shows it when it doesn't show the image.
+pub fn image_texts(html: &str) -> Vec<String> {
+    html.match_indices("<img ")
+        .filter_map(|(start, _)| attribute(&html[start..start + tag_len(&html[start..])], "alt"))
+        .map(unescape)
+        .filter(|alt| !alt.trim().is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{sanitize_agent_html, sanitize_html, written_text};
+
+    #[test]
+    fn a_caption_is_shown_above_its_table() {
+        let html = "<p>Hi</p><table><caption style=\"text-align:right\">Q3 <b>totals</b></caption>\
+                    <tbody><tr><td>42</td></tr></tbody></table><p>Bye</p>";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            "<p>Hi</p><div style=\"text-align:right\">Q3 <b>totals</b></div>\
+             <table><tbody><tr><td>42</td></tr></tbody></table><p>Bye</p>"
+        );
+    }
+
+    #[test]
+    fn a_caption_keeps_the_style_of_its_table_but_not_its_box() {
+        let html = "<table style=\"visibility:hidden;border:1px solid\"><caption>a</caption><caption>b</caption></table>";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            format!(
+                "<div style=\"visibility:hidden;border:1px solid{NO_BOX}\"><div>a</div><div>b</div></div>\
+                 <table style=\"visibility:hidden;border:1px solid\"></table>"
+            )
+        );
+    }
+
+    #[test]
+    fn every_caption_goes_to_its_own_table_wherever_it_stands() {
+        let html = "<table><tr><td>a<table><caption>inner</caption><tr><td>b</td></tr></table></td></tr>\
+                    <caption>late</caption><caption>second</caption></table>";
+        assert_eq!(
+            lift_captions(html),
+            "<div>late</div><div>second</div><table><tr><td>a\
+             <div>inner</div><table><tr><td>b</td></tr></table></td></tr></table>"
+        );
+    }
+
+    #[test]
+    fn a_table_inside_a_caption_stays_in_it() {
+        assert_eq!(
+            lift_captions(
+                "<table><caption>x<table><caption>y</caption></table></caption><tr><td>z</td></tr></table>"
+            ),
+            "<div>x<div>y</div><table></table></div><table><tr><td>z</td></tr></table>"
+        );
+    }
+
+    #[test]
+    fn captions_left_open_or_without_a_table_lose_no_text() {
+        let texts = [
+            "<caption>a</caption>b",
+            "<TABLE><CAPTION>a</TABLE>b",
+            "<table><caption>a<caption>b",
+        ]
+        .map(|html| lift_captions(html).into_owned());
+        assert_eq!(
+            texts,
+            [
+                "ab",
+                "<div>a</div><TABLE></TABLE>b",
+                "<div>a</div><div>b</div><table>"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plain_text_part_has_the_caption_and_the_image_text() {
+        let html = sanitize_agent_html(
+            "<table><caption>Q3 totals</caption><tr><td>42</td></tr></table><img src=\"cid:x\" alt=\"chart\">",
+        );
+        assert_eq!(
+            written_text(&html).split_whitespace().collect::<Vec<_>>(),
+            ["Q3", "totals", "42", "[chart]"]
+        );
+    }
+
+    #[test]
+    fn an_image_the_message_does_not_hold_shows_its_text() {
+        let html = "<p>See <img src=\"cid:none@x\" alt=\"a &lt;b&gt; &quot;chart&quot;\"><img src=\"cid:none@x\"></p>";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            "<p>See a &lt;b&gt; &quot;chart&quot;<img></p>"
+        );
+    }
+
+    #[test]
+    fn the_text_of_a_missing_image_keeps_the_style_of_the_image() {
+        let html = "<img style=\"display:none\" alt=\"secret\" src=\"cid:none@x\">\
+                    <img alt=\"red\" style=\"color:red;font-family:&quot;A&quot;\">";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            "<span style=\"display:none\">secret</span>\
+             <span style=\"color:red;font-family:&quot;A&quot;\">red</span>"
+        );
+    }
+
+    #[test]
+    fn image_texts_are_read_as_written() {
+        let html = sanitize_agent_html(
+            "<img alt='Tom &amp; \"Ada\" > all' src=cid:a><img src=cid:b><img src=cid:c alt=' '><p>alt=\"no\"</p>",
+        );
+        assert_eq!(image_texts(&html), ["Tom & \"Ada\" > all"]);
+    }
+
+    #[test]
+    fn many_captions_are_lifted_in_one_pass() {
+        let captions = "<caption>c</caption>".repeat(100_000);
+        let lifted = lift_captions(&format!("<table>{captions}</table>")).into_owned();
+        assert_eq!(
+            lifted,
+            format!("{}<table></table>", "<div>c</div>".repeat(100_000))
+        );
+    }
+}

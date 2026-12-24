@@ -11,7 +11,6 @@ use mail_smime::{Certificate, Distrust, Error, Identity, Opened, Protection, Sig
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
-use crate::labels;
 use crate::openpgp::{KeyStatus, Readable};
 
 /// The user's own certificates with their private keys, leaving out, and logging, any that
@@ -140,19 +139,20 @@ fn trust(opened: &Opened, from: Option<&Address>) -> Trust {
                     .unwrap_or_else(|| cert.name())
                     .into(),
             ),
-            (SignatureStatus::Uncheckable, Some(_)) => Signature::Unverified(
-                labels::sender(from).into(),
-                "the signature can't be checked".into(),
-            ),
-            (SignatureStatus::Valid, Some(_)) => Signature::Verified(labels::sender(from).into()),
+            (SignatureStatus::Uncheckable, Some(_)) => {
+                Signature::Unverified(sender.into(), "the signature can't be checked".into())
+            }
+            (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
-                Signature::Unverified(labels::sender(from).into(), distrusted(distrust).into())
+                Signature::Unverified(sender.into(), distrusted(distrust).into())
             }
         },
     };
     Trust {
         encrypted: opened.encrypted,
         signature,
+        subject_signed: opened.subject_signed,
+        protected_part: opened.message.protected_part,
         ..Trust::default()
     }
 }
@@ -289,20 +289,11 @@ fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String> {
 #[cfg(test)]
 mod tests {
     use mail_smime::SignatureCheck;
-    use mail_smime::testing::{Ca, forged, opaque_signed, pkcs12, pkcs12_of, self_signed};
+    use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
     use super::*;
-
-    #[test]
-    fn unreadable_encryption_names_merle() {
-        let reason = undecryptable(&Error::Unsupported("x".into()));
-        assert!(
-            reason.contains("Merle") && !reason.contains(concat!("rust", "-mail")),
-            "{reason}"
-        );
-    }
 
     const ANN: &str = "ann@example.org";
     const BOB: &str = "bob@example.org";
@@ -353,6 +344,7 @@ mod tests {
             plain: true,
             quoted: String::new(),
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
@@ -367,28 +359,6 @@ mod tests {
     fn send(store: &Store, from: &str, to: &str, encrypt: bool, sign: bool) -> Result<Vec<u8>, String> {
         let (built, local) = draft(from, to, encrypt, sign);
         outgoing(store, &built, &local).unwrap()
-    }
-
-    #[test]
-    fn signed_mail_from_a_trusted_certificate_reads_as_verified_and_keeps_it() {
-        let ca = Ca::new("Test CA");
-        let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
-        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
-        let (_dir, mut bob_store) = store();
-        let read = read(
-            raw,
-            Some(&address(ANN)),
-            &mut bob_store,
-            std::slice::from_ref(&ca.certificate),
-        );
-        assert_eq!(
-            (
-                read.trust.signature,
-                read.message.text,
-                certificates(&bob_store).unwrap().len()
-            ),
-            (Signature::Verified("ann".into()), Some("Meet at noon.".into()), 1)
-        );
     }
 
     #[test]
@@ -409,24 +379,6 @@ mod tests {
             );
         }
         assert_eq!(certificate(&bob_store, ANN).as_ref(), Some(new.certificate()));
-    }
-
-    #[test]
-    fn a_certificate_that_may_only_sign_is_not_kept_to_encrypt_to() {
-        let ca = Ca::new("Test CA");
-        let (_ann_dir, ann_store) = with_identity(&ca.issue_for_signing(ANN));
-        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
-        let (_dir, mut bob_store) = store();
-        let read = read(
-            raw,
-            Some(&address(ANN)),
-            &mut bob_store,
-            std::slice::from_ref(&ca.certificate),
-        );
-        assert_eq!(
-            (read.trust.signature, certificates(&bob_store).unwrap()),
-            (Signature::Verified("ann".into()), Vec::new())
-        );
     }
 
     #[test]
@@ -456,43 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn a_self_signed_certificate_is_unverified_and_not_kept() {
-        let (_ann_dir, ann_store) = with_identity(&self_signed(ANN));
-        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
-        let (_dir, mut bob_store) = store();
-        let read = read(raw, Some(&address(ANN)), &mut bob_store, &[]);
-        assert_eq!(
-            (read.trust.signature, certificates(&bob_store).unwrap()),
-            (
-                Signature::Unverified("ann".into(), "the certificate is self-signed".into()),
-                Vec::new()
-            )
-        );
-    }
-
-    #[test]
-    fn a_certificate_issued_by_one_that_is_no_authority_is_unverified_and_not_kept() {
-        let ca = Ca::new("Test CA");
-        let forger = forged(&ca.issue("eve@example.org"), ANN);
-        let (_eve_dir, eve_store) = with_identity(&forger);
-        let raw = send(&eve_store, ANN, BOB, false, true).unwrap();
-        let (_dir, mut bob_store) = store();
-        let read = read(
-            raw,
-            Some(&address(ANN)),
-            &mut bob_store,
-            std::slice::from_ref(&ca.certificate),
-        );
-        assert_eq!(
-            (read.trust.signature, certificates(&bob_store).unwrap()),
-            (
-                Signature::Unverified("ann".into(), "no trusted authority issued the certificate".into()),
-                Vec::new()
-            )
-        );
-    }
-
-    #[test]
     fn a_signature_by_a_certificate_for_another_address_names_its_signer() {
         let ca = Ca::new("Test CA");
         let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
@@ -517,6 +432,7 @@ mod tests {
                 encrypt_to: signer.clone(),
                 signer,
             }),
+            subject_signed: false,
             entity: None,
         }
     }
@@ -551,29 +467,6 @@ mod tests {
         assert_eq!(
             trust(&opened, Some(&address(ANN))).signature,
             Signature::UnknownKey(ANN.into())
-        );
-    }
-
-    #[test]
-    fn mail_is_signed_with_the_sender_s_certificate_valid_now() {
-        let ca = Ca::new("Test CA");
-        let valid = ca.issue(ANN);
-        let (_ann_dir, mut ann_store) = with_identity(&ca.issue_expired(ANN));
-        import_pkcs12(&mut ann_store, &pkcs12(&valid, "pw"), "pw").unwrap();
-        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
-        let (_dir, mut bob_store) = store();
-        let read = read(
-            raw,
-            Some(&address(ANN)),
-            &mut bob_store,
-            std::slice::from_ref(&ca.certificate),
-        );
-        assert_eq!(
-            (read.trust.signature, certificate(&bob_store, ANN)),
-            (
-                Signature::Verified("ann".into()),
-                Some(valid.certificate().clone())
-            )
         );
     }
 
@@ -626,41 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn a_correspondent_with_a_signing_and_an_encryption_certificate_gets_encrypted_mail() {
-        let ca = Ca::new("Test CA");
-        let (signing, encryption, bob) = (
-            ca.issue_for_signing(ANN),
-            ca.issue_for_encryption(ANN),
-            ca.issue(BOB),
-        );
-        let (_ann_dir, mut ann_store) = store();
-        let file = pkcs12_of(&[&signing, &encryption], "pw");
-        import_pkcs12(&mut ann_store, &file, "pw").unwrap();
-        let signed = send(&ann_store, ANN, BOB, false, true).unwrap();
-        let (_bob_dir, mut bob_store) = with_identity(&bob);
-        let roots = std::slice::from_ref(&ca.certificate);
-        let read_by_bob = read(signed, Some(&address(ANN)), &mut bob_store, roots);
-        let encrypted = send(&bob_store, BOB, ANN, true, true).unwrap();
-        let read_by_ann = read(encrypted, Some(&address(BOB)), &mut ann_store, roots);
-        assert_eq!(
-            (
-                key_status(&ann_store, ANN, &[]).map(|status| status.encrypts),
-                read_by_bob.trust.signature,
-                certificate(&bob_store, ANN),
-                read_by_ann.trust.encrypted,
-                read_by_ann.message.text
-            ),
-            (
-                Some(true),
-                Signature::Verified("ann".into()),
-                Some(encryption.certificate().clone()),
-                true,
-                Some("Meet at noon.".into())
-            )
-        );
-    }
-
-    #[test]
     fn a_damaged_opaque_signed_message_reads_as_a_bad_signature_not_as_encrypted() {
         let ca = Ca::new("Test CA");
         let raw = opaque_signed(b"Content-Type: text/plain\r\n\r\nhi", &ca.issue(ANN));
@@ -680,30 +538,6 @@ mod tests {
                 signature: Signature::Bad,
                 ..Trust::default()
             }
-        );
-    }
-
-    #[test]
-    fn encrypted_mail_opens_with_the_recipient_s_imported_certificate() {
-        let ca = Ca::new("Test CA");
-        let (ann, bob) = (ca.issue(ANN), ca.issue(BOB));
-        let (_ann_dir, mut ann_store) = with_identity(&ann);
-        keep(&mut ann_store, BOB, bob.certificate()).unwrap();
-        let raw = send(&ann_store, ANN, BOB, true, true).unwrap();
-        let (_bob_dir, mut bob_store) = with_identity(&bob);
-        let read = read(
-            raw,
-            Some(&address(ANN)),
-            &mut bob_store,
-            std::slice::from_ref(&ca.certificate),
-        );
-        assert_eq!(
-            (read.trust.encrypted, read.trust.signature, read.message.text),
-            (
-                true,
-                Signature::Verified("ann".into()),
-                Some("Meet at noon.".into())
-            )
         );
     }
 

@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Address, Envelope, header_fields, sent_in_bulk};
-use mail_parser::{AddressList, Encoding, Message, MessageParser, MessagePart, PartKind};
+use mail_parser::{AddressList, Charset, Encoding, Message, MessageParser, MessagePart, PartKind};
 
 use crate::rich::escape_html;
 use crate::{TransferEncoding, Unsubscribe, html_to_text};
@@ -19,7 +19,14 @@ pub struct ParsedMessage {
     /// [`crate::sanitize_html`] before display.
     pub html: Option<String>,
     pub attachments: Vec<Attachment>,
+    /// How the message is protected with OpenPGP: only by its top-level part (RFC 3156 §4, §5),
+    /// or an armored block in its text.
     pub pgp: Option<Pgp>,
+    /// The first signed or encrypted part below the top, which protects only itself.
+    pub protected_part: Option<ProtectedPart>,
+    /// The top part announces protected header fields with its `hp` parameter (RFC 9788 §2.1.1):
+    /// its Subject is then the one a signature over it covers.
+    pub protected_headers: bool,
     /// How to leave the mailing list it came from, when its header says.
     pub unsubscribe: Option<Unsubscribe>,
 }
@@ -33,6 +40,11 @@ impl ParsedMessage {
             (None, None) => String::new(),
         }
     }
+
+    /// Whether the message is encrypted with OpenPGP, as a whole or in an armored block.
+    pub fn is_encrypted(&self) -> bool {
+        matches!(self.pgp, Some(Pgp::MimeEncrypted | Pgp::InlineEncrypted))
+    }
 }
 
 /// A non-body part, listed without its content.
@@ -41,6 +53,9 @@ pub struct Attachment {
     pub name: Option<String>,
     /// Lower-case MIME type, e.g. `image/png`.
     pub content_type: String,
+    /// The `charset` parameter of its Content-Type, as given: what [`decode_text`] converts its
+    /// content from.
+    pub charset: Option<String>,
     /// Decoded size in bytes. For a part stored without its content, as the engine stores the
     /// attachments of a large message until asked, the RFC 2183 `size` its Content-Disposition
     /// gives.
@@ -72,6 +87,14 @@ pub enum Pgp {
     InlineSigned,
 }
 
+/// A signed or encrypted part inside a message. A message is signed or encrypted only by its
+/// top-level Content-Type (RFC 3156 §4, §5; RFC 8551 §3), so such a part leaves it unprotected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectedPart {
+    Signed,
+    Encrypted,
+}
+
 /// Parses a raw RFC 5322 message. Never fails: broken MIME yields whatever could be recovered.
 pub fn parse(raw: &[u8]) -> ParsedMessage {
     let Some(message) = MessageParser::new().parse(raw) else {
@@ -85,9 +108,8 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         .map(|part| String::from_utf8_lossy(&part.decoded()).into_owned());
     let text = merged_body(message.text_body(), false, html_to_text, unsplit_text);
     let html = merged_body(message.html_body(), true, escape_html, std::iter::empty());
-    let pgp = pgp_mime(message.root_part())
-        .map(|(kind, _)| kind)
-        .or_else(|| text.as_deref().and_then(inline_pgp));
+    let root = message.root_part();
+    let pgp = pgp_mime(&root).or_else(|| text.as_deref().and_then(inline_pgp));
     let fields = header_fields(raw);
     ParsedMessage {
         envelope: Envelope {
@@ -115,6 +137,8 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
         html,
         attachments: attachments.into_iter().map(attachment).collect(),
         pgp,
+        protected_part: protected_part(root),
+        protected_headers: root.content_type().is_some_and(|ct| ct.attribute("hp").is_some()),
         unsubscribe: Unsubscribe::from_fields(&fields),
     }
 }
@@ -196,6 +220,10 @@ fn attachment(part: MessagePart<'_>) -> Attachment {
     Attachment {
         name: part.attachment_name().map(str::to_owned),
         content_type,
+        charset: part
+            .content_type()
+            .and_then(|ct| ct.attribute("charset"))
+            .map(str::to_owned),
         size: match decoded {
             0 => announced.unwrap_or(0),
             decoded => decoded,
@@ -240,6 +268,19 @@ pub fn part_content(raw: &[u8], path: &[u32]) -> Option<Vec<u8>> {
     content
 }
 
+/// The text of a part's decoded `content`, converted from `charset` as mail-parser converts
+/// text parts; a byte order mark overrides the label, as WHATWG Encoding §6 decodes.
+pub fn decode_text(charset: Option<&str>, content: &[u8]) -> String {
+    let charset = match content {
+        [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => Charset::Utf16,
+        [0xEF, 0xBB, 0xBF, rest @ ..] => return String::from_utf8_lossy(rest).into_owned(),
+        _ => charset
+            .and_then(|label| Charset::from_label(label.as_bytes()))
+            .unwrap_or_default(),
+    };
+    charset.decode(content).into_owned()
+}
+
 /// Hands `each` the decoded content of the part at each of `paths` of a raw message in turn, or
 /// `None` for a part it lacks, parsing the message once.
 pub fn with_part_contents(raw: &[u8], paths: &[&[u32]], mut each: impl FnMut(Option<Cow<'_, [u8]>>)) {
@@ -272,12 +313,13 @@ pub enum PgpPayload {
     Signed { content: Vec<u8>, signature: Vec<u8> },
 }
 
-/// The OpenPGP payload of the first PGP/MIME part of a raw message; `None` when there is none
-/// or it lacks its two parts. Inline PGP lives in [`ParsedMessage::text`].
+/// The OpenPGP payload of a raw PGP/MIME message; `None` when its top-level part isn't
+/// PGP/MIME or lacks its two parts. Inline PGP lives in [`ParsedMessage::text`].
 pub fn pgp_payload(raw: &[u8]) -> Option<PgpPayload> {
     let message = MessageParser::new().parse(raw)?;
-    let (kind, part) = pgp_mime(message.root_part())?;
-    let (content, payload) = two_parts(raw, &part)?;
+    let root = message.root_part();
+    let kind = pgp_mime(&root)?;
+    let (content, payload) = two_parts(raw, &root)?;
     Some(match kind {
         Pgp::MimeEncrypted => PgpPayload::Encrypted(payload),
         _ => PgpPayload::Signed {
@@ -307,51 +349,70 @@ pub enum SmimePayload {
     Signed { content: Vec<u8>, signature: Vec<u8> },
 }
 
-/// The S/MIME payload of a raw message: the whole message when it is an `application/pkcs7-mime`
-/// object (RFC 8551 §3.3), else its first `multipart/signed` part with an S/MIME signature.
-/// `None` when there is neither; a `.p7m` attachment isn't the message's protection.
+/// The S/MIME payload of a raw message whose top-level part is an `application/pkcs7-mime`
+/// object (RFC 8551 §3.3) or an S/MIME `multipart/signed` (§3.5.3). `None` otherwise: a `.p7m`
+/// attachment isn't the message's protection.
 pub fn smime_payload(raw: &[u8]) -> Option<SmimePayload> {
     let message = MessageParser::new().parse(raw)?;
     let root = message.root_part();
-    if root.is_content_type("application", "pkcs7-mime")
-        || root.is_content_type("application", "x-pkcs7-mime")
-    {
+    if smime_opaque(&root) {
         return Some(SmimePayload::Opaque(root.decoded().into_owned()));
     }
-    let part = smime_signed(root)?;
-    let (content, signature) = two_parts(raw, &part)?;
+    if !smime_signed(&root) {
+        return None;
+    }
+    let (content, signature) = two_parts(raw, &root)?;
     Some(SmimePayload::Signed { content, signature })
 }
 
-fn smime_signed(part: MessagePart<'_>) -> Option<MessagePart<'_>> {
-    let signed = part.is_content_type("multipart", "signed")
-        && part
-            .content_type()
-            .and_then(|ct| ct.attribute("protocol"))
-            .is_some_and(|protocol| {
-                let protocol = protocol.trim();
-                protocol.eq_ignore_ascii_case("application/pkcs7-signature")
-                    || protocol.eq_ignore_ascii_case("application/x-pkcs7-signature")
-            });
-    if signed {
-        return Some(part);
-    }
-    part.children().find_map(smime_signed)
+fn smime_opaque(part: &MessagePart<'_>) -> bool {
+    part.is_content_type("application", "pkcs7-mime") || part.is_content_type("application", "x-pkcs7-mime")
 }
 
-fn pgp_mime(part: MessagePart<'_>) -> Option<(Pgp, MessagePart<'_>)> {
-    let protocol_is = |expected: &str| {
-        part.content_type()
-            .and_then(|ct| ct.attribute("protocol"))
-            .is_some_and(|protocol| protocol.trim().eq_ignore_ascii_case(expected))
-    };
-    if part.is_content_type("multipart", "encrypted") && protocol_is("application/pgp-encrypted") {
-        return Some((Pgp::MimeEncrypted, part));
+fn smime_signed(part: &MessagePart<'_>) -> bool {
+    part.is_content_type("multipart", "signed")
+        && (protocol_is(part, "application/pkcs7-signature")
+            || protocol_is(part, "application/x-pkcs7-signature"))
+}
+
+fn protocol_is(part: &MessagePart<'_>, expected: &str) -> bool {
+    part.content_type()
+        .and_then(|ct| ct.attribute("protocol"))
+        .is_some_and(|protocol| protocol.trim().eq_ignore_ascii_case(expected))
+}
+
+fn pgp_mime(part: &MessagePart<'_>) -> Option<Pgp> {
+    if part.is_content_type("multipart", "encrypted") && protocol_is(part, "application/pgp-encrypted") {
+        return Some(Pgp::MimeEncrypted);
     }
-    if part.is_content_type("multipart", "signed") && protocol_is("application/pgp-signature") {
-        return Some((Pgp::MimeSigned, part));
+    if part.is_content_type("multipart", "signed") && protocol_is(part, "application/pgp-signature") {
+        return Some(Pgp::MimeSigned);
     }
-    part.children().find_map(pgp_mime)
+    None
+}
+
+/// The first signed or encrypted part below `part`.
+fn protected_part(part: MessagePart<'_>) -> Option<ProtectedPart> {
+    part.children().find_map(|child| match pgp_mime(&child) {
+        Some(Pgp::MimeEncrypted) => Some(ProtectedPart::Encrypted),
+        Some(_) => Some(ProtectedPart::Signed),
+        None if smime_signed(&child) => Some(ProtectedPart::Signed),
+        None if smime_enveloped(&child) => Some(ProtectedPart::Encrypted),
+        None => protected_part(child),
+    })
+}
+
+/// An opaque S/MIME part whose `smime-type` says it is encrypted. A signed `.p7m` attachment,
+/// such as an e-invoice, is a file, not a protected part.
+fn smime_enveloped(part: &MessagePart<'_>) -> bool {
+    smime_opaque(part)
+        && part
+            .content_type()
+            .and_then(|ct| ct.attribute("smime-type"))
+            .is_some_and(|kind| {
+                let kind = kind.trim();
+                kind.eq_ignore_ascii_case("enveloped-data") || kind.eq_ignore_ascii_case("authEnveloped-data")
+            })
 }
 
 fn inline_pgp(text: &str) -> Option<Pgp> {
@@ -519,6 +580,51 @@ mod tests {
     }
 
     #[test]
+    fn a_text_attachment_is_decoded_from_its_charset() {
+        let raw = crlf(&[
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain",
+            "",
+            "see attached",
+            "--b",
+            "Content-Type: text/csv; charset=\"windows-1252\"; name=\"invoice.csv\"",
+            "Content-Transfer-Encoding: base64",
+            "Content-Disposition: attachment",
+            "",
+            "Y2Fm6SyAMgo=",
+            "--b--",
+        ]);
+        let attachment = parse(&raw).attachments.remove(0);
+        let content = part_content(&raw, &attachment.part).unwrap();
+        assert_eq!(
+            (
+                attachment.charset.as_deref(),
+                decode_text(attachment.charset.as_deref(), &content)
+            ),
+            (Some("windows-1252"), "café,€2\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_overrides_the_charset() {
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("<s:svg>".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert_eq!(
+            [
+                decode_text(Some("iso-8859-1"), &utf16),
+                decode_text(None, b"\xEF\xBB\xBFhi"),
+                decode_text(None, b"caf\xc3\xa9"),
+                decode_text(Some("x-unknown"), b"caf\xe9"),
+            ],
+            ["<s:svg>", "hi", "café", "caf\u{FFFD}"]
+        );
+    }
+
+    #[test]
     fn attachments_report_name_type_size_and_content_id() {
         let msg = parse(&crlf(&[
             "Content-Type: multipart/mixed; boundary=b",
@@ -539,6 +645,7 @@ mod tests {
         let expected = vec![Attachment {
             name: Some("dot.png".into()),
             content_type: "image/png".into(),
+            charset: None,
             size: 6,
             content_id: Some("dot@example".into()),
             part: vec![2],
@@ -721,6 +828,7 @@ mod tests {
         let expected = vec![Attachment {
             name: Some("IMG_1234.jpg".into()),
             content_type: "image/jpeg".into(),
+            charset: None,
             size: 6,
             content_id: Some("x".into()),
             part: vec![2],
@@ -785,26 +893,120 @@ mod tests {
         assert_eq!(msg.pgp, Some(Pgp::MimeEncrypted));
     }
 
-    #[test]
-    fn detects_pgp_mime_signed_nested_in_mixed() {
-        let msg = parse(&crlf(&[
+    fn in_mixed(part: &[&str]) -> Vec<u8> {
+        let mut lines = vec![
+            "Subject: A new subject",
             "Content-Type: multipart/mixed; boundary=outer",
             "",
             "--outer",
-            "Content-Type: multipart/signed; micalg=pgp-sha256; protocol=\"application/pgp-signature\"; boundary=b",
+        ];
+        lines.extend_from_slice(part);
+        lines.extend(["--outer", "Content-Type: text/plain", "", "footer", "--outer--"]);
+        crlf(&lines)
+    }
+
+    const PGP_SIGNED: &[&str] = &[
+        "Content-Type: multipart/signed; micalg=pgp-sha256; protocol=\"application/pgp-signature\"; boundary=b",
+        "",
+        "--b",
+        "Content-Type: text/plain",
+        "",
+        "signed text",
+        "--b",
+        "Content-Type: application/pgp-signature",
+        "",
+        "-----BEGIN PGP SIGNATURE-----",
+        "--b--",
+    ];
+
+    #[test]
+    fn pgp_mime_signed_nested_in_mixed_is_not_the_message_s_protection() {
+        let raw = in_mixed(PGP_SIGNED);
+        let msg = parse(&raw);
+        assert_eq!(
+            (msg.pgp, msg.protected_part, pgp_payload(&raw)),
+            (None, Some(ProtectedPart::Signed), None)
+        );
+    }
+
+    #[test]
+    fn pgp_mime_encrypted_nested_in_mixed_is_not_the_message_s_protection() {
+        let raw = in_mixed(&[
+            "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b",
+            "",
+            "--b",
+            "Content-Type: application/pgp-encrypted",
+            "",
+            "Version: 1",
+            "--b",
+            "Content-Type: application/octet-stream",
+            "",
+            "-----BEGIN PGP MESSAGE-----",
+            "--b--",
+        ]);
+        let msg = parse(&raw);
+        assert_eq!(
+            (msg.pgp, msg.protected_part, pgp_payload(&raw)),
+            (None, Some(ProtectedPart::Encrypted), None)
+        );
+    }
+
+    #[test]
+    fn smime_signed_nested_in_mixed_is_not_the_message_s_protection() {
+        let raw = in_mixed(&[
+            "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b",
             "",
             "--b",
             "Content-Type: text/plain",
             "",
-            "signed text",
+            "hi",
             "--b",
-            "Content-Type: application/pgp-signature",
+            "Content-Type: application/pkcs7-signature",
+            "Content-Transfer-Encoding: base64",
             "",
-            "-----BEGIN PGP SIGNATURE-----",
+            "AQID",
             "--b--",
-            "--outer--",
+        ]);
+        assert_eq!(
+            (parse(&raw).protected_part, smime_payload(&raw)),
+            (Some(ProtectedPart::Signed), None)
+        );
+    }
+
+    #[test]
+    fn smime_enveloped_data_nested_in_mixed_is_an_encrypted_part() {
+        let raw = in_mixed(&[
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQID",
+        ]);
+        assert_eq!(
+            (parse(&raw).protected_part, smime_payload(&raw)),
+            (Some(ProtectedPart::Encrypted), None)
+        );
+    }
+
+    #[test]
+    fn a_protected_root_has_no_protected_part_inside() {
+        let msg = parse(&crlf(PGP_SIGNED));
+        assert_eq!((msg.pgp, msg.protected_part), (Some(Pgp::MimeSigned), None));
+    }
+
+    #[test]
+    fn protected_headers_are_announced_by_the_hp_parameter() {
+        let msg = parse(&crlf(&[
+            "Content-Type: text/plain; charset=utf-8; hp=\"clear\"",
+            "Subject: Plans",
+            "",
+            "hi",
         ]));
-        assert_eq!(msg.pgp, Some(Pgp::MimeSigned));
+        assert!(msg.protected_headers);
+    }
+
+    #[test]
+    fn plain_headers_are_not_protected_headers() {
+        assert!(!parse(&crlf(&["Subject: Plans", "", "hi"])).protected_headers);
     }
 
     #[test]
@@ -874,7 +1076,7 @@ mod tests {
 
     #[test]
     fn a_p7m_attachment_is_not_the_message_s_protection() {
-        let payload = smime_payload(&crlf(&[
+        let raw = crlf(&[
             "Content-Type: multipart/mixed; boundary=b",
             "",
             "--b",
@@ -887,8 +1089,8 @@ mod tests {
             "",
             "AQID",
             "--b--",
-        ]));
-        assert_eq!(payload, None);
+        ]);
+        assert_eq!((smime_payload(&raw), parse(&raw).protected_part), (None, None));
     }
 
     #[test]

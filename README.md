@@ -9,18 +9,44 @@
 
 *Open code. Sealed letters. Agents by invitation.*
 
-Merle is the product; `rust-mail` is the repository and crate workspace.
+A mail client written entirely in Rust, built to use little memory and to keep your mail yours. It reads IMAP and POP3 accounts, sends over SMTP, encrypts and verifies with OpenPGP and S/MIME, keeps everything in an encrypted local store with instant search, and lets AI agents work with your mail only as far as you allow.
 
-A desktop email client written entirely in Rust: GPUI for the UI, IMAP/SMTP, OpenPGP, an encrypted local store with instant search, and a built-in MCP server so agents can use your mail with your permission. Goal: the lowest memory footprint of any desktop mail client, and a better experience than Thunderbird.
+**Status: beta.** The owner uses it daily. Expect rough edges, and keep another client around for now.
 
-Licence: AGPL-3.0-or-later (commercial licences available from the author). Contributions require signing the CLA in `CLA.md` (see `CONTRIBUTING.md`).
+## Install
 
-Status: pre-alpha. See `docs/SPEC.md` and `docs/adr/`.
+Download the latest build from [Releases](https://github.com/2002Bishwajeet/merle/releases):
 
-Run it as `merle`. Give an agent your mail with `claude mcp add merle -- merle-mcp` (see `docs/MCP.md`).
+- **macOS** (Apple silicon): `Merle_…_aarch64.dmg`. Open it and drag Merle to Applications. Signed with Developer ID and notarised by Apple.
+- **Linux** (x86_64): `merle_…_x86_64.AppImage` (make it executable and run it) or `merle_…_amd64.deb` (`sudo apt install ./merle_…_amd64.deb`).
+- **Windows**: `merle_…_x64-setup.exe`, experimental: run it to install Merle. It isn't signed with a Windows certificate, so SmartScreen warns first.
+
+Each release lists what changed. Automatic updates are on the way.
+
+Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`).
+
+## What it does
+
+- Several accounts in one inbox; app passwords today, Gmail and Outlook sign-in next.
+- Push sync, offline reading and queued actions that replay when you're back online.
+- Remote images blocked by default; HTML is sanitised before it is shown.
+- OpenPGP and S/MIME: decrypt, verify, sign and encrypt, with clear trust indicators.
+- Passwords and keys stay in your OS keyring; the store is encrypted with SQLCipher.
+
+## Agents
+
+`merle-mcp` gives an agent your mail over MCP, and is off until you turn it on in Settings. You choose the accounts and folders it sees, everything it does is logged, and nothing is sent without your approval.
 
 ```sh
-scripts/gate.sh        # fmt, clippy, tests, licences, diff guard
+claude mcp add merle -- merle-mcp
 ```
+
+Details in [docs/MCP.md](docs/MCP.md). A headless Merle server, with web and mobile clients, is planned in [#371](https://github.com/2002Bishwajeet/merle/issues/371).
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Contributions need the CLA in [CLA.md](CLA.md). `scripts/gate.sh` runs the same checks as CI. Security issues go through [private reporting](SECURITY.md), not public issues.
+
+Licence: AGPL-3.0-or-later; commercial licences are available from the author.
 
 Banner: Charles Meryon, *Le Pont-au-Change, Paris*, 1854 (The Metropolitan Museum of Art, CC0).

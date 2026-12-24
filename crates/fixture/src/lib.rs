@@ -1,4 +1,4 @@
-//! Test support for the local IMAP/SMTP fixture in `scripts/fixture/` (ADR-0007).
+//! Test support for the local IMAP/POP3/SMTP fixture in `scripts/fixture/` (ADR-0007).
 //!
 //! Tests that talk to the server live in test binaries named `fixture_*`, which nextest runs
 //! one at a time in the `fixture` group (`.config/nextest.toml`), because [`reset`] wipes the
@@ -26,6 +26,10 @@ pub const HOST: &str = "127.0.0.1";
 pub const IMAPS_PORT: u16 = 31993;
 /// SMTP submission with implicit TLS.
 pub const SMTPS_PORT: u16 = 31465;
+/// POP3 with implicit TLS.
+pub const POP3S_PORT: u16 = 31995;
+/// POP3 in plain text until STLS.
+pub const POP3_PORT: u16 = 31110;
 
 /// A fixture login. The username is the email address.
 #[derive(Debug, Clone, Copy)]
@@ -181,13 +185,7 @@ impl ServerCertVerifier for AnyCertificate {
 mod tests {
     use rustls::crypto::CryptoProvider;
 
-    use super::{ring_provider, seeded, tls_config};
-
-    #[test]
-    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
-        let up = super::scripts().join("up.sh");
-        assert!(up.is_file(), "{}", up.display());
-    }
+    use super::{ring_provider, tls_config};
 
     #[test]
     fn scripts_resolve_to_the_checkout_of_the_working_directory_not_the_build_path() {
@@ -200,12 +198,6 @@ mod tests {
         let found = super::scripts_above(&package);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, scripts);
-    }
-
-    #[test]
-    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
-        let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

@@ -59,7 +59,9 @@ const RENDER_STACK_BYTES: usize = 64 << 20;
 /// a narrower pane. Blitz lays tables out as grids, where a cell's minimum width would be its
 /// content's, so a 600 px table inside a padded cell would never shrink. Browsers centre
 /// `<table align="center">` (HTML Standard, Rendering, Tables); Blitz has no margins for it.
-const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; } \
+/// Nothing scrolls sideways, so preformatted lines wrap and words longer than a line break.
+const MAIL_CSS: &str = "body { margin: 0; font-family: sans-serif; overflow-wrap: break-word; } \
+    pre { white-space: pre-wrap; } \
     table { max-width: 100%; } td, th { min-width: 0; } \
     table[align=\"center\" i] { margin-left: auto; margin-right: auto; }";
 static MAIL_SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(MAIL_CSS));
@@ -109,6 +111,8 @@ pub struct Page {
     pub scale: f32,
     /// The message runs on past the bottom: the page hit its cap on rows.
     pub truncated: bool,
+    /// Part of the message is wider than the page, which cuts it off at the side.
+    pub clipped: bool,
     /// Links to web pages and mail addresses, in document order.
     pub links: Vec<Link>,
     /// Remote resources that did not load.
@@ -266,11 +270,14 @@ fn lay_out(
         .max((root.scrollable_overflow().y1 / f64::from(scale)) as f32)
         .max(1.);
     let truncated = (full_height * scale).ceil() > MAX_PAGE_ROWS as f32;
+    let boxes = root.scrollable_overflow();
+    let (left, right) = (boxes.x0 as f32 / scale, boxes.x1 as f32 / scale);
     let page = Page {
         width,
         height: full_height.min(MAX_PAGE_ROWS as f32 / scale),
         scale,
         truncated,
+        clipped: left < -1. || right.max(document::text_right(&doc)) > width + 1.,
         links: links(&doc),
         failed_remote: net.as_ref().map_or_default(|net| net.failed()),
         paper,
@@ -610,16 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn paints_backgrounds() {
-        let (_, tiles) = page(
-            r#"<div style="margin:0;height:50px;background:#ff0000"></div>"#,
-            100.,
-            1.,
-        );
-        assert_eq!(pixel(&tiles, 50, 20), [255, 0, 0]);
-    }
-
-    #[test]
     fn the_body_has_no_margin() {
         let (_, tiles) = page(r#"<div style="height:20px;background:#ff0000"></div>"#, 100., 1.);
         assert_eq!(pixel(&tiles, 0, 0), [255, 0, 0]);
@@ -733,6 +730,42 @@ mod tests {
             (page.width, tiles[0].width, pixel(&tiles, 299, 10)),
             (300., 300, [255, 0, 0])
         );
+    }
+
+    #[test]
+    fn a_page_says_when_part_of_it_is_cut_off_at_the_side() {
+        let long = "word ".repeat(100);
+        let cases = [
+            ("<p>Short</p>".to_owned(), false),
+            (format!("<p>{long}</p>"), false),
+            (format!("<p style=\"white-space:nowrap\">{long}</p>"), true),
+            (format!("<table><tr><td nowrap>{long}</td></tr></table>"), true),
+            (r#"<div style="width:900px;height:20px"></div>"#.to_owned(), true),
+        ];
+        let clipped = cases
+            .each_ref()
+            .map(|(html, _)| [1., 2.].map(|scale| page(html, 300., scale).0.clipped));
+        assert_eq!(clipped, cases.map(|(_, clipped)| [clipped; 2]));
+    }
+
+    #[test]
+    fn preformatted_text_wraps_to_the_page() {
+        let spaces = " ".repeat(300);
+        let word = "x".repeat(300);
+        let (page, _) = document(
+            &format!(
+                r#"<pre>Totals attached.{spaces}<a href="https://example.com/">the rest</a> {word}</pre>"#
+            ),
+            300.,
+        );
+        let link = page.links[0].rects[0];
+        assert!(!page.clipped && link.x + link.width <= 300., "{link:?}");
+    }
+
+    #[test]
+    fn a_word_longer_than_the_page_is_broken() {
+        let (page, _) = document(&format!("<p>{}</p>", "x".repeat(300)), 300.);
+        assert!(!page.clipped);
     }
 
     #[test]

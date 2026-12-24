@@ -24,6 +24,11 @@ const HEADER_BYTES: u64 = 2 * 1024;
 /// their transfer encoding.
 const INLINE_IMAGES_UP_TO: u64 = 2 * 1024 * 1024;
 const BODY_CHUNK: u32 = 1024 * 1024;
+/// Most bytes of one text part fetched of a message over 2 MiB; a larger one is left on the
+/// server like an attachment.
+const TEXT_PART_UP_TO: u64 = 16 * 1024 * 1024;
+/// Default for the most bytes of a message [`fetch_body`] and [`fetch_source`] download whole.
+pub const DEFAULT_MAX_BODY: u64 = 50 * 1024 * 1024;
 const MIME_FIELDS: [&str; 4] = [
     "Content-Type",
     "Content-Transfer-Encoding",
@@ -222,13 +227,18 @@ fn renumbered(
     Ok(stored.map(|s| s.uid_validity) != Some(selected))
 }
 
-/// Whether the server sent less than all of a message fetched whole: nothing, or under half
-/// its RFC822.SIZE, which may count line ends other than the bytes sent do.
+/// Whether the server sent less than all of a message fetched whole.
 fn cut_short(structure: &MessageStructure, plan: &[Section], sections: &[Vec<u8>]) -> bool {
     match (plan, sections) {
-        ([Section::Full], [whole]) => whole.is_empty() || (whole.len() as u64) * 2 < structure.size,
+        ([Section::Full], [whole]) => short_of(whole, Some(structure.size)),
         _ => false,
     }
+}
+
+/// Whether `whole` is less than all of a message of RFC822.SIZE `size`: nothing, or under half
+/// of it, as `size` may count line ends other than the bytes sent do.
+fn short_of(whole: &[u8], size: Option<u64>) -> bool {
+    whole.is_empty() || size.is_some_and(|size| (whole.len() as u64) * 2 < size)
 }
 
 fn save(
@@ -256,7 +266,7 @@ pub async fn fetch_body(
     store: &mut impl LocalStore,
     message: MessageId,
 ) -> Result<Vec<u8>> {
-    fetch_body_up_to(imap, store, message, u64::MAX).await
+    fetch_body_up_to(imap, store, message, DEFAULT_MAX_BODY).await
 }
 
 /// [`fetch_body`], but a message it would have to fetch whole (signed or encrypted with OpenPGP,
@@ -313,7 +323,7 @@ pub async fn fetch_source(
     loop {
         let copy = select_copy(imap, store, message).await?;
         let fetched = async {
-            let raw = fetch_whole(imap, copy.1, u64::MAX).await?;
+            let raw = fetch_whole(imap, copy.1, DEFAULT_MAX_BODY).await?;
             store.save_body(message, &raw)?;
             Ok(raw)
         }
@@ -326,10 +336,14 @@ pub async fn fetch_source(
 
 /// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
 /// at most 1 MiB, as for saving an attachment the store doesn't hold: decoded by the server when
-/// it can, or else in its transfer encoding, as each chunk says. A server that won't decode the
-/// part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no longer has
-/// go as in [`fetch_body`], as long as nothing was written yet; an error from `write` stops the
-/// download.
+/// it can, or else in its transfer encoding, as each chunk says. It stops at the size the
+/// part's BODYSTRUCTURE gives, or the whole message's when that gives none, unless the server
+/// sends on, as that size may count line ends other than the bytes sent do. A server that sends
+/// over twice that size, or a chunk longer than asked, is an [`Error::Protocol`], and the bytes
+/// past it are not written. A server that won't
+/// decode the part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no
+/// longer has go as in [`fetch_body`], as long as nothing was written yet; an error from `write`
+/// stops the download.
 pub async fn fetch_part(
     imap: &mut impl ImapSession,
     store: &mut impl LocalStore,
@@ -346,13 +360,22 @@ pub async fn fetch_part(
         let copy = select_copy(imap, store, message).await?;
         let mut offset = 0;
         let fetched = async {
+            let size = part_size(imap, copy.1, part).await?;
             loop {
                 let chunk = imap
                     .fetch_part_chunk(copy.1, part, offset, BODY_CHUNK, bytes)
                     .await?;
-                offset += chunk.len() as u64;
+                check_chunk(&chunk, copy.1)?;
+                let end = offset + chunk.len() as u64;
+                if end > size.saturating_mul(2) {
+                    return Err(Error::Protocol(format!(
+                        "UID {} part {part:?} goes far past its {size} bytes",
+                        copy.1.get()
+                    )));
+                }
+                offset = end;
                 write(&chunk, bytes)?;
-                if chunk.len() < BODY_CHUNK as usize {
+                if chunk.len() < BODY_CHUNK as usize || offset == size {
                     return Ok(());
                 }
             }
@@ -372,6 +395,20 @@ pub async fn fetch_part(
             }
         }
     }
+}
+
+/// The size BODYSTRUCTURE gives the part at `part` of `uid`: its own, or the whole message's
+/// for a multipart or a part it doesn't list, such as part 1 of a message of one part.
+async fn part_size(imap: &mut impl ImapSession, uid: Uid, part: &[u32]) -> Result<u64> {
+    let structure = imap
+        .fetch_structures(&[uid])
+        .await?
+        .pop()
+        .ok_or_else(|| Error::NotFound(format!("UID {}", uid.get())))?;
+    Ok(match part_at(&structure.body, part) {
+        Some(found) if found.size > 0 => found.size,
+        _ => structure.size,
+    })
 }
 
 /// A stored copy of `message`, with its mailbox selected. A mailbox that cannot be selected,
@@ -438,16 +475,46 @@ fn text_bytes(part: &BodyPart) -> u64 {
     own + part.parts.iter().map(text_bytes).sum::<u64>()
 }
 
+fn check_chunk(chunk: &[u8], uid: Uid) -> Result<()> {
+    if chunk.len() > BODY_CHUNK as usize {
+        return Err(Error::Protocol(format!(
+            "UID {} chunk of {} bytes, asked for {BODY_CHUNK}",
+            uid.get(),
+            chunk.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The raw message, at most `up_to` bytes. Stops at the size the server reports (RFC822.SIZE)
+/// when its structure can be read; a chunk longer than asked is an [`Error::Protocol`], as from
+/// a server that ignores `<offset.len>`, and so is an answer that ends [`short_of`] that size.
 async fn fetch_whole(imap: &mut impl ImapSession, uid: Uid, up_to: u64) -> Result<Vec<u8>> {
+    let size = match imap.fetch_structures(&[uid]).await {
+        Ok(mut structures) => structures.pop().map(|s| s.size),
+        Err(Error::Protocol(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if size.is_some_and(|size| size > up_to) {
+        return Err(Error::TooLarge);
+    }
     let mut raw = Vec::new();
     loop {
         let chunk = imap.fetch_body_chunk(uid, raw.len() as u64, BODY_CHUNK).await?;
+        check_chunk(&chunk, uid)?;
         let last = chunk.len() < BODY_CHUNK as usize;
         raw.extend_from_slice(&chunk);
-        if raw.len() as u64 > up_to {
+        let len = raw.len() as u64;
+        if len > up_to {
             return Err(Error::TooLarge);
         }
-        if last {
+        if last && short_of(&raw, size) {
+            return Err(Error::Protocol(format!(
+                "UID {} was cut short after {len} bytes",
+                uid.get()
+            )));
+        }
+        if last || size == Some(len) {
             return Ok(raw);
         }
     }
@@ -547,7 +614,10 @@ fn part_sections(part: &BodyPart, path: &mut Vec<u32>, plan: &mut Vec<Section>, 
 }
 
 fn is_text(part: &BodyPart) -> bool {
-    part.parts.is_empty() && part.content_type.starts_with("text/") && !part.attachment
+    part.parts.is_empty()
+        && part.content_type.starts_with("text/")
+        && !part.attachment
+        && part.size <= TEXT_PART_UP_TO
 }
 
 fn is_inline_image(parent: &BodyPart, child: &BodyPart) -> bool {
@@ -829,6 +899,98 @@ mod tests {
     fn html_of(raw: &[u8]) -> Option<String> {
         let message = MessageParser::new().parse(raw)?;
         message.body_html(0).map(std::borrow::Cow::into_owned)
+    }
+
+    /// A store holding one message in the Inbox, and recording what is saved of it.
+    struct OneMessage {
+        mailbox: Mailbox,
+        uid: Uid,
+        saved: Option<Vec<u8>>,
+    }
+
+    impl LocalStore for OneMessage {
+        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
+            Ok(Some((MailboxId(1), self.mailbox.clone(), self.uid)))
+        }
+        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Ok(self.saved.clone())
+        }
+        fn save_body(&mut self, _: MessageId, raw: &[u8]) -> Result<()> {
+            self.saved = Some(raw.to_vec());
+            Ok(())
+        }
+        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<Vec<Uid>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn claim(&mut self, _: u64) -> Result<bool> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn dequeue(&mut self, _: u64) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
+            Err(Error::NotFound("unused".into()))
+        }
+        fn cancelled_drafts(&self, _: AccountId) -> Result<Vec<u64>> {
+            Err(Error::NotFound("unused".into()))
+        }
     }
 
     #[test]
@@ -1277,6 +1439,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whole_fetch_of_a_server_that_ignores_ranges_is_a_protocol_error() {
+        let raw = mixed_with_text(2 * MIB as usize);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.ignore_ranges();
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_of_an_oversized_message_downloads_nothing() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.fail_next("fetch_body_chunk", Error::Gone);
+        let err = fetch_whole(&mut session, uid, 10).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_stops_at_the_reported_size() {
+        let fill = usize::try_from(MIB).unwrap() - mixed_with_text(0).len();
+        let raw = mixed_with_text(fill);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.ignore_ranges();
+        assert_eq!(fetch_whole(&mut session, uid, 4 * MIB).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_cut_short_is_a_protocol_error() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() / 3);
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_of_nothing_is_a_protocol_error() {
+        let (server, mut session, uid) = inbox_with(&mixed_with_text(100)).await;
+        server.cut_body("INBOX", uid, 0);
+        server.break_message("INBOX", uid);
+        let err = fetch_whole(&mut session, uid, u64::MAX).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn whole_fetch_a_little_short_of_its_size_is_kept() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() - 4);
+        let fetched = fetch_whole(&mut session, uid, u64::MAX).await.unwrap();
+        assert_eq!(fetched, raw[..raw.len() - 4]);
+    }
+
+    #[tokio::test]
+    async fn opened_message_cut_short_is_not_stored() {
+        let raw = mixed_with_text(100);
+        let (server, mut session, uid) = inbox_with(&raw).await;
+        server.cut_body("INBOX", uid, raw.len() / 3);
+        let state = session.select("INBOX").await.unwrap();
+        let mut store = OneMessage {
+            mailbox: Mailbox {
+                name: "INBOX".into(),
+                delimiter: None,
+                role: None,
+                sync: Some(state),
+            },
+            uid,
+            saved: None,
+        };
+        let err = fetch_body(&mut session, &mut store, MessageId(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert_eq!(store.saved, None);
+    }
+
+    #[test]
+    fn text_part_over_the_cap_is_left_on_the_server() {
+        let body = multipart(
+            "mixed",
+            vec![leaf("text/plain", 10), leaf("text/csv", TEXT_PART_UP_TO + 1)],
+        );
+        let plan = plan(&structure(1, 20 * MIB, body.clone()));
+        assert!(plan.contains(&Section::Part(vec![1])), "{plan:?}");
+        assert!(!plan.contains(&Section::Part(vec![2])), "{plan:?}");
+        assert_eq!(text_bytes(&body), 10);
+    }
+
+    #[tokio::test]
     async fn whole_message_fetch_stops_past_the_cap_and_succeeds_at_it() {
         let raw = mixed_with_text(100);
         let (_server, mut session, uid) = inbox_with(&raw).await;
@@ -1284,95 +1535,6 @@ mod tests {
         let err = fetch_whole(&mut session, uid, len - 1).await.unwrap_err();
         assert!(matches!(err, Error::TooLarge));
         assert_eq!(fetch_whole(&mut session, uid, len).await.unwrap(), raw);
-    }
-
-    /// A store holding one message in the Inbox, and recording what is saved of it.
-    struct OneMessage {
-        mailbox: Mailbox,
-        uid: Uid,
-        saved: Option<Vec<u8>>,
-    }
-
-    impl LocalStore for OneMessage {
-        fn copy_of(&self, _: MessageId) -> Result<Option<(MailboxId, Mailbox, Uid)>> {
-            Ok(Some((MailboxId(1), self.mailbox.clone(), self.uid)))
-        }
-        fn body(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Ok(self.saved.clone())
-        }
-        fn save_body(&mut self, _: MessageId, raw: &[u8]) -> Result<()> {
-            self.saved = Some(raw.to_vec());
-            Ok(())
-        }
-        fn mailboxes(&self, _: AccountId) -> Result<Vec<(MailboxId, Mailbox)>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn save_mailbox(&mut self, _: AccountId, _: &Mailbox) -> Result<MailboxId> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn remove_mailbox(&mut self, _: MailboxId) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn known_uids(&self, _: MailboxId) -> Result<Vec<Uid>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn history_below(&self, _: MailboxId) -> Result<Option<Uid>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn set_history_below(&mut self, _: MailboxId, _: Option<Uid>) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn set_keywords_allowed(&mut self, _: MailboxId, _: bool) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn add_messages(&mut self, _: MailboxId, _: &[MessageSummary]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn update_flags(&mut self, _: MailboxId, _: &[FlagUpdate]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn remove_messages(&mut self, _: MailboxId, _: &[Uid]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn settle_moves(&mut self, _: MailboxId) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn source(&self, _: MessageId) -> Result<Option<Vec<u8>>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn save_text_parts(&mut self, _: MessageId, _: &[u8]) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn bodies_wanted(&self, _: MailboxId, _: SystemTime, _: usize) -> Result<Vec<WantedBody>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn body_failed(&mut self, _: MessageId, _: u32, _: SystemTime) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn next_action(&self, _: AccountId) -> Result<Option<crate::Queued>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn claim(&mut self, _: u64) -> Result<bool> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn dequeue(&mut self, _: u64) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn defer(&mut self, _: u64, _: u32, _: SystemTime) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn give_up(&mut self, _: u64, _: &Error) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn draft_saved(&mut self, _: AccountId, _: u64, _: u64, _: &[SavedDraft]) -> Result<Vec<SavedDraft>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn cancel_draft(&mut self, _: AccountId, _: u64) -> Result<Vec<SavedDraft>> {
-            Err(Error::NotFound("unused".into()))
-        }
-        fn forget_draft(&mut self, _: AccountId, _: u64) -> Result<()> {
-            Err(Error::NotFound("unused".into()))
-        }
     }
 
     #[tokio::test]

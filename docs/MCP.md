@@ -7,11 +7,13 @@ stdin. Start the app and add an account first: the server refuses to create a st
 
 Agent access is off until you turn it on in the app's Settings. Until then every tool answers
 that access is off. Settings also hide accounts and mailboxes from agents (Junk and Trash are
-hidden by default); the server reads them on every call.
+hidden by default); the server reads them on every call. An account added while agent access is
+on starts hidden from agents, until you turn on "Visible to agents" for it in Settings, Agents.
 
-Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `create_draft`, `revise_draft`,
-`discard_draft`, and `send_email` while Settings lets agents ask to send. Everything that
-came from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
+Tools: `list_mailboxes`, `search`, `read_message`, `read_thread`, `read_attachment`,
+`create_draft`, `revise_draft`, `discard_draft`, `send_email` while Settings lets agents ask to
+send, and the change tools the user switched on (Changing mail, below). Everything that came
+from an email is fenced in `<untrusted-email-content id="...">` tags, and one-line fields
 (subjects, names, mailbox and attachment names) come back as one line, without control or
 format characters. A message is shown only when every mailbox it is in is allowed. A message whose body
 is not downloaded yet is fetched on demand, with attachments left out when it has text parts. One
@@ -22,8 +24,30 @@ from the server and one whose mailbox was rebuilt come back with an empty body a
 (server unreachable, sign-in refused, timeout), in `read_thread` too. A refused sign-in is remembered until the server
 exits, so a stale password is tried once.
 
+`read_message` lists attachments with an `index`, name, type and size. `read_attachment` takes
+the message `id` and the `attachments` to read, by index, and returns each in the same fence as
+bodies: text files (`text/*`, CSV, calendars, converted from their charset), PDF, DOCX and ODT
+as extracted plain text, and
+PNG, JPEG, GIF and WebP images as MCP image content, decoded, downscaled to at most 1600 px on
+the long side and encoded again (PNG when the image has transparency, else JPEG). SVG is never
+returned (by its type, its `.svg` or `.svgz` name, or text naming the SVG namespace, holding an
+`svg` element under any prefix, or declaring entities), nor is text holding NUL, nor any other
+type or an encrypted file (`.pgp`, `.gpg`, `.p7m`, S/MIME, a PDF with a password): each refused
+attachment comes back with a typed `refused` reason (`unsupported_type`, `encrypted`,
+`too_large`, `text_limit`, `image_limit`, `timed_out`, `unreadable`, `unavailable`,
+`no_such_attachment`) instead. Hard limits: 25 MB per attachment fetched (and per file unpacked
+from a DOCX or ODT, or in all unpacked from a PDF, counting a stream as often as its pages show
+it and a font's ToUnicode CMap twice for each name a page gives it; a page names at most 256
+fonts), 200 000 characters of text, 5 images and 60 seconds per call; an attachment over one is
+refused. A call names at most 20 attachments (an index named twice counts once). An attachment
+the store holds, in the message or as a copy kept when it was last downloaded, is read offline;
+otherwise only that part is streamed from the server and kept. An OpenPGP message's attachments
+are read only when the account's decryption switch below lets agents read its encrypted mail;
+until then they are refused as `encrypted`. A message in a hidden mailbox is not found, as with
+`read_message`.
+
 `create_draft` keeps the draft in the store and queues it for the account's Drafts mailbox, so
-it works offline and the app shows it at once; the app's outbox saves it on the server. It takes
+it works offline; the app's outbox saves it on the server once it is online. It takes
 Bcc, and a reply (`in_reply_to`) or forward (`forward`) gets "Re:" or "Fwd:" and the original
 quoted below the body. It returns the `draft` and its `message_id`, which `revise_draft` and
 `discard_draft` take: they change only drafts that agent wrote, until the user edits, sends or
@@ -34,8 +58,77 @@ and never a from, reply-to or sender: mail comes from the account's own address.
 recipient must be a plain address, at most 20 in all, and Bcc goes only into the envelope. The
 app shows the whole message in an approval card; the call waits for the user. Approve sends it
 through the outbox with the usual undo window; Reject answers the agent that it was rejected.
-One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one is
-given back). Agents may make 60 calls a minute, 10 of them drafts or sends.
+One send waits at a time, and agents may ask for 10 an hour and 50 a day (a rejected one, or an
+approved one that is undone or not sent, is given back). Agents may make 60 calls a minute, 10 of
+them drafts or sends; calls still running count too.
+
+Drafts and sends go only to addresses on the recipient allowlist (ADR-0008) in Settings,
+Agents. It starts empty, so agents can write to no one until you add an address there. Only
+you edit it, in the app: no tool reads or changes it, and a contact or known sender is never
+added for you. `create_draft`, `revise_draft` and `send_email` refuse a To, Cc or Bcc address
+that is not on it (case is ignored) before anything is saved or queued for the server, and
+the error names the address.
+
+`create_draft`, `revise_draft` and `send_email` take `attachments`, each either
+`{filename, content_type, data_base64}` or `{from_message, index}`: attachment `index` (from 0,
+as `read_message` lists them) of a message the agent may read, read out of the stored message on
+its own (never the whole message) or downloaded from the server if the store doesn't hold it, so
+a PDF is forwarded without the agent holding its bytes. A forward's own
+attachments are not carried over unless listed. `revise_draft` replaces the draft's attachments
+with the ones given; `[]` removes them. Each file is decoded, checked and kept in the encrypted
+store one at a time, and the draft or send refers to it there; a draft's files go with it. A
+draft's message for the Drafts mailbox is written into the outbox reading one file at a time, so
+the server never holds its attachments together (a POP3 account's local Drafts copy is built
+whole, as it is parsed to be stored). The
+call is refused, with nothing saved, past 10 attachments or 20 MB in all, for data that is not
+base64, a content type that is not a plain `type/subtype` or that the file's first bytes
+contradict (a PNG that is a PDF), an attachment index a message lacks, or an encrypted message.
+Names lose folders and control characters. Programs and scripts (.exe, .bat, .js, .scr, .app,
+.sh and the like, by name, declared type or bytes) are refused unless you turn on "Agents may
+attach programs and scripts" in Settings, Agents. The approval card lists every attachment with
+its name, type, size and a thumbnail of each image, read from the files the message is sent
+from. The log records each attachment's name and type and the length of its base64, never the
+data.
+
+`create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body`
+as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
+Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
+tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
+alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
+approval card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event
+handlers, remote images (so tracking pixels), other styles and links that are not web or mail
+addresses are removed, and a link whose text isn't its address is followed by the address. The
+HTML goes out as multipart/alternative with a plain-text part made from it, and a reply quotes
+the original below in both, cleaned and with its inline images as the app's own replies quote
+it. `revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment
+with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names
+it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
+files and 20 MB, and one the body doesn't show is refused. The approval card shows the HTML as
+it is sent, laid out by the reader's renderer, with the plain-text part on a second tab. An
+image's `alt` text is listed at the top of the card, and shown in place of an image the message
+doesn't hold. Approve waits until that HTML is laid out and shown to its end. Long lines of code
+wrap there. HTML still wider than the card, such as a table of many columns or a large image, is
+cut off at its side: the card says so, and is approved from the plain-text tab. The log records
+`html` as its length, as it does `body`.
+
+A draft written as Markdown or HTML opens in the compose pane as its plain-text part, and goes
+out with the agent's HTML and inline images as long as that text is unchanged. Changing it drops
+them, and the pane says so.
+
+`create_draft`, `revise_draft` and `send_email` take `sign` and `encrypt` booleans. Merle signs
+with the user's key for the account's address and encrypts to that key and to the keys the user
+kept for every To and Cc recipient (a key found online counts once the user accepted it). The
+agent supplies no key and no tool imports one: the arguments are closed, so a key argument is
+refused. A request is refused, before anything is saved, when the user has no key for the
+account, or, for `encrypt`, when a recipient has no usable key (the error names those
+recipients) or the message has Bcc recipients, who could not read it. The approval card shows
+whether the message is signed and encrypted, and the fingerprints used. A draft saved in Drafts
+is not encrypted there; only the message that goes out is.
+
+`read_message` and `read_thread` report, for each message, `encryption` (`none`, `decrypted`,
+`not_decrypted`) and `signature` (`none`, `verified`, `unknown_key`, `bad`, `unchecked` for an
+encrypted message that was not decrypted). A signature is `verified` only by one of the user's
+own keys or a sender key the user accepted. No key material is returned.
 
 Every call is logged with the client's name from `initialize`, and the account, draft,
 Message-ID and send it wrote; Settings, Agents shows the log, with each draft and send linked.
@@ -43,6 +136,40 @@ Message-ID and send it wrote; Settings, Agents shows the log, with each draft an
 Encrypted (OpenPGP) messages are shown as a placeholder. To let agents read an account's, turn
 on agent access and that account's decryption switch in the app's Settings; the server
 follows the change on the next call, with no restart. It also needs the account's OpenPGP secret keys in the store.
+
+## Changing mail
+
+`mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword`, `move` and `trash`
+change messages by the ids `search` returned, at most 50 a call. Each is off until the user
+switches it on for an account in Settings, Agents, or with `merle-mcp tools on <account>
+<tool>...` (`merle-mcp tools` lists each account's id, address and the tools on; `off` switches
+them off). A tool is listed only while it is on for an account agents see, and a call that names a
+message of an account where it is off is refused, changing nothing.
+
+They go through the same queue as the app's own actions: the store shows the change at once, and
+the app makes it on the IMAP server once it is online. A POP3 account's mailboxes are local, so
+only the local copy changes. `move` takes a mailbox of each message's own account by name, as
+`list_mailboxes` shows it, or `archive` for the account's Archive mailbox; it moves only to
+mailboxes agents see, and never into Junk or Trash. `trash` moves messages to the account's
+Trash, and a message already there stays. Agents never delete: no tool expunges or sets
+`\Deleted`. Only `\Seen`, `\Flagged` and user keywords change; a keyword is an IMAP atom of at most
+64 characters, and system flags, junk keywords (`$Junk`, `$NotJunk`, `Junk`, `NonJunk`,
+`NotJunk`, `$Phishing`) and `$Snoozed` are refused.
+
+Each agent (by the client's name) may make 20 changes a minute and 500 a day, apart from the
+draft and send limits. Every change is kept in the action log with each message's mailbox, read
+and flagged state and keywords before and after, and returns its `change` id. `undo_action`
+takes that id and takes the change back: before the app has made it, by dropping it from the
+queue; after, by queuing the opposite flag change or moving the messages back, found by their
+Message-ID. When a moved message has none, or its mailbox was rebuilt on the server, it says the
+change can't be undone and changes nothing. An agent undoes only its own changes, each once, and
+`undo_action` is not limited, so a mistake can always be taken back.
+
+A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`,
+`too_many_messages`, `no_such_message`, `not_synced`, `no_visible_mailbox`, `junk`, `use_trash`,
+`system_flag`, `bad_keyword`, `reserved_keyword`, `rate_limited`, `no_such_change`,
+`already_undone` or `cannot_undo`, and `message` says why. Over a limit it also has `retry_at`
+and `retry_after_seconds`.
 
 ## Claude Code
 

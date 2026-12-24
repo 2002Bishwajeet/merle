@@ -1,9 +1,13 @@
 [package]
 name = "mail-pgp"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# Expired and revoked keys made at test time, for this crate's tests, the app's and the MCP server's.
+testing = []
 
 [dependencies]
 # Autocrypt key data; the version rPGP already builds.
@@ -19,6 +23,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [dev-dependencies]
 # Its local HTTP server answers WKD and keyserver lookups.
 fixture = { path = "../fixture" }
+mail-pgp = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

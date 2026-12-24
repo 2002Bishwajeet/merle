@@ -33,25 +33,24 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 │ │ Inbox  5 │ │ tabs        │                                  │ │
 │ │ Snoozed 2│ │ rows…       │ subject / sender / body / reply  │ │
 │ │ …        │ │             │                                  │ │
-│ │ Accounts │ │             │                                  │ │
 │ │ Settings │ │             │                                  │ │
 │ └──────────┘ └─────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────── 8 px inset right and bottom
 ```
 
 - **Frame.** The top bar and sidebar share one `frame` with no rule between them. The sheet butts against both and is inset 8 px from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow.
-- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
+- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button: the shown account's avatar (28 px). Its menu lists every account by avatar, name and address, with a line for any trouble; picking one shows its Inbox, and `Add account` follows. Settings is not in it: the sidebar has it. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
 - **Sidebar (232 px).**
   - A `Compose` button (40 px, `C`) in `cta` with `cta-ink` at the top.
-  - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
-  - Then the Accounts group, Labels when they exist, and Settings as one left-aligned row at the bottom.
+  - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
+  - Then Labels when they exist, and Settings as one left-aligned row at the bottom.
   - Rows are 36 px (generous spacing), with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with its label at 600 in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
-  - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a status glyph with a tooltip. There is no footer paragraph.
+  - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a glyph beside the name, with a tooltip, only while its mail can't sync. There is no footer paragraph.
 - **List column.**
-  - A 48 px header holds the title (16/600) with its count in `mute` after an en space, and the list actions on the right.
+  - A 48 px header holds the title (16/600) with its count in `mute` after an en space (nothing when there is nothing unread), and the list actions on the right.
   - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
-  - Width: preferred 28 rem, min 22 rem, max 36 rem, resizable and persisted.
+  - Width: preferred 392 px, min 308 px, max 504 px (a rem is 16 px), resizable and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
 - **Narrow rule.** Below 1000 px of window width, one pane is shown at a time. The list fills the sheet; Enter or a click pushes the reader over it, and Esc returns to the list at the same scroll position. The sidebar becomes a 56 px icon rail below 1120 px, with the mark at its top and a tooltip on every icon.
 
@@ -60,11 +59,12 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 | | Comfortable (default) | Compact |
 |---|---|---|
 | Height | ~84 px, 12 px padding | 36 px |
-| Leading lane | 32 px avatar (initial on its tint) | 8 px unread dot lane |
-| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 12 rem) · subject — snippet · time |
+| Leading lane | 32 px avatar (initial on its tint, 1 px `line` edge) | 8 px unread dot lane |
+| Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 168 px) · subject — snippet · time |
 
 - **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
-- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the avatar lane's corner (comfortable) or in the dot lane (compact).
+- **Sent and Drafts** name who the message went to in place of the sender, with their avatar. Search results keep the sender.
+- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the gutter before the avatar (comfortable) or in the dot lane (compact).
 - **Read.** The sender and subject are at 400 in `mute`, and the time is in `mute`.
 - **The snippet** is 13/400 `mute` on one line with an ellipsis.
 - **The time** is 12 px with tabular figures, right-aligned in a fixed slot; the flag sits in its own slot and never moves it.
@@ -78,7 +78,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 
 ## Reader
 
-- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
+- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. In Trash, `Delete` becomes `Delete forever` and the list header has `Empty Trash`; both ask first, since neither can be undone. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
 - **Header.**
   - The subject at 22/600, with its folder as a `chip` after it.
   - Below the subject:
@@ -90,8 +90,9 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - Original / Simplified is a two-option segmented control.
 - **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", with an `ok` seal glyph. A failed signature is in `error`, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
 - **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
-- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`.
-- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`).
+- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`. It shows only when there is something to see: tracking pixels are dropped, never offered.
+- **Junk banner.** One line above the attachments of mail in Junk or marked junk, in the remote-content bar's shape but in `ink`: "This looks like junk · Not junk". Its images never load.
+- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`). Mail in Drafts has `Edit draft` (outline, `Shift E`) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
 
 ## Compose
@@ -110,16 +111,20 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 - **One save model per view.** Every control saves itself and shows a quiet "Saved" stamp. Account edits are the exception: a dialog with one Save.
 - **Destruction** (Remove account) comes last, in an outline `error` button inside the account's `⋯` menu. It is confirmed by a dialog that names the object, with a solid `error` button.
 - Fingerprints and keys are in monospace.
+- **macOS app menu.** About Merle opens the system's About panel (icon, name, version, tagline, licence), never Settings. Check for Updates… answers in a system dialog. Both leave the window's screen as it is, so neither skips the onboarding (owner, 24 Dec 2026).
 
 ## Onboarding
 
-The first launch is a centred 440 px card on `frame`. It has a progress line of four dots from step 2 on. Steps:
+The first launch is an onboarding, not a form (owner, 23 Dec 2026). It sits on `frame`, with etchings by Charles Meryon of Paris (public domain; credits in `docs/brand/BRAND.md` and Settings › About): a night print in Dark and Dusk, an Aegean-ink print in Light. The night prints have warm lights in their real windows, lamps and reflections only; that amber is never a UI colour. On macOS the etchings run under the transparent title bar, so content keeps at least 64 px from the top and nothing interactive sits in the top-left 80×48 (the traffic lights). It works down to 900×700.
 
-1. **Welcome.** The mark, "Your mail, fast and private." at 24/600, one `mute` sentence (all accounts in one inbox, encrypted on this device, OpenPGP built in, agents only where you let them), `Add an account` (primary) and `Import from Thunderbird` (outline, once import exists).
-2. **Add an account.** Email and app password only, both 40 px. Autoconfig's answer appears as one line: "Found settings for example.com · IMAP 993 TLS · SMTP 465 TLS · Edit". Edit reveals the IMAP **and** SMTP fields. Errors sit under the field they concern, in one sentence, with OS detail behind "Details". `Back` / `Sign in`. While it connects the form is disabled and the button shows a spinner.
-3. **Getting your mail.** A progress bar at the true ratio, "Inbox · 3,120 of 5,040 headers". While it runs, Appearance (Light / Dark / System swatches) and Density (Comfortable / Compact), applied live.
-4. **Agent access.** One switch per account, off by default. The note "Agents can search, read and draft. Sending always waits for your approval." The MCP command line to copy (`claude mcp add merle -- merle-mcp`).
-5. **You're set.** Six keys (E Archive, R Reply, C Compose, J K Next/previous, / Search, H Snooze), a note that Ctrl-K shows them all, and `Open inbox`.
+1. **Welcome.** The Pont-au-Change etching fills the window (cropped to cover, anchored at the bottom and 60% across). Over its sky, 96 px from the left and 112 px from the top, at most 560 px wide: the mark (52 px) beside the wordmark; "Open code. / Sealed letters." on two lines at 56/600 (`display`); one 18 px line, "All your mail in one fast inbox, encrypted on this Mac. Agents read it only where you let them." ("this computer" off macOS); one pill button, `Get started` (48 px, `cta`), focused so Return goes on, with a `mute` "or press Return" key hint. The picture carries no caption (owner, 24 Dec 2026). Below 1000 px wide the crop moves to halfway across, so the towers stay clear of the text.
+2. **The step shell** holds the next four steps: a 600 px left column (padding 64 top, 96 left, 72 right) and an art panel filling the rest, inset 8 px with a 16 px radius, one print per step that cross-fades (450 ms) into the next. Below 1000 px wide the panel hides. The column's top row has a ghost `Back` (chevron and label) on the left and a progress of four 28×4 segments on the right (`cta` up to the current step, `line` after; accessible as "Step n of 4"). The step's content is centred vertically, at most 432 px wide, and fades in rising 12 px (200 ms, ease-out).
+3. **Address.** "What's your email address?" at 32/600 (`step title`), a `mute` 16 px note ("Merle looks up your provider's settings, so you won't need server names."), the 52 px address field, `Continue` (Return too), and a `mute` line on how the next step signs in: it says Gmail and Outlook open their own sign-in page only in a build that has their OAuth clients. Continue looks the provider up (autoconfig) and goes on once it answers.
+4. **Sign in.** With a password: "Sign in to example.com", then a `field` card with an `ok` check, "Found your servers" and the IMAP and SMTP hosts with port and security, and `Change` to reveal their fields, two to a row; when nothing was found the fields show open under one line saying so. A server found over plain HTTP or by DNS shows a `mute` warning glyph instead of the check, and keeps its notice and trust checkbox, before a password or a browser sign-in alike. Then the 52 px app password with its eye, a `mute` note that Merle keeps it in the system keychain (the macOS Keychain on macOS), and `Sign in`, which reads "Signing in…" while a `mute` "Checking with imap.example.com" shows. Errors sit under the field they concern. With Google or Microsoft: "Sign in with Google", a note that the address signs in on Google's own page in the browser, `Continue to Google`, and a `mute` note that Merle asks only for mail access.
+5. **Seal your letters.** A `mute` paragraph on what an OpenPGP key does, then three radio cards (↑ ↓ move, the chosen one `selected` with a 1 px `cta` edge, the others `field`): "Create a key for me" (recommended), "Use a key I already have" (an .asc file and its passphrase) and "Not now". The button follows the choice: `Create my key`, `Choose key file…`, `Skip for now`. A key made or imported shows "Your key is ready" with its fingerprint in monospace groups of four on a `field` card, and where to back it up; an imported key for another address says so. An imported key that has expired, was revoked or can't encrypt says so in `error` above the button, which goes back to `Create my key`; the key is kept, and the text says whether it still signs or only opens old mail. An address the store already has a key that can encrypt for (its account was removed before) goes straight there, saying so. Back is not offered here: the account is already added.
+6. **Getting your mail.** A 6 px progress bar at the true ratio, "Inbox · 3,120 of 5,040 · you can start reading now" in tabular figures, Appearance (Light / Dark / System, 72 px swatches) and Density (Comfortable / Compact), applied live, and `Open inbox`.
+
+Agent access stays in Settings › Agents and the keys in the palette (Ctrl-K); the earlier plan's "Agent access" and "You're set" steps are dropped.
 
 ## Brand
 
@@ -143,7 +148,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 | `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
 | `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
 | `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#202227` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding; equals `field`, whose GPUI Kit key it shares | `#edf1f6` | `#1a1c20` |
 | `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
 | `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
@@ -155,7 +160,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 - Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
 - Never violet or indigo, and no gradients or glows.
 - Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
-- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd and chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
+- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd as `field`, chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
 - One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
 - Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
@@ -171,7 +176,11 @@ Code and issues use **role names only**. A palette is one table of values for th
 | 15 | 1.7 | 400 | reader body |
 | 16 | 24 | 600 | pane titles, settings section titles (500) |
 | 22 | 28 | 600 | reader subject |
-| 24 | 32 | 600 | onboarding step titles, settings view title |
+| 24 | 32 | 600 | settings view title |
+| 16 | 24 | 400 | onboarding step notes |
+| 18 | 28 | 400 | the welcome's lead line |
+| 32 | 40 | 600 | onboarding step titles (`step title`) |
+| 56 | 60 | 600 | the welcome headline (`display`), onboarding only |
 
 **Shape and space.** The intent is generous spacing: room around rows and the reader, never cramped.
 
@@ -180,10 +189,10 @@ Code and issues use **role names only**. A palette is one table of values for th
 | Radius | 8 / 12 / 16, tight or soft: to be decided with the palette (chip, control, card / sheet); avatar full |
 | Spacing | 4 px base: 4, 8, 12, 16, 24, 32 |
 | Pane inset | 16 in the list; 36–48 in the reader; 24 inside settings; sheet inset 8 |
-| Control height | 32 (toolbar, top bar, chrome), 40 (forms, onboarding, Compose) |
+| Control height | 32 (toolbar, top bar, chrome), 40 (forms, Compose); onboarding's fields 52 and its pill button 48 |
 | Header height | 48 for the top bar and every pane header, so titles share a baseline |
 | Rows | list ~84 comfortable (two lines, 12 px padding) / 36 compact; sidebar 36 |
-| Widths | sidebar 232 (rail 56); list 28 rem (22–36); reader body ~660; settings panel ~640 |
+| Widths | sidebar 232 (rail 56); list 392 (308–504); reader body ~660; settings panel ~640 |
 
 **Where tokens live in code.**
 - Colours: the role table, `PALETTE` in `crates/app/src/theme/palette.rs`, mapped onto GPUI Kit's theme keys by `colors` in `crates/app/src/theme/mod.rs`.
@@ -196,7 +205,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 ## States
 
-- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader.
+- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader, and no toolbar, since there is no mail to act on.
 - **No selection.** The reader is blank apart from a `mute` key hint ("J K to move · Enter to open").
 - **Inbox zero.** "You're all caught up" at 16/500 and one `mute` line ("Archived mail is in Archive"). No illustration, no confetti.
 - **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line shows true counts ("Fetching Inbox · 3,120 of 5,040"). It is never "No messages here." while syncing.
@@ -215,6 +224,7 @@ Allowed:
 - **Pane slide** at narrow widths. The reader slides in 24 px with a fade (160 ms), and Esc reverses it.
 - **Toggle.** The switch knob slides (120 ms).
 - **Overlays.** The palette, pickers and menus use a 100 ms fade and scale from 98%.
+- **Onboarding.** A step's content fades in rising 12 px (200 ms, ease-out); the art panel's print cross-fades into the next step's (450 ms).
 
 Banned:
 - animated counters or badges;

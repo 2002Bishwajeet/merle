@@ -1,18 +1,48 @@
-# The account setup a new profile opens with, then the inbox over a demo account of 10,000
-# generated messages under the five corpus newsletters (#13), at 1280x800 in light and dark, then
-# 5,000 rows down (thread 5000 selected).
-appearance light
-screenshot setup-first-run-light.png
-appearance dark
-screenshot setup-first-run-dark.png
+# The inbox over a demo account of 10,000 generated messages under the five corpus newsletters
+# (#13): the shell (#251) at 1280x800 and at 900x700, where the sidebar is an icon rail, in light
+# and dark; its comfortable rows, two of them checked with the cursor on the third (#252); then
+# a message 5,000 rows down, opened as a notification opens it, in light and dark; the list at
+# 900x700; then compact rows.
 seed 10000
 wait-idle
-appearance light
-screenshot inbox-light.png
-appearance dark
-screenshot inbox-dark.png
-key j 5000
+resize 1280x800
 wait-idle
-screenshot inbox-row-5000-dark.png
+expect-label row:0 Weekly Digest #42
 appearance light
+screenshot inbox-1280x800-light.png
+appearance dark
+screenshot inbox-1280x800-dark.png
+key x
+key j
+key x
+key j
+wait-idle
+expect-label row:1 Selected
+screenshot inbox-multi-select-dark.png
+appearance light
+screenshot inbox-multi-select-light.png
+notification-click 4447
+wait-idle
+expect-label row:5002 dentist appointment 4447
 screenshot inbox-row-5000-light.png
+appearance dark
+screenshot inbox-row-5000-dark.png
+resize 900x700
+wait-idle
+appearance light
+screenshot inbox-900x700-light.png
+appearance dark
+screenshot inbox-900x700-dark.png
+resize 1280x800
+wait-idle
+key ctrl-,
+click settings/Appearance
+click density-compact
+key escape
+wait-idle
+expect-gone settings-title
+# Choosing a setting applies the saved theme again, over the driver's appearance.
+appearance dark
+screenshot inbox-compact-dark.png
+appearance light
+screenshot inbox-compact-light.png

@@ -1,4 +1,4 @@
-use engine::{MessageId, Query, ServerHit, Term};
+use engine::{MailboxId, MessageId, Query, ServerHit, Term};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 
@@ -34,9 +34,22 @@ impl Store {
     /// message. When no message matches every word, those matching any word are found instead.
     /// An empty query finds the newest messages.
     pub fn search(&self, query: &Query, order: Order, limit: usize) -> Result<Found> {
-        let messages = self.matching(query, order, limit)?;
+        self.search_excluding(query, order, limit, &[])
+    }
+
+    /// [`Store::search`] over the messages with no copy in any of the `hidden` mailboxes. They
+    /// are left out in the query itself, so they count neither toward `limit` nor toward whether
+    /// any message matched every word.
+    pub fn search_excluding(
+        &self,
+        query: &Query,
+        order: Order,
+        limit: usize,
+        hidden: &[MailboxId],
+    ) -> Result<Found> {
+        let messages = self.select(query, order, limit, None, hidden)?;
         if let (true, Some(any_word)) = (messages.is_empty(), query.any_word()) {
-            let messages = self.matching(&any_word, order, limit)?;
+            let messages = self.select(&any_word, order, limit, None, hidden)?;
             return Ok(Found {
                 any_word: !messages.is_empty(),
                 messages,
@@ -91,11 +104,7 @@ impl Store {
     }
 
     fn could_match(&self, query: &Query, id: MessageId) -> Result<bool> {
-        Ok(!self.select(query, Order::Newest, 1, Some(id))?.is_empty())
-    }
-
-    fn matching(&self, query: &Query, order: Order, limit: usize) -> Result<Vec<StoredMessage>> {
-        self.select(query, order, limit, None)
+        Ok(!self.select(query, Order::Newest, 1, Some(id), &[])?.is_empty())
     }
 
     fn select(
@@ -104,42 +113,67 @@ impl Store {
         order: Order,
         limit: usize,
         only: Option<MessageId>,
+        hidden: &[MailboxId],
     ) -> Result<Vec<StoredMessage>> {
-        let parts = match query {
-            Query::And(parts) => parts.as_slice(),
-            query => std::slice::from_ref(query),
-        };
-        let (ranked, filters): (Vec<&Query>, Vec<&Query>) =
-            parts.iter().partition(|part| fts(part).is_some());
-        let mut params = Vec::new();
-        let mut conditions = Vec::new();
-        let source = match ranked.is_empty() {
-            true => "messages m",
-            false => {
-                let expressions: Vec<String> = ranked.iter().filter_map(|part| fts(part)).collect();
-                params.push(Value::Text(expressions.join(" AND ")));
-                conditions.push("search MATCH ?".to_owned());
-                "search JOIN messages m ON m.id = search.rowid"
-            }
-        };
-        conditions.extend(filters.iter().map(|filter| condition(filter, &mut params)));
-        if let Some(id) = only {
-            params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
-            conditions.push("m.id = ?".to_owned());
-        }
-        conditions.push("1".to_owned());
-        let sort = match (order, ranked.is_empty()) {
-            (Order::Relevance, false) => "search.rank",
-            _ => "m.date DESC, m.id DESC",
-        };
-        params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
-            conditions.join(" AND ")
-        ))?;
+        let (sql, params) = select_sql(query, order, limit, only, hidden);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(params), stored_message)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The statement and its parameters behind [`Store::select`].
+fn select_sql(
+    query: &Query,
+    order: Order,
+    limit: usize,
+    only: Option<MessageId>,
+    hidden: &[MailboxId],
+) -> (String, Vec<Value>) {
+    let parts = match query {
+        Query::And(parts) => parts.as_slice(),
+        query => std::slice::from_ref(query),
+    };
+    let (ranked, filters): (Vec<&Query>, Vec<&Query>) = parts.iter().partition(|part| fts(part).is_some());
+    let mut params = Vec::new();
+    let mut conditions = Vec::new();
+    let source = match ranked.is_empty() {
+        true => "messages m",
+        false => {
+            let expressions: Vec<String> = ranked.iter().filter_map(|part| fts(part)).collect();
+            params.push(Value::Text(expressions.join(" AND ")));
+            conditions.push("search MATCH ?".to_owned());
+            "search JOIN messages m ON m.id = search.rowid"
+        }
+    };
+    conditions.extend(filters.iter().map(|filter| condition(filter, &mut params)));
+    if let Some(id) = only {
+        params.push(Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX)));
+        conditions.push("m.id = ?".to_owned());
+    }
+    if !hidden.is_empty() {
+        let marks = vec!["?"; hidden.len()].join(", ");
+        params.extend(
+            hidden
+                .iter()
+                .map(|id| Value::Integer(i64::try_from(id.0).unwrap_or(i64::MAX))),
+        );
+        conditions.push(format!(
+            "NOT EXISTS (SELECT 1 FROM mailbox_messages x \
+                 WHERE x.message_id = m.id AND x.mailbox_id IN ({marks}))"
+        ));
+    }
+    conditions.push("1".to_owned());
+    let sort = match (order, ranked.is_empty()) {
+        (Order::Relevance, false) => "search.rank",
+        _ => "m.date DESC, m.id DESC",
+    };
+    params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM {source} {FIRST_COPY} WHERE {} ORDER BY {sort} LIMIT ?",
+        conditions.join(" AND ")
+    );
+    (sql, params)
 }
 
 /// What `query` asks of a message whose body is not fetched: words that must match may be in the
@@ -233,4 +267,72 @@ fn term_condition(term: &Term, params: &mut Vec<Value>) -> String {
     };
     params.extend(param);
     sql
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::Query;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::key::{KeySource, TestKey};
+    use crate::query_plan;
+
+    fn plan(query: &str, order: Order) -> Vec<String> {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        let (sql, params) = select_sql(&Query::parse(query), order, 50, None, &[]);
+        query_plan(&store, &sql, params)
+    }
+
+    /// What follows the driving table: each hit's message and its first copy, by key.
+    const EACH_HIT: [&str; 3] = [
+        "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH mailbox_messages USING COVERING INDEX mailbox_messages_by_message (message_id=?)",
+    ];
+    const SORT: &str = "USE TEMP B-TREE FOR ORDER BY";
+
+    #[test]
+    fn searching_reads_the_search_index_without_scanning_messages() {
+        for query in [
+            "w1ord",
+            "sender42",
+            "w10ord w20ord w30ord",
+            "from:sender42 (w2a OR w3) -is:starred",
+        ] {
+            // FTS5 hands hits out by rank itself (plan 32); by date they are sorted.
+            for (order, index, sort) in [
+                (Order::Relevance, "32:M4", None),
+                (Order::Newest, "0:M4", Some(SORT)),
+            ] {
+                let mut expected = vec![
+                    format!("SCAN search VIRTUAL TABLE INDEX {index}"),
+                    "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
+                ];
+                expected.extend(EACH_HIT.into_iter().chain(sort).map(str::to_owned));
+                assert_eq!(plan(query, order), expected, "{query} {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_of_filters_alone_walks_messages_once() {
+        for (query, negated) in [
+            ("is:unread", &[][..]),
+            (
+                "-w1ord",
+                &[
+                    "LIST SUBQUERY 2",
+                    "SCAN search VIRTUAL TABLE INDEX 0:M4",
+                    "CREATE BLOOM FILTER",
+                ][..],
+            ),
+        ] {
+            let mut expected = vec!["SCAN m USING INDEX messages_by_thread"];
+            expected.extend(negated.iter().chain(&EACH_HIT));
+            expected.push(SORT);
+            assert_eq!(plan(query, Order::Relevance), expected, "{query}");
+        }
+    }
 }

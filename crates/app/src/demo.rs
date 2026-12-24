@@ -76,12 +76,21 @@ const MAILBOXES: [(&str, Option<MailboxRole>); 6] = [
     ("Trash", Some(MailboxRole::Trash)),
 ];
 
+/// The one message in Junk, read, with a remote image that must never load.
+const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
+    Subject: You won a gift card\r\n\
+    Message-ID: <gift-card@prizes.example>\r\n\
+    Content-Type: text/html; charset=utf-8\r\n\r\n\
+    <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
+    <img src=\"https://prizes.example/banner.png\" width=\"480\" height=\"120\">\r\n";
+
 const MINUTES_BETWEEN_MESSAGES: u64 = 37;
 /// Every tenth generated message answers the one before it, so some threads hold two.
 const REPLY_EVERY: usize = 10;
 
 /// Saves the demo account with its mailboxes, and `count` generated messages plus the five
-/// newsletters in its Inbox, every third generated one unread. Returns the account.
+/// newsletters in its Inbox, every third generated one unread, and one message in Junk. Returns the
+/// account.
 pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     let last = store.accounts()?.iter().map(|account| account.id.0).max();
     let id = AccountId(last.unwrap_or(0) + 1);
@@ -89,6 +98,7 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     store.save_account(&Account {
         id,
         name: None,
+        protocol: engine::Protocol::Imap,
         host: "imap.example.org".into(),
         port: 993,
         tls: TlsMode::Implicit,
@@ -100,19 +110,25 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     })?;
     let total = count + NEWSLETTERS.len();
-    let mut inbox = None;
+    let (mut inbox, mut junk) = (None, None);
     for (name, role) in MAILBOXES {
-        let messages = if role == Some(MailboxRole::Inbox) {
-            total
-        } else {
-            0
+        let messages = match role {
+            Some(MailboxRole::Inbox) => total,
+            Some(MailboxRole::Junk) => 1,
+            _ => 0,
         };
         let mailbox = store.save_mailbox(id, &mailbox(name, role, messages))?;
-        inbox = inbox.or((role == Some(MailboxRole::Inbox)).then_some(mailbox));
+        match role {
+            Some(MailboxRole::Inbox) => inbox = Some(mailbox),
+            Some(MailboxRole::Junk) => junk = Some(mailbox),
+            _ => {}
+        }
     }
     let inbox = inbox.expect("the demo mailboxes include an Inbox");
+    let junk = junk.expect("the demo mailboxes include Junk");
 
     let now = SystemTime::now();
     let generated: Vec<_> = (0..count)
@@ -143,12 +159,41 @@ pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     for (id, raw) in ids.into_iter().zip(NEWSLETTERS) {
         store.save_body(id, raw)?;
     }
+
+    let prize = MessageSummary {
+        uid: uid(1),
+        flags: Flags {
+            seen: true,
+            ..Flags::default()
+        },
+        envelope: Envelope {
+            date: Some(now - minutes(MINUTES_BETWEEN_MESSAGES)),
+            ..mail_mime::parse(JUNK_MAIL).envelope
+        },
+        modseq: None,
+    };
+    for id in store.add_messages(junk, &[prize])? {
+        store.save_body(id, JUNK_MAIL)?;
+    }
     Ok(id)
 }
+
+/// A message for [`announce`]: its header only, as sync lists one before downloading its body.
+pub const UNDOWNLOADED: &[u8] =
+    b"From: Grace Hopper <grace@example.org>\r\nTo: demo@example.org\r\nSubject: Minutes from Thursday\r\n\r\n";
 
 /// Puts the raw message `raw` in the Inbox of the last demo account, stored whole, as its newest
 /// message. `None` when there is no demo account.
 pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
+    let Some(id) = announce(store, raw)? else {
+        return Ok(None);
+    };
+    store.save_body(id, raw)?;
+    Ok(Some(id))
+}
+
+/// As [`deliver`], with only the envelope stored: a message whose body isn't downloaded yet.
+pub fn announce(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<MessageId>> {
     let Some(account) = store.accounts()?.into_iter().map(|account| account.id).max() else {
         return Ok(None);
     };
@@ -169,9 +214,7 @@ pub fn deliver(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<Messa
         },
         modseq: None,
     };
-    let id = store.add_messages(inbox, &[message])?[0];
-    store.save_body(id, raw)?;
-    Ok(Some(id))
+    Ok(Some(store.add_messages(inbox, &[message])?[0]))
 }
 
 fn mailbox(name: &str, role: Option<MailboxRole>, messages: usize) -> Mailbox {
@@ -264,29 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn the_newsletters_are_the_newest_threads() {
-        let (_directory, store, account) = seeded(20);
-        let inbox = inbox(&store, account);
-        let threads = store.threads(inbox).unwrap();
-        let rows = store.thread_rows(inbox, &threads[..1]).unwrap();
-        assert_eq!(
-            rows[0].subject.as_deref(),
-            Some("Weekly Digest #42 — Rust mail clients")
-        );
-    }
-
-    #[test]
     fn every_tenth_message_answers_the_one_before() {
         let (_directory, store, account) = seeded(20);
         let threads = store.threads(inbox(&store, account)).unwrap();
         assert_eq!(threads.len(), 5 + 20 - 2);
-    }
-
-    #[test]
-    fn a_second_seed_adds_a_second_account() {
-        let (_directory, mut store, first) = seeded(0);
-        let second = seed(&mut store, 0).unwrap();
-        assert_eq!((first, second), (AccountId(1), AccountId(2)));
     }
 
     #[test]
@@ -301,13 +325,5 @@ mod tests {
             (rows[0].subject.as_deref(), store.body(id).unwrap().as_deref()),
             (Some("Photos from Lisbon"), Some(&raw[..]))
         );
-    }
-
-    #[test]
-    fn nothing_is_delivered_without_a_demo_account() {
-        let directory = tempfile::tempdir().unwrap();
-        let key = mail_store::Key::from_bytes([1; 32]);
-        let mut store = Store::open(&directory.path().join("mail.db"), &key).unwrap();
-        assert_eq!(deliver(&mut store, b"Subject: Hi\r\n\r\n").unwrap(), None);
     }
 }

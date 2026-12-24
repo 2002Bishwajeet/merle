@@ -4,23 +4,30 @@
 mod agent;
 mod build;
 mod decode;
+mod files;
 mod parse;
 mod quote;
 mod rich;
 mod sanitize;
+mod unpainted;
 mod unsubscribe;
+mod written;
 
 pub use agent::AgentText;
 pub use build::{
-    Draft, NewAttachment, build_body, build_encrypted, build_message, build_signed, build_smime_enveloped,
-    build_smime_signed, display_address, new_content_id, prefixed, references, smime_signed_entity,
+    AttachmentUnreadable, Draft, MessageReading, NewAttachment, build_body, build_encrypted, build_message,
+    build_signed, build_smime_enveloped, build_smime_signed, content_type, display_address, new_content_id,
+    prefixed, read_attachments, references, shown_images, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
+pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
 pub use parse::{
-    Attachment, ParsedMessage, Pgp, PgpPayload, SmimePayload, parse, part_content, pgp_payload,
-    smime_payload, with_part_contents,
+    Attachment, ParsedMessage, Pgp, PgpPayload, ProtectedPart, SmimePayload, decode_text, parse,
+    part_content, pgp_payload, smime_payload, with_part_contents,
 };
 pub use quote::{html_quote_start, text_quote_start};
 pub use rich::{markdown_to_html, markdown_to_text};
-pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html};
+pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};
+pub use unpainted::image_texts;
 pub use unsubscribe::Unsubscribe;
+pub use written::sanitize_agent_html;

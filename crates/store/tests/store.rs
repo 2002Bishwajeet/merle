@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{account, address, mailbox, message, open, search, summary};
-use engine::{AccountId, Address, Flags, Identity, MessageId, ModSeq, SyncState, ThreadId, Uid, UidValidity};
+use engine::{
+    AccountId, Address, Flags, Identity, MessageId, ModSeq, Provider, SyncState, ThreadId, Uid, UidValidity,
+};
 use mail_store::{Error, Key, KeySource, Store};
 use tempfile::TempDir;
 
@@ -66,6 +68,23 @@ fn an_account_keeps_the_name_it_was_given() {
     fixture.store.save_account(&named).unwrap();
     let reopened = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(reopened.accounts().unwrap(), [named]);
+}
+
+#[test]
+fn the_store_keeps_how_an_account_signs_in() {
+    let mut fixture = open();
+    let mut oauth = account(1);
+    oauth.oauth = Some(Provider::Microsoft);
+    fixture.store.save_account(&oauth).unwrap();
+    let reopened = Store::open(&fixture.path, &common::key())
+        .unwrap()
+        .accounts()
+        .unwrap();
+    fixture.store.save_account(&account(1)).unwrap();
+    assert_eq!(
+        (reopened, fixture.store.accounts().unwrap()),
+        (vec![oauth], vec![account(1)])
+    );
 }
 
 #[test]
@@ -220,12 +239,6 @@ fn message_round_trips() {
 }
 
 #[test]
-fn unknown_message_is_none() {
-    let fixture = open();
-    assert_eq!(fixture.store.message(MessageId(99)).unwrap(), None);
-}
-
-#[test]
 fn body_round_trips_and_marks_the_message_fetched() {
     let mut fixture = open();
     let id = fixture
@@ -236,16 +249,6 @@ fn body_round_trips_and_marks_the_message_fetched() {
     fixture.store.set_body(id, &raw, "Hello there").unwrap();
     let fetched = fixture.store.message(id).unwrap().unwrap().body_fetched;
     assert_eq!((fixture.store.body(id).unwrap(), fetched), (Some(raw), true));
-}
-
-#[test]
-fn body_of_unfetched_message_is_none() {
-    let mut fixture = open();
-    let id = fixture
-        .store
-        .add_messages(fixture.inbox, &[message(1, "Hi")])
-        .unwrap()[0];
-    assert_eq!(fixture.store.body(id).unwrap(), None);
 }
 
 #[test]

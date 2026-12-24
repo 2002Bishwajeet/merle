@@ -1,4 +1,5 @@
-use mail_mcp::{Connect, MailServer};
+use engine::Connect;
+use mail_mcp::MailServer;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
@@ -18,7 +19,8 @@ pub async fn connect_as<C: Connect, H: ClientHandler>(
 ) -> RunningService<RoleClient, H> {
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
-        let running = server.serve(server_io).await.unwrap();
+        let (read, write) = tokio::io::split(server_io);
+        let running = server.serve(mail_mcp::transport(read, write)).await.unwrap();
         running.waiting().await.unwrap();
     });
     client.serve(client_io).await.unwrap()
@@ -46,6 +48,7 @@ pub fn failed(result: &CallToolResult) -> bool {
     result.is_error == Some(true)
 }
 
+#[allow(dead_code)] // guard: shared by the test binaries, not all of which read JSON back
 pub fn unfenced(result: &CallToolResult) -> Value {
     let text = text(result);
     let start = text.find('\n').unwrap() + 1;

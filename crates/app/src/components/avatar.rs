@@ -1,0 +1,106 @@
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::{
+    App, FontWeight, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
+};
+
+use crate::theme::{self, StyledText as _, TextRole};
+
+/// A sender's initial in `ink` on one of the four label tints, the same tint for an address
+/// every time, with a `line` edge that keeps it apart from a selected row and a near-black sheet.
+#[derive(IntoElement)]
+pub struct Avatar {
+    initial: SharedString,
+    tint: usize,
+    diameter: Rems,
+}
+
+impl Avatar {
+    /// The avatar of `name`, tinted by `address`.
+    pub fn new(name: &str, address: &str) -> Self {
+        Self {
+            initial: initial(name),
+            tint: tint(address),
+            diameter: theme::avatar_size(),
+        }
+    }
+
+    /// Draws the avatar at `diameter` rather than a list row's.
+    pub fn diameter(mut self, diameter: Rems) -> Self {
+        self.diameter = diameter;
+        self
+    }
+}
+
+/// The first letter or digit of `name`, capitalised.
+fn initial(name: &str) -> SharedString {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_default(|c| c.to_uppercase().collect::<String>().into())
+}
+
+/// Which of `label-1` to `label-4` an address is drawn on: a hash of the lowercased address that
+/// stays the same across runs and builds (FNV-1a).
+fn tint(address: &str) -> usize {
+    let hash = address
+        .to_lowercase()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    usize::from(hash.to_le_bytes()[0] % 4)
+}
+
+impl RenderOnce for Avatar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .size(self.diameter)
+            .flex_shrink_0()
+            .justify_center()
+            .rounded(theme.radius_full())
+            .bg(theme::label_tint(theme, self.tint))
+            .border_1()
+            .border_color(theme.border)
+            .text_role(TextRole::Chrome)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
+            .child(self.initial)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_address_always_gets_the_same_tint() {
+        assert_eq!(tint("ada@example.org"), tint("ada@example.org"));
+        assert_eq!(tint("Ada@Example.ORG"), tint("ada@example.org"));
+        let tints = [
+            "barbara@example.org",
+            "ada@example.org",
+            "bob@example.org",
+            "hedy@example.org",
+        ]
+        .map(tint);
+        assert_eq!(tints, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn tints_spread_over_all_four_labels() {
+        let mut counts = [0; 4];
+        for n in 0..400 {
+            counts[tint(&format!("sender{n}@example.org"))] += 1;
+        }
+        assert!(counts.iter().all(|&count| count > 60), "{counts:?}");
+    }
+
+    #[test]
+    fn an_avatar_shows_the_first_letter_capitalised() {
+        assert_eq!(initial("ada Lovelace"), "A");
+        assert_eq!(initial("\"Grace\" <grace@example.org>"), "G");
+        assert_eq!(initial("élodie"), "É");
+        assert_eq!(initial("(no sender)"), "N");
+        assert_eq!(initial(""), "");
+    }
+}

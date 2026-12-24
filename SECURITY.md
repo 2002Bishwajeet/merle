@@ -4,7 +4,7 @@ Merle handles mail from strangers, encryption keys and account passwords, so sec
 
 ## Reporting a vulnerability
 
-Report privately through GitHub: **Security → Report a vulnerability** on this repository (https://github.com/2002Bishwajeet/rust-mail/security/advisories/new). Please don't open a public issue.
+Report privately through GitHub: **Security → Report a vulnerability** on this repository (https://github.com/2002Bishwajeet/merle/security/advisories/new). Please don't open a public issue.
 
 Include what you found, how to reproduce it, and what an attacker gains. You'll get an answer within 7 days. Fixes are released before details are published, and reporters are credited unless they prefer not to be.
 
