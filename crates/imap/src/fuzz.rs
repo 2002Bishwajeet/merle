@@ -6,9 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use engine::{
-    Flags, ImapSession, ModSeq, PartBytes, Result, Section, StoreMode, Uid, UidRange, UidValidity,
-};
+use engine::{Flags, ImapSession, ModSeq, PartBytes, Result, Section, StoreMode, Uid, UidRange, UidValidity};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::Session;
@@ -78,10 +76,17 @@ async fn call(session: &mut Session<Server<'_>>, letter: u8) -> Option<Result<()
             .map(drop),
         b'r' => session.fetch_structures(&[uid]).await.map(drop),
         b'x' => session
-            .fetch_sections(&[uid], &[Section::Header, Section::Mime(vec![2]), Section::Part(vec![2])])
+            .fetch_sections(
+                &[uid],
+                &[Section::Header, Section::Mime(vec![2]), Section::Part(vec![2])],
+            )
             .await
             .map(drop),
-        b'k' => session.store_flags(&[uid], StoreMode::Add, &Flags::default()).await,
+        b'k' => {
+            session
+                .store_flags(&[uid], StoreMode::Add, &Flags::default())
+                .await
+        }
         b'v' => session.move_messages(&[uid], "Archive").await,
         b'a' => session.append("Drafts", b"a", &Flags::default()).await.map(drop),
         b'i' => session.idle(Duration::from_secs(60), pending()).await.map(drop),
@@ -99,7 +104,11 @@ struct Server<'a> {
 }
 
 impl AsyncRead for Server<'_> {
-    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         while self.unread.is_empty() && !self.replies.is_empty() {
             let (mut reply, rest) = split_once(self.replies, END).unwrap_or((self.replies, b""));
             self.replies = rest;
@@ -140,7 +149,9 @@ impl AsyncWrite for Server<'_> {
 
 /// `bytes` before and after the first `separator`.
 fn split_once<'b>(bytes: &'b [u8], separator: &[u8]) -> Option<(&'b [u8], &'b [u8])> {
-    let at = bytes.windows(separator.len()).position(|window| window == separator)?;
+    let at = bytes
+        .windows(separator.len())
+        .position(|window| window == separator)?;
     Some((&bytes[..at], &bytes[at + separator.len()..]))
 }
 
@@ -156,7 +167,11 @@ mod tests {
             let path = seed.unwrap().path();
             let input = std::fs::read(&path).unwrap();
             let results = run(&input);
-            assert!(results.iter().all(Result::is_ok), "{}: {results:?}", path.display());
+            assert!(
+                results.iter().all(Result::is_ok),
+                "{}: {results:?}",
+                path.display()
+            );
             let (calls, _) = split_once(&input, b"\n").unwrap();
             called.extend(calls.iter().copied().filter(u8::is_ascii_lowercase));
         }

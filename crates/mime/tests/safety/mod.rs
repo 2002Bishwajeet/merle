@@ -12,8 +12,26 @@ use html5ever::tokenizer::{
 /// Elements that run, frame, fetch or submit something, or whose content a browser doesn't read
 /// as plain HTML, which would hide it from the tokeniser.
 const FORBIDDEN: &[&str] = &[
-    "base", "embed", "form", "frame", "frameset", "iframe", "math", "meta", "noembed", "noframes",
-    "noscript", "object", "plaintext", "script", "style", "svg", "template", "textarea", "title", "xmp",
+    "base",
+    "embed",
+    "form",
+    "frame",
+    "frameset",
+    "iframe",
+    "math",
+    "meta",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "plaintext",
+    "script",
+    "style",
+    "svg",
+    "template",
+    "textarea",
+    "title",
+    "xmp",
 ];
 
 /// Attributes whose value is fetched as soon as the element is shown.

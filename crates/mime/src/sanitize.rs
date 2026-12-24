@@ -703,10 +703,17 @@ mod tests {
             let body = reopening(&formatting, 2_000);
             let html = clean(&body).html;
             assert!(html.contains('x'));
-            assert!(html.len() < TREE_BYTES + TREE_BYTES_PER_BYTE * body.len(), "{}", html.len());
+            assert!(
+                html.len() < TREE_BYTES + TREE_BYTES_PER_BYTE * body.len(),
+                "{}",
+                html.len()
+            );
         }
         let ordinary = clean(&reopening("<font color=\"red\"><i>", 500)).html;
-        assert_eq!(ordinary.matches("<font color=\"red\"><i>x</i></font>").count(), 500);
+        assert_eq!(
+            ordinary.matches("<font color=\"red\"><i>x</i></font>").count(),
+            500
+        );
     }
 
     #[test]

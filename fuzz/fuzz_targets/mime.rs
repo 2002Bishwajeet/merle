@@ -17,7 +17,9 @@ fuzz_target!(|raw: &[u8]| {
         let content = content.expect("a listed part is found at its path");
         decode_text(attachment.charset.as_deref(), &content);
 
-        let body = raw.get(attachment.body.clone()).expect("a part's body lies in its message");
+        let body = raw
+            .get(attachment.body.clone())
+            .expect("a part's body lies in its message");
         let mut whole = Vec::new();
         TransferDecoder::new(attachment.encoding).decode(body, &mut whole);
         let mut bytewise = Vec::new();
