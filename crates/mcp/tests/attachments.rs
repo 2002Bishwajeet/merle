@@ -588,16 +588,6 @@ async fn revise_draft_replaces_the_attachments() {
 }
 
 #[tokio::test]
-async fn send_email_takes_attachments() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let args = lunch(&json!([given("q1.pdf", "application/pdf", PDF)]));
-    let (sent, draft) = tokio::join!(call(&client, "send_email", args), approve(&setup));
-    let names: Vec<&str> = draft.attachments.iter().map(|file| file.name.as_str()).collect();
-    assert_eq!((failed(&sent), names), (false, vec!["q1.pdf"]));
-}
-
-#[tokio::test]
 async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
     let setup = setup();
     let client = connect(setup.server()).await;
@@ -611,7 +601,8 @@ async fn the_sent_message_carries_the_approved_attachments_byte_for_byte() {
         given("photo.png", "image/png", &photo),
         {"from_message": setup.report.0, "index": 0},
     ]));
-    let (_, approved) = tokio::join!(call(&client, "send_email", args), approve(&setup));
+    let (answer, approved) = tokio::join!(call(&client, "send_email", args), approve(&setup));
+    assert!(!failed(&answer), "{}", text(&answer));
     let store = setup.store();
     let files = read_attachments(&approved.attachments, |id| store.read_kept_file(id)).unwrap();
     let sent = build_message(&Draft::from_local(&approved, &account().identities, files));

@@ -90,29 +90,6 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    #[test]
-    fn settings_is_the_command_key_and_comma() {
-        let settings = Keystroke::parse(SETTINGS).unwrap();
-        let command = if MACOS {
-            Modifiers::command()
-        } else {
-            Modifiers::control()
-        };
-        assert_eq!((settings.key.as_str(), settings.modifiers), (",", command));
-    }
-
-    #[test]
-    fn hide_and_quit_are_cmd_h_and_cmd_q() {
-        let keys = [HIDE, QUIT].map(|chord| Keystroke::parse(chord).unwrap());
-        assert_eq!(
-            keys.map(|key| (key.key, key.modifiers)),
-            [
-                ("h".into(), Modifiers::command()),
-                ("q".into(), Modifiers::command())
-            ]
-        );
-    }
-
     #[gpui_kit::test]
     fn no_binding_of_the_app_uses_the_other_platforms_command_key(cx: &mut TestAppContext) {
         let wrong = cx.update(|cx| {

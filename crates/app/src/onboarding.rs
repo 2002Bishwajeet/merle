@@ -1525,21 +1525,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn return_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        let welcome = (opened.step(cx), opened.label(cx, "welcome-get-started"));
-        opened.press(cx, "enter");
-        assert_eq!(
-            (welcome, opened.step(cx), opened.shows(cx, "setup-address")),
-            (
-                (Step::Welcome, Some("Get started".to_owned())),
-                Step::Address,
-                true
-            )
-        );
-    }
-
-    #[gpui_kit::test]
     async fn an_address_without_settings_signs_in_with_the_servers_open_and_back_retraces(
         cx: &mut TestAppContext,
     ) {

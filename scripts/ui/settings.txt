@@ -12,11 +12,13 @@ wait-idle
 appearance light
 click open-settings
 wait-idle
+expect-label settings-title Accounts
 screenshot settings-01-accounts-light.png
 appearance dark
 screenshot settings-01-accounts-dark.png
 click account-menu-1
 wait 300
+expect remove-account-1
 screenshot settings-01b-account-menu-dark.png
 appearance light
 screenshot settings-01b-account-menu-light.png
@@ -25,17 +27,20 @@ click settings/Appearance
 click density-compact
 click accent-green
 wait 400
+expect settings-saved
 appearance dark
 screenshot settings-02-appearance-dark.png
 appearance light
 screenshot settings-02-appearance-light.png
 key escape
 wait-idle
+expect-gone settings-title
 screenshot settings-03-compact-green-light.png
 appearance dark
 screenshot settings-03-compact-green-dark.png
 key ctrl-,
 click settings/Notifications
+expect-label settings-title Notifications
 screenshot settings-04-notifications-dark.png
 appearance light
 screenshot settings-04-notifications-light.png
@@ -56,6 +61,7 @@ click find-key-address
 type alice@example.org
 click find-key
 wait-idle
+expect accepted-alice@example.org
 screenshot settings-05-found-key-dark.png
 click accepted-alice@example.org
 wait-idle
@@ -63,10 +69,13 @@ appearance light
 screenshot settings-05-accepted-key-light.png
 appearance dark
 click import-key
+expect cancel-import
 screenshot settings-06-import-dark.png
 appearance light
 screenshot settings-06-import-light.png
 click cancel-import
+# The dialog fades out.
+wait 500
 click settings/Agents
 click agents-enabled
 wait 400
@@ -81,6 +90,7 @@ screenshot settings-08-about-light.png
 # An update is ready (#273): About offers Restart to update, and one toast says so.
 update-ready 0.4.0
 wait 500
+expect restart-to-update
 screenshot settings-08-update-ready-light.png
 appearance dark
 screenshot settings-08-update-ready-dark.png
@@ -93,6 +103,8 @@ click setup-password
 wait-idle
 # The dialog fades in.
 wait 500
+expect setup-lookup
+appearance light
 screenshot settings-09-found-light.png
 appearance dark
 screenshot settings-09-found-dark.png
@@ -107,15 +119,20 @@ type app password
 wait-idle
 click add-account
 wait 500
+expect setup-untrusted
+expect setup-error-trust
 screenshot settings-10-check-server-dark.png
 appearance light
 screenshot settings-10-check-server-light.png
 click cancel-setup
+wait 500
+expect-gone dialog
 click settings/Appearance
 click density-comfortable
 click accent-blue
 key escape
 wait-idle
+expect-gone settings-title
 appearance light
 screenshot settings-11-restored-light.png
 # Dusk applies at once and keeps the inbox behind it.
@@ -153,16 +170,19 @@ key escape
 resize 1280x800
 wait-idle
 appearance light
-# Removing the only account asks first, then leaves the setup screen.
+# Removing the only account asks first, then leaves Settings with no account.
 key ctrl-,
 click account-menu-1
 click remove-account-1
 wait 500
+expect dialog
 screenshot settings-12-remove-light.png
 appearance dark
 screenshot settings-12-remove-dark.png
 key enter
 wait 500
 wait-idle
+expect-gone account-menu-1
+expect settings-add-account
 appearance dark
 screenshot settings-13-removed-dark.png

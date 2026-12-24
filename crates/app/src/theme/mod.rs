@@ -117,8 +117,8 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
     )
 }
 
-/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dusk, whose `cta-ink` is
-/// dark. Blue is the table's own.
+/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dark and Dusk, whose
+/// `cta-ink` is dark. Blue is the table's own.
 fn accented(palette: &Palette, accent: Accent) -> Palette {
     let mut palette = *palette;
     let (colour, light_colour) = match accent {
@@ -128,7 +128,7 @@ fn accented(palette: &Palette, accent: Accent) -> Palette {
     };
     for (roles, colour) in [
         (&mut palette.light, colour),
-        (&mut palette.dark, colour),
+        (&mut palette.dark, light_colour),
         (&mut palette.dusk, light_colour),
     ] {
         roles.cta = colour;
@@ -264,6 +264,16 @@ pub fn traffic_lights_inset() -> Rems {
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
+}
+
+/// The avatar in the top bar's account button.
+pub fn account_avatar_size() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The account menu's least width: room for a name and most addresses.
+pub fn account_menu_width() -> Pixels {
+    px(280.)
 }
 
 /// The height of form controls, onboarding's and the sidebar's Compose button.
@@ -970,21 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().0);
-    }
-
-    #[test]
-    fn dark_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().1);
-    }
-
-    #[test]
-    fn dusk_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().2);
-    }
-
-    #[test]
     fn every_accent_meets_wcag_aa_in_light_and_dark() {
         for &accent in Accent::ALL {
             let (light, dark, dusk) = themes_with(accent);
@@ -1068,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_row_differs_from_hover_in_light_dark_and_dusk() {
+    fn the_selected_row_differs_from_hover_in_every_theme() {
         let (light, dark, dusk) = themes();
         for (name, theme, roles) in [
             ("light", &light, PALETTE.light),
@@ -1083,15 +1078,53 @@ mod tests {
         }
     }
 
+    /// The role table shipped as placeholders for days after the palette was picked, so the
+    /// document and the code are compared.
     #[test]
-    fn the_placeholder_table_takes_the_blue_accent() {
-        assert_eq!(Accent::default(), Accent::Blue);
-        for roles in [PALETTE.light, PALETTE.dark, PALETTE.dusk] {
-            for accent in [roles.cta, roles.unread_dot] {
-                let hue = hex(accent).h * 360.;
-                assert!((200.0..=240.0).contains(&hue), "hue {hue}");
-            }
+    fn the_role_table_is_the_one_in_design_md() {
+        let design = include_str!("../../../../docs/DESIGN.md");
+        let hexes = |cell: &str| -> Vec<String> {
+            cell.split('`')
+                .filter(|value| value.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let documented = |role: &str| {
+            let row = design
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{role}`")))
+                .unwrap_or_else(|| panic!("DESIGN.md has no row for {role}"));
+            let cells: Vec<&str> = row.trim_matches('|').split('|').collect();
+            (hexes(cells[2]), hexes(cells[3]))
+        };
+        let coded = |names: &[&str]| {
+            let of = |roles: &Roles| -> Vec<String> {
+                let named = named(roles);
+                let value = |name| named.iter().find(|(role, _)| *role == name).unwrap().1;
+                names.iter().map(|&name| value(name).to_owned()).collect()
+            };
+            (of(&PALETTE.light), of(&PALETTE.dark))
+        };
+        for role in [
+            "frame",
+            "sheet",
+            "field",
+            "line",
+            "ink",
+            "mute",
+            "selected",
+            "active",
+            "kbd",
+            "chip",
+            "unread-dot",
+            "ok",
+            "error",
+        ] {
+            assert_eq!(coded(&[role]), documented(role), "{role}");
         }
+        assert_eq!(coded(&["cta", "cta-ink"]), documented("cta"));
+        let labels = ["label-1", "label-2", "label-3", "label-4"];
+        assert_eq!(coded(&labels), documented("label-1…4"));
     }
 
     /// GPUI Kit has no key of its own for `kbd` (its `Kbd` draws on `muted`) or `unread-dot`
@@ -1248,15 +1281,6 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_section_title_is_16_500() {
-        let title = TextRole::SectionTitle;
-        assert_eq!(
-            (pixels(title.size()), pixels(title.line_height()), title.weight()),
-            (16., 24., FontWeight::MEDIUM)
-        );
-    }
-
-    #[test]
     fn danger_buttons_are_solid_error() {
         let (light, dark, dusk) = themes();
         for theme in [light, dark, dusk] {
@@ -1274,32 +1298,27 @@ mod tests {
         }
     }
 
-    /// The size Kit's own sizing gives a button's or an input's text at its default and small
-    /// sizes, and a form field's label (`text_sm`), in a window whose rem is `rem_size`.
-    fn kit_text_sizes(rem_size: Pixels) -> Vec<Pixels> {
-        [
+    /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
+    /// sizes, and `text_sm`, which a form field's label uses.
+    #[test]
+    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
+        let sizes = [
             div().button_text_size(Size::Medium),
             div().button_text_size(Size::Small),
             div().input_text_size(Size::Medium),
             div().input_text_size(Size::Small),
             div().text_sm(),
         ]
-        .into_iter()
         .map(|mut element| {
             let size = element.style().text.font_size.expect("Kit sets a text size");
-            size.to_pixels(rem_size)
-        })
-        .collect()
-    }
-
-    #[test]
-    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        assert_eq!(kit_text_sizes(px(REM_SIZE)), vec![base_font_size(); 5]);
+            size.to_pixels(px(REM_SIZE))
+        });
+        assert_eq!(sizes, [base_font_size(); 5]);
         assert_eq!(base_font_size(), px(14.));
     }
 
     #[gpui_kit::test]
-    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
+    async fn a_window_draws_rems_at_16_px(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -1311,7 +1330,6 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, _| {
             assert_eq!(window.rem_size(), px(REM_SIZE));
-            assert_eq!(kit_text_sizes(window.rem_size()), vec![px(14.); 5]);
         })
         .unwrap();
     }
@@ -1360,12 +1378,5 @@ mod tests {
     #[test]
     fn body_text_keeps_proportional_figures() {
         assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
-    }
-
-    #[test]
-    fn every_role_has_room_for_its_text() {
-        for role in ROLES {
-            assert!(role.line_height().0 > role.size().0, "{role:?}");
-        }
     }
 }

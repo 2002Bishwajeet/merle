@@ -45,6 +45,7 @@ The tag must match the workspace version. The installers are named from the vers
 It needs:
 - [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (MIT or Apache-2.0, a build tool, not a dependency): `cargo install cargo-packager --locked --version 0.11.8`;
 - `jq`;
+- on macOS, Python 3.11 or later and the Xcode command line tools. The script installs [dmgbuild](https://github.com/dmgbuild/dmgbuild) (MIT, a build tool), pinned by hash in `scripts/release/dmg-requirements.txt`, into a temporary environment;
 - on Linux, GPUI's system libraries (the list in "What the release workflow runs", below).
 
 The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`:
@@ -55,6 +56,10 @@ The packaging config is `[package.metadata.packager]` in `crates/app/Cargo.toml`
 - the icons in `packaging/icons/`.
 
 On first use, cargo-packager downloads the tools it packages with into the user's cache directory: linuxdeploy and AppRun for the AppImage, and NSIS on Windows. The AppImage builds without FUSE.
+
+### The macOS disk image
+
+`packaging/macos/dmg.py` lays out the window the `.dmg` opens: its size, and Merle and Applications side by side. dmgbuild writes that layout into the image itself, since cargo-packager's way scripts Finder, which it skips on CI. `scripts/release/dmg-background.py` draws the picture behind the icons from those positions, at 1x and 2x: the bridge of the welcome etching, and an arrow from Merle to Applications. It needs `python3` with Pillow. When the layout changes, run it again and commit the output.
 
 ### Icons
 
@@ -135,7 +140,8 @@ On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git
 `APPLE_SIGNING_IDENTITY` turns signing on: `package.sh` passes it to cargo-packager as `macos.signingIdentity`, because cargo-packager reads no environment variable for it. cargo-packager reads the other five itself:
 - It imports the certificate into a temporary keychain.
 - It signs `Merle.app` with the hardened runtime, then notarises it with `notarytool` and staples the ticket.
-- It signs the `.dmg`.
+
+`package.sh` then signs the `.dmg` with the same identity, which has to be in a keychain `codesign` searches; the release workflow sets one up.
 
 With the identity set and no API key variables, the app is signed but not notarised, and cargo-packager logs a warning.
 

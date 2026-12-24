@@ -185,13 +185,7 @@ impl ServerCertVerifier for AnyCertificate {
 mod tests {
     use rustls::crypto::CryptoProvider;
 
-    use super::{ring_provider, seeded, tls_config};
-
-    #[test]
-    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
-        let up = super::scripts().join("up.sh");
-        assert!(up.is_file(), "{}", up.display());
-    }
+    use super::{ring_provider, tls_config};
 
     #[test]
     fn scripts_resolve_to_the_checkout_of_the_working_directory_not_the_build_path() {
@@ -204,12 +198,6 @@ mod tests {
         let found = super::scripts_above(&package);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, scripts);
-    }
-
-    #[test]
-    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
-        let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

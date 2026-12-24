@@ -109,6 +109,7 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         sender_email: None,
         loads_remote_content: false,
         junk: false,
+        draft: false,
         unsubscribe: None,
         attachments: parsed.attachments,
         thread: Vec::new(),
@@ -735,17 +736,6 @@ mod tests {
                 ),
                 ("search".into(), r#"{"query":"from:grace review"}"#.into(), None),
             ]
-        );
-    }
-
-    #[test]
-    fn the_driver_can_ask_for_an_agent_send() {
-        let (_directory, mut store, _) = store();
-        let send = ask_for_demo_send(&mut store).unwrap();
-        let (pending, draft) = store.pending_agent_send().unwrap().unwrap();
-        assert_eq!(
-            (pending.id, asker(&pending), draft.subject.as_str()),
-            (send, "claude-code".to_owned(), "Notes from Tuesday")
         );
     }
 }

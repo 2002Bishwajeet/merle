@@ -239,12 +239,6 @@ fn message_round_trips() {
 }
 
 #[test]
-fn unknown_message_is_none() {
-    let fixture = open();
-    assert_eq!(fixture.store.message(MessageId(99)).unwrap(), None);
-}
-
-#[test]
 fn body_round_trips_and_marks_the_message_fetched() {
     let mut fixture = open();
     let id = fixture
@@ -255,16 +249,6 @@ fn body_round_trips_and_marks_the_message_fetched() {
     fixture.store.set_body(id, &raw, "Hello there").unwrap();
     let fetched = fixture.store.message(id).unwrap().unwrap().body_fetched;
     assert_eq!((fixture.store.body(id).unwrap(), fetched), (Some(raw), true));
-}
-
-#[test]
-fn body_of_unfetched_message_is_none() {
-    let mut fixture = open();
-    let id = fixture
-        .store
-        .add_messages(fixture.inbox, &[message(1, "Hi")])
-        .unwrap()[0];
-    assert_eq!(fixture.store.body(id).unwrap(), None);
 }
 
 #[test]

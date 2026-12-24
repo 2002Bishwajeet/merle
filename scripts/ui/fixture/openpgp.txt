@@ -16,6 +16,8 @@ type quarterly
 wait-idle 60000
 key enter
 wait-idle 60000
+expect trust-line
+expect-label message-body quarterly numbers
 screenshot openpgp-01-undecryptable-light.png
 appearance dark
 screenshot openpgp-01-undecryptable-dark.png
@@ -26,6 +28,7 @@ type train times
 wait-idle 60000
 key enter
 wait-idle 60000
+expect review-key
 screenshot openpgp-02-signed-dark.png
 appearance light
 screenshot openpgp-02-signed-light.png
@@ -40,10 +43,12 @@ appearance dark
 screenshot openpgp-03-keys-dark.png
 click export-key-alice@rust-mail.test
 type correct horse
+expect export-key-passphrase
 screenshot openpgp-04-export-dark.png
 appearance light
 screenshot openpgp-04-export-light.png
 click cancel-export
+wait 500
 # Fails unless Carol's key row is laid out in the contacts' keys list.
 hover copy-key-carol@example.org
 key escape
@@ -53,6 +58,7 @@ wait-idle
 type alice@rust-mail.test,
 type bob@rust-mail.test,
 wait-idle
+expect compose-key-note
 screenshot openpgp-05-no-key-for-bob-light.png
 appearance dark
 screenshot openpgp-05-no-key-for-bob-dark.png
@@ -64,19 +70,26 @@ click compose-subject
 type Plans for the surprise party
 click compose-body
 type Keep this between us: Saturday at eight.
+expect-gone compose-key-note
 screenshot openpgp-06-encrypted-light.png
 appearance dark
 screenshot openpgp-06-encrypted-dark.png
 key ctrl-enter
+wait 500
+expect undo
+send-now
 wait-idle 60000
-# Past the undo-send toast.
-wait 11000
+# The sent toast fades out.
+wait 6000
+expect-gone compose
 key /
 key ctrl-a
 type surprise party
 wait-idle 60000
 key enter
 wait-idle 60000
+expect-label message-body Plans for the surprise party
+expect trust-line
 screenshot openpgp-07-received-dark.png
 appearance light
 screenshot openpgp-07-received-light.png

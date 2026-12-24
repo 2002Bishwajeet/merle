@@ -5,6 +5,7 @@
 open gallery
 hover archive
 wait 1000
+expect undo
 appearance light
 screenshot gallery-light.png
 appearance dark

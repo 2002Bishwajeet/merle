@@ -1,26 +1,33 @@
 # The inbox in narrow windows (#254): at 900x700 one pane shows at a time, the list and then the
 # reader over it with Enter, the sidebar an icon rail; the reader's Back returns to the list (#496);
 # then the three panes at 1280x800. Light and dark.
-seed 10000
+seed 30
 wait-idle
 resize 900x700
 wait-idle
+expect-label row:0 Weekly Digest #42
+expect-gone message-body
 appearance light
 screenshot narrow-list-900x700-light.png
 appearance dark
 screenshot narrow-list-900x700-dark.png
 key enter
 wait-idle
+expect-label message-body Weekly Digest #42
 appearance light
 screenshot narrow-reader-900x700-light.png
 appearance dark
 screenshot narrow-reader-900x700-dark.png
 click back
 wait-idle
+expect-gone message-body
+expect row:0
 appearance light
 screenshot narrow-back-900x700-light.png
 resize 1280x800
 wait-idle
+expect row:0
+expect message-body
 appearance light
 screenshot three-panes-1280x800-light.png
 appearance dark

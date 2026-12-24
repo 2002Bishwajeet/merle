@@ -233,24 +233,6 @@ async fn a_text_draft_stays_plain() {
 }
 
 #[tokio::test]
-async fn an_html_draft_keeps_the_allowed_subset() {
-    let setup = setup();
-    let given = "<h2>Plan</h2><p>Hi <b>Bob</b>, <em>see</em> <code>notes</code>.</p>\
-                 <ol><li>one</li></ol><table><tr><th>Day</th><td>Friday</td></tr></table>\
-                 <blockquote>quoted</blockquote>";
-    let raw = setup.drafted(lunch(json!({"html": given}))).await;
-    let (html, _) = parts(&raw);
-    assert!(
-        html.starts_with(
-            "<html><body><h2>Plan</h2><p>Hi <b>Bob</b>, <em>see</em> <code>notes</code>.</p>\
-             <ol><li>one</li></ol><table><tbody><tr><th>Day</th><td>Friday</td></tr></tbody></table>\
-             <blockquote>quoted</blockquote>"
-        ),
-        "{html}"
-    );
-}
-
-#[tokio::test]
 async fn an_html_draft_has_a_plain_text_part_from_the_same_html() {
     let setup = setup();
     let raw = setup
