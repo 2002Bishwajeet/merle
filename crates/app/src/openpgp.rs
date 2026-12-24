@@ -1,37 +1,22 @@
 //! OpenPGP between the store and the screens (SPEC §3.6): reading protected mail with the keys
-//! kept in the store, protecting outgoing mail, the keys compose and Settings show, and Autocrypt
-//! both ways. Secret keys never leave the encrypted store (ADR-0003).
+//! kept in the store, the keys compose and Settings show, and the keys Autocrypt headers offer.
+//! `mail_service` protects outgoing mail. Secret keys never leave the encrypted store (ADR-0003).
 
 use std::time::SystemTime;
 
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
-use mail_mime::{Draft, ParsedMessage, build_message};
+use mail_mime::ParsedMessage;
 use mail_pgp::{
-    Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus, Unusable, own_encryption_key, own_signing_key,
+    Error, Fingerprint, KeyClient, Opened, PublicKey, ReadOnlyKeys, SignatureStatus, Unusable,
+    own_encryption_key, own_signing_key,
 };
+use mail_service::openpgp::{Contact, contact_key, recipient_key};
+pub use mail_service::openpgp::{Keys, outgoing, own_keys};
 use mail_store::Store;
 
 use crate::components::{Signature, Trust};
 use crate::smime;
-
-/// The store as rPGP's key store: secret keys stay inside the encrypted database.
-pub struct Keys<'a>(pub &'a mut Store);
-
-impl SecretKeyStore for Keys<'_> {
-    fn save_secret_key(&mut self, fingerprint: &Fingerprint, key: Vec<u8>) -> mail_pgp::Result<()> {
-        self.0
-            .save_secret_key(&fingerprint.0, &key)
-            .map_err(|error| Error::Store(error.to_string()))
-    }
-
-    fn secret_keys(&self) -> mail_pgp::Result<Vec<Vec<u8>>> {
-        self.0
-            .secret_keys()
-            .map_err(|error| Error::Store(error.to_string()))
-    }
-}
 
 /// A downloaded message as the reader shows it: decrypted and checked when it is protected.
 #[derive(Debug)]
@@ -172,30 +157,11 @@ pub fn holds_secret_key(armored: &str) -> bool {
     armored.contains("PRIVATE KEY BLOCK")
 }
 
-/// The public keys of the user's own secret keys.
-pub fn own_keys(store: &mut Store) -> Result<Vec<PublicKey>, String> {
-    mail_pgp::public_keys(&Keys(store)).map_err(|error| error.to_string())
-}
-
 /// Whether `key` can do now what `does` asks, [`PublicKey::signs_for`] or
 /// [`PublicKey::encrypts_for`], for any of its addresses.
 pub(crate) fn usable(key: &PublicKey, does: fn(&PublicKey, &str, SystemTime) -> bool) -> bool {
     let now = SystemTime::now();
     key.emails().iter().any(|email| does(key, email, now))
-}
-
-/// A contact's key, where it came from and what the user decided about it.
-struct Contact {
-    key: PublicKey,
-    origin: KeyOrigin,
-    acceptance: Acceptance,
-}
-
-impl Contact {
-    /// Whether mail is encrypted to it, as [`Acceptance::encrypts`] decides.
-    fn encrypts(&self) -> bool {
-        self.acceptance.encrypts(self.origin)
-    }
 }
 
 /// Where a key came from, as the trust line and Settings say it.
@@ -206,19 +172,6 @@ pub fn origin_label(origin: KeyOrigin) -> &'static str {
         KeyOrigin::Wkd => "Web Key Directory",
         KeyOrigin::Keyserver => "keys.openpgp.org",
     }
-}
-
-/// The key kept for a contact's `email`.
-fn contact_key(store: &Store, email: &str) -> Option<Contact> {
-    let kept = store.public_key(email).ok().flatten()?;
-    let key = PublicKey::from_bytes(&kept.key)
-        .inspect_err(|error| log::warn!("the key of {email} can't be read: {error}"))
-        .ok()?;
-    Some(Contact {
-        key,
-        origin: kept.origin,
-        acceptance: kept.acceptance,
-    })
 }
 
 /// A contact's key as Settings lists it.
@@ -392,63 +345,6 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
     status
 }
 
-/// The key mail to `email` is encrypted to: the user's own when it is one of their
-/// addresses and they have a usable one, otherwise the one kept for it, if the user lets it be used.
-fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<PublicKey> {
-    own_encryption_key(own, email, SystemTime::now())
-        .cloned()
-        .or_else(|| {
-            contact_key(store, email)
-                .filter(Contact::encrypts)
-                .map(|contact| contact.key)
-        })
-}
-
-/// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
-/// Autocrypt header offering the sender's key when they have one that can encrypt. A sender
-/// with an S/MIME certificate and no usable OpenPGP key protects it with S/MIME.
-pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
-    let protection = match (draft.encrypt, draft.sign) {
-        (true, true) => Some(Protection::SignAndEncrypt),
-        (true, false) => Some(Protection::Encrypt),
-        (false, true) => Some(Protection::Sign),
-        (false, false) => None,
-    };
-    let own = match protection {
-        Some(_) => own_keys(store)?,
-        None => own_keys(store)
-            .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
-            .unwrap_or_default(),
-    };
-    let now = SystemTime::now();
-    let offered = own_encryption_key(&own, &built.from.email, now);
-    if offered.is_none()
-        && own_signing_key(&own, &built.from.email, now).is_none()
-        && let Some(message) = smime::outgoing(store, built, draft)
-    {
-        return message;
-    }
-    let message = match protection {
-        Some(protection) => {
-            let keys: Vec<(String, PublicKey)> = built
-                .to
-                .iter()
-                .chain(&built.cc)
-                .filter_map(|address| {
-                    Some((address.email.clone(), recipient_key(store, &own, &address.email)?))
-                })
-                .collect();
-            mail_pgp::protect(built, protection, &keys, &Keys(store)).map_err(|error| unprotected(&error))?
-        }
-        None => build_message(built),
-    };
-    let Some(key) = offered else {
-        return Ok(message);
-    };
-    let header = mail_pgp::autocrypt_header(&built.from.email, key).map_err(|error| error.to_string())?;
-    Ok([format!("Autocrypt: {header}\r\n").into_bytes(), message].concat())
-}
-
 /// How `draft`, which an agent asks to send, would be protected, and with which keys, for the
 /// approval card: one line for signing and one for encrypting, each naming fingerprints.
 pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
@@ -493,17 +389,9 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     lines
 }
 
-fn unprotected(error: &Error) -> String {
-    match error {
-        Error::NoPublicKey(email) => format!("there's no key to encrypt to {email}"),
-        Error::NoSecretKey(email) => format!("there's no key of yours for {email} that can be used now"),
-        Error::NoEncryptionSubkey(_) => "one of the keys can't encrypt".into(),
-        other => other.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use mail_mime::Draft;
     use mail_smime::testing::{Ca, pkcs12};
     use mail_store::Key;
     use tempfile::TempDir;
@@ -808,7 +696,7 @@ mod tests {
         let (_dir, mut store, _) = with_key(&ann());
         let (built, local) = draft(ann(), bob(), true, false);
         assert_eq!(
-            outgoing(&mut store, &built, &local),
+            outgoing(&mut store, &built, &local).map_err(|error| error.to_string()),
             Err("there's no key to encrypt to bob@example.org".into())
         );
     }
@@ -1195,7 +1083,7 @@ mod tests {
         import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
         let refused = [(true, true), (true, false), (false, true)].map(|(encrypt, sign)| {
             let (built, local) = draft(ann(), bob(), encrypt, sign);
-            outgoing(&mut store, &built, &local)
+            outgoing(&mut store, &built, &local).map_err(|error| error.to_string())
         });
         let (built, local) = draft(ann(), bob(), false, false);
         let plain = outgoing(&mut store, &built, &local).unwrap();
@@ -1235,7 +1123,7 @@ mod tests {
             assert_eq!(
                 (
                     key_status(&mut store, "ann@example.org", &[bob()]),
-                    outgoing(&mut store, &built, &local),
+                    outgoing(&mut store, &built, &local).map_err(|error| error.to_string()),
                     protection_lines(&store, &local)
                 ),
                 (

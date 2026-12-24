@@ -24,6 +24,7 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 lopdf = { version = "0.48", default-features = false }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
+mail-service = { path = "../service" }
 mail-store = { path = "../store" }
 quick-xml = "0.41"
 rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io"] }
