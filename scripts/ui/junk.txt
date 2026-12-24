@@ -6,12 +6,15 @@ wait-idle
 appearance light
 click demo1@example.org/Junk
 wait-idle
+expect junk-bar
 screenshot junk-01-banner-light.png
 appearance dark
 screenshot junk-01-banner-dark.png
 click not-junk-banner
 wait-idle
 wait 500
+expect empty-state
+expect undo
 screenshot junk-02-not-junk-dark.png
 appearance light
 screenshot junk-02-not-junk-light.png
@@ -20,6 +23,8 @@ wait-idle
 key !
 wait-idle
 wait 500
+expect-label row:0 On inboxes
+expect undo
 screenshot junk-03-moved-light.png
 appearance dark
 screenshot junk-03-moved-dark.png

@@ -541,7 +541,7 @@ fn show_toast(text: String, cx: &mut App) {
 
 /// Shows `version` as downloaded and ready, for the driver's screenshots. Its package is empty
 /// and unsigned, so Restart to update fails the signature check and installs nothing.
-#[cfg(feature = "driver")]
+#[cfg(any(test, feature = "driver"))]
 pub(crate) fn pretend_ready(version: &str, cx: &mut App) -> Result<(), Error> {
     let update = Update {
         config: Config::default(),

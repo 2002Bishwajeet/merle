@@ -8,6 +8,7 @@ wait-idle
 appearance light
 key b
 wait 300
+expect dialog
 screenshot snooze-01-presets-light.png
 appearance dark
 screenshot snooze-01-presets-dark.png
@@ -15,11 +16,14 @@ type tomorrow
 key enter
 wait-idle
 wait 500
+expect-label row:0 On inboxes
+expect undo
 screenshot snooze-02-snoozed-dark.png
 appearance light
 screenshot snooze-02-snoozed-light.png
 click local/Snoozed
 wait-idle
+expect-label row:0 Weekly Digest #42
 screenshot snooze-03-snoozed-view-light.png
 appearance dark
 screenshot snooze-03-snoozed-view-dark.png
@@ -28,6 +32,7 @@ wait 300
 type pick
 key enter
 wait 300
+expect dialog
 screenshot snooze-04-pick-a-day-dark.png
 appearance light
 screenshot snooze-04-pick-a-day-light.png
@@ -35,6 +40,7 @@ key escape
 wait 300
 key c
 wait-idle
+expect compose
 type grace
 key enter
 click compose-subject
@@ -43,6 +49,7 @@ click compose-body
 type Shall we try the new place by the station at noon?
 key ctrl-shift-enter
 wait 300
+expect dialog
 screenshot snooze-05-send-later-light.png
 appearance dark
 screenshot snooze-05-send-later-dark.png
@@ -50,16 +57,21 @@ type next week
 key enter
 wait-idle
 wait 500
+expect-gone compose
+expect undo
 screenshot snooze-06-scheduled-dark.png
 appearance light
 screenshot snooze-06-scheduled-light.png
 click local/Scheduled
 wait-idle
+expect-label row:0 Lunch on Friday
+expect edit-scheduled
 screenshot snooze-07-scheduled-view-light.png
 appearance dark
 screenshot snooze-07-scheduled-view-dark.png
 click delete-scheduled
 wait 300
+expect dialog
 screenshot snooze-08-delete-asks-dark.png
 appearance light
 screenshot snooze-08-delete-asks-light.png
@@ -68,6 +80,8 @@ wait 300
 click edit-scheduled
 wait-idle
 wait 500
+expect compose
+expect-gone edit-scheduled
 screenshot snooze-09-editing-light.png
 appearance dark
 screenshot snooze-09-editing-dark.png
