@@ -265,6 +265,8 @@ pub struct OpenMessage {
     pub sender_email: Option<SharedString>,
     /// Whether the sender's remote content loads without asking.
     pub loads_remote_content: bool,
+    /// It is in Junk or marked junk: its remote content never loads, and a banner says so.
+    pub junk: bool,
     pub unsubscribe: Option<mail_mime::Unsubscribe>,
     /// Read with the body, so empty until it is.
     pub attachments: Attachments,
@@ -302,6 +304,8 @@ pub enum ReaderEvent {
     /// The user asked for mail from `sender` to load its remote content without asking, or with
     /// `load` false to ask again.
     LoadRemoteContentFrom { sender: SharedString, load: bool },
+    /// The user said the shown message isn't junk.
+    NotJunk(MailKey),
     /// The user asked to review the sender's key, which they haven't verified.
     ReviewKey,
     /// The user asked to leave the mailing list the shown message came from.
@@ -501,6 +505,8 @@ impl Reader {
             .filter(|current| current.id() == message.id())
         {
             current.thread = message.thread;
+            current.junk = message.junk;
+            let drops_remote = current.junk && self.remote == Remote::Allowed;
             cx.notify();
             if current.body.waiting() {
                 current.body = message.body;
@@ -513,6 +519,12 @@ impl Reader {
             } else {
                 drop_previews(message.attachments, cx);
             }
+            if drops_remote {
+                self.remote = Remote::Blocked;
+                self.session.cancel();
+                self.session = Session::default();
+                self.update_body(cx);
+            }
             return;
         }
         if let Some(at) = message
@@ -523,7 +535,7 @@ impl Reader {
             self.older_scroll.scroll_to_item(at.saturating_sub(1));
             self.newer_scroll.scroll_to_item(0);
         }
-        self.remote = if message.loads_remote_content {
+        self.remote = if message.loads_remote_content && !message.junk {
             Remote::Allowed
         } else {
             Remote::Blocked
@@ -669,7 +681,7 @@ impl Reader {
 
     /// Flips remote content, but only while the remote content bar is on screen to show it.
     pub fn toggle_remote_content(&mut self, cx: &mut Context<Self>) {
-        if !self.remote_bar_shown() || self.decrypted() {
+        if !self.remote_bar_shown() || self.never_loads_remote() {
             return;
         }
         self.remote = match self.remote {
@@ -683,7 +695,7 @@ impl Reader {
     /// Loads remote content in this message and, from now on, in all mail from its sender; or
     /// with `load` false blocks it and asks again for the sender's mail.
     pub fn load_remote_content_from_sender(&mut self, load: bool, cx: &mut Context<Self>) {
-        if load && self.decrypted() {
+        if load && self.never_loads_remote() {
             return;
         }
         let Some(message) = self.message.as_mut() else {
@@ -757,6 +769,11 @@ impl Reader {
             .as_ref()
             .and_then(|message| message.trust.as_ref())
             .is_some_and(|trust| trust.encrypted)
+    }
+
+    /// Encrypted mail, and junk, whose sender would learn that the address is read.
+    fn never_loads_remote(&self) -> bool {
+        self.decrypted() || self.message.as_ref().is_some_and(|message| message.junk)
     }
 
     fn remote_bar_shown(&self) -> bool {
@@ -1830,6 +1847,45 @@ impl Reader {
         )
     }
 
+    /// The line over junk mail (docs/DESIGN.md, "Junk banner"): "This looks like junk · Not junk".
+    fn render_junk_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !message.junk {
+            return None;
+        }
+        let key = message.key;
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        Some(
+            column().pb(space.md).child(
+                h_flex()
+                    .id("junk-bar")
+                    .test_support()
+                    .h(theme::remote_bar_height())
+                    .px(space.sm)
+                    .gap(space.xs)
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_role(TextRole::Chrome)
+                    .text_color(theme.foreground)
+                    .child(Icon::new(IconName::OctagonAlert).small())
+                    .child(div().min_w_0().truncate().child("This looks like junk"))
+                    .child(div().flex_shrink_0().child("·"))
+                    .child(
+                        Button::new("not-junk-banner")
+                            .ghost()
+                            .small()
+                            .label("Not junk")
+                            .tooltip_with_action(
+                                "Mark as not junk",
+                                &crate::inbox::NotJunk,
+                                Some(crate::inbox::WINDOW_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::NotJunk(key)))),
+                    ),
+            ),
+        )
+    }
+
     /// One quiet line in the body column (docs/DESIGN.md, "Remote-content bar"): "Images blocked
     /// · Load · Always for this sender".
     fn render_remote_bar(&self, message: &OpenMessage, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -1839,9 +1895,11 @@ impl Reader {
         let state = self.remote_content_state();
         let sender = message.sender_email.clone();
         let decrypted = self.decrypted();
+        let never = self.never_loads_remote();
         let always = message.loads_remote_content && self.remote == Remote::Allowed;
         let text: Cow<str> = match (&state, &sender) {
             (RemoteState::Blocked, _) if decrypted => "Images never load in encrypted mail".into(),
+            (RemoteState::Blocked, _) if never => "Images never load in junk mail".into(),
             (RemoteState::Blocked, _) => "Images blocked".into(),
             (RemoteState::Loading, _) => "Loading images…".into(),
             (RemoteState::Loaded, Some(sender)) if always => {
@@ -1850,8 +1908,11 @@ impl Reader {
             (RemoteState::Loaded, _) => "Images loaded".into(),
             (RemoteState::Failed(failed), _) => failed_text(*failed).into(),
         };
-        let why = decrypted
-            .then_some("A tampered message could use remote images and styles to leak what it says.");
+        let why = match (decrypted, never) {
+            (true, _) => Some("A tampered message could use remote images and styles to leak what it says."),
+            (false, true) => Some("Loading them tells the sender that you read this."),
+            (false, false) => None,
+        };
         let blocked = matches!(state, RemoteState::Blocked);
         let theme = cx.theme();
         let space = theme.spacing_tokens();
@@ -1893,7 +1954,7 @@ impl Reader {
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_remote_content(cx))),
                         )
                     })
-                    .when(!always && !decrypted, |bar| {
+                    .when(!always && !never, |bar| {
                         let (label, tooltip) = if blocked {
                             ("Load", "Load remote content")
                         } else {
@@ -1909,7 +1970,7 @@ impl Reader {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_content(cx))),
                         )
                     })
-                    .when(sender.is_some() && blocked && !decrypted, |bar| {
+                    .when(sender.is_some() && blocked && !never, |bar| {
                         bar.child(dot()).child(
                             button("always-load-remote-content", "Always for this sender")
                                 .tooltip_with_action(
@@ -2167,6 +2228,7 @@ impl Render for Reader {
             .min_h_0()
             .children(self.render_collapsed(&message, true, cx))
             .child(self.render_header(&message, cx))
+            .children(self.render_junk_bar(&message, cx))
             .children(self.render_attachments(&message, cx))
             .children(self.render_remote_bar(&message, cx))
             .children(self.render_find_bar(cx))
@@ -2566,6 +2628,7 @@ mod tests {
             body,
             sender_email: Some("news@example.com".into()),
             loads_remote_content: false,
+            junk: false,
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: Vec::new(),
@@ -2747,6 +2810,86 @@ mod tests {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui_kit::test]
+    async fn junk_never_loads_remote_content(cx: &mut TestAppContext) {
+        let (url, requests) = missing_image_server();
+        themed(ThemeMode::Light, cx);
+        let image = r#"<img src="remote:0" width="40" height="40">"#;
+        let shown = OpenMessage {
+            junk: true,
+            loads_remote_content: true,
+            ..html(1, image, vec![url])
+        };
+        let (_window, reader) = open_reader(cx, shown).await;
+        let opened = cx.update(|cx| reader.read(cx).remote());
+        let asked = reader.update(cx, |reader, cx| {
+            reader.toggle_remote_content(cx);
+            let toggled = reader.remote();
+            reader.load_remote_content_from_sender(true, cx);
+            [toggled, reader.remote()]
+        });
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            (opened, asked, requests.load(Ordering::SeqCst)),
+            (Remote::Blocked, [Remote::Blocked; 2], 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn junk_marked_while_it_is_shown_drops_its_remote_content(cx: &mut TestAppContext) {
+        let (url, _) = missing_image_server();
+        themed(ThemeMode::Light, cx);
+        let shown = |junk| OpenMessage {
+            junk,
+            loads_remote_content: true,
+            ..html(
+                1,
+                r#"<img src="remote:0" width="40" height="40">"#,
+                vec![url.clone()],
+            )
+        };
+        let (_window, reader) = open_reader(cx, shown(false)).await;
+        let before = cx.update(|cx| reader.read(cx).remote());
+        reader.update(cx, |reader, cx| reader.show(shown(true), cx));
+        cx.run_until_parked();
+        let after = cx.update(|cx| reader.read(cx).remote());
+        assert_eq!((before, after), (Remote::Allowed, Remote::Blocked));
+    }
+
+    #[gpui_kit::test]
+    async fn junk_shows_a_banner_whose_button_says_it_is_not(cx: &mut TestAppContext) {
+        themed(ThemeMode::Light, cx);
+        let plain = |junk| OpenMessage {
+            junk,
+            ..html(1, "<p>You won a prize</p>", Vec::new())
+        };
+        let (window, reader) = open_reader(cx, plain(false)).await;
+        let banner = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("junk-bar").is_some()
+            })
+            .unwrap()
+        };
+        let on_good = banner(cx);
+        reader.update(cx, |reader, cx| reader.show(plain(true), cx));
+        let on_junk = banner(cx);
+        let asked = Rc::new(std::cell::Cell::new(None));
+        let heard = asked.clone();
+        let _listening = cx.update(|cx| {
+            cx.subscribe(&reader, move |_, event: &ReaderEvent, _| {
+                if let ReaderEvent::NotJunk(key) = event {
+                    heard.set(Some(*key));
+                }
+            })
+        });
+        cx.update_window(window, |_, window, cx| window.click("not-junk-banner", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!((on_good, on_junk, asked.get()), (false, true, Some(key(1))));
     }
 
     /// A message from a sender set to always load remote content, whose body arrives decrypted.

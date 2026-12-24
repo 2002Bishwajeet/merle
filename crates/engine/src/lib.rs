@@ -8,6 +8,7 @@ mod drafts;
 mod error;
 mod identity;
 mod imap;
+mod junk;
 mod notifications;
 pub mod oauth;
 mod pacing;
@@ -34,6 +35,10 @@ pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
 pub use imap::{Connect, IdleEvent, ImapSession, PartBytes};
+pub use junk::{
+    JUNK, JUNK_ABOVE, JunkStore, LEARN_FROM, Learned, NOT_JUNK, filter_junk, holds_junk, junk_score,
+    junk_tokens, server_verdict,
+};
 pub use notifications::{
     Alert, AlertId, AlertKind, InboxChange, InboxChanges, MailKey, NewMail, Notifier, SUMMARY_OVER,
     is_automated,
@@ -45,7 +50,7 @@ pub use search::{Day, Query, Searchable, Term};
 pub use send::{Delivery, LocalSent, Outbox, Outgoing, Rejected, SentMailbox, Transport};
 pub use server_search::{SERVER_PAGE, ServerHit, ServerSearch};
 pub use settings::{
-    Accent, Acceptance, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, KeyOrigin,
+    Accent, Acceptance, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk, KeyOrigin,
     MAX_LIST_WIDTH, MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess,
 };
 pub use sync::{LocalStore, SyncEvent, Wake, sync_account, sync_mailbox, watch_inbox};

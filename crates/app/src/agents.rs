@@ -108,6 +108,7 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
         body: parsed.body,
         sender_email: None,
         loads_remote_content: false,
+        junk: false,
         unsubscribe: None,
         attachments: parsed.attachments,
         thread: Vec::new(),

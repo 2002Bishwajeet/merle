@@ -727,6 +727,29 @@ async fn moves_into_junk_are_refused() {
 }
 
 #[tokio::test]
+async fn moves_into_a_junk_mailbox_without_a_role_are_refused() {
+    let setup = setup().await;
+    setup.imap.add_mailbox("junk", None);
+    setup.sync().await;
+    let to_junk = json!({"ids": [setup.ids()[0]], "to": "junk"});
+    let hidden = call(
+        &connect(setup.allowing(&[AgentTool::Move])).await,
+        "move",
+        to_junk.clone(),
+    )
+    .await;
+    let shown = setup.server_with(|agents| {
+        agents.show_mailbox(ADA, "junk", true);
+        agents.allow_tool(ADA, AgentTool::Move, true);
+    });
+    let visible = call(&connect(shown).await, "move", to_junk).await;
+    assert_eq!(
+        (reason(&hidden), reason(&visible), setup.queued()),
+        ("no_visible_mailbox".to_owned(), "junk".to_owned(), false)
+    );
+}
+
+#[tokio::test]
 async fn system_flags_are_refused_as_keywords() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::RemoveKeyword])).await;

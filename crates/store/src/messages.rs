@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
     MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
-    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody,
+    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -311,7 +311,8 @@ impl Store {
             if let Action::Move { messages, .. }
             | Action::Delete { messages }
             | Action::Trash { messages }
-            | Action::Archive { messages } = action
+            | Action::Archive { messages }
+            | Action::Junk { messages, .. } = action
             {
                 uids.extend(messages.uids);
             }
@@ -645,24 +646,13 @@ impl Store {
 
     /// The stored message to read: the raw message, or the message without its attachments.
     pub fn body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1")
+        inflated_body(&self.conn, id)
     }
 
     /// The raw message, if it is stored whole.
     pub fn source(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        self.stored_body(id, "SELECT raw FROM bodies WHERE message_id = ?1 AND complete")
-    }
-
-    fn stored_body(&self, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
-        #[cfg(any(test, feature = "testing"))]
-        BODIES_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let compressed: Option<Vec<u8>> = self.conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
-        compressed
-            .map(|data| {
-                miniz_oxide::inflate::decompress_to_vec(&data)
-                    .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
-            })
-            .transpose()
+        let sql = "SELECT raw FROM bodies WHERE message_id = ?1 AND complete";
+        inflated(&self.conn, id, sql)
     }
 
     /// Up to `limit` messages of `mailbox` without a body whose next background fetch is due at
@@ -698,6 +688,23 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// [`Store::body`], in a transaction or out of one.
+pub(crate) fn inflated_body(conn: &Connection, id: MessageId) -> Result<Option<Vec<u8>>> {
+    inflated(conn, id, "SELECT raw FROM bodies WHERE message_id = ?1")
+}
+
+fn inflated(conn: &Connection, id: MessageId, sql: &str) -> Result<Option<Vec<u8>>> {
+    #[cfg(any(test, feature = "testing"))]
+    BODIES_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let compressed: Option<Vec<u8>> = conn.query_row(sql, [id.0], |row| row.get(0)).optional()?;
+    compressed
+        .map(|data| {
+            miniz_oxide::inflate::decompress_to_vec(&data)
+                .map_err(|e| Error::Database(format!("corrupt body of message {}: {e}", id.0)))
+        })
+        .transpose()
 }
 
 /// Lists the `attachments` of message `id` in place of those listed before, with where each
@@ -747,7 +754,7 @@ fn add_messages(
             ids.push(MessageId(id));
             continue;
         }
-        let id = match existing(tx, account, envelope)? {
+        let (id, settles_move) = match existing(tx, account, envelope)? {
             Some(id) => {
                 let placeholders = tx
                     .prepare_cached(
@@ -755,18 +762,52 @@ fn add_messages(
                          AND uid IS NULL",
                     )?
                     .execute(params![mailbox.0, id])?;
-                if placeholders > 0 {
-                    moved.push(message.uid);
-                }
-                id
+                (id, placeholders > 0)
             }
-            None => new_message(tx, account, envelope)?,
+            None => (new_message(tx, account, envelope)?, false),
         };
+        if settles_move {
+            moved.push(message.uid);
+        } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
+            junk_due(tx, mailbox, message.uid, id)?;
+        }
         contacts::record_envelope(tx, role, envelope)?;
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
     }
     Ok((ids, moved))
+}
+
+/// Leaves the message arriving as `uid` in the Inbox `mailbox` for the junk filter, unless it is
+/// history, mail that was there before the account was, or was judged already: by the filter, by
+/// the user, or by whoever filed it in Junk.
+fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
+    if in_junk(tx, id)? {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND junk_due IS NULL
+         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1)
+         AND EXISTS (SELECT 1 FROM mailboxes
+             WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
+    )?
+    .execute(params![id, mailbox.0, uid.get()])?;
+    Ok(())
+}
+
+fn in_junk(tx: &Transaction, id: u64) -> Result<bool> {
+    let mut mailboxes = tx.prepare_cached(
+        "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1",
+    )?;
+    let mut rows = mailboxes.query([id])?;
+    while let Some(row) = rows.next()? {
+        let (name, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if holds_junk(&name, role.as_deref().and_then(parse_role)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Stores `message` in `mailbox` as a message of its own, even when the account has another with
@@ -832,7 +873,7 @@ pub(crate) fn write_body(
     Ok(())
 }
 
-fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
+pub(crate) fn load(conn: &Connection, id: MessageId) -> Result<Option<StoredMessage>> {
     Ok(conn
         .query_row(
             &format!("SELECT {MESSAGE_COLUMNS} FROM messages m {FIRST_COPY} WHERE m.id = ?1"),
