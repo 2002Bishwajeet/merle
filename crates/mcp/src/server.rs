@@ -474,7 +474,10 @@ impl<C: Connect> MailServer<C> {
         }
     }
 
-    /// What agents may see, or `None` when the settings are not followed.
+    /// What agents may see, or `None` when the settings are not followed. Read the mailboxes
+    /// before it: these settings then cover an account added meanwhile, which is saved together
+    /// with its hidden mark. A hidden account removed meanwhile takes its mark along, so what
+    /// names an account reads both in one [`Store::snapshot`].
     fn access(&self, store: &Store) -> Result<Option<Agents>, String> {
         if !self.follow_settings {
             return Ok(None);
@@ -490,16 +493,20 @@ impl<C: Connect> MailServer<C> {
     async fn search_messages(&self, args: &SearchArgs) -> Reply {
         let limit = args.limit.unwrap_or(SEARCH_DEFAULT).clamp(1, SEARCH_MAX);
         let store = self.store();
-        let agents = self.access(&store)?;
         let places = places(&store).map_err(store_failed)?;
+        let agents = self.access(&store)?;
         let order = match args.order {
             SearchOrder::Relevance => Order::Relevance,
             SearchOrder::Newest => Order::Newest,
         };
         let hidden = hidden_mailboxes(agents.as_ref(), &places);
-        let found = store
+        let mut found = store
             .search_excluding(&Query::parse(&args.query), order, limit, &hidden)
             .map_err(store_failed)?;
+        // A mailbox stored since `places` was read is not in `hidden`.
+        found
+            .messages
+            .retain(|m| visible(&store, agents.as_ref(), m, &places));
         let messages: Vec<Value> = found.messages.iter().map(|m| summary(m, &places)).collect();
         Ok(fenced(&json!({
             "messages": messages,
@@ -557,8 +564,8 @@ impl<C: Connect> MailServer<C> {
     /// The access in force and the places of the mailboxes, when message `id` may be read.
     async fn readable(&self, id: u64) -> Result<(Option<Agents>, Places), String> {
         let store = self.store();
-        let agents = self.access(&store)?;
         let places = places(&store).map_err(store_failed)?;
+        let agents = self.access(&store)?;
         let message = stored(&store, id)?;
         if visible(&store, agents.as_ref(), &message, &places) {
             Ok((agents, places))
@@ -907,14 +914,14 @@ impl<C: Connect> MailServer<C> {
             drop(self.fetch_missing(&[id]).await);
         }
         let store = self.store();
-        let agents = self.access(&store)?;
-        let places = places(&store).map_err(store_failed)?;
-        let accounts: Vec<Account> = store
-            .accounts()
-            .map_err(store_failed)?
-            .into_iter()
-            .filter(|a| agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)))
-            .collect();
+        let (agents, places, mut accounts) = store
+            .snapshot(|store| {
+                let places = places(store).map_err(store_failed)?;
+                let accounts = store.accounts().map_err(store_failed)?;
+                Ok::<_, String>((self.access(store)?, places, accounts))
+            })
+            .map_err(store_failed)??;
+        accounts.retain(|a| agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)));
         let original = original
             .map(|id| {
                 let message = stored(&store, id)?;
@@ -1123,6 +1130,7 @@ impl<C: Connect> MailServer<C> {
         draft: Option<u64>,
         message_id: Option<&str>,
     ) -> Result<(Account, LocalDraft), String> {
+        let accounts = store.accounts().map_err(store_failed)?;
         let agents = self.access(store)?;
         let id = match (draft, message_id) {
             (Some(id), _) => Some(id),
@@ -1136,9 +1144,7 @@ impl<C: Connect> MailServer<C> {
             .flatten()
             .filter(|(owner, _)| owner.client == client());
         let (_, draft) = owned.ok_or(NOT_AGENTS_DRAFT)?;
-        let account = store
-            .accounts()
-            .map_err(store_failed)?
+        let account = accounts
             .into_iter()
             .find(|a| a.id == draft.account && agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)))
             .ok_or(NOT_AGENTS_DRAFT)?;
@@ -1345,10 +1351,14 @@ impl<C: Connect> MailServer<C> {
     )]
     async fn list_mailboxes(&self) -> Reply {
         let store = self.store();
-        let agents = self.access(&store)?;
-        list_mailboxes(&store, agents.as_ref())
-            .map(|listed| fenced(&listed))
-            .map_err(store_failed)
+        store
+            .snapshot(|store| {
+                let agents = self.access(store)?;
+                list_mailboxes(store, agents.as_ref())
+                    .map(|listed| fenced(&listed))
+                    .map_err(store_failed)
+            })
+            .map_err(store_failed)?
     }
 
     #[tool(

@@ -247,8 +247,8 @@ impl<C: Connect> MailServer<C> {
             ));
         }
         let mut store = self.store();
-        let agents = self.change_access(&store)?;
         let places = places(&store).map_err(store_failed)?;
+        let agents = self.change_access(&store)?;
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();

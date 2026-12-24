@@ -271,6 +271,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_paths_become_one_file_name() {
+        let names = [
+            r"C:\Users\grace\report.pdf",
+            r"C:report.pdf",
+            r"\\server\share\report.pdf",
+            r"..\..\Windows\System32\report.dll",
+            "D:/Downloads/report.pdf",
+        ];
+        for windows in [false, true] {
+            assert_eq!(
+                names.map(|name| sanitize_filename(name, windows)),
+                [
+                    "C__Users_grace_report.pdf",
+                    "C_report.pdf",
+                    "__server_share_report.pdf",
+                    ".._.._Windows_System32_report.dll",
+                    "D__Downloads_report.pdf",
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn sanitizes_path_separators() {
         assert_eq!(sanitize_filename("../../etc/passwd", false), ".._.._etc_passwd");
         assert_eq!(sanitize_filename("C:\\evil.txt", false), "C__evil.txt");

@@ -1,11 +1,13 @@
 //! Desktop integration (#22, #270): a notification for new Inbox mail, the tray icon with the
-//! unread count on Linux, and the app kept running in the tray (the Dock on macOS) when its window
-//! closes. The engine's [`Notifier`] decides what to show; this module shows it.
+//! unread count on Linux and Windows, and the app kept running in the tray (the Dock on macOS) when
+//! its window closes. The engine's [`Notifier`] decides what to show; this module shows it.
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
@@ -52,6 +54,8 @@ struct Desktop {
     requests: async_channel::Sender<Request>,
     #[cfg(target_os = "linux")]
     tray: Option<ksni::Handle<linux::Tray>>,
+    #[cfg(windows)]
+    tray: Option<windows::Tray>,
 }
 
 impl Global for Desktop {}
@@ -86,6 +90,19 @@ fn lock(path: &Path) -> Result<Option<std::fs::File>, AlreadyRunning> {
     }
 }
 
+/// Asks the Merle that holds the instance lock to bring up its window; false when it can't be
+/// asked, as on Linux and macOS.
+pub fn wake_running() -> bool {
+    #[cfg(windows)]
+    {
+        windows::wake_running()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Starts the notifications and the tray. Call once, from `main`, after [`crate::init`]; the
 /// headless driver and the tests leave it out, so they touch neither D-Bus nor the state file.
 pub fn start(cx: &mut App) {
@@ -104,7 +121,7 @@ pub fn start(cx: &mut App) {
         saves: state_file.map(|path| spawn_writer(path, cx)),
         shown: BTreeMap::new(),
         requests: requests.clone(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         tray: None,
     });
     cx.spawn(async move |cx| {
@@ -114,19 +131,30 @@ pub fn start(cx: &mut App) {
     })
     .detach();
     cx.on_app_quit(|cx| {
-        let ids = cx.global_mut::<Desktop>().take_on_screen();
+        let desktop = cx.global_mut::<Desktop>();
+        // Windows keeps a dropped process's tray icon until the pointer passes over it.
+        #[cfg(windows)]
+        desktop.tray.take();
+        let ids = desktop.take_on_screen();
+        // COM dispatches window messages while the UI thread waits on it, so no toast call runs there.
+        #[cfg(windows)]
+        let closing = cx.background_spawn(async move { windows::close(&ids) });
         async move {
             #[cfg(target_os = "linux")]
             if !ids.is_empty() {
                 linux::close(ids).await;
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            closing.await;
+            #[cfg(not(any(target_os = "linux", windows)))]
             let _ = ids;
         }
     })
     .detach();
     #[cfg(target_os = "linux")]
     linux::spawn_tray(requests, cx);
+    #[cfg(windows)]
+    windows::start(requests, cx);
     show(recovered, cx);
 }
 
@@ -205,6 +233,15 @@ pub fn keeps_running(cx: &App) -> bool {
         .is_some_and(|desktop| desktop.keep_running && desktop.has_tray())
 }
 
+/// What the tray icon shows and its menu's switches.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TrayState {
+    unread: usize,
+    quiet: bool,
+    keep_running: bool,
+}
+
 /// Makes `bar` move the window on macOS, where the title bar is transparent and the top bar
 /// stands in for it ([`crate::window_options`]); a double click zooms or minimises as the user
 /// set. As GPUI Kit's `TitleBar` does: a press a control took (it prevents the default) never
@@ -239,7 +276,7 @@ pub(crate) fn drag_area(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -
 }
 
 impl Desktop {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn has_tray(&self) -> bool {
         self.tray.is_some()
     }
@@ -250,9 +287,18 @@ impl Desktop {
         true
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn has_tray(&self) -> bool {
         false
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn tray_state(&self) -> TrayState {
+        TrayState {
+            unread: self.unread,
+            quiet: self.notifier.quiet,
+            keep_running: self.keep_running,
+        }
     }
 
     /// Returns the ids to close: `id` when its mail is gone, else the oldest beyond [`MAX_SHOWN`].
@@ -338,7 +384,17 @@ fn show(alerts: Vec<Alert>, cx: &mut App) {
             platform::show(&alert, requests.clone());
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    if !alerts.is_empty() {
+        let requests = cx.global::<Desktop>().requests.clone();
+        cx.background_spawn(async move {
+            for alert in alerts {
+                windows::show(&alert, &requests);
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = (alerts, cx);
 }
 
@@ -347,7 +403,11 @@ fn close(ids: Vec<u32>, cx: &mut App) {
     if !ids.is_empty() {
         cx.background_spawn(linux::close(ids)).detach();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    if !ids.is_empty() {
+        cx.background_spawn(async move { windows::close(&ids) }).detach();
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (ids, cx);
 }
 
@@ -356,16 +416,19 @@ fn update_tray(cx: &mut App) {
     {
         let desktop = cx.global::<Desktop>();
         if let Some(tray) = desktop.tray.clone() {
-            let state = linux::TrayState {
-                unread: desktop.unread,
-                quiet: desktop.notifier.quiet,
-                keep_running: desktop.keep_running,
-            };
+            let state = desktop.tray_state();
             cx.background_spawn(async move { tray.update(|tray| tray.state = state).await })
                 .detach();
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let desktop = cx.global::<Desktop>();
+        if let Some(tray) = &desktop.tray {
+            tray.show(desktop.tray_state());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = cx;
 }
 
@@ -419,8 +482,12 @@ fn write_replacing(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(written, path)
 }
 
-/// `$XDG_STATE_HOME/rust-mail/notifications`, by default under `~/.local/state`.
+/// `$XDG_STATE_HOME/rust-mail/notifications`, by default under `~/.local/state`; under
+/// `%LOCALAPPDATA%` on Windows.
 fn state_file() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(dirs::data_local_dir()?.join(STATE_FILE));
+    }
     let state_home = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -456,6 +523,16 @@ fn target(alert: &Alert) -> Option<MailKey> {
     }
 }
 
+/// The tray icon's tooltip line.
+#[cfg(any(target_os = "linux", windows))]
+fn unread_label(unread: usize) -> String {
+    match unread {
+        0 => "No unread mail".into(),
+        1 => "1 unread message".into(),
+        unread => format!("{unread} unread messages"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use engine::{AccountId, Address, NewMail, Uid};
@@ -483,6 +560,20 @@ mod tests {
         Address {
             name: name.map(Into::into),
             email: "grace@example.org".into(),
+        }
+    }
+
+    fn desktop() -> Desktop {
+        Desktop {
+            notifier: Notifier::default(),
+            keep_running: true,
+            viewing: Vec::new(),
+            unread: 0,
+            saves: None,
+            shown: BTreeMap::new(),
+            requests: async_channel::unbounded().0,
+            #[cfg(any(target_os = "linux", windows))]
+            tray: None,
         }
     }
 
@@ -574,20 +665,6 @@ mod tests {
         std::fs::write(&blocker, "").unwrap();
         let held = lock(&blocker.join("state/notifications.lock"));
         assert!(matches!(held, Ok(None)));
-    }
-
-    fn desktop() -> Desktop {
-        Desktop {
-            notifier: Notifier::default(),
-            keep_running: true,
-            viewing: Vec::new(),
-            unread: 0,
-            saves: None,
-            shown: BTreeMap::new(),
-            requests: async_channel::unbounded().0,
-            #[cfg(target_os = "linux")]
-            tray: None,
-        }
     }
 
     fn new_mail(uid: u32) -> NewMail {
@@ -695,6 +772,25 @@ mod tests {
         mail.update(cx, |_, cx| cx.emit(crate::MailEvent::Inbox(gone)));
         let still_wanted = cx.update(|cx| cx.global_mut::<Desktop>().notifier.shown(alert));
         assert!(!still_wanted);
+    }
+
+    #[gpui_kit::test]
+    async fn the_tray_and_a_second_launch_bring_up_the_one_window(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            cx.set_global(desktop());
+            let mail = crate::Mail::open(profile, cx).unwrap();
+            crate::keep_mail(mail, cx);
+        });
+        for _ in 0..2 {
+            cx.update(|cx| handle(&Request::Open(None), cx));
+            cx.run_until_parked();
+        }
+        let active = cx.update(|cx| cx.active_window());
+        assert_eq!((cx.windows().len(), active), (1, Some(cx.windows()[0])));
     }
 
     #[test]
