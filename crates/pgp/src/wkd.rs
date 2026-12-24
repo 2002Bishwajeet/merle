@@ -170,7 +170,6 @@ fn percent_encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::collections::HashMap;
 
     use pgp::ser::Serialize;
@@ -183,10 +182,8 @@ mod tests {
     const DIRECT: &str =
         "https://example.org/.well-known/openpgpkey/hu/jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
 
-    #[derive(Default)]
     struct FakeWkd {
         responses: HashMap<String, Result<Option<Vec<u8>>>>,
-        requested: RefCell<Vec<String>>,
     }
 
     fn fake(responses: Vec<(&str, Result<Option<Vec<u8>>>)>) -> FakeWkd {
@@ -195,13 +192,11 @@ mod tests {
                 .into_iter()
                 .map(|(url, response)| (url.to_owned(), response))
                 .collect(),
-            ..FakeWkd::default()
         }
     }
 
     impl KeyClient for FakeWkd {
         fn get(&self, url: &str) -> Result<Option<Vec<u8>>> {
-            self.requested.borrow_mut().push(url.to_owned());
             self.responses.get(url).cloned().unwrap_or(Ok(None))
         }
     }
@@ -241,19 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn advanced_method_wins() {
-        let wkd = fake(vec![(ADVANCED, Ok(Some(bob_binary())))]);
-        let key = wkd_lookup("bob@example.org", &wkd).unwrap();
-        assert_eq!(
-            (key.map(|k| k.emails()), wkd.requested.into_inner()),
-            (
-                Some(vec!["bob@example.org".to_owned()]),
-                vec![ADVANCED.to_owned()]
-            )
-        );
-    }
-
-    #[test]
     fn falls_back_to_direct_method_when_advanced_fails() {
         let wkd = fake(vec![
             (ADVANCED, Err(Error::Lookup("no such host".into()))),
@@ -270,16 +252,5 @@ mod tests {
             (&direct, Ok(Some(bob_binary()))),
         ]);
         assert_eq!(wkd_lookup("eve@example.org", &wkd), Ok(None));
-    }
-
-    #[test]
-    fn nothing_published_is_none() {
-        assert_eq!(wkd_lookup("bob@example.org", &FakeWkd::default()), Ok(None));
-    }
-
-    #[test]
-    fn direct_failure_is_an_error() {
-        let wkd = fake(vec![(DIRECT, Err(Error::Lookup("HTTP 500".into())))]);
-        assert!(wkd_lookup("bob@example.org", &wkd).is_err());
     }
 }

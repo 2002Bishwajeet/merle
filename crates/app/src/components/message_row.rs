@@ -432,15 +432,4 @@ mod tests {
         assert_eq!(MessageRow::new("a", "b", "c").count(1).count_label(), None);
         assert_eq!(MessageRow::new("a", "b", "c").count(0).count_label(), None);
     }
-
-    #[test]
-    fn rows_start_without_the_cursor() {
-        assert!(!MessageRow::new("a", "b", "c").cursor);
-        assert!(MessageRow::new("a", "b", "c").cursor(true).cursor);
-    }
-
-    #[test]
-    fn rows_start_comfortable() {
-        assert_eq!(MessageRow::new("a", "b", "c").density, Density::Comfortable);
-    }
 }

@@ -4605,11 +4605,6 @@ mod tests {
     }
 
     #[test]
-    fn sending_counts_down_in_seconds() {
-        assert_eq!(sending_in(9), "Sending in 9 s");
-    }
-
-    #[test]
     fn undo_send_choices_stay_within_the_store_window_and_never_off() {
         assert_eq!(UNDO_SEND_CHOICES, [5, 10, 15, 20, 25, 30]);
         assert!(

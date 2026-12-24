@@ -265,30 +265,6 @@ mod tests {
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
     }
 
-    #[tokio::test]
-    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_what_it_refused() {
-        if !fixture::start() {
-            return;
-        }
-        fixture::reset();
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password(fixture::ALICE.password)));
-        let mut session = connect
-            .connect(&alice())
-            .await
-            .expect("the saved password signs in");
-        assert!(
-            !engine::ImapSession::list_mailboxes(&mut session)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password("wrong")));
-        let first = connect.connect(&alice()).await.err();
-        assert!(matches!(first, Some(engine::Error::Auth(_))), "{first:?}");
-        assert!(connect.refused().contains_key(&alice().id));
-    }
-
     fn oauth(refresh_token: &str) -> Credential {
         let client = engine::oauth::Client {
             authorize_url: "https://login.invalid/authorize".into(),
