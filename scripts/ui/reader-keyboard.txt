@@ -1,4 +1,4 @@
-# Reading from the keyboard alone (#91): Enter moves into the reader, the arrows and Space scroll
+# Reading from the keyboard alone (#91, #115): Enter moves into the reader, the arrows and Space scroll
 # it, Tab walks the links with a focus ring (scrolling each into view), Escape returns to the list.
 # Over a demo account of the five corpus newsletters (#13).
 seed 0
@@ -27,3 +27,26 @@ key j
 wait-idle
 expect-label message-body Your order NW-48213
 screenshot reader-keyboard-back-to-list-dark.png
+# Reading on from the reader (#115): End and Home scroll to the bottom and top, j and k open the
+# next and previous message, and Space at the bottom moves on.
+key enter
+key end
+wait-idle
+screenshot reader-keyboard-end.png
+key home
+wait-idle
+screenshot reader-keyboard-home.png
+key j
+wait-idle
+expect-label message-body [rust-mail/engine]
+screenshot reader-keyboard-next-message.png
+key k
+wait-idle
+expect-label message-body Your order NW-48213
+key end
+wait-idle
+key space
+wait-idle
+appearance light
+screenshot reader-keyboard-space-next.png
+expect-label message-body [rust-mail/engine]

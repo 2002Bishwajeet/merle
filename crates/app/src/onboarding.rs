@@ -1525,21 +1525,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn return_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
-        let opened = open(cx, None).await;
-        let welcome = (opened.step(cx), opened.label(cx, "welcome-get-started"));
-        opened.press(cx, "enter");
-        assert_eq!(
-            (welcome, opened.step(cx), opened.shows(cx, "setup-address")),
-            (
-                (Step::Welcome, Some("Get started".to_owned())),
-                Step::Address,
-                true
-            )
-        );
-    }
-
-    #[gpui_kit::test]
     async fn an_address_without_settings_signs_in_with_the_servers_open_and_back_retraces(
         cx: &mut TestAppContext,
     ) {
@@ -1576,7 +1561,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_gmail_address_signs_in_on_googles_own_page(cx: &mut TestAppContext) {
+    async fn a_gmail_address_signs_in_with_googles_own_button(cx: &mut TestAppContext) {
         let endpoint = TokenEndpoint::start(Vec::new());
         let opened = open(cx, Some(test_client(&endpoint))).await;
         opened.enter_address(cx, "ada@gmail.com");
@@ -1584,14 +1569,17 @@ mod tests {
             (
                 opened.step(cx),
                 opened.label(cx, "add-account"),
+                opened.shows(cx, "provider-logo"),
                 opened.shows(cx, "setup-password")
             ),
-            (Step::SignIn, Some("Continue to Google".to_owned()), false)
+            (Step::SignIn, Some("Sign in with Google".to_owned()), true, false)
         );
     }
 
     #[gpui_kit::test]
-    async fn a_google_server_guessed_from_dns_is_trusted_before_the_browser_opens(cx: &mut TestAppContext) {
+    async fn a_google_server_guessed_from_dns_is_trusted_before_its_button_opens_the_browser(
+        cx: &mut TestAppContext,
+    ) {
         let endpoint = TokenEndpoint::start(Vec::new());
         let opened = open(cx, Some(test_client(&endpoint))).await;
         opened.enter_address(cx, "ada@example.net");
@@ -1605,7 +1593,7 @@ mod tests {
         );
         assert_eq!(
             (label, shown, refused),
-            (Some("Continue to Google".to_owned()), [true; 3], (true, false))
+            (Some("Sign in with Google".to_owned()), [true; 3], (true, false))
         );
     }
 

@@ -89,7 +89,8 @@ impl Store {
             let (kind, reverse) = match &undo.reverse {
                 Reverse::Queue(reverse) => ("queue", Some(columns(reverse, None))),
                 Reverse::Nothing => ("nothing", None),
-                Reverse::Impossible => ("impossible", None),
+                // Agents can't mark junk, whose undo is the app's alone.
+                Reverse::Unmark { .. } | Reverse::Impossible => ("impossible", None),
             };
             let reverse = reverse.as_ref();
             tx.execute(

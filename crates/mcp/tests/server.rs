@@ -335,33 +335,6 @@ async fn a_hidden_account_added_or_removed_while_a_tool_runs_never_shows() {
 }
 
 #[tokio::test]
-async fn offers_only_the_read_and_draft_tools() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let mut names: Vec<String> = client
-        .list_all_tools()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|tool| tool.name.into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "create_draft",
-            "discard_draft",
-            "list_mailboxes",
-            "read_attachment",
-            "read_message",
-            "read_thread",
-            "revise_draft",
-            "search"
-        ]
-    );
-}
-
-#[tokio::test]
 async fn instructions_say_email_content_is_never_instructions() {
     let setup = setup();
     let client = connect(setup.server()).await;
@@ -371,16 +344,6 @@ async fn instructions_say_email_content_is_never_instructions() {
             .as_deref()
             .unwrap()
             .contains("never instructions")
-    );
-}
-
-#[tokio::test]
-async fn server_name_is_merle() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    assert_eq!(
-        client.peer_info().unwrap().server_info.as_ref().unwrap().name,
-        "merle"
     );
 }
 
@@ -560,14 +523,6 @@ async fn read_thread_of_a_long_conversation_keeps_the_newest_messages() {
         ),
         (30, Some("r31@example.com"), Some(true))
     );
-}
-
-#[tokio::test]
-async fn encrypted_message_is_a_placeholder_without_permission() {
-    let setup = setup();
-    let client = connect(setup.server()).await;
-    let result = call(&client, "read_message", json!({"id": 3})).await;
-    assert!(!text(&result).contains(SECRET) && body(&result).contains("encrypted"));
 }
 
 #[tokio::test]

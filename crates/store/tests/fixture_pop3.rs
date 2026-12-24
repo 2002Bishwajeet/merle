@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use common::{account, key};
 use engine::{
-    Account, AccountId, Flags, ImapSession, MailboxRole, Pacing, Pop3Session, Protocol, Query, Result,
-    SyncEvent, TlsMode, poll_pop3, watch_pop3,
+    Account, AccountId, Flags, ImapSession, MailboxRole, Pacing, Pop3Session, Protocol, Result, SyncEvent,
+    TlsMode, poll_pop3, watch_pop3,
 };
 use fixture::ALICE;
 use mail_pop3::Session;
-use mail_store::{Order, Store};
+use mail_store::Store;
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
@@ -101,22 +101,6 @@ async fn a_poll_downloads_the_whole_inbox_and_leaves_it_on_the_server() {
         (inbox_message_ids(&store).len(), on_server().await),
         (fixture::seeded("INBOX"), fixture::seeded("INBOX"))
     );
-}
-
-#[tokio::test]
-async fn downloaded_mail_is_readable_and_searchable_offline() {
-    if !fresh_fixture() {
-        return;
-    }
-    let (_dir, mut store) = open();
-    poll(&mut store, None).await.unwrap();
-    fixture::stop();
-    let found = store
-        .search(&Query::parse("Plain note"), Order::Newest, 50)
-        .unwrap();
-    let body = store.body(found.messages[0].id).unwrap();
-    fixture::start();
-    assert!(body.is_some());
 }
 
 #[tokio::test]

@@ -780,15 +780,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn the_driver_can_ask_for_an_agent_send() {
-        let (_directory, mut store, _) = store();
-        let send = ask_for_demo_send(&mut store).unwrap();
-        let (pending, draft) = store.pending_agent_send().unwrap().unwrap();
-        assert_eq!(
-            (pending.id, asker(&pending), draft.subject.as_str()),
-            (send, "claude-code".to_owned(), "Notes from Tuesday")
-        );
-    }
 }

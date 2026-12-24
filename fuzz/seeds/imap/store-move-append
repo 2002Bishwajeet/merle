@@ -1,0 +1,23 @@
+skva
+* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE UIDPLUS MOVE BINARY] ready
+%%
+* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Forwarded)
+* 30 EXISTS
+* 0 RECENT
+* OK [UNSEEN 4] first
+* OK [UIDVALIDITY 7] v
+* OK [UIDNEXT 31] n
+* OK [HIGHESTMODSEQ 53] m
+* OK [PERMANENTFLAGS (\Seen \Deleted \*)] p
+TAG OK [READ-WRITE] selected
+%%
+* 1 FETCH (FLAGS (\Seen))
+TAG OK stored
+%%
+* OK [COPYUID 9 1 77] moved
+* 1 EXPUNGE
+TAG OK moved
+%%
++ go ahead
+%%
+TAG OK [APPENDUID 9 78] appended

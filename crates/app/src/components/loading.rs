@@ -49,7 +49,8 @@ impl RenderOnce for LoadingRows {
                 .w_full()
                 .h(theme::message_row_height(self.density))
                 .flex_shrink_0()
-                .px(space.md);
+                .pl(theme::dot_lane_width())
+                .pr(space.md);
             match self.density {
                 Density::Comfortable => row
                     .gap(space.md)
@@ -64,24 +65,19 @@ impl RenderOnce for LoadingRows {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(space.xs)
                             .child(line().child(sender()).child(div().flex_1()).child(time()))
                             .child(
                                 line().child(loading_bar(TextRole::List, theme).w(relative(SUBJECT_SHARE))),
                             ),
                     ),
-                Density::Compact => row
-                    .gap(space.sm)
-                    .child(div().flex_shrink_0().w(theme::dot_lane_width()))
-                    .child(
-                        line()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(space.md)
-                            .child(sender())
-                            .child(loading_bar(TextRole::List, theme).flex_1())
-                            .child(time()),
-                    ),
+                Density::Compact => row.child(
+                    line()
+                        .flex_1()
+                        .min_w_0()
+                        .child(sender())
+                        .child(loading_bar(TextRole::List, theme).flex_1())
+                        .child(time()),
+                ),
             }
         };
         v_flex()
@@ -89,6 +85,7 @@ impl RenderOnce for LoadingRows {
             .test_support()
             .aria_label("Loading messages")
             .size_full()
+            .px(theme::list_gutter())
             .overflow_hidden()
             .children((0..ROWS).map(row))
     }

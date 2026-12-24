@@ -336,10 +336,10 @@ pub async fn fetch_source(
 
 /// Streams the body of the part at `part` of `message` from the server to `write`, in chunks of
 /// at most 1 MiB, as for saving an attachment the store doesn't hold: decoded by the server when
-/// it can, or else in its transfer encoding, as each chunk says. It stops at the size the
-/// part's BODYSTRUCTURE gives, or the whole message's when that gives none, unless the server
-/// sends on, as that size may count line ends other than the bytes sent do. A server that sends
-/// over twice that size, or a chunk longer than asked, is an [`Error::Protocol`], and the bytes
+/// it can, or else in its transfer encoding, as each chunk says. The part ends with the first
+/// chunk shorter than asked, not at the size its BODYSTRUCTURE gives, which may count line ends
+/// other than the bytes sent do. A server that sends over twice that size, or the whole message's
+/// when it gives none, or a chunk longer than asked, is an [`Error::Protocol`], and the bytes
 /// past it are not written. A server that won't
 /// decode the part (RFC 3516 `[UNKNOWN-CTE]`) is asked again for it encoded. Copies the server no
 /// longer has go as in [`fetch_body`], as long as nothing was written yet; an error from `write`
@@ -375,7 +375,7 @@ pub async fn fetch_part(
                 }
                 offset = end;
                 write(&chunk, bytes)?;
-                if chunk.len() < BODY_CHUNK as usize || offset == size {
+                if chunk.len() < BODY_CHUNK as usize {
                     return Ok(());
                 }
             }

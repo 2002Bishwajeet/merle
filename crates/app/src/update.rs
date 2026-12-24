@@ -12,7 +12,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::url::Url;
-use cargo_packager_updater::{Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder};
+use cargo_packager_updater::{
+    Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder, target,
+};
 use engine::{Settings, UpdateChannel};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -241,13 +243,8 @@ fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// The key of this platform in the manifest's `platforms`, as `scripts/release/manifest.sh` writes it.
-fn platform_key() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-}
-
 fn is_signed(signed: &RemoteRelease, update: &Update) -> bool {
-    is_signed_for(signed, update, &platform_key())
+    target().is_some_and(|platform| is_signed_for(signed, update, &platform))
 }
 
 /// Whether `update` is the release `signed` offers: its version, and the package and format `signed`
@@ -783,6 +780,11 @@ mod tests {
     use crate::Profile;
     use crate::settings::Area;
 
+    /// The key of this platform in the manifest's `platforms`.
+    fn platform_key() -> String {
+        target().unwrap()
+    }
+
     /// Serves files by path over HTTP on a local port, and keeps the head of every request.
     struct Server {
         url: String,
@@ -894,7 +896,7 @@ mod tests {
     ) -> Server {
         let served = served.to_vec();
         Server::start(move |url| {
-            let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            let platform = platform_key();
             let manifest = serde_json::json!({
                 "version": version,
                 "platforms": {

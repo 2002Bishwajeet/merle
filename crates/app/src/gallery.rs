@@ -54,7 +54,7 @@ impl Gallery {
     }
 
     /// One row in each state: unread with a label, read in a thread of three (the one
-    /// gallery.txt hovers), the cursor on a flagged row, checked, and keyboard focus.
+    /// gallery.txt hovers), open and flagged, checked, and open with the keyboard on it.
     fn message_rows(&self, density: Density, cx: &App) -> impl IntoElement {
         let row = |sender: &'static str,
                    address: &'static str,
@@ -110,6 +110,8 @@ impl Gallery {
                 "A note on the patent drawings",
                 "Dec 5",
             )
+            .cursor(true)
+            .list_focused(true)
             .focused(true),
         ];
         let theme = cx.theme();
@@ -118,10 +120,11 @@ impl Gallery {
             .border_color(theme.border)
             .rounded(theme.radius)
             .overflow_hidden()
-            .bg(theme.colors.list)
+            .bg(theme.sidebar)
+            .p(theme::list_gutter())
             .children(rows.into_iter().enumerate().map(|(index, row)| {
                 let id = format!("{density:?}-row-{index}").to_lowercase();
-                row.list_item(SharedString::from(id))
+                row.list_item(SharedString::from(id), cx)
             }))
     }
 
@@ -250,7 +253,6 @@ impl Gallery {
             .gap(space.sm)
             .child(frame().child(EmptyState::quiet(crate::reader::KEY_HINT)))
             .child(frame().child(EmptyState::empty("No drafts")))
-            .child(frame().child(EmptyState::zero("Archived mail is in Archive")))
             .child(frame().child(EmptyState::error(
                 "Inbox didn't sync. Last synced at 09:41.",
                 "gallery-retry",

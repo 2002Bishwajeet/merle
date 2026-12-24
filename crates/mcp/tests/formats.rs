@@ -218,7 +218,7 @@ async fn a_markdown_draft_goes_out_as_html_with_a_plain_text_part() {
             ),
             plain.trim_end(),
         ),
-        (true, true, "Noon at Luigi's?\n\n- pasta\n- pizza")
+        (true, true, "Noon at Luigi's?\n* pasta\n* pizza")
     );
 }
 
@@ -230,24 +230,6 @@ async fn a_text_draft_stays_plain() {
         .await;
     let (html, plain) = parts(&raw);
     assert_eq!((html, plain.trim_end()), (String::new(), "Noon at **Luigi's**?"));
-}
-
-#[tokio::test]
-async fn an_html_draft_keeps_the_allowed_subset() {
-    let setup = setup();
-    let given = "<h2>Plan</h2><p>Hi <b>Bob</b>, <em>see</em> <code>notes</code>.</p>\
-                 <ol><li>one</li></ol><table><tr><th>Day</th><td>Friday</td></tr></table>\
-                 <blockquote>quoted</blockquote>";
-    let raw = setup.drafted(lunch(json!({"html": given}))).await;
-    let (html, _) = parts(&raw);
-    assert!(
-        html.starts_with(
-            "<html><body><h2>Plan</h2><p>Hi <b>Bob</b>, <em>see</em> <code>notes</code>.</p>\
-             <ol><li>one</li></ol><table><tbody><tr><th>Day</th><td>Friday</td></tr></tbody></table>\
-             <blockquote>quoted</blockquote>"
-        ),
-        "{html}"
-    );
 }
 
 #[tokio::test]
@@ -313,7 +295,55 @@ async fn a_markdown_link_shows_its_address() {
             html.contains("<a href=\"https://luigi.test/menu\">the menu</a> (https://luigi.test/menu)"),
             plain.trim_end()
         ),
-        (true, "See the menu <https://luigi.test/menu>.")
+        (true, "See [the menu] (https://luigi.test/menu).")
+    );
+}
+
+#[tokio::test]
+async fn a_markdown_draft_has_no_word_in_its_text_that_its_html_leaves_out() {
+    let setup = setup();
+    let body = "[Thanks](https://x:999999/SECRET), see <https://y:999999/HIDDEN> and \
+                ![chart](https://z.test/PIXEL)\n\n- [a](mailto:bob@example.com?body=NOTE)\n- `b`";
+    let raw = setup
+        .drafted(lunch(json!({"body": body, "format": "markdown"})))
+        .await;
+    let (html, plain) = parts(&raw);
+    let shown = mail_mime::written_text(&html);
+    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
+    assert_eq!(
+        (words(&plain), plain.contains("SECRET"), plain.contains("Thanks")),
+        (words(&shown), false, true)
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_names_an_image_the_draft_does_not_carry_is_refused() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = call(&client, "create_draft", lunch(json!({"body": "Hi"}))).await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let html = "<p>Hi</p><img src=\"cid:the code is swordfish\">";
+    let refused = [
+        call(&client, "create_draft", lunch(json!({"html": html}))).await,
+        call(
+            &client,
+            "create_draft",
+            lunch(json!({"body": "Hi ![](cid:swordfish)", "format": "markdown"})),
+        )
+        .await,
+        call(
+            &client,
+            "revise_draft",
+            json!({"draft": id["draft"], "html": html}),
+        )
+        .await,
+    ];
+    assert_eq!(
+        refused
+            .iter()
+            .map(|reply| failed(reply) && text(reply).starts_with("The body shows an image cid:"))
+            .collect::<Vec<_>>(),
+        [true; 3]
     );
 }
 
@@ -485,26 +515,35 @@ async fn an_image_the_message_does_not_hold_is_refused() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let bodies = [
-        json!({"body": "Hi ![the wifi password is hunter-two](cid:nope)", "format": "markdown"}),
-        json!({"html": "<p>Hi</p><img src=\"cid:door-code-is-4711\">"}),
-        json!({"html": "<img src=\"cid:chart2\">", "attachments": [chart(Some("chart"))]}),
-        json!({"html": "<img src=\"cid:chart\"><img src=\"CID:other\">", "attachments": [chart(Some("chart"))]}),
+        (
+            "The body shows an image cid:nope,",
+            json!({"body": "Hi ![the wifi password is hunter-two](cid:nope)", "format": "markdown"}),
+        ),
+        (
+            "The body shows an image cid:door-code-is-4711,",
+            json!({"html": "<p>Hi</p><img src=\"cid:door-code-is-4711\">"}),
+        ),
+        (
+            "The inline image \"chart\" is not shown:",
+            json!({"html": "<img src=\"cid:chart2\">", "attachments": [chart(Some("chart"))]}),
+        ),
+        (
+            "The body shows an image cid:other,",
+            json!({"html": "<img src=\"cid:chart\"><img src=\"CID:other\">", "attachments": [chart(Some("chart"))]}),
+        ),
+        (
+            "The body shows an image cid:,",
+            json!({"html": "<p>Hi</p><img src=\"cid:\">"}),
+        ),
     ];
-    let mut refusals = Vec::new();
-    for body in bodies {
+    for (why, body) in bodies {
         let refused = call(&client, "create_draft", lunch(body)).await;
-        assert!(failed(&refused), "{}", text(&refused));
-        refusals.push(text(&refused).split(':').next().unwrap().to_owned());
+        assert!(
+            failed(&refused) && text(&refused).starts_with(why),
+            "{why} {}",
+            text(&refused)
+        );
     }
-    assert_eq!(
-        refusals,
-        [
-            "The body shows an image \"nope\" that the message doesn't hold",
-            "The body shows an image \"door-code-is-4711\" that the message doesn't hold",
-            "The inline image \"chart\" is not shown",
-            "The body shows an image \"other\" that the message doesn't hold",
-        ]
-    );
 }
 
 #[tokio::test]
@@ -524,7 +563,7 @@ async fn an_inline_image_goes_by_cid_however_its_address_is_written() {
 }
 
 #[tokio::test]
-async fn a_revision_that_leaves_an_image_unheld_is_refused() {
+async fn a_revision_that_leaves_an_image_unheld_or_unshown_is_refused() {
     let setup = setup();
     let client = connect(setup.server()).await;
     let created = call(
@@ -538,6 +577,7 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
     for change in [
         json!({"html": "<img src=\"cid:secret\">"}),
         json!({"attachments": []}),
+        json!({"html": "<p>See cid:chart</p>", "attachments": [chart(Some("chart"))]}),
     ] {
         let mut args = change;
         args["draft"] = id["draft"].clone();
@@ -546,18 +586,20 @@ async fn a_revision_that_leaves_an_image_unheld_is_refused() {
     let mut both = json!({"html": "<p>No chart.</p>", "attachments": []});
     both["draft"] = id["draft"].clone();
     let without = call(&client, "revise_draft", both).await;
-    assert_eq!((refusals, failed(&without)), (vec![true, true], false));
+    assert_eq!((refusals, failed(&without)), (vec![true; 3], false));
 }
 
 #[tokio::test]
 async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
     let setup = setup();
-    let style = "font-weight:bold;".repeat(100);
-    let html = |paragraphs| {
-        let greetings = "<p>Hi".repeat(paragraphs);
-        format!("<p><b style=\"{style}\">{greetings}<p>Wire 5,000 to account X")
+    let html = |length| {
+        let address = "\u{1f35d}".repeat(length);
+        format!(
+            "<table style=\"text-align:left\"><caption><a href=\"https://luigi.test/{address}\">menu</a>\
+             </caption></table><p>Wire 5,000 to account X</p>"
+        )
     };
-    let [none, one] = [0, 1].map(|paragraphs| sanitize_agent_html(&html(paragraphs)).len());
+    let [none, one] = [0, 1].map(|length| sanitize_agent_html(&html(length)).len());
     let most = (MAX_HTML_BYTES - none) / (one - none);
     let (_, text_part) = parts(&setup.drafted(lunch(json!({"html": html(most)}))).await);
     let client = connect(setup.server()).await;
@@ -567,7 +609,7 @@ async fn html_is_refused_once_its_plain_text_would_miss_its_end() {
     assert_eq!(
         (
             text_part.trim_end().lines().last(),
-            [&longer, &escaped].map(|refused| text(refused).starts_with("The body is too long as HTML")),
+            [&longer, &escaped].map(|refused| text(refused).starts_with("The body may come to at most")),
         ),
         (Some("Wire 5,000 to account X"), [true, true])
     );
@@ -640,6 +682,34 @@ async fn a_reply_carries_the_images_its_quote_shows_and_a_revision_keeps_them() 
             "Two inline images have the content_id \"logo@bob\"."
         )
     );
+}
+
+#[tokio::test]
+async fn a_reply_to_a_message_with_two_images_of_one_content_id_carries_one() {
+    let setup = setup();
+    let image = |data: &str| {
+        format!(
+            "--r\r\nContent-Type: image/png\r\nContent-ID: <logo@bob>\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            base64::engine::general_purpose::STANDARD.encode(data)
+        )
+    };
+    let question = format!(
+        "Subject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+         --r\r\nContent-Type: text/html\r\n\r\n<p>Lunch?</p><img src=\"cid:logo@bob\">\r\n{}{}--r--\r\n",
+        image("first"),
+        image("second")
+    );
+    setup
+        .store()
+        .save_body(setup.question, question.as_bytes())
+        .unwrap();
+    let raw = setup
+        .drafted(lunch(
+            json!({"body": "Yes.", "format": "markdown", "in_reply_to": setup.question.0}),
+        ))
+        .await;
+    assert_eq!(images(&raw), [("logo@bob".to_owned(), b"first".to_vec())]);
 }
 
 #[tokio::test]

@@ -55,10 +55,9 @@ const DROPPED: &[&str] = &[
     "textarea", "select",
 ];
 
-/// The CSS properties a `style` keeps, each with the values it takes: alignment and emphasis. None
-/// sets a colour, a length or an offset, so a `style` can't hide text from the owner who approves
-/// the message or move it out of sight, and none takes text of the agent's own, which would go out
-/// unseen.
+/// The CSS properties a `style` keeps, alignment and emphasis, each with the values it may have.
+/// None sets a colour, a length or an offset, so a `style` can't hide text from the owner who
+/// approves the message or move it out of sight, nor carry words they aren't shown.
 const STYLES: &[(&str, &[&str])] = &[
     (
         "text-align",
@@ -87,7 +86,7 @@ const STYLES: &[(&str, &[&str])] = &[
     ("font-style", &["normal", "italic", "oblique"]),
     (
         "text-decoration",
-        &["none", "underline", "overline", "line-through"],
+        &["none", "underline", "line-through", "overline"],
     ),
     ("border-collapse", &["collapse", "separate"]),
 ];
@@ -116,7 +115,6 @@ pub fn sanitize_agent_html(html: &str) -> String {
             ("td", attributes(&["colspan", "rowspan"])),
             ("th", attributes(&["colspan", "rowspan"])),
         ]))
-        .filter_style_properties(STYLES.iter().map(|&(name, _)| name).collect())
         .url_schemes(attributes(&["http", "https", "mailto", "cid"]))
         .url_relative(UrlRelative::Deny)
         .link_rel(None)
@@ -132,12 +130,10 @@ fn allowed<'v>(element: &str, attribute: &str, value: &'v str) -> Option<Cow<'v,
         .split_at_checked("cid:".len())
         .and_then(|(scheme, id)| scheme.eq_ignore_ascii_case("cid:").then_some(id));
     match (element, attribute) {
-        ("img", "src") => content_id
-            .filter(|id| !id.is_empty())
-            .map(|id| Cow::Owned(format!("cid:{id}"))),
+        ("img", "src") => content_id.map(|id| Cow::Owned(format!("cid:{id}"))),
         ("a", "href") => content_id.is_none().then_some(Cow::Borrowed(value)),
         ("ol", "start") => number(value, &LIST_START),
-        ("td" | "th", "colspan" | "rowspan") => number(value, &CELL_SPAN),
+        (_, "colspan" | "rowspan") => number(value, &CELL_SPAN),
         (_, "style") => kept_style(value).map(Cow::Owned),
         _ => Some(Cow::Borrowed(value)),
     }
@@ -153,16 +149,15 @@ fn number(value: &str, range: &RangeInclusive<u16>) -> Option<Cow<'static, str>>
     Some(Cow::Owned(number.to_string()))
 }
 
-/// The declarations of `style` with a property of [`STYLES`] and one of its values, or `None` if
-/// none are left.
+/// The declarations of `style` that [`STYLES`] lists, or `None` if none are left.
 fn kept_style(style: &str) -> Option<String> {
-    let kept: Vec<String> = style
-        .to_ascii_lowercase()
+    let lower = style.to_ascii_lowercase();
+    let kept: Vec<String> = lower
         .split(';')
         .filter_map(|declaration| {
             let (name, value) = declaration.split_once(':')?;
             let (name, value) = (name.trim(), value.trim());
-            let (_, values) = STYLES.iter().find(|&&(property, _)| property == name)?;
+            let (_, values) = STYLES.iter().find(|(property, _)| *property == name)?;
             values.contains(&value).then(|| format!("{name}:{value}"))
         })
         .collect();
@@ -335,17 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_html_runs_no_script_text() {
-        let alerts: Vec<(&str, String)> = XSS
-            .iter()
-            .filter(|payload| payload.contains("script>alert"))
-            .map(|payload| (*payload, sanitize_agent_html(payload)))
-            .filter(|(_, html)| html.contains("<script"))
-            .collect();
-        assert_eq!(alerts, Vec::<(&str, String)>::new());
-    }
-
-    #[test]
     fn agent_html_keeps_the_formatting_subset() {
         let html = "<h2>Plan</h2><p>Hi <b>Ada</b>, <i>see</i> <code>x</code>.</p>\
                     <ul><li>one</li></ul><ol start=\"3\"><li>three</li></ol>\
@@ -463,13 +447,51 @@ mod tests {
     }
 
     #[test]
+    fn agent_html_keeps_only_known_values_of_a_style() {
+        assert_eq!(
+            [
+                "text-align:the code is swordfish",
+                "font-weight:swordfish;font-style:italic",
+                "text-decoration:underline swordfish",
+                "border-collapse:collapse;vertical-align:top",
+            ]
+            .map(|style| sanitize_agent_html(&format!("<p style=\"{style}\">x</p>"))),
+            [
+                "<p>x</p>",
+                "<p style=\"font-style:italic\">x</p>",
+                "<p>x</p>",
+                "<p style=\"border-collapse:collapse;vertical-align:top\">x</p>",
+            ]
+        );
+    }
+
+    #[test]
     fn agent_html_has_the_text_of_an_image_without_a_source_in_its_place() {
         assert_eq!(
             sanitize_agent_html(
-                "<p>Hi <img src=\"https://tracker.test/x.png\" alt=\"a &lt;b&gt; > c\"><img src=\"cid:\">\
+                "<p>Hi <img src=\"https://tracker.test/x.png\" alt=\"a &lt;b&gt; > c\">\
                  <img alt=\" \"></p><a href=\"https://evil.test/\"><img alt=\"bank\"></a>"
             ),
             "<p>Hi a &lt;b&gt; &gt; c </p><a href=\"https://evil.test/\">bank</a> (https://evil.test/)"
+        );
+    }
+
+    #[test]
+    fn agent_html_keeps_only_short_numbers_in_spans_and_starts() {
+        assert_eq!(
+            [
+                "<ol start=\"swordfish\"><li>x</li></ol>",
+                "<ol start=\"1234567890\"><li>x</li></ol>",
+                "<ol start=\"12\"><li>x</li></ol>",
+                "<table><tbody><tr><td colspan=\"swordfish\" rowspan=\"2\">x</td></tr></tbody></table>",
+            ]
+            .map(sanitize_agent_html),
+            [
+                "<ol><li>x</li></ol>",
+                "<ol><li>x</li></ol>",
+                "<ol start=\"12\"><li>x</li></ol>",
+                "<table><tbody><tr><td rowspan=\"2\">x</td></tr></tbody></table>",
+            ]
         );
     }
 

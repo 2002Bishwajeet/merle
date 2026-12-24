@@ -180,11 +180,10 @@ pub fn image_texts(html: &str) -> Vec<String> {
         .collect()
 }
 
-/// The Content-ID of every image of `html` as [`sanitize_agent_html`](crate::sanitize_agent_html)
-/// writes it.
+/// The Content-ID each image of `html` names, `html` as [`image_texts`] takes it.
 pub fn image_content_ids(html: &str) -> Vec<String> {
     image_attributes(html, "src")
-        .filter_map(|src| src.strip_prefix("cid:").map(str::to_owned))
+        .map(|src| src.trim().get("cid:".len()..).unwrap_or_default().to_owned())
         .collect()
 }
 
@@ -290,6 +289,14 @@ mod tests {
             "<span style=\"display:none\">secret</span>\
              <span style=\"color:red;font-family:&quot;A&quot;\">red</span>"
         );
+    }
+
+    #[test]
+    fn image_content_ids_are_read_as_written() {
+        let html = sanitize_agent_html(
+            "<img alt='x' src=' CID:a&amp;b '><img src='https://example.org/x.png'><img src='cid:'>",
+        );
+        assert_eq!(image_content_ids(&html), ["a&b", ""]);
     }
 
     #[test]

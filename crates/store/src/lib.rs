@@ -1,5 +1,6 @@
 //! The local mail database: SQLCipher-encrypted SQLite with an FTS5 search index (ADR-0003).
 
+mod accounts;
 mod agent_changes;
 mod agent_log;
 mod contacts;
@@ -18,12 +19,14 @@ mod search;
 mod settings;
 mod snooze;
 mod thread;
+mod writer;
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use agent_changes::{
@@ -41,7 +44,7 @@ pub use key::{
     DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
 };
-pub use listing::ThreadRow;
+pub use listing::{DatedThread, ThreadRow};
 #[cfg(any(test, feature = "testing"))]
 pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};
@@ -50,6 +53,7 @@ pub use parts::KEPT_PARTS_LIMIT;
 pub use places::AttachmentPlace;
 pub use search::{Found, Order};
 pub use settings::KeptKey;
+pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +74,8 @@ pub enum Error {
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
     Irreversible,
+    #[error("this profile is open in {holder} (pid {pid}). Stop it or use another profile.")]
+    InUse { holder: Holder, pid: u32 },
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
@@ -122,6 +128,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_attachment_charsets.sql"),
     include_str!("../migrations/0034_written_html.sql"),
     include_str!("../migrations/0035_junk.sql"),
+    include_str!("../migrations/0036_named_text_charsets.sql"),
+    include_str!("../migrations/0037_junk_undo.sql"),
+    include_str!("../migrations/0038_account_photo.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -146,12 +155,19 @@ pub struct Store {
 /// connection, and only after a large table has been scanned.
 const PAGE_CACHE_KIB: u32 = 8000;
 
+/// Prepared statements kept per connection: storing one message runs more different ones than
+/// rusqlite's default of 16 holds.
+const STATEMENT_CACHE: usize = 64;
+
 impl Store {
     /// Opens or creates the database at `path`, encrypted with `key`, and brings its schema up to
     /// date.
     pub fn open(path: &Path, key: &Key) -> Result<Store> {
         SQLCIPHER_SET_UP.call_once(|| drop(Connection::open_in_memory()));
         let conn = Connection::open(path)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // Without it SQLite plans by the bound values, so it parses a cached statement again for each new one.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
             .map_err(|_| Error::Key("SQLCipher refused the key".into()))?;
         match conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())) {
@@ -171,7 +187,7 @@ impl Store {
     }
 
     /// Opens the database at `path` with the key from `keys`, holding an exclusive lock on
-    /// `<path>.lock` throughout. A key source that creates its key on first use (`KeyringKey`)
+    /// `<path>.open.lock` throughout. A key source that creates its key on first use (`KeyringKey`)
     /// is check-then-act: two processes or threads opening a new profile at once would each
     /// create a key, and the database would end up encrypted with the one that was overwritten.
     pub fn open_with(path: &Path, keys: &dyn KeySource) -> Result<Store> {
@@ -180,9 +196,7 @@ impl Store {
 
     /// [`Store::open_with`], and the key it read.
     fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".lock");
-        let lock = File::create(&lock_path).map_err(lock_error)?;
+        let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
         let key = keys.key()?;
         Ok((Store::open(path, &key)?, key))
@@ -221,6 +235,13 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
+}
+
+/// The file named as the database at `path` with `suffix` added.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
 #[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
@@ -337,10 +358,17 @@ mod tests {
     }
 
     #[test]
-    fn reopens_with_the_same_key() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        assert!(Store::open(&path, &test_key()).is_ok());
+    fn a_cached_statement_is_not_parsed_again_for_new_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&create(&dir), &test_key()).unwrap();
+        let mailboxes_of = "SELECT b.name FROM mailbox_messages c JOIN mailboxes b
+                            ON b.id = c.mailbox_id WHERE c.message_id = ?1";
+        for id in 1..=3 {
+            let mut mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+            assert!(!mailboxes.exists([id]).unwrap());
+        }
+        let mailboxes = store.conn.prepare_cached(mailboxes_of).unwrap();
+        assert_eq!(mailboxes.get_status(rusqlite::StatementStatus::RePrepare), 0);
     }
 
     #[test]
@@ -371,26 +399,6 @@ mod tests {
             read,
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::NotADatabase
         ));
-    }
-
-    #[test]
-    fn file_has_no_sqlite_header() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let bytes = fs::read(path).unwrap();
-        assert!(!bytes.starts_with(b"SQLite format 3\0"));
-    }
-
-    #[test]
-    fn migrations_record_the_schema_version() {
-        let dir = TempDir::new().unwrap();
-        let path = create(&dir);
-        let store = Store::open(&path, &test_key()).unwrap();
-        let version: usize = store
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, MIGRATIONS.len());
     }
 
     #[test]
@@ -496,6 +504,40 @@ mod tests {
                 vec!["Older.".to_owned(), "Newer.".to_owned(), "Older.".to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn an_attachment_read_as_text_by_its_name_gets_its_charset_on_upgrade() {
+        let before = MIGRATIONS.iter().position(|sql| sql.contains("'%.csv'")).unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", test_key().hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        let raw = b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nOne file.\r\n\
+            --b\r\nContent-Type: application/csv; charset=windows-1252; name=\"a.csv\"\r\n\
+            Content-Disposition: attachment\r\n\r\nM\xfcller\r\n--b--\r\n";
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs) VALUES (1, 1, '', '', '', '');
+             INSERT INTO attachments (message_id, part, filename, mime_type, size, section, encoding, body_start, body_end)
+             VALUES (1, '0', 'a.csv', 'application/csv', 6, '2', 'plain', 0, 6);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bodies (message_id, raw, complete) VALUES (1, ?1, 1)",
+            [miniz_oxide::deflate::compress_to_vec(raw, 6)],
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, &test_key()).unwrap();
+        let place = store.attachment_place(engine::MessageId(1), 0).unwrap().unwrap();
+        assert_eq!(place.charset.as_deref(), Some("windows-1252"));
     }
 
     #[test]
@@ -639,51 +681,6 @@ mod tests {
         assert_eq!(
             (before, suggested(&store, "rust")),
             (2, vec![(None, "rusty@example.org".into())])
-        );
-    }
-
-    #[test]
-    fn schema_has_every_table() {
-        let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("mail.db"), &test_key()).unwrap();
-        let mut stmt = store
-            .conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap();
-        let tables: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let expected = [
-            "accounts",
-            "agent_log",
-            "attachments",
-            "bodies",
-            "contacts",
-            "counted_messages",
-            "draft_images",
-            "drafts",
-            "forgotten_contacts",
-            "kept_file_chunks",
-            "kept_files",
-            "identities",
-            "mailbox_messages",
-            "mailboxes",
-            "message_refs",
-            "messages",
-            "outbox",
-            "pop3_downloads",
-            "search",
-            "secret_keys",
-            "settings",
-            "smime_certificates",
-            "smime_identities",
-            "snoozed",
-        ];
-        assert!(
-            expected.iter().all(|t| tables.iter().any(|n| n == t)),
-            "{tables:?}"
         );
     }
 

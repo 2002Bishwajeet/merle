@@ -429,6 +429,40 @@ async fn new_uid_validity_resyncs_the_mailbox() {
 }
 
 #[tokio::test]
+async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
+    let server = FakeServer::new("ada", "secret");
+    server.without_condstore();
+    deliver(&server, "INBOX", 1..=3);
+    let mut store = open().store;
+    for _failing in ["the sync", "the history it resumes in the same run"] {
+        server.fail_next("list_uids", Error::Deferred("NO try later".into()));
+    }
+    let events = sync(&server, &mut store).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Failed { mailbox, .. } if mailbox == "INBOX"))
+    );
+
+    let mut imap = session(&server).await;
+    let on_server = imap.select("INBOX").await.unwrap();
+    let stored = store
+        .mailboxes(ACCOUNT)
+        .unwrap()
+        .into_iter()
+        .find_map(|(_, m)| m.sync.filter(|_| m.name == "INBOX"))
+        .unwrap();
+    assert_ne!(stored, on_server);
+    assert_eq!(stored.uid_validity, on_server.uid_validity);
+    assert!(uids(&store, "INBOX").is_empty());
+
+    sync_mailbox(&mut imap, &mut store, ACCOUNT, "INBOX", drop)
+        .await
+        .unwrap();
+    assert_eq!(uids(&store, "INBOX"), [1, 2, 3]);
+}
+
+#[tokio::test]
 async fn body_is_fetched_on_request_and_stored() {
     let server = server();
     deliver(&server, "INBOX", [1]);

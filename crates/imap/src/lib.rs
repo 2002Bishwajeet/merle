@@ -4,6 +4,8 @@
 //! [`Session`] answers them from a tokio TLS socket.
 
 mod convert;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 mod tls;
 mod updates;
 
@@ -103,7 +105,7 @@ impl Session {
         let stream = TlsConnector::from(tls)
             .connect(server_name, tcp)
             .await
-            .map_err(network)?;
+            .map_err(handshake)?;
         Self::start(stream).await
     }
 }
@@ -916,14 +918,14 @@ fn uid_label(uid: Uid) -> String {
 }
 
 /// The value of a `BINARY[part]<origin>` FETCH item, `raw` being the item: its literal (or
-/// literal8), or nothing for NIL.
+/// literal8), or nothing for NIL or `""`, as past the end of the part.
 fn binary_literal(raw: &[u8]) -> Option<Vec<u8>> {
     let (name, value) = raw.split_at(raw.iter().position(|&byte| byte == b' ')?);
     let value = &value[1..];
     if !name.to_ascii_uppercase().starts_with(b"BINARY[") {
         return None;
     }
-    if value.eq_ignore_ascii_case(b"NIL") {
+    if value.eq_ignore_ascii_case(b"NIL") || value == b"\"\"" {
         return Some(Vec::new());
     }
     let rest = value.strip_prefix(b"~").unwrap_or(value).strip_prefix(b"{")?;
@@ -1046,6 +1048,15 @@ fn error(err: ImapClientError) -> Error {
 #[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
 fn network(err: io::Error) -> Error {
     Error::Network(err.to_string())
+}
+
+/// Tells a certificate that didn't pass the check from a connection that broke.
+fn handshake(err: io::Error) -> Error {
+    let refused = err.get_ref().and_then(|err| err.downcast_ref::<rustls::Error>());
+    match refused {
+        Some(rustls::Error::InvalidCertificate(_)) => Error::Certificate(err.to_string()),
+        _ => network(err),
+    }
 }
 
 #[cfg(test)]
@@ -1336,6 +1347,11 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn a_binary_item_past_the_end_of_its_part_gives_nothing() {
+        assert_eq!(binary_literal(b"BINARY[1]<8> \"\""), Some(Vec::new()));
     }
 
     #[tokio::test]

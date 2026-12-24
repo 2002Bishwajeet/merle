@@ -12,7 +12,7 @@ use engine::{
 };
 use mail_mime::{
     AgentText, Draft, MAX_HTML_BYTES, MessageReading, TransferDecoder, display_address, markdown_to_html,
-    markdown_to_text, parse, sanitize_agent_html, written_text,
+    parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -394,7 +394,7 @@ struct DraftArgs {
     /// includes it. Give body or html.
     body: Option<String>,
     /// How body is read: "text" (the default) goes out as plain text; "markdown" goes out as HTML
-    /// with a plain-text part made from the same Markdown.
+    /// with a plain-text part of the same words.
     #[serde(default)]
     format: Format,
     /// Or the body as HTML, in place of body: headings, paragraphs, lists, tables, links, bold,
@@ -1986,36 +1986,35 @@ fn written(
         (None, None) => Err("Give body or html.".into()),
         (Some(body), None) => {
             check_body(body)?;
-            Ok(match format {
-                Format::Text => (body.to_owned(), None),
-                Format::Markdown => (
-                    markdown_to_text(body),
-                    Some(whole_agent_html(&markdown_to_html(body))?),
-                ),
-            })
+            match format {
+                Format::Text => Ok((body.to_owned(), None)),
+                Format::Markdown => formatted(&markdown_to_html(body)),
+            }
         }
         (None, Some(html)) => {
             check_body(html)?;
-            let html = whole_agent_html(html)?;
-            Ok((written_text(&html).trim_end().to_owned(), Some(html)))
+            formatted(html)
         }
     }
 }
 
-/// `html` sanitised, or refused past [`MAX_HTML_BYTES`] before or after: the end of it would go
-/// missing, or be left out of what the owner reads to approve it.
-fn whole_agent_html(html: &str) -> Result<String, String> {
-    let whole = |html: &str| html.len() <= MAX_HTML_BYTES;
-    Some(html)
-        .filter(|html| whole(html))
-        .map(sanitize_agent_html)
-        .filter(|clean| whole(clean))
-        .ok_or_else(|| {
-            format!(
-                "The body is too long as HTML: with its special characters escaped it may have at most \
-                 {MAX_HTML_BYTES} bytes. Shorten it."
-            )
-        })
+/// `html` sanitised, and the plain text of what is left of it, so neither part says what the
+/// other doesn't. Refused when it is too long for the reader to show whole.
+fn formatted(html: &str) -> Result<(String, Option<String>), String> {
+    check_html(html)?;
+    let clean = sanitize_agent_html(html);
+    check_html(&clean)?;
+    Ok((written_text(&clean).trim_end().to_owned(), Some(clean)))
+}
+
+fn check_html(html: &str) -> Result<(), String> {
+    if html.len() > MAX_HTML_BYTES {
+        return Err(format!(
+            "The body may come to at most {} MB of HTML. Write less.",
+            MAX_HTML_BYTES >> 20
+        ));
+    }
+    Ok(())
 }
 
 fn check_body(body: &str) -> Result<(), String> {
@@ -2069,6 +2068,15 @@ fn fetch_failed(error: engine::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_whose_html_is_too_long_is_refused() {
+        let quotes = "\"".repeat(DRAFT_BODY_MAX_CHARS);
+        assert_eq!(
+            written(Some(&quotes), Format::Markdown, None),
+            Err("The body may come to at most 2 MB of HTML. Write less.".to_owned())
+        );
+    }
 
     #[test]
     fn cut_keeps_short_text_whole() {

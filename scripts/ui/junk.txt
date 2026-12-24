@@ -13,7 +13,7 @@ screenshot junk-01-banner-dark.png
 click not-junk-banner
 wait-idle
 wait 500
-expect empty-state
+expect quiet
 expect undo
 screenshot junk-02-not-junk-dark.png
 appearance light

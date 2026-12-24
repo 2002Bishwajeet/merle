@@ -90,31 +90,30 @@ its name, type, size and a thumbnail of each image, read from the files the mess
 from. The log records each attachment's name and type and the length of its base64, never the
 data.
 
-`create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body`
-as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
-Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
-tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
-alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
-approval card. A `style`, a list's `start` and a cell's `colspan` and `rowspan` keep only known
-keywords and small numbers, never text the card would not show. Both are sanitised with an
-allowlist (ammonia): scripts, forms, frames, event handlers, remote images (so tracking pixels),
-other styles and links that are not web or mail addresses are removed, and a link whose text
-isn't its address is followed by the address. A body that is more than 2 MB as HTML, with its
-special characters escaped, is refused, so the plain-text part always holds all of it. The HTML
+`create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body` as
+plain text, and `markdown` sends it as HTML with a plain-text part made from that HTML, so neither
+part says what the other doesn't. A body that comes to over 2 MB of HTML, with its special
+characters escaped, or shows an image by a `cid:` the message doesn't hold, is refused. Instead of
+`body` they take `html`, a small subset: headings, paragraphs, lists, tables, links, bold, italic,
+code, blockquotes and images by `cid:`, with `style` kept only for alignment and emphasis: no
+colours, sizes or offsets, so no style can hide text from the approval card. A `style`, a list's
+`start` and a cell's `colspan` and `rowspan` keep only known keywords and small numbers, never text
+the card would not show. Both are sanitised with an allowlist (ammonia): scripts, forms, frames,
+event handlers, remote images (so tracking pixels), other styles and links that are not web or mail
+addresses are removed, and a link whose text isn't its address is followed by the address. The HTML
 goes out as multipart/alternative with a plain-text part made from it, and a reply quotes the
 original below in both, cleaned and with its inline images as the app's own replies quote it.
-`revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment
-with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names
-it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
-files and 20 MB, and one the body doesn't show is refused, as is a body that shows a `cid:` the
-message doesn't hold. An image left without a source, such as a remote one, is its `alt` text.
-The approval card shows the HTML as it is sent, laid out by the reader's renderer, with the
-plain-text part on a second tab. An image's `alt` text is listed at the top of the card. Approve
-waits until that HTML is laid out and shown to its end. Long lines of code wrap there. HTML
-still wider than the card, such as a table of many columns or a large image, is cut off at its
-side, and HTML too long to lay out is cut off at its end: the card says so, and is approved from
-the plain-text tab, once the HTML is shown to where it is cut off. The log records `html` as its
-length, as it does `body`.
+`revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment with a
+`content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names it as
+`cid:<content_id>`; it goes through the attachment checks above and counts toward the 10 files and
+20 MB, and one the body doesn't show is refused. An image left without a source, such as a remote
+one, is its `alt` text. The approval card shows the HTML as it is sent, laid out by the reader's
+renderer, with the plain-text part on a second tab. An image's `alt` text is listed at the top of
+the card. Approve waits until that HTML is laid out and shown to its end. Long lines of code wrap
+there. HTML still wider than the card, such as a table of many columns or a large image, is cut off
+at its side, and HTML too long to lay out is cut off at its end: the card says so, and is approved
+from the plain-text tab, once the HTML is shown to where it is cut off. The log records `html` as
+its length, as it does `body`.
 
 A draft written as Markdown or HTML opens in the compose pane as its plain-text part, and goes
 out with the agent's HTML and inline images as long as that text is unchanged. Changing it drops

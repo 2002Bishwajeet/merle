@@ -4,12 +4,12 @@ use std::path::Path;
 use std::process::Stdio;
 
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageSummary,
-    TlsMode, Uid,
+    Account, AccountId, Address, AgentTool, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole,
+    MessageSummary, SyncState, TlsMode, Uid, UidValidity,
 };
 use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::{Fingerprint, Protection, SecretKeyStore, generate_key, protect};
-use mail_store::{KeySource, Store, TestKey};
+use mail_store::{Holder, KeySource, Store, SyncLock, TestKey};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use tempfile::TempDir;
@@ -85,6 +85,36 @@ async fn refuses_to_start_without_a_store() {
     );
 }
 
+#[tokio::test]
+async fn works_on_a_store_the_app_is_syncing() {
+    let data_home = TempDir::new().unwrap();
+    store_with_encrypted_message(data_home.path(), true);
+    let database = data_home.path().join("mail.db");
+    let mut store = Store::open(&database, &TestKey.key().unwrap()).unwrap();
+    store
+        .change_settings(|settings| {
+            settings
+                .agents
+                .allow_tool(AccountId(1), AgentTool::MarkRead, true);
+        })
+        .unwrap();
+    let _app = SyncLock::take(&database, Holder::App).unwrap();
+    let text = read_encrypted_message(data_home.path()).await;
+    let marked = call_tool(data_home.path(), "mark_read", serde_json::json!({"ids": [1]})).await;
+    let switched = merle_mcp(data_home.path(), &["tools", "on", "1", "trash"]).await;
+    let agents = store.settings().unwrap().agents;
+    assert_eq!(
+        (
+            text.contains(SECRET),
+            store.agent_changes(1).unwrap().len(),
+            switched.status.success(),
+            agents.allows_tool(AccountId(1), AgentTool::Trash)
+        ),
+        (true, 1, false, false),
+        "{text} {marked} {switched:?}"
+    );
+}
+
 const SECRET: &str = "The launch code is 1234.";
 
 #[derive(Default)]
@@ -136,7 +166,12 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
         name: "INBOX".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Inbox),
-        sync: None,
+        sync: Some(SyncState {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid_next: Uid::new(2).unwrap(),
+            message_count: 1,
+            highest_modseq: None,
+        }),
     };
     let inbox = store.save_mailbox(account.id, &inbox).unwrap();
     let summary = MessageSummary {
@@ -174,14 +209,15 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
 }
 
 async fn read_encrypted_message(data_home: &Path) -> String {
+    call_tool(data_home, "read_message", serde_json::json!({"id": 1})).await
+}
+
+async fn call_tool(data_home: &Path, tool: &'static str, arguments: serde_json::Value) -> String {
     let mut child = spawn(data_home);
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = ().serve(io).await.unwrap();
     let result = client
-        .call_tool(
-            CallToolRequestParams::new("read_message")
-                .with_arguments(serde_json::json!({"id": 1}).as_object().unwrap().clone()),
-        )
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone()))
         .await
         .unwrap();
     client.cancel().await.unwrap();

@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader, Remote};
+use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader};
 use engine::{
     AccountId, Address, Density, Envelope, FlagUpdate, Flags, MailKey, MailboxId, MailboxRole, MessageId,
     MessageSummary, Query, Uid,
@@ -217,6 +217,42 @@ fn saved_list_width(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> u32 {
 }
 
 #[gpui_kit::test]
+async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &mut TestAppContext) {
+    let Opened {
+        window, directory, ..
+    } = &open_inbox(cx).await;
+    let (picture, text) = (directory.path().join("ada.png"), directory.path().join("ada.txt"));
+    image::RgbaImage::new(300, 200).save(&picture).unwrap();
+    std::fs::write(&text, "Not a picture.").unwrap();
+    press(cx, *window, "ctrl-,");
+    let photos = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find_all("avatar-photo").len()
+        })
+        .unwrap()
+    };
+    let choose = |cx: &mut TestAppContext, path: &std::path::Path| {
+        click(cx, *window, "account-menu-1");
+        click(cx, *window, "photo-account-1");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+        settle(cx, *window);
+        (photos(cx), is_shown(cx, *window, "account-check-1"))
+    };
+    let refused = choose(cx, &text);
+    let chosen = choose(cx, &picture);
+    let kept = choose(cx, &text);
+    click(cx, *window, "account-menu-1");
+    click(cx, *window, "remove-photo-account-1");
+    let removed = (photos(cx), is_shown(cx, *window, "account-check-1"));
+    assert_eq!(
+        (refused, chosen, kept, removed),
+        ((0, true), (2, false), (2, true), (0, false)),
+        "photos shown (the row's and the top bar's), and whether the row says why not"
+    );
+}
+
+#[gpui_kit::test]
 async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
     let opened = replying(cx).await;
     let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
@@ -374,20 +410,88 @@ async fn close_sits_alone_at_the_top_right_and_send_leads_the_bottom_bar(cx: &mu
 }
 
 #[gpui_kit::test]
-async fn the_newest_message_starts_selected(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    assert_eq!(selected_row(cx, &opened.inbox), Some(0));
+async fn a_row_archived_with_the_pointer_collapses_but_not_with_a_key_or_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let collapsing = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).row_collapsing(cx));
+    click_row_button(cx, inbox, *window, 1, "row-archive");
+    let clicked = collapsing(cx);
+    press(cx, *window, "e");
+    let pressed = collapsing(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    click_row_button(cx, inbox, *window, 1, "row-archive");
+    assert_eq!((clicked, pressed, collapsing(cx)), (true, false, false));
+}
+
+/// Clicks the button `id` that the inbox row at `row` shows under the pointer.
+fn click_row_button(
+    cx: &mut TestAppContext,
+    inbox: &Entity<Inbox>,
+    window: AnyWindowHandle,
+    row: usize,
+    id: &'static str,
+) {
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let message = message_id(cx, inbox, inbox_id, row);
+    cx.update_window(window, |_, window, cx| {
+        window.hover(("message", message), cx);
+        window.within(("message", message)).click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
-async fn archiving_collapses_the_row_unless_motion_is_reduced(cx: &mut TestAppContext) {
+async fn a_row_button_acts_on_the_row_under_the_pointer_and_leaves_the_marked_ones(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    press(cx, *window, "e");
-    assert!(cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
+    let (inbox_id, archive) = (
+        mailbox(cx, inbox, MailboxRole::Inbox),
+        mailbox(cx, inbox, MailboxRole::Archive),
+    );
+    let hovered = message_id(cx, inbox, inbox_id, 2);
+    press(cx, *window, "x");
+    click_row_button(cx, inbox, *window, 2, "row-archive");
+    let archived: Vec<u64> = rows(cx, inbox, archive).iter().map(|row| row.message.0).collect();
+    assert_eq!((archived, selected_row(cx, inbox)), (vec![hovered], Some(0)));
+}
 
-    cx.update(|cx| cx.set_reduce_motion(true));
-    press(cx, *window, "e");
-    assert!(!cx.update(|cx| inbox.read(cx).row_collapsing(cx)));
+#[gpui_kit::test]
+async fn marked_rows_take_the_readers_place_until_the_last_is_removed(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let [first, second] = [0, 1].map(|row| message_id(cx, inbox, inbox_id, row));
+    let shown = |cx: &mut TestAppContext| {
+        [
+            is_shown(cx, *window, ("marked", first)),
+            is_shown(cx, *window, ("marked", second)),
+            is_shown(cx, *window, "reader-header"),
+        ]
+    };
+    press(cx, *window, "x");
+    cx.update_window(*window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within(("message", second)).click("row-check", cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let both = shown(cx);
+    let mut steps = Vec::new();
+    for message in [first, second] {
+        cx.update_window(*window, |_, window, cx| {
+            window.within(("marked", message)).click("unmark", cx);
+        })
+        .unwrap();
+        settle(cx, *window);
+        steps.push(shown(cx));
+    }
+    assert_eq!(
+        (both, steps),
+        (
+            [true, true, false],
+            vec![[false, true, false], [false, false, true]]
+        )
+    );
 }
 
 #[gpui_kit::test]
@@ -414,13 +518,6 @@ async fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
     press(cx, *window, "down");
     press(cx, *window, "up");
     assert_eq!(selected_row(cx, inbox), Some(1));
-}
-
-#[gpui_kit::test]
-async fn the_selected_newsletter_is_laid_out_by_blitz(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    let reader = reader(cx, &opened.inbox);
-    assert!(cx.update(|cx| reader.read(cx).shows_page()));
 }
 
 fn page_and_body_widths(cx: &mut TestAppContext, window: AnyWindowHandle) -> (f32, f32) {
@@ -515,16 +612,6 @@ async fn the_simplified_text_is_shown_as_markdown(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn pressing_i_does_nothing_while_the_remote_bar_is_hidden(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    let reader = reader(cx, inbox);
-    press(cx, *window, "shift-v");
-    press(cx, *window, "i");
-    press(cx, *window, "shift-v");
-    assert_eq!(cx.update(|cx| reader.read(cx).remote()), Remote::Blocked);
-}
-
-#[gpui_kit::test]
 async fn a_plain_text_message_shows_its_text(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "j");
@@ -593,7 +680,7 @@ fn shown_with_hint(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str
 }
 
 #[gpui_kit::test]
-async fn an_empty_inbox_says_you_are_all_caught_up(cx: &mut TestAppContext) {
+async fn an_empty_inbox_says_so_beside_the_list(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_with(cx, |store| {
         app::demo::seed(store, 0).unwrap();
     })
@@ -603,12 +690,13 @@ async fn an_empty_inbox_says_you_are_all_caught_up(cx: &mut TestAppContext) {
     }
     settle(cx, *window);
     let rows = cx.update(|cx| inbox.read(cx).row_count(cx));
-    let (zero, hint) = shown_with_hint(cx, *window, "You're all caught up");
-    assert_eq!((rows, zero, hint), (0, true, false));
+    let (quiet, hint) = shown_with_hint(cx, *window, "No mail waiting.");
+    let list = is_shown(cx, *window, "list-column");
+    assert_eq!((rows, quiet, hint, list), (0, true, false, true));
 }
 
 #[gpui_kit::test]
-async fn an_empty_folder_says_so_in_one_sentence_and_the_reader_stays_blank(cx: &mut TestAppContext) {
+async fn an_empty_folder_says_so_over_the_whole_sheet(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
     cx.update_window(opened.window, |_, window, cx| {
         let (row, _) = sidebar_item(window, "demo1@example.org", "Drafts");
@@ -616,10 +704,47 @@ async fn an_empty_folder_says_so_in_one_sentence_and_the_reader_stays_blank(cx: 
     })
     .unwrap();
     settle(cx, opened.window);
-    let reader = reader(cx, &opened.inbox);
-    let (drafts, hint) = shown_with_hint(cx, opened.window, "No drafts");
-    let notice = cx.update(|cx| reader.read(cx).notice());
-    assert_eq!((drafts, hint, notice), (true, false, None));
+    let (drafts, hint) = shown_with_hint(cx, opened.window, "Nothing half-written.");
+    let list = is_shown(cx, opened.window, "list-column");
+    assert_eq!((drafts, hint, list), (true, false, false));
+}
+
+#[gpui_kit::test]
+async fn the_keys_still_work_once_the_last_letter_leaves_a_folder(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    ask(cx, *window, "Go to Junk");
+    press(cx, *window, "#");
+    settle(cx, *window);
+    let (emptied, _) = shown_with_hint(cx, *window, "Nothing caught.");
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    press(cx, *window, undo);
+    settle(cx, *window);
+    let back = (row_count(cx, inbox), is_shown(cx, *window, "quiet"));
+    assert_eq!((emptied, back), (true, (1, false)));
+}
+
+#[gpui_kit::test]
+async fn a_folder_never_fetched_does_not_say_it_is_empty(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        let account = app::demo::seed(store, GENERATED).unwrap();
+        let lists = engine::Mailbox {
+            name: "Lists".into(),
+            delimiter: Some('/'),
+            role: None,
+            sync: None,
+        };
+        store.save_mailbox(account, &lists).unwrap();
+    })
+    .await;
+    ask(cx, *window, "Go to Lists");
+    settle(cx, *window);
+    let (unfetched, _) = shown_with_hint(cx, *window, "Not fetched yet.");
+    let (empty, _) = shown_with_hint(cx, *window, "Nothing in Lists.");
+    assert_eq!((unfetched, empty), (true, false));
 }
 
 #[gpui_kit::test]
@@ -927,51 +1052,41 @@ fn bounds_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str)
 }
 
 #[gpui_kit::test]
-async fn the_top_bar_holds_the_mark_the_centred_search_and_the_account_button(cx: &mut TestAppContext) {
-    let Opened { window, .. } = &open_inbox(cx).await;
-    let [bar, mark, search, account] =
-        ["top-bar", "mark", "search", "account"].map(|id| bounds_of(cx, *window, id));
-    let width = app::theme::window_size().width;
-    assert_eq!(
-        (bar.origin.y, bar.size.height, mark.size, search.size),
-        (px(0.), px(48.), size(px(24.), px(24.)), size(px(560.), px(32.)))
-    );
-    assert!(
-        mark.right() < search.left() && search.right() < account.left() && account.right() <= width,
-        "mark {mark:?}, search {search:?}, account {account:?}"
-    );
-    assert!(
-        (search.center().x - width / 2.).abs() < px(1.),
-        "the search is centred: {search:?}"
-    );
-}
-
-#[gpui_kit::test]
-async fn pressing_slash_focuses_the_search_in_the_top_bar(cx: &mut TestAppContext) {
+async fn the_search_field_stands_over_the_list_it_searches(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    press(cx, *window, "/");
-    type_text(cx, *window, "dentist");
-    let found = row_count(cx, inbox);
-    let (search, bar) = (
-        bounds_of(cx, *window, "search"),
-        bounds_of(cx, *window, "top-bar"),
-    );
-    assert_eq!(found, 1);
-    assert!(
-        search.bottom() <= bar.bottom(),
-        "search {search:?}, top bar {bar:?}"
-    );
+    let gutter = app::theme::list_gutter();
+    let over_list = |cx: &mut TestAppContext| {
+        let [mark, search, account, list] =
+            ["mark", "search", "account", "list-column"].map(|id| bounds_of(cx, *window, id));
+        assert!(
+            mark.right() < search.left() && search.right() < account.left(),
+            "mark {mark:?}, search {search:?}, account {account:?}"
+        );
+        (search.left() - list.left(), list.right() - search.right())
+    };
+    let default = over_list(cx);
+    cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.save_list_width(440, cx)));
+    settle(cx, *window);
+    assert_eq!((default, over_list(cx)), ((gutter, gutter), (gutter, gutter)));
 }
 
 #[gpui_kit::test]
-async fn the_sheet_butts_against_the_sidebar_and_top_bar_inset_from_the_window_edge(cx: &mut TestAppContext) {
+async fn the_sheet_holds_the_reader_beside_the_list(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     let sheet = bounds_of(cx, *window, "sheet");
+    let list = bounds_of(cx, *window, "list-column");
     let window_size = app::theme::window_size();
     assert_eq!(
-        (sheet.left(), sheet.top(), sheet.right(), sheet.bottom()),
+        (
+            list.left(),
+            sheet.left(),
+            sheet.top(),
+            sheet.right(),
+            sheet.bottom()
+        ),
         (
             px(232.),
+            px(632.),
             px(48.),
             window_size.width - px(8.),
             window_size.height - px(8.)
@@ -1029,26 +1144,26 @@ async fn the_sidebar_lists_compose_the_folders_with_snoozed_and_scheduled_and_se
 }
 
 #[gpui_kit::test]
-async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_picked(cx: &mut TestAppContext) {
+async fn the_account_menu_names_each_account_offers_the_fix_and_shows_the_inbox_of_the_one_picked(
+    cx: &mut TestAppContext,
+) {
     let Opened { window, inbox, .. } = &open_two_accounts(cx).await;
     let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
     click(cx, *window, "account");
     let items = menu_items(cx, *window);
-    let trouble = cx.update(|cx| {
-        let accounts = inbox.read(cx).mail().read(cx).accounts();
-        accounts[0].status_line().expect("a demo account can't sync")
-    });
-    press(cx, *window, "down");
-    press(cx, *window, "down");
+    for _ in 0..3 {
+        press(cx, *window, "down");
+    }
     press(cx, *window, "enter");
     settle(cx, *window);
     let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
     assert_eq!(
         items,
         [
-            format!("Ada Lovelace, demo1@example.org, {trouble}"),
-            format!("Ada Lovelace, demo2@example.org, {trouble}"),
-            "Add account".to_owned(),
+            "Ada Lovelace, demo1@example.org, No password saved",
+            "Update password",
+            "Ada Lovelace, demo2@example.org, No password saved",
+            "Add account",
         ]
     );
     assert_eq!(shown, Some(second));
@@ -1079,7 +1194,7 @@ async fn an_empty_mailbox_shows_no_toolbar_for_mail_it_does_not_hold(cx: &mut Te
 }
 
 #[gpui_kit::test]
-async fn sidebar_rows_are_36_px(cx: &mut TestAppContext) {
+async fn sidebar_rows_are_32_px(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
     let heights: Vec<_> = cx
         .update_window(*window, |_, window, cx| {
@@ -1092,9 +1207,42 @@ async fn sidebar_rows_are_36_px(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(
-        !heights.is_empty() && heights.iter().all(|height| *height == px(36.)),
+        !heights.is_empty() && heights.iter().all(|height| *height == px(32.)),
         "{heights:?}"
     );
+}
+
+#[gpui_kit::test]
+async fn settings_follows_the_folders_and_stays_in_view_when_they_do_not_fit(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_with(cx, |store| {
+        for _account in 0..3 {
+            app::demo::seed(store, 0).unwrap();
+        }
+    })
+    .await;
+    let at = |cx: &mut TestAppContext, width, height| {
+        resize(cx, *window, width, height);
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            let (settings, folders): (Vec<_>, Vec<_>) = window
+                .find_all("sidebar-item")
+                .into_iter()
+                .partition(|row| row.label() == Some("Settings"));
+            let last_folder = folders.iter().map(|row| row.bounds().bottom()).max();
+            (last_folder.unwrap(), settings[0].bounds())
+        })
+        .unwrap()
+    };
+    let (last_folder, settings) = at(cx, 1280., 1200.);
+    assert_eq!(settings.top() - last_folder, px(12.));
+    assert!(
+        settings.bottom() < px(1188.),
+        "at the window's foot: {settings:?}"
+    );
+    for (width, height) in [(1280., 800.), (900., 800.)] {
+        let (_, settings) = at(cx, width, height);
+        assert_eq!(settings.bottom(), px(height - 12.), "{width}");
+    }
 }
 
 #[gpui_kit::test]
@@ -1311,14 +1459,6 @@ async fn a_notification_click_opens_its_message_in_its_mailbox_and_marks_it_read
 }
 
 #[gpui_kit::test]
-async fn opening_a_message_with_enter_marks_it_read(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_inbox(cx).await;
-    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
-    press(cx, *window, "enter");
-    assert!(!rows(cx, inbox, inbox_id)[0].unread);
-}
-
-#[gpui_kit::test]
 async fn searching_lists_the_matching_messages_as_you_type(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let everything = cx.update(|cx| inbox.read(cx).row_count(cx));
@@ -1432,6 +1572,17 @@ async fn the_button_under_a_search_that_finds_nothing_clears_it(cx: &mut TestApp
     assert_eq!((found, row_count(cx, inbox)), (0, everything));
 }
 
+#[gpui_kit::test]
+async fn a_search_that_finds_nothing_offers_the_server(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "/");
+    type_text(cx, *window, "quarterly zebra");
+    let (nothing, _) = shown_with_hint(cx, *window, "Nothing for “quarterly zebra”");
+    click(cx, *window, "search-on-server");
+    let (asked, _) = shown_with_hint(cx, *window, "Server search needs a connection.");
+    assert_eq!((nothing, asked), (true, true));
+}
+
 fn shown_message(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Option<MessageId> {
     let reader = reader(cx, inbox);
     cx.update(|cx| reader.read(cx).shown().map(|(_, message)| message))
@@ -1539,7 +1690,7 @@ async fn the_first_result_an_unread_search_opens_stays_listed_and_shown_once_rea
 }
 
 #[gpui_kit::test]
-async fn stepping_down_an_unread_search_keeps_each_message_read_in_its_place(cx: &mut TestAppContext) {
+async fn stepping_down_an_unread_search_keeps_only_the_selected_read_message(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let unread = unread_messages(cx, inbox);
     press(cx, *window, "/");
@@ -1563,9 +1714,9 @@ async fn stepping_down_an_unread_search_keeps_each_message_read_in_its_place(cx:
     assert_eq!(
         (second, third, row_count(cx, inbox)),
         (
-            (unread[1].1, Some(1), true),
-            (unread[2].1, Some(2), false),
-            unread.len()
+            (unread[1].1, Some(0), true),
+            (unread[2].1, Some(1), false),
+            unread.len() - 1
         )
     );
 }
@@ -1590,7 +1741,7 @@ async fn an_unread_search_left_open_lists_no_more_than_it_finds_as_unread_mail_a
             store.add_messages(inbox, &unread(arriving)).unwrap();
         });
     }
-    assert_eq!(row_count(cx, &opened.inbox), SEARCH_RESULTS);
+    assert_eq!(row_count(cx, &opened.inbox), SEARCH_RESULTS + 1);
 }
 
 #[gpui_kit::test]
@@ -1702,16 +1853,6 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
 };
 
 #[gpui_kit::test]
-async fn the_command_palette_opens_with_its_key(cx: &mut TestAppContext) {
-    let opened = open_inbox(cx).await;
-    press(cx, opened.window, PALETTE_KEY);
-    let open = cx
-        .update_window(opened.window, |_, window, cx| window.has_active_dialog(cx))
-        .unwrap();
-    assert!(open);
-}
-
-#[gpui_kit::test]
 async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_arrives(
     cx: &mut TestAppContext,
 ) {
@@ -1793,19 +1934,6 @@ async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_welcome_card_offers_no_import(cx: &mut TestAppContext) {
-    let opened = open_with(cx, |_| {}).await;
-    let import = cx
-        .update_window(opened.window, |_, window, _| {
-            ["welcome-import", "import-from-thunderbird"]
-                .into_iter()
-                .any(|id| window.try_find(id).is_some())
-        })
-        .unwrap();
-    assert!(!import);
-}
-
-#[gpui_kit::test]
 async fn enter_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
     press(cx, opened.window, "enter");
@@ -1828,45 +1956,36 @@ async fn enter_on_the_welcome_asks_for_the_address(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn settings_add_account_opens_the_form_as_a_dialog_over_settings(cx: &mut TestAppContext) {
+async fn settings_add_account_opens_a_page_that_leads_back_to_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
     click(cx, *window, "settings-add-account");
-    let (welcome, screen, settings) = cx.update(|cx| {
+    let title = page_title(cx, *window);
+    press(cx, *window, "escape");
+    let (page, settings) = cx.update(|cx| {
         let inbox = inbox.read(cx);
-        (
-            inbox.onboarding().is_some(),
-            inbox.setup().is_some(),
-            inbox.settings().is_some(),
-        )
+        (inbox.setup().is_some(), inbox.settings().is_some())
     });
-    let (dialog, form, save) = cx
-        .update_window(*window, |_, window, cx| {
-            (
-                window.has_active_dialog(cx),
-                window.try_find("setup-form").is_some(),
-                window
-                    .try_find("add-account")
-                    .and_then(|button| button.label().map(str::to_owned)),
-            )
-        })
-        .unwrap();
-    click(cx, *window, "cancel-setup");
-    let closed = cx
-        .update_window(*window, |_, window, cx| window.has_active_dialog(cx))
-        .unwrap();
     assert_eq!(
-        (welcome, screen, settings, dialog, form, save, closed),
-        (false, false, true, true, true, Some("Sign in".to_owned()), false)
+        (title.as_deref(), page, settings),
+        (Some("Which address?"), false, true)
     );
 }
 
+fn page_title(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("page-title")?.label().map(str::to_owned)
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
-async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: &mut TestAppContext) {
+async fn an_account_being_checked_is_not_left_halfway(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
-    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+    let Opened { window, .. } = &open_with(cx, |store| {
         let id = app::demo::seed(store, GENERATED).unwrap();
         let mut account = store
             .accounts()
@@ -1880,55 +1999,26 @@ async fn settings_edit_account_opens_the_form_as_a_dialog_with_its_own_save(cx: 
     })
     .await;
     press(cx, *window, "ctrl-,");
-    let id = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].account.id);
-    for item in ["account-menu", "edit-account"] {
-        cx.update_window(*window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click(ElementId::Name(format!("{item}-{}", id.0).into()), cx);
-        })
-        .unwrap();
-        settle(cx, *window);
+    for item in ["account-menu-1", "edit-account-1", "setup-password"] {
+        click(cx, *window, item);
     }
-    let (screen, settings) = cx.update(|cx| {
-        let inbox = inbox.read(cx);
-        (inbox.setup().is_some(), inbox.settings().is_some())
-    });
-    let (dialog, closable, imap, smtp, save) = cx
-        .update_window(*window, |_, window, cx| {
-            (
-                window.has_active_dialog(cx),
-                window.try_find("close").is_some(),
-                window.try_find("setup-host").is_some(),
-                window.try_find("setup-smtp-host").is_some(),
-                window
-                    .try_find("add-account")
-                    .and_then(|button| button.label().map(str::to_owned)),
-            )
-        })
-        .unwrap();
-    click(cx, *window, "setup-password");
     type_text(cx, *window, "app-password");
     click(cx, *window, "add-account");
     press(cx, *window, "escape");
-    let (open_while_saving, closable_while_saving, saving) = cx
-        .update_window(*window, |_, window, cx| {
-            window.render_frame(cx);
+    let title = page_title(cx, *window);
+    let (saving, back) = cx
+        .update_window(*window, |_, window, _| {
             (
-                window.has_active_dialog(cx),
-                window.try_find("close").is_some(),
                 window.find("add-account").disabled(),
+                window.find("page-back").disabled(),
             )
         })
         .unwrap();
     drop(silent);
     assert_eq!(
-        (screen, settings, dialog, closable, imap, smtp, save),
-        (false, true, true, true, true, true, Some("Save".to_owned()))
-    );
-    assert_eq!(
-        (open_while_saving, closable_while_saving, saving),
-        (true, false, Some(true)),
-        "a dialog closed mid-check would drop it between keeping the password and saving"
+        (title.as_deref(), saving, back),
+        (Some("Edit account"), Some(true), Some(true)),
+        "leaving mid-check would part the password kept from the account saved"
     );
 }
 
@@ -1938,17 +2028,151 @@ fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: (&'static str, 
 }
 
 #[gpui_kit::test]
-async fn enter_moves_the_focus_to_the_reader_and_escape_back_to_the_list(cx: &mut TestAppContext) {
+async fn enter_moves_the_focus_to_the_reader_and_j_and_k_read_on_from_there(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "enter");
     let reader_focused = focused(cx, *window, ("message-body", NEWEST_NEWSLETTER));
+    let first = shown_uid(cx, inbox);
+    press(cx, *window, "k");
+    let above_the_first = selected_row(cx, inbox);
     press(cx, *window, "j");
-    let row_in_reader = selected_row(cx, inbox);
+    settle(cx, *window);
+    let next = (selected_row(cx, inbox), shown_uid(cx, inbox) != first);
+    let message = shown_message(cx, inbox).unwrap().0;
+    let next_focused = focused(cx, *window, ("message-body", message));
+    press(cx, *window, "k");
+    let back = (selected_row(cx, inbox), shown_uid(cx, inbox) == first);
     press(cx, *window, "escape");
     press(cx, *window, "j");
     assert_eq!(
-        (reader_focused, row_in_reader, selected_row(cx, inbox)),
-        (Some(true), Some(0), Some(1))
+        (
+            reader_focused,
+            above_the_first,
+            next,
+            next_focused,
+            back,
+            selected_row(cx, inbox)
+        ),
+        (
+            Some(true),
+            Some(0),
+            (Some(1), true),
+            Some(true),
+            (Some(0), true),
+            Some(1)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn j_and_k_typed_into_find_in_message_do_not_leave_the_message(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "enter");
+    press(cx, *window, "secondary-f");
+    press(cx, *window, "j");
+    press(cx, *window, "k");
+    press(cx, *window, "j");
+    settle(cx, *window);
+    let typed = cx
+        .update_window(*window, |_, window, _| window.find("find-result").visible())
+        .unwrap();
+    let while_typing = selected_row(cx, inbox);
+    press(cx, *window, "escape");
+    press(cx, *window, "j");
+    settle(cx, *window);
+    assert_eq!(
+        (typed, while_typing, selected_row(cx, inbox)),
+        (true, Some(0), Some(1))
+    );
+}
+
+/// A plain-text message of 400 lines, newest in the Inbox, above another.
+fn seed_long(store: &mut Store) {
+    let now = SystemTime::now();
+    let added = seed_with(
+        store,
+        vec![
+            (100, envelope("Long", now + Duration::from_secs(120))),
+            (99, envelope("Next", now + Duration::from_secs(60))),
+        ],
+    );
+    let long = "A line of the message\r\n".repeat(400);
+    let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
+    store.save_body(added[0], raw.as_bytes()).unwrap();
+    store
+        .save_body(added[1], b"Content-Type: text/plain\r\n\r\nShort\r\n")
+        .unwrap();
+}
+
+fn piece_top(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<f32> {
+    cx.update_window(window, |_, window, _| {
+        let piece = window.try_find(("text-piece", 0usize))?;
+        Some(f32::from(piece.bounds().top()))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn home_and_end_scroll_a_plain_text_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let top = piece_top(cx, *window);
+    press(cx, *window, "end");
+    settle(cx, *window);
+    let at_end = piece_top(cx, *window);
+    press(cx, *window, "space");
+    settle(cx, *window);
+    let after_space = selected_row(cx, inbox);
+    press(cx, *window, "k");
+    settle(cx, *window);
+    press(cx, *window, "home");
+    settle(cx, *window);
+    assert_eq!(
+        (at_end != top, after_space, piece_top(cx, *window)),
+        (true, Some(1), top)
+    );
+}
+
+#[gpui_kit::test]
+async fn home_and_end_scroll_an_html_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
+    let window = open_inbox(cx).await.window;
+    press(cx, window, "j");
+    settle(cx, window);
+    press(cx, window, "enter");
+    settle(cx, window);
+    let top = first_link_top(cx, window);
+    let moved = scrolled_by_each(cx, window, &["end", "end", "home"]);
+    assert_eq!(
+        (moved[0] > 0., moved[1], first_link_top(cx, window)),
+        (true, 0., top)
+    );
+}
+
+#[gpui_kit::test]
+async fn space_at_the_bottom_of_a_message_opens_the_next_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "space");
+    settle(cx, *window);
+    let after_one = selected_row(cx, inbox);
+    for _ in 0..100 {
+        if selected_row(cx, inbox) != Some(0) {
+            break;
+        }
+        press(cx, *window, "space");
+        settle(cx, *window);
+    }
+    let message = shown_message(cx, inbox).unwrap().0;
+    assert_eq!(
+        (
+            after_one,
+            selected_row(cx, inbox),
+            shown_uid(cx, inbox),
+            focused(cx, *window, ("message-body", message))
+        ),
+        (Some(0), Some(1), Some(99), Some(true))
     );
 }
 
@@ -2091,6 +2315,188 @@ async fn a_reply_that_arrives_leaves_the_message_being_read_on_screen(cx: &mut T
             listed
         ),
         (Some(101), Some(102), true)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_reply_to_the_selected_thread_opens_with_enter_and_is_marked_read(cx: &mut TestAppContext) {
+    let (opened, _, _) = &open_thread(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    press(cx, *window, "enter");
+    press(cx, *window, "escape");
+    let mut reply = envelope("Re: Lunch?", SystemTime::now() + Duration::from_secs(120));
+    reply.in_reply_to = Some("lunch@example.org".into());
+    let mut added = Vec::new();
+    sync(cx, opened, |store, inbox| {
+        added = store.add_messages(inbox, &unread(vec![(102, reply)])).unwrap();
+    });
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!(
+        (shown_uid(cx, inbox), seen(cx, inbox, added[0])),
+        (Some(102), true)
+    );
+}
+
+/// The ids of the messages the list lists, top first.
+fn listed_messages(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<MessageId> {
+    cx.update(|cx| {
+        inbox.update(cx, |inbox, cx| {
+            (0..inbox.row_count(cx))
+                .filter_map(|row| inbox.message_at_row(row, cx))
+                .collect()
+        })
+    })
+}
+
+#[gpui_kit::test]
+async fn a_search_narrowing_past_the_cap_keeps_only_the_selected_row_beyond_the_matches(
+    cx: &mut TestAppContext,
+) {
+    let now = SystemTime::now();
+    let mut old = Vec::new();
+    let opened = &open_with(cx, |store| {
+        let mail = [(100, "One"), (101, "Two"), (102, "Three")]
+            .map(|(uid, subject)| (uid, envelope(subject, now + Duration::from_secs(uid.into()))));
+        old = seed_with(store, mail.into());
+    })
+    .await;
+    let Opened { window, inbox, .. } = opened;
+    press(cx, *window, "/");
+    type_text(cx, *window, "is:unread");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "j");
+    press(cx, *window, "j");
+    let arriving = (0..u32::try_from(SEARCH_RESULTS).unwrap())
+        .map(|index| {
+            let date = now + Duration::from_secs(3600 + u64::from(index));
+            (1000 + index, envelope(&format!("Arrival {index}"), date))
+        })
+        .collect();
+    sync(cx, opened, |store, inbox| {
+        store.add_messages(inbox, &unread(arriving)).unwrap();
+    });
+    let mut expected: Vec<MessageId> = unread_messages(cx, inbox).into_iter().map(|(id, _)| id).collect();
+    expected.push(old[0]);
+    assert_eq!(
+        (listed_messages(cx, inbox), selected_row(cx, inbox)),
+        (expected, Some(SEARCH_RESULTS))
+    );
+}
+
+/// Where the row of `message` is drawn.
+fn row_top(cx: &mut TestAppContext, window: AnyWindowHandle, message: MessageId) -> Option<f32> {
+    cx.update_window(window, |_, window, _| {
+        window
+            .try_find(("message", message.0))
+            .map(|row| f32::from(row.bounds().top()))
+    })
+    .unwrap()
+}
+
+fn list_offset(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> f32 {
+    cx.update(|cx| f32::from(inbox.read(cx).list_scroll_offset(cx)))
+}
+
+/// Adds mail newer than everything listed.
+fn new_mail_arrives(cx: &mut TestAppContext, opened: &Opened) {
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    sync(cx, opened, |store, inbox| {
+        let mail = vec![(1000, envelope("New", later)), (1001, envelope("Newer", later))];
+        store.add_messages(inbox, &unread(mail)).unwrap();
+    });
+}
+
+#[gpui_kit::test]
+async fn new_mail_leaves_the_viewport_of_a_scrolled_list_where_it_is(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    cx.update_window(*window, |_, window, cx| {
+        window.scroll("list-column", ScrollDelta::Pixels(point(px(0.), px(-500.))), cx);
+    })
+    .unwrap();
+    settle(cx, *window);
+    let listed = listed_messages(cx, inbox);
+    let drawn: Vec<(MessageId, f32)> = listed
+        .into_iter()
+        .filter_map(|message| Some((message, row_top(cx, *window, message)?)))
+        .collect();
+    let (message, top) = drawn[drawn.len() / 2];
+    let (offset, selected) = (list_offset(cx, inbox), selected_row(cx, inbox));
+    assert!(offset < 0. && selected == Some(0), "{offset} {selected:?}");
+    new_mail_arrives(cx, opened);
+    assert_eq!(
+        (row_top(cx, *window, message), selected_row(cx, inbox)),
+        (Some(top), Some(2))
+    );
+}
+
+#[gpui_kit::test]
+async fn new_mail_under_a_new_day_leaves_the_first_row_in_view_where_it_is(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    for (density, days) in [(Density::Comfortable, 2), (Density::Compact, 4)] {
+        if density == Density::Compact {
+            press(cx, *window, "ctrl-,");
+            click_area(cx, *window, "Appearance");
+            click(cx, *window, "density-compact");
+            press(cx, *window, "escape");
+        }
+        assert_eq!(cx.update(|cx| app::settings::density(cx)), density);
+        cx.update_window(*window, |_, window, cx| {
+            window.scroll("list-column", ScrollDelta::Pixels(point(px(0.), px(-110.))), cx);
+        })
+        .unwrap();
+        settle(cx, *window);
+        assert!(list_offset(cx, inbox) < 0.);
+        let first = listed_messages(cx, inbox)
+            .into_iter()
+            .find_map(|message| Some((message, row_top(cx, *window, message)?)))
+            .expect("a row in view");
+        let date = SystemTime::now() + Duration::from_secs(days * 24 * 3600);
+        sync(cx, opened, |store, inbox| {
+            let uid = 2000 + u32::try_from(days).unwrap();
+            let mail = vec![(uid, envelope("On another day", date))];
+            store.add_messages(inbox, &unread(mail)).unwrap();
+        });
+        assert_eq!(row_top(cx, *window, first.0), Some(first.1), "{density:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn new_mail_appears_at_the_top_of_a_list_scrolled_to_the_top(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    let Opened { window, inbox, .. } = opened;
+    let listed = listed_messages(cx, inbox);
+    let below = listed.len() - 3;
+    for _ in 0..below {
+        press(cx, *window, "j");
+        settle(cx, *window);
+    }
+    cx.update_window(*window, |_, window, cx| {
+        window.scroll(
+            "list-column",
+            ScrollDelta::Pixels(point(px(0.), px(100_000.))),
+            cx,
+        );
+    })
+    .unwrap();
+    settle(cx, *window);
+    assert_eq!(
+        (
+            list_offset(cx, inbox),
+            selected_row(cx, inbox),
+            row_top(cx, *window, listed[below])
+        ),
+        (0., Some(below), None)
+    );
+    new_mail_arrives(cx, opened);
+    let newest = listed_messages(cx, inbox)[0];
+    assert!(row_top(cx, *window, newest).is_some());
+    assert_eq!(
+        (list_offset(cx, inbox), selected_row(cx, inbox)),
+        (0., Some(below + 2))
     );
 }
 
@@ -2367,6 +2773,20 @@ async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+async fn settings_sections_stack_the_label_over_the_panel_in_a_narrow_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Notifications");
+    resize(cx, *window, 900., 700.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    let label = bounds_of(cx, *window, "label/Desktop");
+    let panel = bounds_of(cx, *window, "panel/Desktop");
+    assert!(panel.top() >= label.bottom(), "{panel:?} under {label:?}");
+    assert_eq!((panel.left(), panel.size.width), (label.left(), px(640.)));
+}
+
+#[gpui_kit::test]
 async fn a_setting_saves_itself_and_shows_saved(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");
@@ -2420,28 +2840,23 @@ fn dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Option<String>, 
 }
 
 #[gpui_kit::test]
-async fn renaming_an_account_is_a_dialog_with_one_save(cx: &mut TestAppContext) {
+async fn an_account_is_renamed_in_its_row_and_escape_keeps_the_old_name(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let name = |cx: &mut TestAppContext| cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
     press(cx, *window, "ctrl-,");
-    click(cx, *window, "account-menu-1");
-    click(cx, *window, "rename-account-1");
-    let asked = dialog(cx, *window);
-    type_in_focus(cx, *window, "Work");
-    click(cx, *window, "ok");
-    let label = cx.update(|cx| inbox.read(cx).mail().read(cx).accounts()[0].label());
-    cx.executor().advance_clock(Duration::from_millis(300));
-    settle(cx, *window);
-    press(cx, *window, "escape");
+    let field = |cx: &mut TestAppContext| find_in(cx, *window, "account-name").is_some();
+    let mut steps = Vec::new();
+    for (typed, key) in [("Work", "enter"), ("Play", "escape")] {
+        click(cx, *window, "account-menu-1");
+        click(cx, *window, "rename-account-1");
+        press(cx, *window, "ctrl-a");
+        let asked = field(cx);
+        type_text(cx, *window, typed);
+        press(cx, *window, key);
+        steps.push((asked, field(cx), name(cx)));
+    }
     let open = cx.update(|cx| inbox.read(cx).settings().is_some());
-    assert_eq!(
-        (asked, label, open),
-        (
-            (Some("Rename account".to_owned()), Some("Save".to_owned())),
-            "Work".to_owned(),
-            false
-        ),
-        "Esc after the dialog closes returns to the mail"
-    );
+    assert_eq!((steps, open), (vec![(true, false, "Work".to_owned()); 2], true));
 }
 
 #[gpui_kit::test]
@@ -2460,8 +2875,9 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
             true,
             [
                 "Test connection",
-                "Edit servers\u{2026}",
-                "Rename\u{2026}",
+                "Edit account\u{2026}",
+                "Rename",
+                "Choose photo\u{2026}",
                 "Remove account\u{2026}"
             ]
             .map(str::to_owned)
@@ -2750,12 +3166,12 @@ async fn below_1200_px_the_reader_toolbar_collapses_to_icons_with_their_tooltips
 }
 
 #[gpui_kit::test]
-async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mut TestAppContext) {
+async fn the_reader_header_has_the_subject_star_avatar_sender_and_date(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let [header, subject, chip, avatar, sender, address, recipients, date] = [
+    let [header, subject, star, avatar, sender, address, recipients, date] = [
         "reader-header",
         "reader-subject",
-        "folder-chip",
+        "flag-thread",
         "reader-avatar",
         "reader-sender",
         "reader-address",
@@ -2769,8 +3185,8 @@ async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mu
         "the subject is set in 28 px lines: {subject:?}"
     );
     assert!(
-        chip.left() >= subject.left() && chip.top() >= subject.top() && chip.bottom() <= avatar.top(),
-        "the folder chip follows the subject: {chip:?} after {subject:?}"
+        star.left() >= subject.right() && star.bottom() <= avatar.top(),
+        "the star ends the subject's line: {star:?} after {subject:?}"
     );
     assert_eq!(avatar.size, size(px(40.), px(40.)));
     assert!(
@@ -2786,6 +3202,10 @@ async fn the_reader_header_has_the_subject_folder_avatar_sender_and_date(cx: &mu
         "the date is right-aligned: {date:?} in {header:?}"
     );
     assert!(trust_line.is_none(), "plain mail has no trust line");
+    assert!(
+        !is_shown(cx, *window, "folder-chip"),
+        "the list says which folder it is"
+    );
 }
 
 #[gpui_kit::test]
@@ -2808,7 +3228,9 @@ async fn original_and_simplified_is_a_segmented_control(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut TestAppContext) {
+async fn the_body_starts_under_the_subject_at_most_640_px_wide_over_the_reply_buttons(
+    cx: &mut TestAppContext,
+) {
     let Opened { window, .. } = &open_inbox(cx).await;
     cx.simulate_window_resize(*window, size(px(1800.), px(900.)));
     settle(cx, *window);
@@ -2821,11 +3243,12 @@ async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut
             )
         })
         .unwrap();
-    let [reply, reply_all, forward] = ["reply", "reply-all", "forward"].map(|id| bounds_of(cx, *window, id));
-    assert_eq!(content.size.width.round(), px(660.));
+    let [subject, reply, reply_all, forward] =
+        ["reader-subject", "reply", "reply-all", "forward"].map(|id| bounds_of(cx, *window, id));
+    assert_eq!(content.size.width.round(), px(640.));
     assert!(
-        (content.center().x - pane.center().x).abs() < px(1.) && content.left() - pane.left() >= px(36.),
-        "centred: {content:?} in {pane:?}"
+        (content.left() - subject.left()).abs() < px(1.) && content.left() - pane.left() == px(36.),
+        "under the subject {subject:?}: {content:?} in {pane:?}"
     );
     assert!(
         reply.top() >= pane.bottom()
@@ -2839,12 +3262,13 @@ async fn the_body_is_centred_at_most_660_px_with_reply_buttons_under_it(cx: &mut
 }
 
 #[gpui_kit::test]
-async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
+async fn the_note_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let [bar, load, always] = [
-        "remote-bar",
+    let [bar, load, always, views] = [
+        "note-bar",
         "toggle-remote-content",
         "always-load-remote-content",
+        "body-view",
     ]
     .map(|id| bounds_of(cx, *window, id));
     let content = cx
@@ -2859,9 +3283,12 @@ async fn the_remote_content_bar_is_one_line_at_1280_px(cx: &mut TestAppContext) 
     );
     assert!(
         load.right() < always.left()
-            && always.right() <= bar.right()
-            && (always.center().y - bar.center().y).abs() < px(1.),
-        "one line: load {load:?}, always {always:?} in {bar:?}"
+            && always.right() <= views.left()
+            && views.right() <= bar.right()
+            && [always, views]
+                .iter()
+                .all(|part| (part.center().y - bar.center().y).abs() < px(1.)),
+        "one line: load {load:?}, always {always:?}, views {views:?} in {bar:?}"
     );
 }
 
@@ -2915,11 +3342,11 @@ async fn narrow_window_shows_one_pane_at_a_time(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn below_1120_px_the_sidebar_is_a_56_px_rail(cx: &mut TestAppContext) {
     let Opened { window, .. } = &open_inbox(cx).await;
-    let wide = bounds_of(cx, *window, "sheet").left();
+    let wide = bounds_of(cx, *window, "list-column").left();
     resize(cx, *window, 1100., 800.);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx, *window);
-    let rail = bounds_of(cx, *window, "sheet").left();
+    let rail = bounds_of(cx, *window, "list-column").left();
     let mark = bounds_of(cx, *window, "mark");
     let labels = sidebar_labels(cx, *window);
     assert_eq!((wide, rail), (px(232.), px(56.)));
@@ -2995,10 +3422,7 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
 ) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let width = |cx: &mut TestAppContext| bounds_of(cx, *window, "list-column").size.width;
-    let (sheet, list) = (
-        bounds_of(cx, *window, "sheet"),
-        bounds_of(cx, *window, "list-column"),
-    );
+    let list = bounds_of(cx, *window, "list-column");
     // On the handle beside the list's header, clear of the list's scrollbar.
     let handle = |cx: &mut TestAppContext| {
         point(
@@ -3007,7 +3431,7 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
         )
     };
     let edge = handle(cx);
-    let at = |from_sheet: f32| point(sheet.left() + px(from_sheet), edge.y);
+    let at = |width: f32| point(list.left() + px(width), edge.y);
     let default = width(cx);
     button(cx, *window, edge, true, 1);
     moved(cx, *window, point(edge.x + px(10.), edge.y));
@@ -3017,7 +3441,7 @@ async fn dragging_the_list_edge_follows_the_pointer_clamps_saves_anywhere_and_re
     let narrowest = width(cx);
     moved(cx, *window, at(900.));
     let widest = width(cx);
-    let outside = point(sheet.left() + px(420.), sheet.top() - px(20.));
+    let outside = point(list.left() + px(420.), list.top() - px(20.));
     moved(cx, *window, outside);
     button(cx, *window, outside, false, 1);
     let dropped = (width(cx), saved_list_width(cx, inbox));

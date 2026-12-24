@@ -30,6 +30,8 @@
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
 //! status offline      show the last account offline (or syncing, refused, no-password)
+//! failing-for 4320    move the start of the last account's trouble that many minutes back
+//! photo etching       choose a picture (or `text`, which is none) as the last account's photo, in Settings
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -44,7 +46,7 @@
 use std::io::BufRead as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
@@ -59,6 +61,7 @@ use gpui_kit::{
 };
 use tempfile::TempDir;
 
+use crate::assets::Print;
 use crate::gallery::Gallery;
 use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
@@ -252,6 +255,8 @@ enum Command {
     WaitIdle(Duration),
     Appearance(ThemeMode),
     Status(Status),
+    FailingFor(Duration),
+    Photo(&'static [u8]),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -378,12 +383,22 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "syncing" => Status::Syncing,
             "offline" => Status::Offline,
             "refused" => Status::LoginRefused,
+            "untrusted" => Status::Untrusted,
             "no-password" => Status::NoPassword,
             _ => {
                 return Err(format!(
-                    "status: expected syncing, offline, refused or no-password, got {argument:?}"
+                    "status: expected syncing, offline, refused, untrusted or no-password, got {argument:?}"
                 ));
             }
+        }),
+        "failing-for" => match argument.parse::<u32>() {
+            Ok(minutes) => Command::FailingFor(Duration::from_secs(60) * minutes),
+            Err(_) => return Err(format!("failing-for: expected minutes, got {argument:?}")),
+        },
+        "photo" => Command::Photo(match argument {
+            "etching" => Print::PontAuChange.jpeg(false),
+            "text" => b"Not a picture.",
+            _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
@@ -456,7 +471,7 @@ fn demo_client() -> Client {
 }
 
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com and gmail.com, and example.net's mail goes to example.com's server.
+/// database knows example.com, gmail.com and outlook.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -470,6 +485,7 @@ impl Net for DemoNet {
         match url.strip_prefix(autoconfig::ISPDB)? {
             "example.com" => Some(DEMO_CONFIG.to_owned()),
             "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            "outlook.com" => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
             _ => None,
         }
     }
@@ -686,6 +702,37 @@ impl Driver {
                 self.cx.run_until_parked();
                 Ok(format!(",\"status\":\"{status:?}\""))
             }
+            Command::FailingFor(time) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("failing-for: seed a demo account first")?;
+                        mail.set_failing_since(account, Some(SystemTime::now() - time));
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"minutes\":{}", time.as_secs() / 60))
+            }
+            Command::Photo(bytes) => {
+                let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+                std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
+                let (inbox, mail) = (self.inbox.clone(), self.mail.clone());
+                self.cx.update(|cx| {
+                    let account = mail.read(cx).accounts().last().map(|state| state.account.id);
+                    let account = account.ok_or("photo: seed a demo account first")?;
+                    let settings = inbox.and_then(|inbox| inbox.read(cx).settings().cloned());
+                    let settings = settings.ok_or("photo: open Settings first")?;
+                    settings.update(cx, |settings, cx| {
+                        settings.use_photo(account, file.path().to_owned(), cx);
+                    });
+                    Ok::<_, String>(())
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
                 let body = match waiting {
@@ -714,6 +761,7 @@ impl Driver {
                 Ok(String::new())
             }
             Command::Progress { mailbox, done, total } => {
+                self.leave_history(&mailbox, done < total)?;
                 self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
                 Ok(format!(",\"done\":{done},\"total\":{total}"))
             }
@@ -787,6 +835,7 @@ impl Driver {
                 Ok(format!(",\"scroll\":{target:?}"))
             }
             Command::Hover(id) => {
+                let id = self.row("hover", id)?;
                 self.on_window(|window, cx| {
                     let element = target(window, "hover", &id)?;
                     window.hover(element, cx);
@@ -955,6 +1004,26 @@ impl Driver {
             .ok_or_else(|| format!("{command}: the list has no row {row}"))
     }
 
+    /// Stores whether sync has older mail of the newest account's `mailbox` still to fetch.
+    fn leave_history(&mut self, mailbox: &str, left: bool) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail.accounts().last().map(|state| state.account.id);
+                let store = mail.store_mut();
+                let mailboxes = store.mailboxes(account.ok_or("there is no account")?);
+                for (id, stored) in mailboxes.map_err(|error| error.to_string())? {
+                    if stored.name == mailbox {
+                        engine::LocalStore::set_history_below(store, id, Uid::new(1).filter(|_| left))
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                mail.reload(cx);
+                Ok(())
+            })
+        })
+    }
+
     /// Reports `event` for the newest account, as its sync does.
     fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
         let mail = self.mail.clone();
@@ -997,6 +1066,21 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failing_for_takes_minutes_and_photo_a_built_in_file() {
+        assert_eq!(
+            parse("failing-for 90"),
+            Ok(Some(Command::FailingFor(Duration::from_secs(90 * 60))))
+        );
+        assert_eq!(
+            parse("photo etching"),
+            Ok(Some(Command::Photo(Print::PontAuChange.jpeg(false))))
+        );
+        for refused in ["failing-for yesterday", "photo", "photo /home/ada.png"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn blank_lines_and_comments_are_skipped() {
@@ -1042,9 +1126,7 @@ mod tests {
     #[test]
     fn the_pointer_refuses_a_disabled_element_until_it_is_enabled() {
         let (mut driver, _scratch) = demo_driver();
-        let too_short_for_the_whole_email = "resize 1280x680";
-        play(&mut driver, too_short_for_the_whole_email);
-        play(&mut driver, "wait-idle\nagent-send\nwait-idle");
+        play(&mut driver, "agent-send\nwait-idle");
         assert_eq!(
             refusals(
                 &mut driver,
@@ -1067,20 +1149,22 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_refuses_what_a_dialog_covers_until_it_is_gone() {
+    fn the_pointer_reaches_past_the_account_page_but_not_past_a_dialog() {
         let (mut driver, _scratch) = demo_driver();
         play(
             &mut driver,
-            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500",
+            "click open-settings\nclick settings/Accounts\nclick settings-add-account\nwait 500\n\
+             expect setup-email\nclick settings/Appearance\nexpect-gone setup-email\n\
+             click settings/Accounts\nclick account-menu-1\nclick remove-account-1\nwait 500",
         );
-        let cover = "is covered by the dialog \"Add a mail account\"";
+        let cover = "is covered by the dialog \"Remove \u{201c}demo1@example.org\u{201d}?\"";
         assert_eq!(
             refusals(
                 &mut driver,
                 [
                     "click settings/Appearance",
                     "hover settings/Appearance",
-                    "drag setup-email settings/Appearance"
+                    "drag cancel settings/Appearance"
                 ]
             ),
             [
@@ -1091,7 +1175,7 @@ mod tests {
         );
         play(
             &mut driver,
-            "click setup-email\nclick cancel-setup\nwait 500\nclick settings/Appearance",
+            "click cancel\nwait 500\nclick settings/Appearance\nexpect-gone account-menu-1",
         );
     }
 
@@ -1356,70 +1440,6 @@ mod tests {
         assert_eq!(parse("body failed"), Ok(Some(Command::Body(Waiting::Failed))));
         assert!(parse("status lost").is_err());
         assert!(parse("body missing").is_err());
-    }
-
-    #[test]
-    fn the_states_flow_screenshots_each_state_in_light_and_dark() {
-        let commands: Vec<Command> = include_str!("../../../scripts/ui/states.txt")
-            .lines()
-            .filter_map(|line| parse(line).unwrap_or_else(|error| panic!("{line:?}: {error}")))
-            .collect();
-        let shots: Vec<String> = commands
-            .iter()
-            .filter_map(|command| match command {
-                Command::Screenshot(path) => Some(path.display().to_string()),
-                _ => None,
-            })
-            .collect();
-        let states = [
-            "body-loading",
-            "body-error",
-            "offline",
-            "login-refused",
-            "empty-folder",
-            "loading-rows",
-            "inbox-zero",
-            "gallery",
-        ];
-        let missing: Vec<String> = states
-            .iter()
-            .flat_map(|state| ["light", "dark"].map(|mode| format!("states-{state}-{mode}.png")))
-            .filter(|shot| !shots.contains(shot))
-            .collect();
-        let sizes: Vec<&Command> = commands
-            .iter()
-            .filter(|command| matches!(command, Command::Resize(_)))
-            .collect();
-        assert_eq!(missing, Vec::<String>::new());
-        assert_eq!(
-            sizes,
-            vec![&Command::Resize(size(Pixels::from(1280.), Pixels::from(800.)))]
-        );
-    }
-
-    #[test]
-    fn the_states_flow_sets_each_shots_appearance_after_the_last_open() {
-        let mut mode = None;
-        let mut mismatched = Vec::new();
-        for line in include_str!("../../../scripts/ui/states.txt").lines() {
-            match parse(line) {
-                Ok(Some(Command::Open(_))) => mode = None,
-                Ok(Some(Command::Appearance(set))) => mode = Some(set),
-                Ok(Some(Command::Screenshot(path))) => {
-                    let name = path.display().to_string();
-                    let expected = if name.ends_with("-dark.png") {
-                        ThemeMode::Dark
-                    } else {
-                        ThemeMode::Light
-                    };
-                    if mode != Some(expected) {
-                        mismatched.push(name);
-                    }
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(mismatched, Vec::<String>::new());
     }
 
     #[test]

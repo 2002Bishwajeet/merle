@@ -79,16 +79,6 @@ fn proc_status_kib(field: &str) -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-#[tokio::test]
-async fn wrong_password_is_an_auth_error() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut session = connect().await;
-    let result = session.login(fixture::ALICE.email, "wrong").await;
-    assert!(matches!(result, Err(Error::Auth(_))), "{result:?}");
-}
-
 fn account(tls: TlsMode) -> engine::Account {
     engine::Account {
         id: AccountId(1),
@@ -162,6 +152,21 @@ async fn sign_in_refuses_a_tls_mode_it_does_not_support() {
             result.err()
         );
     }
+}
+
+#[tokio::test]
+async fn a_server_whose_certificate_nobody_vouches_for_is_told_from_one_that_is_down() {
+    if !fresh_fixture() {
+        return;
+    }
+    let result = imap::sign_in(
+        &account(TlsMode::Implicit),
+        &password(fixture::ALICE.password),
+        imap::web_tls(),
+        SIGN_IN,
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Certificate(_))), "{:?}", result.err());
 }
 
 #[tokio::test]

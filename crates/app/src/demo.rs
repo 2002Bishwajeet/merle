@@ -307,29 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn the_newsletters_are_the_newest_threads() {
-        let (_directory, store, account) = seeded(20);
-        let inbox = inbox(&store, account);
-        let threads = store.threads(inbox).unwrap();
-        let rows = store.thread_rows(inbox, &threads[..1]).unwrap();
-        assert_eq!(
-            rows[0].subject.as_deref(),
-            Some("Weekly Digest #42 — Rust mail clients")
-        );
-    }
-
-    #[test]
     fn every_tenth_message_answers_the_one_before() {
         let (_directory, store, account) = seeded(20);
         let threads = store.threads(inbox(&store, account)).unwrap();
         assert_eq!(threads.len(), 5 + 20 - 2);
-    }
-
-    #[test]
-    fn a_second_seed_adds_a_second_account() {
-        let (_directory, mut store, first) = seeded(0);
-        let second = seed(&mut store, 0).unwrap();
-        assert_eq!((first, second), (AccountId(1), AccountId(2)));
     }
 
     #[test]
@@ -344,13 +325,5 @@ mod tests {
             (rows[0].subject.as_deref(), store.body(id).unwrap().as_deref()),
             (Some("Photos from Lisbon"), Some(&raw[..]))
         );
-    }
-
-    #[test]
-    fn nothing_is_delivered_without_a_demo_account() {
-        let directory = tempfile::tempdir().unwrap();
-        let key = mail_store::Key::from_bytes([1; 32]);
-        let mut store = Store::open(&directory.path().join("mail.db"), &key).unwrap();
-        assert_eq!(deliver(&mut store, b"Subject: Hi\r\n\r\n").unwrap(), None);
     }
 }

@@ -1,0 +1,194 @@
+# Accounts on demo accounts, which never sync: the account button of one whose password was refused,
+# its tooltip and menu; then five accounts, in the menu and in Settings, each in another state; the
+# page for a new password, whose server no lookup finds; editing an account; and adding one, which
+# asks for the address, then signs in with a password, at Google (its button under the pointer, and
+# while the browser is open), at Microsoft, at servers that have to be checked first or at ones typed
+# in. The mail of an account that is in shows in fixture/alice.txt.
+# At 1280x800, then at 900x700 without the etching. Light and dark.
+resize 1280x800
+seed 30
+status refused
+wait-idle
+appearance light
+expect account-trouble
+hover account
+wait 1000
+screenshot accounts-01-refused-button-light.png
+appearance dark
+screenshot accounts-01-refused-button-dark.png
+click account
+wait 300
+screenshot accounts-02-refused-menu-dark.png
+appearance light
+screenshot accounts-02-refused-menu-light.png
+key escape
+seed 0
+synced
+seed 0
+status offline
+seed 0
+status untrusted
+seed 0
+synced
+wait-idle
+click account
+wait 300
+screenshot accounts-03-five-menu-light.png
+appearance dark
+screenshot accounts-03-five-menu-dark.png
+key escape
+click open-settings
+wait-idle
+click account-menu-2
+click rename-account-2
+expect account-name
+type Choir
+screenshot accounts-04-rename-dark.png
+appearance light
+screenshot accounts-04-rename-light.png
+key enter
+wait-idle
+expect-gone account-name
+screenshot accounts-05-five-light.png
+appearance dark
+screenshot accounts-05-five-dark.png
+scroll account-5 900
+wait 300
+screenshot accounts-06-junk-dark.png
+appearance light
+screenshot accounts-06-junk-light.png
+scroll account-5 -900
+wait 300
+click fix-account-1
+wait-idle
+expect-label page-title Update the password
+screenshot accounts-07-new-password-light.png
+appearance dark
+screenshot accounts-07-new-password-dark.png
+type app password
+key enter
+wait-idle 60000
+expect setup-error-imap-host
+screenshot accounts-08-out-of-reach-dark.png
+appearance light
+screenshot accounts-08-out-of-reach-light.png
+key escape
+click account-menu-1
+click edit-account-1
+wait-idle
+expect-label page-title Edit account
+screenshot accounts-09-edit-light.png
+appearance dark
+screenshot accounts-09-edit-dark.png
+key escape
+key escape
+wait-idle
+key ctrl-k
+type add an account
+key enter
+wait 1000
+expect-label page-title Which address?
+screenshot accounts-10-address-dark.png
+appearance light
+wait 500
+screenshot accounts-10-address-light.png
+type bea
+key enter
+expect setup-error-email
+screenshot accounts-11-incomplete-light.png
+appearance dark
+wait 500
+screenshot accounts-11-incomplete-dark.png
+key ctrl-a
+type pret-entre-bibliotheques.acquisitions.regionales@example.com
+key enter
+wait-idle
+expect setup-who
+screenshot accounts-12-sign-in-dark.png
+appearance light
+wait 500
+screenshot accounts-12-sign-in-light.png
+key escape
+key ctrl-a
+type grace@example.net
+key enter
+wait-idle
+type app password
+key enter
+expect setup-error-trust
+screenshot accounts-13-check-servers-light.png
+appearance dark
+wait 500
+screenshot accounts-13-check-servers-dark.png
+key escape
+key ctrl-a
+type ada@gmail.com
+key enter
+wait-idle
+expect-label page-title Sign in with Google
+expect-gone setup-password
+screenshot accounts-14-google-dark.png
+appearance light
+wait 500
+screenshot accounts-14-google-light.png
+hover add-account
+wait 300
+screenshot accounts-14-google-hover-light.png
+appearance dark
+wait 500
+screenshot accounts-14-google-hover-dark.png
+click add-account
+expect-label add-account Waiting for Google
+screenshot accounts-14-google-waiting-dark.png
+appearance light
+wait 500
+screenshot accounts-14-google-waiting-light.png
+click setup-cancel
+expect-label add-account Sign in with Google
+key escape
+key ctrl-a
+type ada@outlook.com
+key enter
+wait-idle
+expect-label add-account Sign in with Microsoft
+wait 500
+screenshot accounts-14-microsoft-light.png
+appearance dark
+wait 500
+screenshot accounts-14-microsoft-dark.png
+appearance light
+key escape
+key ctrl-a
+type ada@example.org
+key enter
+wait-idle
+expect setup-host
+screenshot accounts-15-servers-light.png
+appearance dark
+screenshot accounts-15-servers-dark.png
+resize 900x700
+appearance dark
+wait-idle
+click account
+wait 300
+screenshot accounts-16-menu-900x700-dark.png
+appearance light
+screenshot accounts-16-menu-900x700-light.png
+key escape
+key ctrl-,
+wait-idle
+screenshot accounts-17-settings-900x700-light.png
+appearance dark
+screenshot accounts-17-settings-900x700-dark.png
+click settings-add-account
+type ada@example.com
+screenshot accounts-18-address-900x700-dark.png
+appearance light
+screenshot accounts-18-address-900x700-light.png
+key enter
+wait-idle
+click setup-edit-servers
+expect setup-host
+screenshot accounts-19-servers-900x700-light.png
+appearance dark
+screenshot accounts-19-servers-900x700-dark.png

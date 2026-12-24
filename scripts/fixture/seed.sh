@@ -26,4 +26,14 @@ for eml in "$DIR"/corpus/*/*.eml; do
 done
 "${imap[@]}" --fail-early "${uploads[@]}"
 count=$((${#uploads[@]} / 3))
+
+# The server indexes a message after it takes it, and a search before that misses it. Every message
+# in the corpus names alice.
+folders=(); for mailbox in INBOX Archive Sent%20Items; do folders+=("imaps://127.0.0.1:$IMAPS_PORT/$mailbox"); done
+for ((tries = 0; ; tries++)); do
+  found=$("${imap[@]}" -X 'SEARCH TEXT alice' "${folders[@]}" | tr -d '\r' | grep -oE ' [0-9]+' | wc -l || true)
+  [ "$found" -ge "$count" ] && break
+  [ "$tries" -lt 100 ] || { echo "fixture: the server indexed $found of $count messages" >&2; exit 1; }
+  sleep 0.1
+done
 echo "fixture: seeded alice@$DOMAIN with $count messages, bob@$DOMAIN empty"

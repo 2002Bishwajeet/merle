@@ -1,17 +1,20 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, FontWeight, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
+    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Rems, RenderOnce,
+    SharedString, Styled as _, TestSupportExt as _, Window, img,
 };
 
+use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// A sender's initial in `ink` on one of the four label tints, the same tint for an address
-/// every time, with a `line` edge that keeps it apart from a selected row and a near-black sheet.
+/// A sender's initial on one of the four avatar colours, the same one for an address every time.
 #[derive(IntoElement)]
 pub struct Avatar {
     initial: SharedString,
     tint: usize,
     diameter: Rems,
+    text: TextRole,
+    photo: Option<Photo>,
 }
 
 impl Avatar {
@@ -21,12 +24,26 @@ impl Avatar {
             initial: initial(name),
             tint: tint(address),
             diameter: theme::avatar_size(),
+            text: TextRole::Chrome,
+            photo: None,
         }
     }
 
     /// Draws the avatar at `diameter` rather than a list row's.
     pub fn diameter(mut self, diameter: Rems) -> Self {
         self.diameter = diameter;
+        self
+    }
+
+    /// Draws the avatar at `diameter` with its initial at `text`'s size, for a large one.
+    pub(crate) fn large(mut self, diameter: Rems, text: TextRole) -> Self {
+        self.text = text;
+        self.diameter(diameter)
+    }
+
+    /// Shows an account's photo, when it has one, in place of the initial.
+    pub(crate) fn photo(mut self, photo: Option<Photo>) -> Self {
+        self.photo = photo;
         self
     }
 }
@@ -38,7 +55,7 @@ fn initial(name: &str) -> SharedString {
         .map_or_default(|c| c.to_uppercase().collect::<String>().into())
 }
 
-/// Which of `label-1` to `label-4` an address is drawn on: a hash of the lowercased address that
+/// Which of `avatar-1` to `avatar-4` an address is drawn on: a hash of the lowercased address that
 /// stays the same across runs and builds (FNV-1a).
 fn tint(address: &str) -> usize {
     let hash = address
@@ -51,20 +68,33 @@ fn tint(address: &str) -> usize {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        if let Some(photo) = self.photo {
+            let side = self
+                .diameter
+                .to_pixels(window.rem_size())
+                .scale(window.scale_factor());
+            return img(photo.covering(side.into()))
+                .id("avatar-photo")
+                .test_support()
+                .size(self.diameter)
+                .flex_shrink_0()
+                .rounded(theme.radius_full())
+                .into_any_element();
+        }
+        let (fill, initial) = theme::avatar_colours(theme, self.tint);
         h_flex()
             .size(self.diameter)
             .flex_shrink_0()
             .justify_center()
             .rounded(theme.radius_full())
-            .bg(theme::label_tint(theme, self.tint))
-            .border_1()
-            .border_color(theme.border)
-            .text_role(TextRole::Chrome)
+            .bg(fill)
+            .text_role(self.text)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.foreground)
+            .text_color(initial)
             .child(self.initial)
+            .into_any_element()
     }
 }
 

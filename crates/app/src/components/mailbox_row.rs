@@ -96,17 +96,22 @@ impl MailboxRow {
         }
     }
 
-    /// The sidebar item: a 36 px row with a `mute` icon and a 14/400 label, and the active row a
-    /// `selected` pill with its label at 600 in `ink`.
+    /// The sidebar item: a 32 px row with a `mute` icon and a 14/400 label, and the active row a
+    /// `selected` pill with a `cta` icon and its label at 600 in `ink`.
     pub fn item(self, cx: &App) -> SidebarMenuItem {
         let row = self;
         let count: Option<SharedString> = row.count.shown().map(|count| count.to_string().into());
         let target = row.drop_target.clone();
         let active_label = StyleRefinement::default().font_weight(FontWeight::SEMIBOLD);
+        let theme = cx.theme();
+        let (icon_colour, count_colour) = match row.active {
+            true => (theme.primary, theme.foreground),
+            false => (theme.muted_foreground, theme.muted_foreground),
+        };
         SidebarMenuItem::new(row.name.clone())
             .id(row.id.clone())
             .accessibility_label(row.accessibility_label())
-            .icon(Icon::new(row.icon).text_color(cx.theme().muted_foreground))
+            .icon(Icon::new(row.icon).text_color(icon_colour))
             .min_h(theme::sidebar_row_height())
             .text_role(TextRole::List)
             .active(row.active)
@@ -116,7 +121,7 @@ impl MailboxRow {
                     let count = div()
                         .text_role(TextRole::Meta)
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(count_colour)
                         .children(count.clone());
                     match &target {
                         Some(target) => target(cx)

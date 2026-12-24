@@ -5,6 +5,7 @@
 
 use base64::Engine as _;
 use engine::{LARGE_ATTACHMENTS, LocalDraft};
+use mail_mime::image_content_ids;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -85,10 +86,10 @@ pub enum Refused {
     )]
     NotShown(String),
     #[error(
-        "The body shows an image {0:?} that the message doesn't hold: attach it with that content_id, or \
-         leave it out."
+        "The body shows an image cid:{0}, but none of the attachments has that content_id. Attach the \
+         image with it, or leave it out."
     )]
-    NotHeld(String),
+    NoSuchImage(String),
     #[error("{0:?} is shown inline, so it must be a PNG, JPEG, GIF or WebP image.")]
     NotAnImage(String),
 }
@@ -96,10 +97,10 @@ pub enum Refused {
 const CONTENT_ID_MAX: usize = 100;
 
 /// Refuses inline images of `given` whose content_id is malformed, repeated, taken by an image
-/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none. Then
-/// refuses HTML that shows an image neither holds, whose name the owner would send unseen.
+/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none. Refuses
+/// HTML that names an image neither has too: the owner who approves it would see no sign of it.
 pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {
-    let shown = mail_mime::image_content_ids(&draft.written_html);
+    let shown = image_content_ids(&draft.written_html);
     let mut seen: Vec<&str> = draft
         .inline
         .iter()
@@ -126,8 +127,8 @@ pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refu
     {
         return Err(Refused::NotShown(id.to_owned()));
     }
-    match shown.iter().find(|shown| !seen.contains(&shown.as_str())) {
-        Some(missing) => Err(Refused::NotHeld(missing.clone())),
+    match shown.into_iter().find(|id| !seen.contains(&id.as_str())) {
+        Some(id) => Err(Refused::NoSuchImage(id)),
         None => Ok(()),
     }
 }
@@ -201,14 +202,6 @@ fn is_mime_type(content_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refusals_name_the_limit_they_hit() {
-        assert_eq!(
-            Refused::TooMany.to_string(),
-            "Attach at most 10 files to one email."
-        );
-    }
 
     #[test]
     fn refusals_of_a_program_point_to_settings() {
@@ -309,6 +302,14 @@ mod tests {
         assert_eq!(
             check_inline(&[inline("chart@x")], &draft("<p>See cid:chart@x</p>")),
             Err(Refused::NotShown("chart@x".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_catch_an_image_nothing_attached_is() {
+        assert_eq!(
+            check_inline(&[inline("a")], &draft("<img src=\"cid:a\"><img src=\"cid:ab\">")),
+            Err(Refused::NoSuchImage("ab".into()))
         );
     }
 

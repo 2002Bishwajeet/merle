@@ -4,8 +4,8 @@ use crate::imap::delete_messages;
 use crate::junk::{JUNK, NOT_JUNK, holds_junk};
 use crate::sync::stored_mailbox;
 use crate::{
-    AccountId, DraftSave, Error, Flags, ImapSession, LocalStore, Mailbox, MailboxRole, Result, SavedDraft,
-    StoreMode, SyncState, Uid, UidValidity, delete_draft, save_draft,
+    AccountId, DraftSave, Error, Flags, ImapSession, LocalStore, Mailbox, MailboxRole, MessageId, Result,
+    SavedDraft, StoreMode, SyncState, Uid, UidValidity, delete_draft, save_draft,
 };
 
 /// The keyword a snoozed message carries on the server, which keeps it where keywords are
@@ -45,6 +45,8 @@ pub enum Action {
         to: String,
         /// The keyword the undone move had put on them, such as [`JUNK`], taken off again.
         keyword: Option<String>,
+        /// The keyword it had taken off them in exchange, put back.
+        restored: Option<String>,
     },
     /// Removes the messages for good: `\Deleted`, then UID EXPUNGE (RFC 4315). Use [`Action::Trash`]
     /// for a user's delete; this is for "delete forever".
@@ -218,6 +220,12 @@ pub struct Undo {
 pub enum Reverse {
     /// Queue the opposite change.
     Queue(Action),
+    /// Take back the junk mark of `messages`, for the filter, and queue `actions`, the opposite
+    /// changes on the server; none where the mark stayed local.
+    Unmark {
+        messages: Vec<MessageId>,
+        actions: Vec<Action>,
+    },
     /// The action changed nothing there is to take back.
     Nothing,
     /// The server's change can't be taken back, or only for some of the messages: a delete, a
@@ -414,6 +422,7 @@ async fn perform(
             message_ids,
             to,
             keyword,
+            restored,
         } => {
             imap.select(from).await?;
             let found = find(imap, message_ids).await?;
@@ -421,6 +430,9 @@ async fn perform(
                 let uids: Vec<Uid> = found.iter().map(|(uid, _)| *uid).collect();
                 if let Some(keyword) = keyword {
                     set_keyword(imap, &uids, StoreMode::Remove, keyword).await?;
+                }
+                if let Some(restored) = restored {
+                    set_keyword(imap, &uids, StoreMode::Add, restored).await?;
                 }
                 imap.move_messages(&uids, to).await?;
                 done.note_moved_to(to);
@@ -597,7 +609,7 @@ async fn find(imap: &mut impl ImapSession, message_ids: &[String]) -> Result<Vec
 }
 
 /// After a UIDVALIDITY change the UIDs of `messages` name other messages, or none.
-async fn select(imap: &mut impl ImapSession, messages: &Messages) -> Result<()> {
+pub(crate) async fn select(imap: &mut impl ImapSession, messages: &Messages) -> Result<()> {
     if imap.select(&messages.mailbox).await?.uid_validity != messages.uid_validity {
         return Err(Error::UidValidityChanged {
             mailbox: messages.mailbox.clone(),
@@ -767,7 +779,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn junk_moved_back_loses_its_keyword() {
+    async fn junk_moved_back_swaps_its_keyword_back() {
         let server = server(&[("Junk", Some(MailboxRole::Junk))]);
         server.deliver("INBOX", WON.as_bytes()).unwrap();
         run(&server, &mark("INBOX", true)).await.unwrap();
@@ -776,9 +788,10 @@ mod tests {
             message_ids: vec!["1@x".into()],
             to: "INBOX".into(),
             keyword: Some(JUNK.into()),
+            restored: Some(NOT_JUNK.into()),
         };
         run(&server, &back).await.unwrap();
-        assert_eq!(keywords_in(&server, "INBOX").await, [Vec::<String>::new()]);
+        assert_eq!(keywords_in(&server, "INBOX").await, [[NOT_JUNK.to_owned()]]);
     }
 
     #[test]

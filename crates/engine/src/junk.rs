@@ -6,8 +6,9 @@
 
 use std::collections::HashSet;
 
+use crate::actions::select;
 use crate::{
-    AccountId, Envelope, Error, ImapSession, LocalStore, MailKey, MailboxRole, MessageId, Result,
+    AccountId, Envelope, Error, ImapSession, LocalStore, MailKey, MailboxRole, MessageId, Messages, Result,
     fetch_body_up_to,
 };
 
@@ -150,18 +151,25 @@ pub trait JunkStore: LocalStore {
     /// that came in meanwhile is not judged later.
     fn junk_wanted(&mut self, account: AccountId) -> Result<Vec<MessageId>>;
 
-    /// Judges `message` by its stored body, once, and queues its move to Junk when it is junk;
-    /// one without a stored body never is.
-    /// Mail the user read or called not junk, or from someone they wrote to, never is. Where the
-    /// message was in the Inbox when it is moved.
-    fn judge_junk(&mut self, message: MessageId) -> Result<Option<MailKey>>;
+    /// The copy of `message` in Junk, when it was junk before and has now arrived again.
+    fn junk_copy(&self, message: MessageId) -> Result<Option<Messages>>;
+
+    /// Judges `message`, once, and queues the move of its new Inbox copies to Junk when it is junk:
+    /// by its stored body, without which it never is, or because Junk has it already. Mail the user
+    /// read or called not junk, or from someone they wrote to, never is. Where the copies were when
+    /// they are moved.
+    fn judge_junk(&mut self, message: MessageId) -> Result<Vec<MailKey>>;
+
+    /// Leaves `message` in the Inbox without judging it.
+    fn keep_in_inbox(&mut self, message: MessageId) -> Result<()>;
 }
 
 /// Judges the new Inbox mail of `account`, fetching the bodies it needs, and moves what is junk
 /// to Junk: a replay makes the moves on the server. Adds where the messages moved were to
 /// `moved`, which holds them even when the filter stops early.
 ///
-/// A message whose body can't be had stays in the Inbox. Only a lost connection, a refused
+/// A message whose body can't be had stays in the Inbox, and so does one that was in Junk and no
+/// longer is on the server: another mail client brought it back. Only a lost connection, a refused
 /// login, a busy server or a store error stops it, leaving the rest to judge next time.
 pub async fn filter_junk(
     imap: &mut impl ImapSession,
@@ -170,12 +178,31 @@ pub async fn filter_junk(
     moved: &mut Vec<MailKey>,
 ) -> Result<()> {
     for message in store.junk_wanted(account)? {
+        if let Some(copy) = store.junk_copy(message)?
+            && !still_there(imap, &copy).await?
+        {
+            store.keep_in_inbox(message)?;
+            continue;
+        }
         match fetch_body_up_to(imap, store, message, JUDGE_UP_TO).await {
             Err(error) if error.ends_session() || matches!(error, Error::Store(_)) => return Err(error),
             Ok(_) | Err(_) => moved.extend(store.judge_junk(message)?),
         }
     }
     Ok(())
+}
+
+/// Whether the server has `messages` where they are stored; `false` too when it won't say.
+async fn still_there(imap: &mut impl ImapSession, messages: &Messages) -> Result<bool> {
+    let found = async {
+        select(imap, messages).await?;
+        imap.fetch_summaries_of(&messages.uids).await
+    }
+    .await;
+    match found {
+        Err(error) if error.ends_session() => Err(error),
+        found => Ok(found.is_ok_and(|found| !found.is_empty())),
+    }
 }
 
 #[cfg(test)]

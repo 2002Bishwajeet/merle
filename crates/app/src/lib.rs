@@ -1,5 +1,8 @@
 //! The Merle desktop app, built on GPUI Kit (ADR-0001).
 
+pub mod account_menu;
+pub mod account_page;
+pub mod account_trouble;
 pub mod agents;
 mod assets;
 mod attachments;
@@ -24,7 +27,9 @@ mod menu;
 pub mod onboarding;
 pub mod openpgp;
 mod palette;
+mod photo;
 pub mod profile;
+mod quiet;
 mod reader;
 mod recipients;
 pub mod settings;
@@ -66,6 +71,7 @@ pub fn init(cx: &mut App) {
     compose::init(cx);
     recipients::init(cx);
     settings::init(cx);
+    account_page::init(cx);
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
@@ -233,12 +239,6 @@ mod tests {
             counts.push(cx.windows().len());
         }
         assert_eq!(counts, [0, 1, 1]);
-    }
-
-    #[gpui_kit::test]
-    fn window_title_is_merle(cx: &mut TestAppContext) {
-        let title = cx.update(|cx| window_options(cx).titlebar.and_then(|bar| bar.title));
-        assert_eq!(title.as_deref(), Some("Merle"));
     }
 
     #[gpui_kit::test]

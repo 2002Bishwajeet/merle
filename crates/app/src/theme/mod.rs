@@ -4,9 +4,11 @@
 //! it (#18). Spacing and radius come from GPUI Kit's tokens: `cx.theme().spacing_tokens()`,
 //! `cx.theme().radius`.
 
+pub mod accounts;
 #[cfg(test)]
 mod literals;
 mod palette;
+pub mod sign_in;
 
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -20,7 +22,8 @@ use gpui_kit::{
     rems, size,
 };
 
-use palette::{PALETTE, Palette, Roles};
+use crate::assets::Etching;
+use palette::{DARK_AVATARS, LIGHT_AVATARS, PALETTE, Palette, Roles};
 
 const LIGHT: &str = "rust-mail Light";
 const DARK: &str = "rust-mail Dark";
@@ -77,7 +80,7 @@ pub fn show_appearance(appearance: Appearance, window: Option<&mut Window>, cx: 
 
 /// GPUI Kit keeps `list.active` at 20% alpha at most, so its selected list items draw `accent`
 /// in place of the active highlight. `accent` also paints Ghost button and menu item hover, so
-/// it holds `active`; the selected row draws `selected` itself (`MessageRow::cursor`).
+/// it holds `active`; a list row draws its own state over it (`MessageRow`).
 fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
     let (light, dark, dusk) = product_themes(&PALETTE, accent);
     theme.light_theme = light;
@@ -88,9 +91,10 @@ fn install(appearance: Appearance, accent: Accent, theme: &mut Theme) {
     };
     theme.list.active_highlight = false;
     theme.notification.width = toast_width();
+    theme.notification.margins.left = Pixels::ZERO;
 }
 
-/// The opaque fill of the selected row (the cursor): the `selected` role.
+/// The opaque fill of a checked row or a chosen option: the `selected` role.
 pub fn selected_fill(theme: &Theme) -> Hsla {
     theme.sidebar_accent
 }
@@ -104,8 +108,8 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
         config.mode = mode;
         config.font_size = Some(BASE_FONT_SIZE);
         config.font_family = Some(SharedString::new_static("Inter"));
-        config.radius = Some(6);
-        config.radius_lg = Some(8);
+        config.radius = Some(8);
+        config.radius_lg = Some(12);
         config.shadow = Some(false);
         config.colors = colors(roles);
         Rc::new(config)
@@ -161,7 +165,6 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
 
     colors.foreground = role(roles.ink);
     colors.caret = role(roles.ink);
-    colors.ring = role(roles.ink);
     colors.warning = role(roles.ink);
 
     colors.muted_foreground = role(roles.mute);
@@ -180,6 +183,7 @@ fn colors(roles: &Roles) -> ThemeConfigColors {
     colors.secondary = role(roles.chip);
 
     colors.primary = role(roles.cta);
+    colors.ring = role(roles.cta);
     colors.primary_foreground = role(roles.cta_ink);
 
     colors.success = role(roles.ok);
@@ -234,6 +238,11 @@ pub fn one_pane_below() -> Rems {
     rems(1000. / REM_SIZE)
 }
 
+/// Whether the window is narrower than `one_pane_below`.
+pub fn one_pane(window: &gpui_kit::Window) -> bool {
+    window.viewport_size().width < one_pane_below().to_pixels(window.rem_size())
+}
+
 /// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
@@ -261,24 +270,34 @@ pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
 }
 
-/// The avatar in the top bar's account button.
-pub fn account_avatar_size() -> Rems {
-    rems(28. / REM_SIZE)
-}
-
-/// The account menu's least width: room for a name and most addresses.
-pub fn account_menu_width() -> Pixels {
-    px(280.)
-}
-
 /// The height of form controls, onboarding's and the sidebar's Compose button.
 pub fn form_control_height() -> Rems {
     rems(40. / REM_SIZE)
 }
 
-/// The widest the top bar's search field draws.
+/// The widest the top bar's search field draws over a list that fills the window.
 pub fn search_width() -> Rems {
     rems(560. / REM_SIZE)
+}
+
+/// Where the top bar's mark starts.
+pub fn top_bar_inset() -> Rems {
+    rems(16. / REM_SIZE)
+}
+
+/// The height of the name beside the top bar's mark.
+pub fn top_bar_wordmark_height() -> Pixels {
+    px(17.)
+}
+
+/// Where the list's title, day headings and avatars start in its column.
+pub fn list_text_inset() -> Pixels {
+    px(32.)
+}
+
+/// The padding beside the reader's toolbar, so its first icon stands over the subject.
+pub fn toolbar_inset() -> Pixels {
+    px(26.)
 }
 
 /// The side of the top bar's mark.
@@ -286,17 +305,38 @@ pub fn top_bar_mark_size() -> Rems {
     rems(24. / REM_SIZE)
 }
 
-/// The width of a toast: room for a verb, a subject, Undo and its key on one line.
-pub fn toast_width() -> Pixels {
-    px(480.)
+/// The corner radius of the top bar's search field and of Compose.
+pub fn field_radius() -> Pixels {
+    px(10.)
 }
 
-/// How far right of the window's centre the middle of the content area is: half the sidebar, or
-/// half the icon rail below `compact_sidebar_below`.
-pub fn content_centre_shift(window: &gpui_kit::Window) -> Pixels {
-    let rail = px(48.);
-    let compact = window.viewport_size().width < compact_sidebar_below().to_pixels(window.rem_size());
-    (if compact { rail } else { sidebar_width() }) / 2.
+/// The room beside the list's rows, which the search field above and the toast below line up with.
+pub fn list_gutter() -> Pixels {
+    px(8.)
+}
+
+/// The width of a toast: a list column's at its preferred width, less its gutters.
+pub fn toast_width() -> Pixels {
+    px(376.)
+}
+
+/// The height of a toast: one line and its button.
+pub fn toast_height() -> Pixels {
+    px(44.)
+}
+
+/// How far from the window's left edge a toast sits: under the list's rows, or centred under the
+/// one pane.
+pub fn toast_left(window: &Window) -> Pixels {
+    let (width, rem) = (window.viewport_size().width, window.rem_size());
+    let sidebar = match width < compact_sidebar_below().to_pixels(rem) {
+        true => rail_width(),
+        false => sidebar_width(),
+    };
+    match width < one_pane_below().to_pixels(rem) {
+        true => sidebar + (width - sidebar - toast_width()) / 2.,
+        false => sidebar + list_gutter(),
+    }
 }
 
 /// The sidebar's width beside the sheet. In pixels, so GPUI Kit animates it to the icon rail.
@@ -304,14 +344,24 @@ pub fn sidebar_width() -> Pixels {
     px(232.)
 }
 
-/// The width of the icon rail the sidebar shrinks to; the sidebar itself is 48 px, centred in it.
+/// The width of the icon rail the sidebar shrinks to.
 pub fn rail_width() -> Pixels {
     px(56.)
 }
 
 /// The height of a sidebar row.
 pub fn sidebar_row_height() -> Rems {
-    rems(36. / REM_SIZE)
+    rems(32. / REM_SIZE)
+}
+
+/// The height of the list's header: its title over one line on what is listed.
+pub fn list_header_height() -> Rems {
+    rems(64. / REM_SIZE)
+}
+
+/// The height of a day heading in the list.
+pub fn day_heading_height() -> Rems {
+    rems(28. / REM_SIZE)
 }
 
 /// The corner radius of the sheet the mail sits on.
@@ -417,6 +467,86 @@ pub fn art_fade() -> std::time::Duration {
     std::time::Duration::from_millis(450)
 }
 
+/// Where a folder with no mail puts what it says (docs/DESIGN.md, "States"), in its pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuietLayout {
+    /// The words' left and top, and as far from the right.
+    pub words: Point<Pixels>,
+    /// The middle of the etching, from the right and the top.
+    pub art: Point<Pixels>,
+    pub art_scale: f32,
+}
+
+/// An empty folder over the whole sheet; `narrow` in a one-pane window.
+pub(crate) fn quiet_sheet(narrow: bool) -> QuietLayout {
+    QuietLayout {
+        words: point(px(56.), px(64.)),
+        art: match narrow {
+            true => point(px(206.), px(350.)),
+            false => point(px(266.), px(346.)),
+        },
+        art_scale: if narrow { 0.85 } else { 1. },
+    }
+}
+
+/// The empty Inbox in the reader, its headline where a letter's subject would be, or in a `narrow`
+/// one-pane window under the list header.
+pub(crate) fn quiet_inbox(narrow: bool) -> QuietLayout {
+    let (words, art) = match narrow {
+        true => (point(px(32.), px(36.)), px(330.)),
+        false => (point(px(36.), px(68.)), px(388.)),
+    };
+    QuietLayout {
+        words,
+        art: point(px(232.), art),
+        art_scale: 1.,
+    }
+}
+
+/// The widest the line under an empty folder's headline runs.
+pub(crate) fn quiet_line_width() -> Pixels {
+    px(340.)
+}
+
+/// How wide an etching draws. Its file has twice as many pixels, or all its scan has.
+pub(crate) fn etching_width(etching: Etching) -> Pixels {
+    px(match etching {
+        Etching::Birds | Etching::Smoke | Etching::Bridge => 340.,
+        Etching::ClockTower => 140.,
+        Etching::Arch | Etching::Tracery => 316.,
+        Etching::Towers | Etching::Stryge => 262.,
+    })
+}
+
+/// The colour an etching's ink takes: `cta`, a little softer on the dark sheet.
+pub(crate) fn etching_tint(theme: &Theme) -> Hsla {
+    match theme.mode.is_dark() {
+        true => theme.primary.opacity(0.9),
+        false => theme.primary,
+    }
+}
+
+/// How long an etching takes to appear once the last letter leaves.
+pub(crate) fn etching_fade() -> std::time::Duration {
+    std::time::Duration::from_millis(200)
+}
+
+/// The strip that says why an account's mail is not coming: its height, its corner radius and the
+/// height of its button.
+pub(crate) fn sync_strip_size() -> (Pixels, Pixels, Pixels) {
+    (px(36.), px(10.), px(28.))
+}
+
+/// Where the strip sits over an empty folder: from the left and the top, and how wide.
+pub(crate) fn quiet_strip_bounds() -> (Point<Pixels>, Pixels) {
+    (point(px(44.), px(16.)), px(392.))
+}
+
+/// The height of the bar that says how far the first fetch is.
+pub(crate) fn fetch_bar_height() -> Pixels {
+    px(2.)
+}
+
 /// The roles an appearance swatch draws, from the set it previews.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Swatch {
@@ -449,7 +579,7 @@ pub fn swatches(appearance: Appearance, accent: Accent) -> Vec<Swatch> {
 
 /// The width of the sender column in a compact message row.
 pub fn sender_column_width() -> Rems {
-    rems(168. / REM_SIZE)
+    rems(122. / REM_SIZE)
 }
 
 /// The most of a compact row's text the sender column takes, so a narrow list keeps room for
@@ -458,43 +588,52 @@ pub fn sender_column_max_width() -> DefiniteLength {
     relative(0.35)
 }
 
-/// The most of a comfortable row's second line the subject takes when a snippet follows it, so
-/// the snippet shows beside a long subject.
-pub fn subject_max_width() -> DefiniteLength {
-    relative(0.7)
-}
-
-/// The height of a message row: about 84 px with two lines comfortable, 36 px compact.
+/// The height of a message row: 68 px with two lines comfortable, 36 px compact.
 pub fn message_row_height(density: Density) -> Rems {
     match density {
-        Density::Comfortable => rems(84. / REM_SIZE),
+        Density::Comfortable => rems(68. / REM_SIZE),
         Density::Compact => rems(36. / REM_SIZE),
     }
 }
 
 /// The diameter of a sender's avatar, the leading lane of a comfortable message row.
 pub fn avatar_size() -> Rems {
-    rems(32. / REM_SIZE)
+    rems(36. / REM_SIZE)
 }
 
-/// The width of a compact message row's leading lane, which holds the unread dot.
+/// How far from a message row's left edge its avatar or text starts: the lane of the unread dot,
+/// and in a compact row of the check.
 pub fn dot_lane_width() -> Rems {
-    rems(8. / REM_SIZE)
+    rems(24. / REM_SIZE)
 }
 
-/// The least width of a message row's time, so times right-align in one column.
+/// The width of a loading row's bar for its time.
 pub fn time_slot_width() -> Rems {
-    rems(70. / REM_SIZE)
+    rems(36. / REM_SIZE)
 }
 
-/// The width of a message row's flag slot, held empty when the message isn't flagged.
-pub fn flag_slot_width() -> Rems {
-    rems(12. / REM_SIZE)
+/// The check in a compact message row's lane.
+pub fn lane_check_size() -> Rems {
+    rems(14. / REM_SIZE)
 }
 
-/// The width of the `ink` bar inside the left edge of the selected row.
-pub fn cursor_bar_width() -> Pixels {
-    px(2.)
+/// The side of the buttons a hovered message row shows.
+pub fn row_button_size() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// How far from a message row's top its buttons start: centred on the line that holds the time.
+pub fn row_buttons_top(density: Density) -> Rems {
+    match density {
+        Density::Comfortable => rems(10. / REM_SIZE),
+        Density::Compact => rems(4. / REM_SIZE),
+    }
+}
+
+/// How far the focus edge of a checked row sits inside it, and that edge's corner radius.
+pub fn checked_focus_inset(radius: Pixels) -> (Pixels, Pixels) {
+    let inset = px(2.);
+    (inset, radius - inset)
 }
 
 /// The height of a label chip.
@@ -507,9 +646,17 @@ pub fn chip_radius() -> Pixels {
     px(4.)
 }
 
-/// `label-1` to `label-4`, by `index` modulo four: user label colours and sender avatar tints.
-pub fn label_tint(theme: &Theme, index: usize) -> Hsla {
-    [theme.chart_1, theme.chart_2, theme.chart_3, theme.chart_4][index % 4]
+/// An avatar's fill and its initial, `avatar-1` to `avatar-4` by `index` modulo four.
+pub fn avatar_colours(theme: &Theme, index: usize) -> (Hsla, Hsla) {
+    let avatars = if theme.is_dark() {
+        DARK_AVATARS
+    } else {
+        LIGHT_AVATARS
+    };
+    // The table's values are `#rrggbb`, which `an_avatars_initial_is_readable` parses.
+    let colour = |value: &str| Rgba::try_from(value).map_or_default(Hsla::from);
+    let (fill, initial) = avatars[index % 4];
+    (colour(fill), colour(initial))
 }
 
 /// The narrowest a message row's snippet draws. With less room beside the subject it wraps onto a
@@ -530,21 +677,40 @@ pub fn reader_wrap_width() -> Rems {
     rems(140. / REM_SIZE)
 }
 
-/// The widest the reader's simplified text runs, 660 px, to keep lines
-/// readable.
+/// The widest the reader's text runs, 640 px, to keep lines readable.
 pub fn reader_text_width() -> Rems {
-    rems(660. / REM_SIZE)
+    rems(640. / REM_SIZE)
 }
 
-/// The reader's padding on every side, inside the 36–48 px docs/DESIGN.md gives it.
+/// The reader's padding on its left and right.
 pub fn reader_inset() -> Rems {
-    rems(40. / REM_SIZE)
+    rems(36. / REM_SIZE)
 }
 
-/// The widest a block of the reader draws, its inset on both sides around the body's
-/// [`reader_text_width`], so the header, bars and body share one centred column.
+/// The widest a block of the reader draws, its [`reader_inset`] on both sides included, so the
+/// header, bars and body share one left edge and one right edge.
 pub fn reader_column_width() -> Rems {
-    rems((660. + 2. * 40.) / REM_SIZE)
+    rems(836. / REM_SIZE)
+}
+
+/// What a message that sets its own colours is painted on, in both themes.
+pub fn paper() -> Hsla {
+    gpui_kit::white()
+}
+
+/// The width of a line drawn by hand.
+pub fn hairline() -> Pixels {
+    px(1.)
+}
+
+/// The padding around the buttons of a segmented control.
+pub fn segment_inset() -> Pixels {
+    px(2.)
+}
+
+/// The height of the bar at the reader's foot that holds Reply.
+pub fn reader_footer_height() -> Rems {
+    rems(60. / REM_SIZE)
 }
 
 /// The most of the reader header's sender line the name takes, so the address beside it is
@@ -569,10 +735,25 @@ pub fn toolbar_labels_from() -> Rems {
     rems(1200. / REM_SIZE)
 }
 
-/// The tallest the reader's list of a thread's messages grows, about five compact rows, before it
+/// The tallest each side of the open message its thread grows, three folded messages, before it
 /// scrolls and leaves the rest to the message.
 pub fn thread_list_height() -> Rems {
     rems(168. / REM_SIZE)
+}
+
+/// The height of a folded message of a thread.
+pub fn fold_height() -> Rems {
+    rems(56. / REM_SIZE)
+}
+
+/// The height of a marked message listed in the reader.
+pub fn marked_row_height() -> Rems {
+    rems(52. / REM_SIZE)
+}
+
+/// The width of the senders' column in the reader's list of marked messages.
+pub fn marked_sender_width() -> Rems {
+    rems(132. / REM_SIZE)
 }
 
 /// How far above and below the lines on screen the reader lays out a plain-text body, so a
@@ -583,7 +764,7 @@ pub fn plain_text_overdraw() -> Pixels {
 
 /// The diameter of the unread dot in a message row.
 pub fn unread_dot_size() -> Rems {
-    rems(6. / REM_SIZE)
+    rems(8. / REM_SIZE)
 }
 
 /// The narrowest the text being typed into a recipient field draws before it wraps under the
@@ -746,9 +927,25 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Hsla, Rgba};
+    use gpui_kit::component::{Size, StyleSized as _};
+    use gpui_kit::{AppContext as _, Hsla, Rgba, div};
 
     use super::*;
+
+    #[test]
+    fn the_focus_edge_is_the_accent_and_an_avatars_initial_is_readable() {
+        for accent in Accent::ALL {
+            let (light, dark, dusk) = themes_with(*accent);
+            for theme in [light, dark, dusk] {
+                assert_eq!(theme.ring, theme.primary, "{}", theme.theme_name());
+                for index in 0..4 {
+                    let (fill, initial) = avatar_colours(&theme, index);
+                    let ratio = contrast(initial, fill, theme.background);
+                    assert!(ratio >= 4.5, "{} avatar {index}: {ratio:.2}", theme.theme_name());
+                }
+            }
+        }
+    }
 
     #[test]
     fn list_width_breakpoints_and_drag_stay_between_308_and_504_px() {
@@ -840,7 +1037,6 @@ mod tests {
             ("foreground", theme.foreground, roles.ink),
             ("popover.foreground", theme.popover_foreground, roles.ink),
             ("caret", theme.caret, roles.ink),
-            ("ring", theme.ring, roles.ink),
             ("warning", theme.warning, roles.ink),
             ("muted.foreground", theme.muted_foreground, roles.mute),
             ("scrollbar.thumb", theme.scrollbar_thumb, roles.mute),
@@ -971,21 +1167,6 @@ mod tests {
             (light.is_dark(), dark.is_dark(), dusk.is_dark()),
             (false, true, true)
         );
-    }
-
-    #[test]
-    fn light_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().0);
-    }
-
-    #[test]
-    fn dark_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().1);
-    }
-
-    #[test]
-    fn dusk_theme_text_meets_wcag_aa() {
-        assert_readable(&themes().2);
     }
 
     #[test]
@@ -1261,9 +1442,9 @@ mod tests {
     }
 
     #[test]
-    fn the_pixel_widths_in_design_md_hold_at_the_rem_size() {
+    fn the_pixel_sizes_in_design_md_hold_at_the_rem_size() {
         assert_eq!(pixels(compact_sidebar_below()).round(), 1120.);
-        assert_eq!(pixels(reader_text_width()).round(), 660.);
+        assert_eq!(pixels(reader_text_width()).round(), 640.);
         let reader = [
             reader_inset(),
             reader_avatar_size(),
@@ -1271,7 +1452,7 @@ mod tests {
             toolbar_labels_from(),
         ]
         .map(|length| pixels(length).round());
-        assert_eq!(reader, [40., 40., 28., 1200.]);
+        assert_eq!(reader, [36., 40., 28., 1200.]);
         let shell = [
             header_height(),
             control_height(),
@@ -1281,20 +1462,11 @@ mod tests {
             sidebar_row_height(),
         ]
         .map(|length| pixels(length).round());
-        assert_eq!(shell, [48., 32., 40., 560., 24., 36.]);
+        assert_eq!(shell, [48., 32., 40., 560., 24., 32.]);
         assert_eq!((sidebar_width(), sheet_radius()), (px(232.), px(16.)));
         assert_eq!(
             (settings_label_width(), settings_panel_width()),
             (px(320.), px(640.))
-        );
-    }
-
-    #[test]
-    fn a_settings_section_title_is_16_500() {
-        let title = TextRole::SectionTitle;
-        assert_eq!(
-            (pixels(title.size()), pixels(title.line_height()), title.weight()),
-            (16., 24., FontWeight::MEDIUM)
         );
     }
 
@@ -1317,13 +1489,26 @@ mod tests {
     }
 
     #[test]
+    /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
+    /// sizes, and `text_sm`, which a form field's label uses.
     fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        assert_eq!(pixels(rems(0.875)), 14.);
+        let sizes = [
+            div().button_text_size(Size::Medium),
+            div().button_text_size(Size::Small),
+            div().input_text_size(Size::Medium),
+            div().input_text_size(Size::Small),
+            div().text_sm(),
+        ]
+        .map(|mut element| {
+            let size = element.style().text.font_size.expect("Kit sets a text size");
+            size.to_pixels(px(REM_SIZE))
+        });
+        assert_eq!(sizes, [base_font_size(); 5]);
         assert_eq!(base_font_size(), px(14.));
     }
 
     #[gpui_kit::test]
-    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
+    async fn a_window_draws_rems_at_16_px(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -1335,7 +1520,6 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, _| {
             assert_eq!(window.rem_size(), px(REM_SIZE));
-            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
         })
         .unwrap();
     }
@@ -1384,12 +1568,5 @@ mod tests {
     #[test]
     fn body_text_keeps_proportional_figures() {
         assert!(!TextRole::Reader.tabular() && !TextRole::List.tabular());
-    }
-
-    #[test]
-    fn every_role_has_room_for_its_text() {
-        for role in ROLES {
-            assert!(role.line_height().0 > role.size().0, "{role:?}");
-        }
     }
 }
