@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
 use engine::{Account, AccountId, Connect, Credential};
-use mail_store::{KeySource, KeyringKey, PROFILE, open_profile};
+use mail_store::{Backend, OpenedProfile, open_profile};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
@@ -15,17 +15,17 @@ pub fn run_default() -> i32 {
     let arguments = std::env::args_os().len() > 1;
     #[cfg(feature = "testing")]
     if std::env::var_os("RUST_MAIL_TEST_KEY").is_some() {
-        return run(&mail_store::TestKey, arguments);
+        return run(Backend::Test, arguments);
     }
-    run(&KeyringKey::new(PROFILE), arguments)
+    run(Backend::Keyring, arguments)
 }
 
 #[allow(clippy::print_stderr)] // guard: stdout carries MCP, so a startup failure goes to stderr
-fn run(keys: &dyn KeySource, arguments: bool) -> i32 {
+fn run(backend: Backend, arguments: bool) -> i32 {
     let done = if arguments {
         Err("it takes no arguments. Switch agents' tools in the app's Settings, Agents.".to_owned())
     } else {
-        serve(keys)
+        serve(backend)
     };
     match done {
         Ok(()) => 0,
@@ -36,11 +36,13 @@ fn run(keys: &dyn KeySource, arguments: bool) -> i32 {
     }
 }
 
-fn serve(keys: &dyn KeySource) -> Result<(), String> {
-    let store = open_profile(keys, false).map_err(|e| e.to_string())?.store;
+fn serve(backend: Backend) -> Result<(), String> {
+    let OpenedProfile { store, passwords, .. } = open_profile(backend, false).map_err(|e| e.to_string())?;
     let server = MailServer::new(
         store,
-        KeyringConnect::new(imap::web_tls(), mail_store::account_credential),
+        KeyringConnect::new(imap::web_tls(), move |account| {
+            mail_store::account_credential(passwords.clone()?, account)
+        }),
     );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -58,16 +60,19 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
 #[derive(Clone)]
 struct KeyringConnect {
     tls: Arc<ClientConfig>,
-    credential: fn(&Account) -> mail_store::Result<Credential>,
+    credential: Arc<dyn Fn(&Account) -> mail_store::Result<Credential> + Send + Sync>,
     grants: Arc<Mutex<HashMap<(String, String), Grant>>>,
     refused: Arc<Mutex<HashMap<AccountId, String>>>,
 }
 
 impl KeyringConnect {
-    fn new(tls: Arc<ClientConfig>, credential: fn(&Account) -> mail_store::Result<Credential>) -> Self {
+    fn new(
+        tls: Arc<ClientConfig>,
+        credential: impl Fn(&Account) -> mail_store::Result<Credential> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             tls,
-            credential,
+            credential: Arc::new(credential),
             grants: Arc::default(),
             refused: Arc::default(),
         }

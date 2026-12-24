@@ -16,6 +16,7 @@ mod outbox;
 mod parts;
 mod places;
 mod pop3;
+mod sealed;
 mod search;
 mod settings;
 mod snooze;
@@ -43,7 +44,7 @@ pub use files::ReadKept;
 #[cfg(any(test, feature = "testing"))]
 pub use key::TestKey;
 pub use key::{
-    DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
+    Backend, DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
 };
 pub use listing::{DatedThread, ThreadRow};
@@ -53,6 +54,7 @@ pub use messages::{SNIPPET_CHARS, StoredMessage};
 pub use outbox::FailedDraft;
 pub use parts::KEPT_PARTS_LIMIT;
 pub use places::AttachmentPlace;
+use sealed::{ROOT_KEY, SEAL_COMMAND, SEALED_ROOT_KEY};
 pub use search::{Found, Order};
 pub use settings::KeptKey;
 pub use writer::{Holder, SyncLock};
@@ -80,6 +82,24 @@ pub enum Error {
     InUse { holder: Holder, pid: u32 },
     #[error(transparent)]
     Password(#[from] PasswordError),
+    #[error("no password saved for account {0}")]
+    NoSuchSecret(u64),
+    #[error("there is no secret backend {0:?}: use keyring or tpm2")]
+    UnknownBackend(String),
+    #[error("the root key is unavailable: {0}")]
+    Unavailable(String),
+    #[error(
+        "the root key isn't sealed to this machine and its TPM2. As root, run `{SEAL_COMMAND}`, and load what it writes both decrypted, as {ROOT_KEY}, and as it is, as {SEALED_ROOT_KEY}"
+    )]
+    NotTpmBound,
+    #[error("the root key can't be set here. As root, run `{SEAL_COMMAND}`, then restart the server")]
+    RootKeySetOutside,
+    #[error("the root key is not the one this profile was made with")]
+    WrongRootKey,
+    #[error("the key file is corrupt: {0}")]
+    CorruptKeyFile(String),
+    #[error("the mail here can't be opened, because its key file {0} is missing. Restore it from a backup.")]
+    NoKeyFile(String),
     #[error("there is no data directory to keep mail in: set RUST_MAIL_HOME")]
     NoProfileDirectory,
     #[error("there is no mail store at {0}. Start Merle and add an account first.")]
@@ -137,6 +157,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0040_spare_roles.sql"),
     include_str!("../migrations/0041_trashed_drafts.sql"),
     include_str!("../migrations/0042_agent_log_append_only.sql"),
+    include_str!("../migrations/0043_credentials.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -174,7 +195,7 @@ impl Store {
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         // Without it SQLite plans by the bound values, so it parses a cached statement again for each new one.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
+        conn.execute_batch(&key.pragma())
             .map_err(|_| Error::Key("SQLCipher refused the key".into()))?;
         match conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())) {
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::NotADatabase => {
@@ -204,8 +225,11 @@ impl Store {
     fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
         let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
-        let holds_mail = std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
-        let key = if holds_mail { keys.key() } else { keys.new_key() }?;
+        let key = if holds_mail(path) {
+            keys.key()
+        } else {
+            keys.new_key()
+        }?;
         Ok((Store::open(path, &key)?, key))
     }
 
@@ -242,6 +266,11 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
+}
+
+/// Whether the database at `path` was written to. SQLite creates it empty.
+fn holds_mail(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|file| file.len() > 0)
 }
 
 /// The file named as the database at `path` with `suffix` added.

@@ -9,7 +9,7 @@ use engine::oauth::Client;
 use engine::{Credential, Provider};
 use mail_pgp::{HttpsKeys, KeyClient};
 use mail_smtp::{Smtp, SmtpServer};
-use mail_store::{DATABASE, Key, KeyringKey, OpenedProfile, PROFILE, open_profile};
+use mail_store::{Backend, DATABASE, Key, OpenedProfile, open_profile};
 use rustls::ClientConfig;
 
 use crate::autoconfig::{HttpNet, Offline};
@@ -36,12 +36,16 @@ impl Profile {
     /// its key and the account passwords in the OS keyring, and TLS that trusts the web's root
     /// certificates.
     pub fn user() -> Result<Profile, String> {
-        let OpenedProfile { database, key, .. } =
-            open_profile(&KeyringKey::new(PROFILE), true).map_err(|error| error.to_string())?;
+        let OpenedProfile {
+            database,
+            key,
+            passwords,
+            ..
+        } = open_profile(Backend::Keyring, true).map_err(|error| error.to_string())?;
         Ok(Profile {
             database,
             key,
-            passwords: Passwords::system().map_err(|error| error.to_string())?,
+            passwords: passwords.map_err(|error| error.to_string())?,
             tls: imap::web_tls(),
             smtp: Smtp::new,
             oauth: Arc::new(Provider::client),
