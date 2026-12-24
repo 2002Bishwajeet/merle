@@ -5,8 +5,8 @@ mod common;
 
 use common::{account, key};
 use engine::{
-    Account, AccountId, Action, Address, Delivery, Flags, Listed, LocalDraft, LocalSent, MailboxId, MailboxRole, Messages, Outbox,
-    Outgoing, Protocol, Query, StoreMode, Transport, Uid, UidValidity,
+    Account, AccountId, Action, Address, Delivery, Flags, Listed, LocalDraft, LocalSent, MailboxId,
+    MailboxRole, Messages, Outbox, Outgoing, Protocol, Query, StoreMode, Transport, Uid, UidValidity,
 };
 use mail_store::{Order, Store};
 use tempfile::TempDir;

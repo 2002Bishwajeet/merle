@@ -14,9 +14,9 @@ use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
     AccountId, Action, Address, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalDraft,
-    LocalStore, MailKey, MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent,
-    Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay, save_draft,
-    sync_account, sync_mailbox, watch_inbox,
+    LocalStore, MailKey, MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft,
+    StoreMode, SyncEvent, Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay,
+    save_draft, sync_account, sync_mailbox, watch_inbox,
 };
 use mail_store::{FailedDraft, Store, StoredMessage};
 use tokio::sync::Notify;
@@ -4429,7 +4429,10 @@ async fn a_save_on_its_way_when_its_draft_is_trashed_follows_it_to_trash() {
     let on_its_way = store.next_action(ACCOUNT).unwrap().unwrap();
     store.claim(on_its_way.id).unwrap();
     let undo = trash_first_draft(&mut store, None);
-    let Action::AppendDraft { message, replaces, .. } = on_its_way.action else {
+    let Action::AppendDraft {
+        message, replaces, ..
+    } = on_its_way.action
+    else {
         panic!("a draft save is queued first");
     };
     let saved = save_draft(&mut session(&server).await, &message, &replaces)

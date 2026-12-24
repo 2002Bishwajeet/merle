@@ -17,7 +17,7 @@ use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, CategoryStore as _, Credential, Delivery,
     Error, Filed, Identities, Identity, ImapSession, InboxChange, InboxChanges, JunkStore as _, LocalDraft,
-    MailboxId, MailboxRole, MessageId, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit,
+    MailboxId, MailboxRole, MessageId, Messages, Outbox, Outgoing, Pacing, PartBytes, Provider, ServerHit,
     ServerSearch, Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Transport, Undo, Wake, fetch_body_up_to,
     fetch_part, file_lacking, filter_junk, watch_inbox,
 };
@@ -603,6 +603,9 @@ impl Mail {
                 _syncing: syncing,
             };
             mail.load_accounts();
+            if let Err(error) = mail.store.forget_trashed_drafts() {
+                log::warn!("drafts moved to Trash weren't removed: {error}");
+            }
             mail.fill_owed_snippets(cx);
             mail.save_owed_drafts(cx);
             mail.wake_snoozed(cx);
@@ -1074,15 +1077,35 @@ impl Mail {
         Ok(undo)
     }
 
+    /// Moves `messages` from Drafts to `trash` with the drafts kept here that they are the saves
+    /// of, except `open`, the one being written. [`Mail::undo`] brings both back.
+    pub fn trash_drafts(
+        &mut self,
+        account: AccountId,
+        messages: &Messages,
+        trash: &str,
+        open: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Result<Undo, String> {
+        let undo = self
+            .store
+            .trash_drafts(account, messages, trash, open)
+            .map_err(|error| error.to_string())?;
+        self.changed(account, cx);
+        Ok(undo)
+    }
+
     /// Whether a worker has `draft` and will report on it with [`MailEvent::Sent`], `Queued` or
     /// `Problem`; without one it just waits in the store.
     pub fn is_sending(&self, draft: u64) -> bool {
         self.sending.contains(&draft)
     }
 
-    /// Takes back a change made with [`Mail::queue`], on the server too if it got there.
+    /// Takes back a change made with [`Mail::queue`] or [`Mail::trash_drafts`], on the server too
+    /// if it got there.
     pub fn undo(&mut self, undo: &Undo, cx: &mut Context<Self>) -> Result<(), String> {
         self.store.undo(undo).map_err(|error| error.to_string())?;
+        self.save_owed_drafts(cx);
         self.changed(undo.account, cx);
         Ok(())
     }
@@ -1262,7 +1285,7 @@ impl Mail {
     }
 
     /// Saves to the server the drafts kept since their last save there was queued, as when the
-    /// app quit or stopped before it could queue one.
+    /// app quit or stopped before it could queue one, or moving the draft to Trash dropped it.
     fn save_owed_drafts(&mut self, cx: &mut Context<Self>) {
         match self.store.drafts_owed() {
             Ok(owed) => {
@@ -3463,7 +3486,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use engine::testing::{FakeServer, FakeSession, TokenEndpoint};
-    use engine::{DEFAULT_MAX_BODY, Messages, UidValidity};
+    use engine::{DEFAULT_MAX_BODY, UidValidity};
     use gpui_kit::TestAppContext;
 
     use super::*;
