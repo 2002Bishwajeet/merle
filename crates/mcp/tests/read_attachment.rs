@@ -144,6 +144,7 @@ fn setup() -> Setup {
         name: "INBOX".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: None,
     };
     let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();
@@ -484,6 +485,7 @@ async fn attachment_in_a_hidden_mailbox_is_not_found() {
         name: "Junk".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Junk),
+        spare_role: None,
         sync: None,
     };
     let junk = setup.store().save_mailbox(AccountId(1), &junk).unwrap();

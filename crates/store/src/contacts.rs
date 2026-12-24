@@ -4,7 +4,7 @@ use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
-use crate::messages::{FIRST_COPY, decode_addresses, parse_role, unix_seconds};
+use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_seconds};
 use crate::{Result, Store};
 
 const COUNTED_KEY_LEN: usize = 16;
@@ -124,7 +124,7 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
         )?;
     }
     let mut stmt = tx.prepare(&format!(
-        "SELECT m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, b.role, b.name
+        "SELECT m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, {PURPOSE}, b.name
          FROM messages m {FIRST_COPY} JOIN mailboxes b ON b.id = c.mailbox_id"
     ))?;
     let mut rows = stmt.query([])?;
@@ -415,6 +415,7 @@ mod tests {
             name: name.into(),
             delimiter: None,
             role,
+            spare_role: None,
             sync: None,
         };
         store.save_mailbox(AccountId(1), &mailbox).unwrap()
@@ -617,6 +618,28 @@ mod tests {
     }
 
     #[test]
+    fn a_second_trash_is_not_counted() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        mailbox(&mut store, "Trash", Some(MailboxRole::Trash));
+        let second = Mailbox {
+            name: "Deleted Items".into(),
+            delimiter: None,
+            role: None,
+            spare_role: Some(MailboxRole::Trash),
+            sync: None,
+        };
+        let second = store.save_mailbox(AccountId(1), &second).unwrap();
+        let summary = message(1, person("", "bob@example.com"), Vec::new(), 1);
+        store.add_messages(second, &[summary]).unwrap();
+        let contacts: u32 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM contacts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(contacts, 0);
+    }
+
+    #[test]
     fn a_second_copy_of_a_message_is_not_counted_again() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
@@ -658,6 +681,7 @@ mod tests {
             name: "INBOX".into(),
             delimiter: None,
             role: Some(MailboxRole::Inbox),
+            spare_role: None,
             sync: Some(engine::SyncState {
                 uid_validity: engine::UidValidity::new(7).unwrap(),
                 uid_next: Uid::new(3).unwrap(),

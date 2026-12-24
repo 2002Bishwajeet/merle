@@ -46,6 +46,7 @@ pub fn mailbox(name: &str) -> Mailbox {
         name: name.into(),
         delimiter: Some('/'),
         role: (name == "INBOX").then_some(MailboxRole::Inbox),
+        spare_role: None,
         sync: None,
     }
 }

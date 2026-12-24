@@ -101,6 +101,7 @@ fn setup() -> Setup {
         name: "INBOX".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: None,
     };
     let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();

@@ -216,6 +216,7 @@ mod tests {
                     name: "INBOX".into(),
                     delimiter: None,
                     role: None,
+                    spare_role: None,
                     sync: None,
                 },
             )

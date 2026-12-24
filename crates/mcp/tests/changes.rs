@@ -841,6 +841,45 @@ async fn moves_into_a_junk_mailbox_without_a_role_are_refused() {
 }
 
 #[tokio::test]
+async fn second_junk_and_trash_folders_are_hidden_and_take_no_moves() {
+    let setup = setup().await;
+    setup.imap.add_mailbox("Spam", Some(MailboxRole::Junk));
+    setup.imap.add_mailbox("Deleted Items", Some(MailboxRole::Trash));
+    for (folder, id) in [("Spam", "s@example.com"), ("Deleted Items", "d@example.com")] {
+        setup.imap.deliver(folder, &raw("Pills", Some(id))).unwrap();
+    }
+    setup.sync().await;
+    let stored = setup.store().mailboxes(ADA).unwrap();
+    let roles = ["Junk", "Spam", "Trash", "Deleted Items"].map(|name| {
+        let (_, mailbox) = stored.iter().find(|(_, m)| m.name == name).unwrap();
+        mailbox.role
+    });
+    let agent = connect(setup.allowing(&[AgentTool::Move])).await;
+    let listed = text(&call(&agent, "list_mailboxes", json!({})).await).to_owned();
+    let listed = ["Junk", "Spam", "Trash", "Deleted Items"].map(|name| listed.contains(name));
+    let found = text(&call(&agent, "search", json!({"query": "pills"})).await).contains("Pills");
+    let spam = setup.ids_in(ADA, "Spam")[0];
+    let read = failed(&call(&agent, "read_message", json!({"id": spam})).await);
+    let shown = connect(setup.server_with(|agents| {
+        agents.show_mailbox(ADA, "Spam", true);
+        agents.show_mailbox(ADA, "Deleted Items", true);
+    }))
+    .await;
+    let id = setup.ids()[0];
+    let to_spam = call(&shown, "move", json!({"ids": [id], "to": "Spam"})).await;
+    let to_deleted = call(&shown, "move", json!({"ids": [id], "to": "Deleted Items"})).await;
+    assert_eq!(
+        roles,
+        [Some(MailboxRole::Junk), None, Some(MailboxRole::Trash), None]
+    );
+    assert_eq!((listed, found, read), ([false; 4], false, true));
+    assert_eq!(
+        (reason(&to_spam), reason(&to_deleted), setup.queued()),
+        ("junk".to_owned(), "use_trash".to_owned(), false)
+    );
+}
+
+#[tokio::test]
 async fn system_flags_are_refused_as_keywords() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::RemoveKeyword])).await;

@@ -166,6 +166,7 @@ fn store_with_encrypted_message(data_home: &Path, allowed: bool) {
         name: "INBOX".into(),
         delimiter: Some('/'),
         role: Some(MailboxRole::Inbox),
+        spare_role: None,
         sync: Some(SyncState {
             uid_validity: UidValidity::new(1).unwrap(),
             uid_next: Uid::new(2).unwrap(),
