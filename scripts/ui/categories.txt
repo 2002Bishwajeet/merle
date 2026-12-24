@@ -51,10 +51,14 @@ wait 500
 screenshot categories-08-always-dark.png
 appearance light
 screenshot categories-08-always-light.png
+# The toast stays while the pointer is on it; away from it, it fades out.
+hover category-primary
 wait 6000
+wait 500
 key ctrl-,
 wait-idle
 scroll settings-view/Accounts 900
+wait 400
 click category-name-forums
 key ctrl-a
 type Lists

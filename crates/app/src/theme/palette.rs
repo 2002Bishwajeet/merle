@@ -13,7 +13,7 @@ pub struct Roles {
     pub field: &'static str,
     /// Dividers, row rules, the sheet edge, input and outline-button borders.
     pub line: &'static str,
-    /// Primary text, unread rows, the focus ring, the active tab underline.
+    /// Primary text, unread rows, the focus ring.
     pub ink: &'static str,
     /// Secondary text: read rows, snippets, meta, group labels, icons.
     pub mute: &'static str,
@@ -26,7 +26,7 @@ pub struct Roles {
     pub kbd: &'static str,
     /// Label chips, the folder chip, the thread count.
     pub chip: &'static str,
-    /// Compose, the one filled button per screen, toggles on, the mark.
+    /// Compose, the one filled button per screen, toggles on, the active tab underline, the mark.
     pub cta: &'static str,
     /// Text on `cta`.
     pub cta_ink: &'static str,

@@ -2191,6 +2191,7 @@ impl Render for SettingsScreen {
         let last = sections.len().saturating_sub(1);
         v_flex()
             .id(SharedString::from(format!("settings-view/{title}")))
+            .test_support()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| cx.emit(SettingsEvent::Close)))

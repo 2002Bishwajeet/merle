@@ -143,13 +143,13 @@ Code and issues use **role names only**. A palette is one table of values for th
 | `sheet` | the mail sheet, popovers, dialogs | `#ffffff` | `#131417` |
 | `field` | inputs, the search field, settings panels, the remote-content bar, loading bars | `#edf1f6` | `#1a1c20` |
 | `line` | dividers, row rules, the sheet edge, input and outline-button borders | `#e2e7ee` | `#24262b` |
-| `ink` | primary text, unread rows, the focus ring, the active tab underline | `#19202a` | `#ececee` |
+| `ink` | primary text, unread rows, the focus ring | `#19202a` | `#ececee` |
 | `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
 | `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
 | `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
 | `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding; equals `field`, whose GPUI Kit key it shares | `#edf1f6` | `#1a1c20` |
 | `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
-| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
+| `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the active tab underline, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
 | `ok` | valid signature, "Saved" | `#2e5e4e` | `#6fb39a` |
 | `label-1…4` | user label colours, and sender avatar tints (stable hash of the address) | `#dfece6` `#f3e0e3` `#e9ebdc` `#dce7f3` | `#16211d` `#25171b` `#1f2118` `#1c2533` |

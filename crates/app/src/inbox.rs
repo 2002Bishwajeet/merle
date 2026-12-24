@@ -1986,13 +1986,16 @@ impl Inbox {
         let toast = match <[String; 1]>::try_from(senders) {
             Ok([sender]) => toast.content(move |_, _, cx| {
                 let (inbox, sender) = (inbox.clone(), sender.clone());
+                let offer = format!("Always do this for mail from {sender}");
                 h_flex()
                     .pt(cx.theme().spacing_tokens().sm)
                     .child(
                         Button::new("always-file")
                             .outline()
                             .small()
-                            .label(format!("Always do this for mail from {sender}"))
+                            .max_w_full()
+                            .label(offer.clone())
+                            .tooltip(offer)
                             .on_click(move |_, window, cx| {
                                 let sender = sender.clone();
                                 inbox
@@ -5813,6 +5816,9 @@ mod tests {
         demo.run(cx, &|inbox, window, cx| {
             inbox.file_selection(Category::Social, window, cx);
         });
+        let toast_slid_in = Duration::from_millis(500);
+        cx.executor().advance_clock(toast_slid_in);
+        cx.run_until_parked();
         click(&demo, cx, "always-file");
         let moved = listed_by_category(&demo, cx);
         let rule = |cx: &mut TestAppContext| {

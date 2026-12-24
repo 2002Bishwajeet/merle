@@ -3985,8 +3985,11 @@ pub(crate) mod tests {
     #[test]
     fn new_mail_is_filed_in_the_background_and_reported() {
         let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
-        let (_directory, profile, mut store, _, message) = synced_with(list);
+        let (_directory, profile, mut store, server, _) = synced_with(list);
         let account = store.accounts().unwrap().remove(0);
+        // The demo account holds a message at the same UID, which sync keeps until UIDs change.
+        server.change_uid_validity("INBOX").unwrap();
+        let message = first_synced(&server, &mut store, account.id);
         let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
         let (reports, mut reported) = unbounded_channel();
         runtime()
@@ -4006,26 +4009,27 @@ pub(crate) mod tests {
         let (directory, profile, mut store, submission) = handed_over();
         let server = FakeServer::new("demo1@example.org", "secret");
         server.deliver("INBOX", raw).unwrap();
-        let account = submission.account.id;
-        runtime().block_on(async {
-            let mut imap = server.session();
-            imap.login("demo1@example.org", "secret").await.unwrap();
-            engine::sync_account(&mut imap, &mut store, account, |_| {})
-                .await
-                .unwrap();
-        });
+        let message = first_synced(&server, &mut store, submission.account.id);
+        (directory, profile, store, server, message)
+    }
+
+    /// Syncs `account` with `server`; the message at UID 1 of its Inbox.
+    fn first_synced(server: &FakeServer, store: &mut Store, account: AccountId) -> MessageId {
+        on_server(server, async |imap| {
+            engine::sync_account(imap, store, account, |_| {}).await
+        })
+        .unwrap();
         let (inbox, _) = store
             .mailboxes(account)
             .unwrap()
             .into_iter()
             .find(|(_, mailbox)| mailbox.name == "INBOX")
             .unwrap();
-        let message = store
+        store
             .message_at(inbox, engine::Uid::new(1).unwrap())
             .unwrap()
             .unwrap()
-            .id;
-        (directory, profile, store, server, message)
+            .id
     }
 
     fn on_server<T>(server: &FakeServer, work: impl AsyncFnOnce(&mut FakeSession) -> T) -> T {
