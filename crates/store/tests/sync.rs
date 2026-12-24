@@ -430,11 +430,15 @@ async fn new_uid_validity_resyncs_the_mailbox() {
 
 #[tokio::test]
 async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
-    let server = server();
+    // The Inbox alone, so both injected failures are its own.
+    let server = FakeServer::new("ada", "secret");
     server.without_condstore();
     deliver(&server, "INBOX", 1..=3);
     let mut store = open().store;
-    server.fail_next("list_uids", Error::Deferred("NO try later".into()));
+    // One for the sync itself, one for the history it would resume in the same run.
+    for _ in 0..2 {
+        server.fail_next("list_uids", Error::Deferred("NO try later".into()));
+    }
     let events = sync(&server, &mut store).await;
     assert!(
         events
@@ -451,6 +455,7 @@ async fn failed_first_sync_leaves_the_mailbox_looking_changed() {
         .and_then(|(_, m)| m.sync);
     assert_ne!(stored, Some(on_server));
     assert_eq!(stored.map(|s| s.uid_validity), Some(on_server.uid_validity));
+    assert_eq!(uids(&store, "INBOX"), [0u32; 0]);
 
     sync_mailbox(&mut imap, &mut store, ACCOUNT, "INBOX", drop)
         .await
