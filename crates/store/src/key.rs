@@ -346,6 +346,11 @@ mod tests {
     }
 
     #[test]
+    fn passwords_are_named_by_login_with_a_lowercase_host() {
+        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
+    }
+
+    #[test]
     fn an_account_signs_in_with_the_password_the_app_saved() {
         let passwords = Passwords::in_memory();
         passwords.set("imap.example.com", "ada", "hunter2").unwrap();
@@ -448,11 +453,6 @@ mod tests {
     fn opening_without_a_profile_directory_is_refused() {
         let refused = open_profile_in(None, &TestKey, true).err();
         assert_eq!(refused, Some(Error::NoProfileDirectory));
-    }
-
-    #[test]
-    fn passwords_are_named_by_login_with_a_lowercase_host() {
-        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
     }
 
     #[test]

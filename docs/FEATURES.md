@@ -8,7 +8,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Account setup** — add or edit an IMAP/SMTP account, login checked before saving — `crates/app/src/setup.rs` `AccountSetup` `AccountForm`, `crates/app/src/mail.rs` `NewAccount` — `setup.rs` unit tests, `crates/app/tests/fixture_setup.rs` — `inbox.txt` (first screen), `fixture/alice.txt`
 - **Server autoconfig** — finds IMAP/SMTP servers from the address (domain config, provider database, MX) — `crates/engine/src/autoconfig.rs` `lookup` `Found` `Source`, `crates/app/src/autoconfig.rs` `HttpNet` — `autoconfig.rs` unit tests — `settings.txt`
-- **Passwords in the keyring** — app passwords stored per login in the OS keyring — `crates/app/src/profile.rs` `Passwords` `Profile` — `profile.rs` unit tests
+- **Passwords in the keyring** — app passwords stored per login in the OS keyring — `crates/store/src/key.rs` `Passwords` `PasswordError`, used by `crates/app/src/profile.rs` `Profile` — `key.rs` unit tests
 - **Multiple accounts, unified inbox** — several accounts side by side and an "All inboxes" view — `crates/app/src/inbox.rs` `Place::Unified`, `crates/app/src/mail.rs` `AccountState` — `crates/store/tests/listing.rs` `threads_of_several_mailboxes_*` — `fixture/unified.txt`
 - **Sending identities** — reply goes out as the identity it was addressed to; default identity — `crates/engine/src/identity.rs` `Identities` `Identity` — `identity.rs` unit tests, `crates/mime/src/build.rs` `reply_is_sent_as_the_identity_*`
 
