@@ -28,6 +28,8 @@ pub struct StoredMessage {
     pub flags: Flags,
     pub modseq: Option<ModSeq>,
     pub envelope: Envelope,
+    /// The start of its text, on one line, for the message list; empty until its body is stored.
+    pub snippet: String,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -42,7 +44,7 @@ pub fn bodies_loaded() -> usize {
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs";
+    m.in_reply_to, m.refs, m.snippet";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
@@ -508,6 +510,97 @@ impl Store {
         self.write_body(id, raw, text, &[], false, true)
     }
 
+    /// Whether bodies stored before messages had a snippet may still lack one, for
+    /// [`Store::fill_owed_snippets`] to fill.
+    pub fn owes_snippets(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM settings WHERE name = ?1", [SNIPPETS_OWED], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// Fills the snippets of up to `limit` messages whose bodies were stored before messages had
+    /// one (#252), decompressing and parsing one body at a time, and answers how many it went
+    /// through; a body that does not inflate keeps no snippet. Store open only marks them owed,
+    /// since parsing every stored body there would hold up the first open after an upgrade: call
+    /// this off the UI thread until it answers fewer than `limit`. Other connections can write
+    /// while it parses; pause between calls so that they also get in between its own writes.
+    pub fn fill_owed_snippets(&mut self, limit: usize) -> Result<usize> {
+        self.fill_owed_snippets_with(limit, |raw| snippet(&mail_mime::parse(raw).agent_text().text))
+    }
+
+    pub(crate) fn fill_owed_snippets_with(
+        &mut self,
+        limit: usize,
+        mut snippet_of: impl FnMut(&[u8]) -> String,
+    ) -> Result<usize> {
+        let after: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [SNIPPETS_OWED],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
+            return Ok(0);
+        };
+        let ids: Vec<u64> = self
+            .conn
+            .prepare(
+                "SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id
+                 WHERE m.id > ?1 AND m.snippet = '' ORDER BY m.id LIMIT ?2",
+            )?
+            .query_map(params![after, limit], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut snippets = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let compressed: Option<Vec<u8>> = self
+                .conn
+                .prepare_cached("SELECT raw FROM bodies WHERE message_id = ?1")?
+                .query_row([id], |row| row.get(0))
+                .optional()?;
+            let raw = compressed.and_then(|raw| miniz_oxide::inflate::decompress_to_vec(&raw).ok());
+            if let Some(raw) = raw {
+                snippets.push((id, snippet_of(&raw)));
+            }
+        }
+
+        let tx = self.write()?;
+        {
+            let mut write = tx.prepare(
+                "UPDATE messages SET snippet = ?2 WHERE id = ?1 AND snippet = ''
+                 AND EXISTS (SELECT 1 FROM bodies WHERE message_id = ?1)",
+            )?;
+            for (id, snippet) in &snippets {
+                write.execute(params![id, snippet])?;
+            }
+        }
+        match ids.last() {
+            Some(last) if ids.len() == limit => {
+                tx.execute(
+                    "UPDATE settings SET value = ?2 WHERE name = ?1",
+                    params![SNIPPETS_OWED, last.to_string()],
+                )?;
+            }
+            _ => {
+                tx.execute("DELETE FROM settings WHERE name = ?1", [SNIPPETS_OWED])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Forgets every snippet and marks them owed, as in a store from before messages had one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn forget_snippets(&mut self) -> Result<()> {
+        self.conn.execute("UPDATE messages SET snippet = ''", [])?;
+        mark_snippets_owed(&self.conn)
+    }
+
     /// Stores the raw message compressed, indexes its readable text and lists its attachments.
     pub fn save_body(&mut self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mail_mime::parse(raw);
@@ -938,6 +1031,7 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             references: refs.split_whitespace().map(String::from).collect(),
             bulk: false,
         },
+        snippet: row.get(16)?,
     })
 }
 
@@ -946,22 +1040,16 @@ pub(crate) const SEEN: u8 = 1;
 /// line of the widest message list shows.
 pub const SNIPPET_CHARS: usize = 140;
 
-/// Fills the snippet of every message whose body was stored before messages had one (#252),
-/// decompressing and parsing one body at a time. A body that does not inflate keeps no snippet.
-pub(crate) fn backfill_snippets(tx: &Transaction) -> Result<()> {
-    let ids: Vec<u64> = tx
-        .prepare("SELECT m.id FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.snippet = ''")?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut read = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
-    let mut write = tx.prepare("UPDATE messages SET snippet = ?2 WHERE id = ?1")?;
-    for id in ids {
-        let compressed: Vec<u8> = read.query_row([id], |row| row.get(0))?;
-        let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&compressed) else {
-            continue;
-        };
-        write.execute(params![id, snippet(&mail_mime::parse(&raw).agent_text().text)])?;
-    }
+/// The `settings` row naming the message after which bodies stored before messages had a snippet
+/// (#252) may still lack one. Opening a store from before then adds it; filling the last of them
+/// removes it.
+const SNIPPETS_OWED: &str = "snippets_owed";
+
+pub(crate) fn mark_snippets_owed(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, '0')",
+        [SNIPPETS_OWED],
+    )?;
     Ok(())
 }
 
@@ -1176,6 +1264,17 @@ mod tests {
             )
             .unwrap();
         assert!(stored < raw.len() / 10, "{stored} of {}", raw.len());
+    }
+
+    #[test]
+    fn search_results_carry_the_stored_snippet() {
+        let (_dir, mut store, _, id) = store_with_one_message();
+        store.set_body(id, b"raw", "Noon works for me.").unwrap();
+        let found = store
+            .search(&engine::Query::parse("noon"), crate::Order::Newest, 10)
+            .unwrap();
+        let snippets: Vec<&str> = found.messages.iter().map(|m| m.snippet.as_str()).collect();
+        assert_eq!(snippets, ["Noon works for me."]);
     }
 
     #[test]
