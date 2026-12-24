@@ -48,6 +48,7 @@ pub(crate) const KEY_CONTEXT: &str = "Settings";
 const MIB: u64 = 1024 * 1024;
 /// How long the "Saved" stamp stays after a control saves.
 const SAVED_FOR: Duration = Duration::from_secs(2);
+const AGENT_CHANGES: &str = "What agents may change in this account's mail; they never delete mail. Changes are logged, and an agent can undo most of them, but not every move.";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
@@ -1061,7 +1062,11 @@ impl SettingsScreen {
                 .child(
                     Field::new("Changes")
                         .description(
-                            "What agents may change in this account's mail. Each change is logged and can be undone; agents never delete mail.",
+                            div()
+                                .id(("agents-changes", id.0))
+                                .aria_label(AGENT_CHANGES)
+                                .child(AGENT_CHANGES)
+                                .test_support(),
                         )
                         .control(v_flex().items_start().gap(cx.theme().spacing_tokens().xs).children(tools)),
                 )
