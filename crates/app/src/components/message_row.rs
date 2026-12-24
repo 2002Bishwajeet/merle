@@ -15,6 +15,9 @@ pub use engine::Density;
 /// The hover group of a message row, whose meta gives way to buttons.
 pub(crate) const ROW_GROUP: &str = "message-row";
 
+/// Marks a draft the server doesn't have.
+const KEPT_HERE: &str = "On this computer";
+
 /// A message in a list (docs/DESIGN.md, "List row"). Unread is shown by weight, ink and the
 /// unread dot in its own lane. A check covers the avatar (comfortable) or the dot (compact) once
 /// the row is checked, and every edge is drawn over the row, so no state moves the text.
@@ -26,6 +29,7 @@ pub struct MessageRow {
     subject: SharedString,
     snippet: SharedString,
     label: Option<SharedString>,
+    kept_here: bool,
     date: SharedString,
     unread: bool,
     flagged: bool,
@@ -52,6 +56,7 @@ impl MessageRow {
             subject: subject.into(),
             snippet: SharedString::default(),
             label: None,
+            kept_here: false,
             date: date.into(),
             unread: false,
             flagged: false,
@@ -87,6 +92,13 @@ impl MessageRow {
     /// A label chip at the end of a comfortable row's second line.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Whether only this computer has the draft: said by a chip in a comfortable row and a glyph
+    /// before a compact row's time.
+    pub fn kept_here(mut self, kept_here: bool) -> Self {
+        self.kept_here = kept_here;
         self
     }
 
@@ -168,12 +180,16 @@ impl MessageRow {
         let checked = if self.checked { "Selected, " } else { "" };
         let unread = if self.unread { "Unread, " } else { "" };
         let flagged = if self.flagged { "Flagged, " } else { "" };
+        let kept_here = match self.kept_here {
+            true => format!("{KEPT_HERE}, "),
+            false => String::new(),
+        };
         let count = match self.count {
             0 | 1 => String::new(),
             count => format!("{count} messages, "),
         };
         format!(
-            "{checked}{unread}{flagged}{}, {count}{}, {}",
+            "{checked}{unread}{flagged}{kept_here}{}, {count}{}, {}",
             self.sender, self.subject, self.date
         )
         .into()
@@ -289,6 +305,15 @@ impl MessageRow {
             .when(self.actions, |meta| {
                 meta.group_hover(ROW_GROUP, gpui_kit::Styled::invisible)
             })
+            .when(self.kept_here && self.density == Density::Compact, |meta| {
+                meta.child(
+                    div()
+                        .id("kept-here-glyph")
+                        .test_support()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(IconName::Monitor).xsmall()),
+                )
+            })
             .when(self.flagged, |meta| {
                 meta.child(
                     Icon::new(IconName::StarFill)
@@ -378,20 +403,22 @@ impl RenderOnce for MessageRow {
                         .child(self.snippet.clone()),
                 )
             });
-        let text: AnyElement =
-            match self.density {
-                Density::Comfortable => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .h(TextRole::List.line_height())
-                            .gap(space.md)
-                            .child(sender.flex_1())
-                            .child(self.meta(theme)),
-                    )
-                    .child(h_flex().gap(space.sm).child(summary).when_some(
-                        self.label.clone(),
+        let text: AnyElement = match self.density {
+            Density::Comfortable => v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .h(TextRole::List.line_height())
+                        .gap(space.md)
+                        .child(sender.flex_1())
+                        .child(self.meta(theme)),
+                )
+                .child(
+                    h_flex().gap(space.sm).child(summary).when_some(
+                        self.label
+                            .clone()
+                            .or_else(|| self.kept_here.then(|| KEPT_HERE.into())),
                         |line, label| {
                             line.child(
                                 h_flex()
@@ -407,22 +434,23 @@ impl RenderOnce for MessageRow {
                                     .child(label),
                             )
                         },
-                    ))
-                    .into_any_element(),
-                Density::Compact => h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space.sm)
-                    .child(
-                        sender
-                            .w(theme::sender_column_width())
-                            .max_w(theme::sender_column_max_width())
-                            .flex_shrink_0(),
-                    )
-                    .child(summary)
-                    .child(self.meta(theme))
-                    .into_any_element(),
-            };
+                    ),
+                )
+                .into_any_element(),
+            Density::Compact => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space.sm)
+                .child(
+                    sender
+                        .w(theme::sender_column_width())
+                        .max_w(theme::sender_column_max_width())
+                        .flex_shrink_0(),
+                )
+                .child(summary)
+                .child(self.meta(theme))
+                .into_any_element(),
+        };
 
         let radius = self.radius(theme);
         self.corners(h_flex(), radius)
@@ -481,6 +509,15 @@ mod tests {
         assert_eq!(
             row.accessibility_label(),
             "Flagged, Ada Lovelace, Invoice 7, 18:00"
+        );
+    }
+
+    #[test]
+    fn a_row_kept_here_says_so() {
+        let row = MessageRow::new("Ada Lovelace", "Invoice 7", "18:00").kept_here(true);
+        assert_eq!(
+            row.accessibility_label(),
+            "On this computer, Ada Lovelace, Invoice 7, 18:00"
         );
     }
 
