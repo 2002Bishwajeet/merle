@@ -15,6 +15,8 @@ pub mod demo;
 pub mod desktop;
 #[cfg(any(test, feature = "driver"))]
 pub mod driver;
+#[cfg(test)]
+mod fake_smtp;
 #[cfg(any(debug_assertions, test, feature = "driver"))]
 pub mod gallery;
 mod inbox;
