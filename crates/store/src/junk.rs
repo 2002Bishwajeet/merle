@@ -89,7 +89,8 @@ fn is_junk(tx: &Transaction, account: AccountId, message: MessageId) -> Result<b
         .query_row(
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages m JOIN mailbox_messages c ON c.message_id = m.id
-                 JOIN mailboxes b ON b.id = c.mailbox_id AND b.role = 'inbox' WHERE m.id = ?1 LIMIT 1"
+                 JOIN mailboxes b ON b.id = c.mailbox_id AND b.role = 'inbox' WHERE m.id = ?1
+                 ORDER BY c.uid DESC LIMIT 1"
             ),
             [message.0],
             stored_message,
@@ -145,7 +146,7 @@ fn move_to_junk(tx: &Transaction, account: AccountId, message: MessageId) -> Res
             "SELECT b.id, b.name, b.uid_validity, c.uid FROM mailbox_messages c
              JOIN mailboxes b ON b.id = c.mailbox_id
              WHERE c.message_id = ?1 AND b.role = 'inbox' AND c.uid IS NOT NULL
-             AND b.uid_validity IS NOT NULL",
+             AND b.uid_validity IS NOT NULL ORDER BY c.uid DESC LIMIT 1",
             [message.0],
             |row| {
                 let messages = Messages {

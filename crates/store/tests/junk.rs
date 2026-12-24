@@ -152,6 +152,17 @@ fn new_junk() -> Vec<u8> {
     raw("new", "deals@pills.example", "", PILLS)
 }
 
+/// Good mail its server calls junk.
+fn flagged(id: &str) -> Vec<u8> {
+    raw(id, "erin@example.com", "X-Spam-Status: Yes, score=9\r\n", LUNCH)
+}
+
+fn trust_server(store: &mut Store) {
+    let mut settings = store.settings().unwrap();
+    settings.junk.trust_server(ACCOUNT, true);
+    store.save_settings(&settings).unwrap();
+}
+
 #[tokio::test]
 async fn marking_junk_moves_mail_to_junk_and_undo_brings_it_back() {
     let (_, mut fixture) = stocked().await;
@@ -333,9 +344,7 @@ async fn filter_never_moves_mail_from_someone_the_user_wrote_to() {
     store
         .record_sent("<sent@example.com>", &[friend], std::time::SystemTime::now())
         .unwrap();
-    let mut settings = store.settings().unwrap();
-    settings.junk.trust_server(ACCOUNT, true);
-    store.save_settings(&settings).unwrap();
+    trust_server(store);
     let mail = raw("new", "deals@pills.example", "X-Spam-Flag: YES\r\n", PILLS);
     assert_eq!(arrives(&server, store, &mail).await, 0);
 }
@@ -356,12 +365,108 @@ async fn filter_switched_off_moves_nothing_now_or_once_switched_on() {
 
 #[tokio::test]
 async fn filter_leaves_the_mail_that_was_there_before_the_account_alone() {
+    let server = server();
+    server.deliver("INBOX", &flagged("old")).unwrap();
+    let mut store = open().store;
+    trust_server(&mut store);
+    sync(&server, &mut store).await;
+    let old = filter(&server, &mut store, ACCOUNT).await;
+    let new = arrives(&server, &mut store, &flagged("new")).await;
+    assert_eq!((old, new), (0, 1));
+}
+
+/// [`trained`], on a server that keeps a copy of all mail in "All Mail" too.
+async fn trained_with_all_mail() -> (FakeServer, common::Fixture) {
+    let (server, mut fixture) = trained().await;
+    server.add_mailbox("All Mail", None);
+    sync(&server, &mut fixture.store).await;
+    (server, fixture)
+}
+
+#[tokio::test]
+async fn filter_judges_new_mail_another_mailbox_stored_first() {
+    let (server, mut fixture) = trained_with_all_mail().await;
+    let store = &mut fixture.store;
+    server.deliver("All Mail", &new_junk()).unwrap();
+    sync(&server, store).await;
+    let before = filter(&server, store, ACCOUNT).await;
+    let moved = arrives(&server, store, &new_junk()).await;
+    let here = (count(store, "INBOX"), count(store, "Spam"));
+    assert_eq!((before, moved, here), (0, 1, (10, 11)));
+}
+
+#[tokio::test]
+async fn filter_trusts_headers_of_new_mail_another_mailbox_stored_first() {
+    let server = server();
+    server.add_mailbox("All Mail", None);
+    let mut store = open().store;
+    trust_server(&mut store);
+    sync(&server, &mut store).await;
+    server.deliver("All Mail", &flagged("new")).unwrap();
+    sync(&server, &mut store).await;
+    assert_eq!(arrives(&server, &mut store, &flagged("new")).await, 1);
+}
+
+#[tokio::test]
+async fn filter_moves_the_new_copy_of_junk_sent_again() {
+    let server = server();
+    server.deliver("INBOX", &flagged("again")).unwrap();
+    let mut store = open().store;
+    trust_server(&mut store);
+    sync(&server, &mut store).await;
+    let moved = arrives(&server, &mut store, &flagged("again")).await;
+    let left = store.uids(mailbox(&store, "INBOX")).unwrap();
+    assert_eq!((moved, left), (1, vec![Uid::new(1).unwrap()]));
+}
+
+#[tokio::test]
+async fn filter_leaves_mail_the_user_moved_to_the_inbox_there() {
+    let (server, mut fixture) = trained_with_all_mail().await;
+    let store = &mut fixture.store;
+    let uid = server.deliver("All Mail", &new_junk()).unwrap();
+    sync(&server, store).await;
+    let to_inbox = Action::Move {
+        messages: Messages {
+            mailbox: "All Mail".into(),
+            uid_validity: UidValidity::new(1).unwrap(),
+            uids: vec![uid],
+        },
+        to: "INBOX".into(),
+    };
+    store.queue(ACCOUNT, &to_inbox).unwrap();
+    sync(&server, store).await;
+    let moved = filter(&server, store, ACCOUNT).await;
+    assert_eq!((moved, count(store, "INBOX")), (0, 11));
+}
+
+#[tokio::test]
+async fn filter_leaves_new_copies_of_mail_marked_not_junk_alone() {
+    let (server, mut fixture) = trained_with_all_mail().await;
+    let store = &mut fixture.store;
+    let uid = server.deliver("All Mail", &new_junk()).unwrap();
+    sync(&server, store).await;
+    store
+        .queue(ACCOUNT, &mark("All Mail", [uid.get()], false))
+        .unwrap();
+    assert_eq!(arrives(&server, store, &new_junk()).await, 0);
+}
+
+#[tokio::test]
+async fn filter_leaves_new_copies_of_mail_it_judged_alone() {
     let (server, mut fixture) = stocked().await;
     let store = &mut fixture.store;
-    let mut settings = store.settings().unwrap();
-    settings.junk.trust_server(ACCOUNT, true);
-    store.save_settings(&settings).unwrap();
-    assert_eq!(filter(&server, store, ACCOUNT).await, 0);
+    let untrusted = arrives(&server, store, &flagged("a")).await;
+    trust_server(store);
+    assert_eq!((untrusted, arrives(&server, store, &flagged("a")).await), (0, 0));
+}
+
+#[tokio::test]
+async fn filter_leaves_mail_brought_back_from_junk_elsewhere_in_the_inbox() {
+    let (server, mut fixture) = trained().await;
+    let store = &mut fixture.store;
+    server.deliver("Spam", &new_junk()).unwrap();
+    sync(&server, store).await;
+    assert_eq!(arrives(&server, store, &new_junk()).await, 0);
 }
 
 #[tokio::test]
@@ -402,7 +507,6 @@ async fn filter_leaves_mail_read_meanwhile_in_the_inbox() {
 async fn trusted_headers_move_what_the_server_calls_junk_before_any_training() {
     let (server, mut fixture) = stocked().await;
     let store = &mut fixture.store;
-    let flagged = |id: &str| raw(id, "erin@example.com", "X-Spam-Status: Yes, score=9\r\n", LUNCH);
     let untrusted = arrives(&server, store, &flagged("a")).await;
     let mut settings = store.settings().unwrap();
     settings.junk.set_filter(ACCOUNT, false);
@@ -416,9 +520,7 @@ async fn trusted_headers_move_what_the_server_calls_junk_before_any_training() {
 async fn trusted_headers_that_say_no_keep_mail_the_filter_would_move() {
     let (server, mut fixture) = trained().await;
     let store = &mut fixture.store;
-    let mut settings = store.settings().unwrap();
-    settings.junk.trust_server(ACCOUNT, true);
-    store.save_settings(&settings).unwrap();
+    trust_server(store);
     let mail = raw("new", "deals@pills.example", "X-Spam-Flag: NO\r\n", PILLS);
     assert_eq!(arrives(&server, store, &mail).await, 0);
 }

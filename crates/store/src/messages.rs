@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::{
     Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
     MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
-    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody,
+    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -754,7 +754,7 @@ fn add_messages(
             ids.push(MessageId(id));
             continue;
         }
-        let id = match existing(tx, account, envelope)? {
+        let (id, settles_move) = match existing(tx, account, envelope)? {
             Some(id) => {
                 let placeholders = tx
                     .prepare_cached(
@@ -762,19 +762,15 @@ fn add_messages(
                          AND uid IS NULL",
                     )?
                     .execute(params![mailbox.0, id])?;
-                if placeholders > 0 {
-                    moved.push(message.uid);
-                }
-                id
+                (id, placeholders > 0)
             }
-            None => {
-                let id = new_message(tx, account, envelope)?;
-                if role == Some(MailboxRole::Inbox) && !message.flags.seen {
-                    junk_due(tx, mailbox, message.uid, id)?;
-                }
-                id
-            }
+            None => (new_message(tx, account, envelope)?, false),
         };
+        if settles_move {
+            moved.push(message.uid);
+        } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
+            junk_due(tx, mailbox, message.uid, id)?;
+        }
         contacts::record_envelope(tx, role, envelope)?;
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
@@ -782,15 +778,36 @@ fn add_messages(
     Ok((ids, moved))
 }
 
-/// Leaves the message just stored as `uid` in the Inbox `mailbox` for the junk filter, unless it
-/// is history: mail that was there before the account was.
+/// Leaves the message arriving as `uid` in the Inbox `mailbox` for the junk filter, unless it is
+/// history, mail that was there before the account was, or was judged already: by the filter, by
+/// the user, or by whoever filed it in Junk.
 fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
+    if in_junk(tx, id)? {
+        return Ok(());
+    }
     tx.prepare_cached(
-        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM mailboxes
-         WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
+        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND junk_due IS NULL
+         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1)
+         AND EXISTS (SELECT 1 FROM mailboxes
+             WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
     )?
     .execute(params![id, mailbox.0, uid.get()])?;
     Ok(())
+}
+
+fn in_junk(tx: &Transaction, id: u64) -> Result<bool> {
+    let mut mailboxes = tx.prepare_cached(
+        "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE c.message_id = ?1",
+    )?;
+    let mut rows = mailboxes.query([id])?;
+    while let Some(row) = rows.next()? {
+        let (name, role): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if holds_junk(&name, role.as_deref().and_then(parse_role)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Stores `message` in `mailbox` as a message of its own, even when the account has another with

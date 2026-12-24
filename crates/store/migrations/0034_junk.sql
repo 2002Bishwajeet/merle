@@ -1,5 +1,6 @@
--- The junk filter (#164). `junk_due`: new Inbox mail the filter has yet to judge.
-ALTER TABLE messages ADD COLUMN junk_due INTEGER NOT NULL DEFAULT 0;
+-- The junk filter (#164). `junk_due`: 1 for new Inbox mail the filter has yet to
+-- judge, 0 once it was, NULL for mail that never was the filter's to judge.
+ALTER TABLE messages ADD COLUMN junk_due INTEGER;
 CREATE INDEX messages_junk_due ON messages (account_id) WHERE junk_due;
 
 -- What the filter learned per account: in how many junk and good messages it saw each word. The
