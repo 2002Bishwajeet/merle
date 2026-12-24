@@ -154,7 +154,8 @@ mailboxes agents see, and never into Junk or Trash. `trash` moves messages to th
 Trash, and a message already there stays. Agents never delete: no tool expunges or sets
 `\Deleted`. Only `\Seen`, `\Flagged` and user keywords change; a keyword is an IMAP atom of at most
 64 characters, and system flags, junk keywords (`$Junk`, `$NotJunk`, `Junk`, `NonJunk`,
-`NotJunk`, `$Phishing`) and `$Snoozed` are refused.
+`NotJunk`, `$Phishing`), `$Snoozed` and the categories' keywords (`$RM-Promotions` and the like) are
+refused.
 
 Each agent (by the client's name) may make 20 changes a minute and 500 a day, apart from the
 draft and send limits. Every change is kept in the action log with each message's mailbox, read

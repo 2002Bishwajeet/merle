@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use mail_parser::{Message, MessageParser, MessagePart};
 
 use crate::{
-    Address, BodyPart, Envelope, Error, FlagUpdate, Flags, IdleEvent, ImapSession, Mailbox, MailboxRole,
-    MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section, StoreMode,
-    SyncState, Uid, UidRange, UidValidity, header_fields, sent_in_bulk,
+    Address, BodyPart, Envelope, Error, FlagUpdate, Flags, HeaderMarks, IdleEvent, ImapSession, Mailbox,
+    MailboxRole, MessageStructure, MessageSummary, ModSeq, PartBytes, Query, Result, Searchable, Section,
+    StoreMode, SyncState, Uid, UidRange, UidValidity, header_fields,
 };
 
 const DELIMITER: char = '/';
@@ -947,7 +947,7 @@ fn parse_envelope(raw: &[u8]) -> Envelope {
         message_id: header("Message-ID").map(|v| bare_id(&v)),
         in_reply_to: header("In-Reply-To").map(|v| bare_id(&v)),
         references: header("References").map_or_default(|v| v.split_whitespace().map(bare_id).collect()),
-        bulk: sent_in_bulk(&headers),
+        marks: HeaderMarks::of(&headers),
     }
 }
 
@@ -1330,7 +1330,7 @@ Hello.\r\n";
             message_id: Some("1@example.org".into()),
             in_reply_to: Some("0@example.org".into()),
             references: vec!["a@example.org".into(), "0@example.org".into()],
-            bulk: false,
+            marks: HeaderMarks::default(),
         };
         assert_eq!(
             summaries.iter().map(|s| &s.envelope).collect::<Vec<_>>(),

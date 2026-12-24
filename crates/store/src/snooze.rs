@@ -18,7 +18,7 @@ use crate::{Result, Store};
 const COPY_COLUMNS: &str = "b.account_id, b.name, b.uid_validity, c.uid, b.keywords";
 
 /// A copy whose snooze changes, for the server to hear about.
-struct Copy {
+pub(crate) struct Copy {
     account: AccountId,
     mailbox: String,
     uid_validity: Option<u32>,
@@ -138,7 +138,7 @@ fn snoozed_keyword() -> Flags {
 
 /// The snoozed copies matching `filter`, over `snoozed s`, `mailbox_messages c` and `messages m`
 /// (`s` joined on the left, so `filter` may name copies not snoozed yet).
-fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> Result<Vec<Copy>> {
+pub(crate) fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> Result<Vec<Copy>> {
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT {COPY_COLUMNS} FROM mailbox_messages c
          JOIN messages m ON m.id = c.message_id JOIN mailboxes b ON b.id = c.mailbox_id
@@ -161,7 +161,12 @@ fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> R
 /// mailbox. Copies still being moved, with no UID yet, are left out, and so are copies in
 /// mailboxes that don't keep keywords when `flags` has some. Returns the accounts with changes
 /// queued.
-fn tell_server(tx: &Transaction, copies: &[Copy], mode: StoreMode, flags: &Flags) -> Result<Vec<AccountId>> {
+pub(crate) fn tell_server(
+    tx: &Transaction,
+    copies: &[Copy],
+    mode: StoreMode,
+    flags: &Flags,
+) -> Result<Vec<AccountId>> {
     let mut batches: BTreeMap<(u64, String), (UidValidity, Vec<Uid>)> = BTreeMap::new();
     for copy in copies
         .iter()

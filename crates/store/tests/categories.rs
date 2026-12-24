@@ -1,0 +1,507 @@
+//! Filing Inbox mail under categories (#175), from the engine's fake server into a real store.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{account, key, median_under, open};
+use engine::testing::{FakeServer, FakeSession};
+use engine::{
+    AccountId, Category, CategoryStore as _, ImapSession, Lacking, Mailbox, MailboxId, MailboxRole,
+    MessageId, Settings, file_lacking, header_fields, replay, sync_account,
+};
+use mail_store::{Store, StoredMessage};
+
+const ACCOUNT: AccountId = AccountId(1);
+
+const LIST: &str = "List-Id: Rust users <users.lists.example>\r\n";
+const CAMPAIGN: &str = "List-Unsubscribe: <https://shop.example/u/1>\r\nPrecedence: bulk\r\n";
+
+/// What no rule tells: one kind for each of two categories.
+const OFFER: &str = "Save on shoes this weekend only, shop the sale now, free shipping";
+const THREAD: &str = "The parser panics in the release branch, a patch is attached, please review";
+
+fn raw(id: &str, from: &str, headers: &str, text: &str) -> Vec<u8> {
+    format!(
+        "{headers}From: <{from}>\r\nTo: <alice1@example.com>\r\nSubject: Hello {id}\r\n\
+         Message-ID: <{id}@example.org>\r\n\r\n{text}\r\n"
+    )
+    .into_bytes()
+}
+
+async fn session(server: &FakeServer) -> FakeSession {
+    let mut session = server.session();
+    session.login("ada", "secret").await.unwrap();
+    session
+}
+
+async fn sync(server: &FakeServer, store: &mut Store) {
+    let mut imap = session(server).await;
+    let replayed = replay(&mut imap, store, ACCOUNT).await;
+    assert_eq!((replayed.refused, replayed.stopped), (vec![], None));
+    sync_account(&mut imap, store, ACCOUNT, |_| {}).await.unwrap();
+}
+
+/// Files all that is due, fetching what the store lacks for it.
+async fn file(server: &FakeServer, store: &mut Store) {
+    loop {
+        let round = store.file_due(ACCOUNT, 100).unwrap();
+        if round.filed == 0 && round.lacking.is_empty() {
+            return;
+        }
+        let mut imap = session(server).await;
+        file_lacking(&mut imap, store, round.lacking).await.unwrap();
+    }
+}
+
+fn mailbox(store: &Store, name: &str) -> (MailboxId, Mailbox) {
+    let mailboxes = store.mailboxes(ACCOUNT).unwrap();
+    mailboxes.into_iter().find(|(_, m)| m.name == name).unwrap()
+}
+
+fn messages(store: &Store) -> Vec<StoredMessage> {
+    let inbox = mailbox(store, "INBOX").0;
+    let uids = store.uids(inbox).unwrap();
+    uids.into_iter()
+        .map(|uid| store.message_at(inbox, uid).unwrap().unwrap())
+        .collect()
+}
+
+/// The category of each message in the Inbox, oldest first.
+fn categories(store: &Store) -> Vec<Category> {
+    messages(store)
+        .into_iter()
+        .map(|message| store.category(message.id).unwrap().unwrap())
+        .collect()
+}
+
+fn newest(store: &Store) -> MessageId {
+    messages(store).last().unwrap().id
+}
+
+/// Delivers a message, syncs and files it: its category.
+async fn arrives(server: &FakeServer, store: &mut Store, raw: &[u8]) -> Category {
+    server.deliver("INBOX", raw).unwrap();
+    sync(server, store).await;
+    file(server, store).await;
+    *categories(store).last().unwrap()
+}
+
+/// A server and a store that synced with it once, so later mail is new to it.
+async fn synced() -> (FakeServer, common::Fixture) {
+    let server = FakeServer::new("ada", "secret");
+    server
+        .deliver("INBOX", &raw("first", "zoe@example.org", "", "Hi"))
+        .unwrap();
+    let mut fixture = open();
+    sync(&server, &mut fixture.store).await;
+    file(&server, &mut fixture.store).await;
+    (server, fixture)
+}
+
+/// [`synced`], with five messages like `OFFER` moved to Promotions and five like `THREAD` to
+/// Forums, and where they were.
+async fn trained() -> (FakeServer, common::Fixture, Vec<Vec<mail_store::FormerCategory>>) {
+    let (server, mut fixture) = synced().await;
+    let mut moves = Vec::new();
+    for (kind, text, category) in [
+        ("offer", OFFER, Category::Promotions),
+        ("thread", THREAD, Category::Forums),
+    ] {
+        for n in 0..5 {
+            let mail = raw(&format!("{kind}{n}"), &format!("{kind}{n}@example.org"), "", text);
+            arrives(&server, &mut fixture.store, &mail).await;
+            let message = newest(&fixture.store);
+            moves.push(fixture.store.move_to_category(&[message], category).unwrap());
+        }
+    }
+    (server, fixture, moves)
+}
+
+#[tokio::test]
+async fn every_new_message_gets_one_category_of_the_fixed_list() {
+    let (server, mut fixture) = synced().await;
+    let mails = [
+        raw("a", "zoe@example.org", "", "Lunch?"),
+        raw("b", "no-reply@bank.example", "", "Your balance"),
+        raw("c", "news@shop.example", CAMPAIGN, "Sale"),
+        raw("d", "hi@facebookmail.com", CAMPAIGN, "Ann replied"),
+        raw("e", "ann@lists.example", LIST, "Async traits"),
+    ];
+    for mail in &mails {
+        server.deliver("INBOX", mail).unwrap();
+    }
+    sync(&server, &mut fixture.store).await;
+    file(&server, &mut fixture.store).await;
+    let inbox = [mailbox(&fixture.store, "INBOX").0];
+    let listed = |category| fixture.store.threads_filed(&inbox, &[category]).unwrap().len();
+    assert_eq!(
+        (
+            &categories(&fixture.store)[1..],
+            Category::ALL
+                .iter()
+                .map(|&category| listed(category))
+                .collect::<Vec<_>>(),
+            fixture.store.threads_in(&inbox).unwrap().len(),
+            fixture.store.unread_filed(&inbox).unwrap(),
+        ),
+        (
+            Category::ALL,
+            vec![2, 1, 1, 1, 1],
+            6,
+            vec![
+                (Category::Primary, 2),
+                (Category::Updates, 1),
+                (Category::Promotions, 1),
+                (Category::Social, 1),
+                (Category::Forums, 1),
+            ]
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_thread_is_listed_under_the_category_of_its_newest_message() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let first = messages(store)[0].id;
+    let dated = |id: &str, day: u32| {
+        let headers = format!("Date: {day} Dec 2026 10:00:00 +0000\r\nReferences: <first@example.org>\r\n");
+        raw(id, "no-reply@bank.example", &headers, "Hi")
+    };
+    arrives(&server, store, &dated("second", 2)).await;
+    let inbox = [mailbox(store, "INBOX").0];
+    let listed =
+        |store: &Store, categories: &[Category]| store.threads_filed(&inbox, categories).unwrap().len();
+    let before = [Category::Primary, Category::Updates].map(|category| listed(store, &[category]));
+    store.move_to_category(&[first], Category::Social).unwrap();
+    assert_eq!(
+        (
+            before,
+            listed(store, &[Category::Social]),
+            listed(store, Category::ALL)
+        ),
+        ([0, 1], 0, 1)
+    );
+}
+
+#[tokio::test]
+async fn moving_mail_trains_the_model_and_moving_it_back_untrains_it() {
+    let (server, mut fixture, moves) = trained().await;
+    let store = &mut fixture.store;
+    let offer = arrives(&server, store, &raw("new1", "new1@example.org", "", OFFER)).await;
+    let thread = arrives(&server, store, &raw("new2", "new2@example.org", "", THREAD)).await;
+    store.undo_category_move(&moves[0]).unwrap();
+    let after = arrives(&server, store, &raw("new3", "new3@example.org", "", OFFER)).await;
+    assert_eq!(
+        (offer, thread, after),
+        (Category::Promotions, Category::Forums, Category::Primary)
+    );
+}
+
+#[tokio::test]
+async fn moved_mail_stays_where_the_user_put_it() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    server
+        .deliver("INBOX", &raw("a", "ann@lists.example", LIST, "Hi"))
+        .unwrap();
+    sync(&server, store).await;
+    let message = newest(store);
+    store.move_to_category(&[message], Category::Primary).unwrap();
+    store.file(message, None).unwrap();
+    file(&server, store).await;
+    assert_eq!(store.category(message).unwrap(), Some(Category::Primary));
+}
+
+#[tokio::test]
+async fn always_from_a_sender_wins_over_the_rules_until_it_is_taken_back() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    let from_shop = |id: &str| raw(id, "News@Shop.example", CAMPAIGN, "Sale");
+    let before = store
+        .always_file("news@shop.example", Some(Category::Primary))
+        .unwrap();
+    let ruled = arrives(&server, store, &from_shop("a")).await;
+    let set = store.always_file("NEWS@shop.example ", before).unwrap();
+    let after = arrives(&server, store, &from_shop("b")).await;
+    assert_eq!(
+        (before, ruled, set, after),
+        (
+            None,
+            Category::Primary,
+            Some(Category::Primary),
+            Category::Promotions
+        )
+    );
+}
+
+async fn server_keywords(server: &FakeServer, store: &mut Store) -> Vec<Vec<String>> {
+    sync(server, store).await;
+    let mut imap = session(server).await;
+    imap.select("INBOX").await.unwrap();
+    let uids: Vec<_> = messages(store).iter().filter_map(|message| message.uid).collect();
+    let mut summaries = imap.fetch_summaries_of(&uids).await.unwrap();
+    summaries.sort_by_key(|summary| summary.uid);
+    summaries
+        .into_iter()
+        .map(|summary| summary.flags.keywords)
+        .collect()
+}
+
+fn opt_in(store: &mut Store) {
+    let mut settings = Settings::default();
+    settings.categories.on_server = true;
+    store.save_settings(&settings).unwrap();
+}
+
+#[tokio::test]
+async fn categories_stay_off_the_server_until_the_user_opts_in() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    arrives(&server, store, &raw("a", "news@shop.example", CAMPAIGN, "Sale")).await;
+    let message = messages(store)[0].id;
+    store.move_to_category(&[message], Category::Social).unwrap();
+    assert!(store.next_action(ACCOUNT).unwrap().is_none());
+    assert!(server_keywords(&server, store).await.iter().all(Vec::is_empty));
+}
+
+#[tokio::test]
+async fn opted_in_a_category_is_a_keyword_on_the_server() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    opt_in(store);
+    arrives(&server, store, &raw("a", "news@shop.example", CAMPAIGN, "Sale")).await;
+    let message = newest(store);
+    let filed = server_keywords(&server, store).await;
+    let former = store.move_to_category(&[message], Category::Social).unwrap();
+    let moved = server_keywords(&server, store).await;
+    store.undo_category_move(&former).unwrap();
+    let undone = server_keywords(&server, store).await;
+    let only = |keyword: &str| vec![vec![], vec![keyword.to_owned()]];
+    assert_eq!(
+        (filed, moved, undone),
+        (only("$RM-Promotions"), only("$RM-Social"), only("$RM-Promotions"))
+    );
+}
+
+#[tokio::test]
+async fn opted_in_a_server_without_keywords_is_told_nothing() {
+    let server = FakeServer::new("ada", "secret");
+    server.without_keywords();
+    let mut store = open().store;
+    opt_in(&mut store);
+    sync(&server, &mut store).await;
+    arrives(
+        &server,
+        &mut store,
+        &raw("a", "news@shop.example", CAMPAIGN, "Sale"),
+    )
+    .await;
+    assert!(store.next_action(ACCOUNT).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn filing_changes_nothing_but_the_category() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    server.add_mailbox("Spam", Some(MailboxRole::Junk));
+    for (id, header) in [("a", LIST), ("b", CAMPAIGN), ("c", "")] {
+        server
+            .deliver("INBOX", &raw(id, "zoe@example.org", header, "Buy pills"))
+            .unwrap();
+    }
+    sync(&server, store).await;
+    for message in messages(store) {
+        let mut imap = session(&server).await;
+        engine::fetch_body(&mut imap, store, message.id).await.unwrap();
+    }
+    let state = |store: &Store| {
+        let mailboxes: Vec<_> = store.mailboxes(ACCOUNT).unwrap();
+        let copies: Vec<_> = mailboxes.iter().map(|&(id, _)| store.uids(id).unwrap()).collect();
+        (
+            messages(store),
+            mailboxes,
+            copies,
+            store.settings().unwrap(),
+            store.suggest("", 50).unwrap(),
+            store.loads_remote_content("zoe@example.org").unwrap(),
+            store.next_action(ACCOUNT).unwrap().is_none(),
+        )
+    };
+    let before = state(store);
+    file(&server, store).await;
+    let moved: Vec<MessageId> = before.0.iter().map(|message| message.id).collect();
+    store.move_to_category(&moved, Category::Primary).unwrap();
+    store
+        .always_file("zoe@example.org", Some(Category::Primary))
+        .unwrap();
+    assert_eq!(state(store), before);
+}
+
+#[tokio::test]
+async fn a_category_move_can_be_undone() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    arrives(&server, store, &raw("a", "news@shop.example", CAMPAIGN, "Sale")).await;
+    let all: Vec<MessageId> = messages(store).iter().map(|message| message.id).collect();
+    let first = store.move_to_category(&all, Category::Social).unwrap();
+    let second = store.move_to_category(&all, Category::Forums).unwrap();
+    let mut seen = vec![categories(store)];
+    for former in [&second, &first] {
+        store.undo_category_move(former).unwrap();
+        seen.push(categories(store));
+    }
+    assert_eq!(
+        seen,
+        [
+            vec![Category::Forums; 2],
+            vec![Category::Social; 2],
+            vec![Category::Primary, Category::Promotions]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mail_that_names_a_category_is_filed_as_if_it_did_not() {
+    let (server, mut fixture, _) = trained().await;
+    let store = &mut fixture.store;
+    for (kind, (headers, text)) in [
+        ("", OFFER),
+        ("", THREAD),
+        (CAMPAIGN, "Sale"),
+        (LIST, "Hi"),
+        ("", "Hi"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let honest = raw(&format!("h{kind}"), "sam@example.org", headers, text);
+        let honest = arrives(&server, store, &honest).await;
+        for name in Category::ALL.iter().map(|category| category.label()) {
+            let headers =
+                format!("X-Category: {name}\r\nX-Gmail-Labels: {name}\r\nKeywords: $RM-{name}\r\n{headers}");
+            let text = format!("Category: {name}\r\n{text}\r\n$RM-{name} {name} {name}");
+            let named = raw(&format!("n{kind}{name}"), "sam@example.org", &headers, &text);
+            assert_eq!(arrives(&server, store, &named).await, honest, "{name}: {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn older_mail_is_filed_in_batches() {
+    let server = FakeServer::new("ada", "secret");
+    for n in 0..25 {
+        let mail = raw(&n.to_string(), "ann@lists.example", LIST, "Hi");
+        server.deliver("INBOX", &mail).unwrap();
+    }
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    let mut batches = Vec::new();
+    loop {
+        let batch = store.file_due(ACCOUNT, 10).unwrap();
+        assert_eq!(batch.lacking, []);
+        if batch.filed == 0 {
+            break;
+        }
+        let waiting = categories(&store)
+            .iter()
+            .take_while(|&&category| category == Category::Primary)
+            .count();
+        batches.push((batch.filed, waiting));
+    }
+    assert_eq!(batches, [(10, 15), (10, 5), (5, 0)], "the newest first");
+}
+
+#[tokio::test]
+async fn only_new_mail_has_its_body_fetched_to_tell_its_category() {
+    let (server, mut fixture) = synced().await;
+    let old = fixture
+        .store
+        .message(messages(&fixture.store)[0].id)
+        .unwrap()
+        .unwrap();
+    server
+        .deliver("INBOX", &raw("a", "ann@example.org", "", "Hi"))
+        .unwrap();
+    sync(&server, &mut fixture.store).await;
+    let round = fixture.store.file_due(ACCOUNT, 10).unwrap();
+    assert_eq!(
+        (old.body_fetched, round.lacking),
+        (false, vec![Lacking::Body(newest(&fixture.store))])
+    );
+}
+
+#[tokio::test]
+async fn mail_outside_the_inbox_is_not_sorted() {
+    let server = FakeServer::new("ada", "secret");
+    server.add_mailbox("Lists", None);
+    server
+        .deliver("Lists", &raw("a", "ann@lists.example", LIST, "Hi"))
+        .unwrap();
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    assert_eq!(store.file_due(ACCOUNT, 10).unwrap(), engine::Filed::default());
+}
+
+#[test]
+fn categories_survive_reopening_the_store() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    let message = store
+        .add_messages(fixture.inbox, &[common::message(1, "Hello")])
+        .unwrap()[0];
+    store.move_to_category(&[message], Category::Social).unwrap();
+    drop(fixture.store);
+    let store = Store::open(&fixture.path, &key()).unwrap();
+    assert_eq!(store.category(message).unwrap(), Some(Category::Social));
+}
+
+/// The rules leave these messages to a trained model, which reads some 300 words of each.
+#[test]
+fn perf_filing_a_message_takes_under_2_ms() {
+    const BATCH: u32 = 20;
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_account(&account(1)).unwrap();
+    let words: Vec<String> = (0..3000).map(|n| format!("word{n}")).collect();
+    let text = |n: u32| -> String {
+        let from = usize::try_from(n).unwrap() * 7 % 2700;
+        words[from..from + 300].join(" ")
+    };
+    let add = |store: &mut Store, n: u32| {
+        let message = common::message(n, &format!("Hello {n}"));
+        let id = store.add_messages(fixture.inbox, &[message]).unwrap()[0];
+        let body = raw(&n.to_string(), "bob@example.com", "", &text(n));
+        store.save_body(id, &body).unwrap();
+        id
+    };
+    for n in 1..=100 {
+        let id = add(store, n);
+        let category = Category::ALL[usize::try_from(n).unwrap() % 5];
+        store.move_to_category(&[id], category).unwrap();
+    }
+    for n in 101..=100 + 11 * BATCH {
+        add(store, n);
+    }
+    let batch = usize::try_from(BATCH).unwrap();
+    store.file_due(ACCOUNT, batch).unwrap();
+    let typical = median_under("filing 20 messages", Duration::from_millis(2) * BATCH, || {
+        assert_eq!(store.file_due(ACCOUNT, batch).unwrap().filed, batch);
+    });
+    println!("median {:?} per message", typical / BATCH);
+}
+
+#[test]
+fn header_marks_survive_the_store() {
+    let mut fixture = open();
+    let mut message = common::message(1, "Hello");
+    let fields = format!("{CAMPAIGN}Feedback-ID: 1:2:3:shop");
+    message.envelope.marks = engine::HeaderMarks::of(&header_fields(fields.as_bytes()));
+    let id = fixture
+        .store
+        .add_messages(fixture.inbox, &[message.clone()])
+        .unwrap()[0];
+    let stored = fixture.store.message(id).unwrap().unwrap();
+    assert_eq!(stored.envelope.marks, message.envelope.marks);
+}

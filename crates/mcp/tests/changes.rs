@@ -760,6 +760,7 @@ async fn system_flags_are_refused_as_keywords() {
         ("add_keyword", "\\Seen"),
         ("remove_keyword", "\\Flagged"),
         ("add_keyword", "$Junk"),
+        ("remove_keyword", "$rm-promotions"),
         ("add_keyword", "two words"),
     ] {
         reasons.push(reason(
@@ -773,6 +774,7 @@ async fn system_flags_are_refused_as_keywords() {
                 "system_flag".to_owned(),
                 "system_flag".to_owned(),
                 "system_flag".to_owned(),
+                "reserved_keyword".to_owned(),
                 "reserved_keyword".to_owned(),
                 "bad_keyword".to_owned()
             ],

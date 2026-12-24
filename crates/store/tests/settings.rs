@@ -2,9 +2,9 @@ mod common;
 
 use common::{Fixture, account, message, open};
 use engine::{
-    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, DEFAULT_LIST_WIDTH, Density, Junk,
-    KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess, Messages, Settings, SyncState,
-    ToolAccess, Uid, UidValidity, UpdateChannel,
+    Accent, Acceptance, AccountId, Action, AgentTool, Agents, Appearance, Categories, Category,
+    DEFAULT_LIST_WIDTH, Density, Junk, KeyOrigin, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Mailbox, MailboxAccess,
+    Messages, Settings, SyncState, ToolAccess, Uid, UidValidity, UpdateChannel,
 };
 use mail_store::{KeptKey, Store};
 
@@ -23,6 +23,11 @@ fn changed() -> Settings {
         junk: Junk {
             unfiltered_accounts: vec![AccountId(1)],
             trusting_accounts: vec![AccountId(2)],
+        },
+        categories: Categories {
+            off: vec![Category::Social],
+            names: vec![(Category::Forums, "Lists".into())],
+            on_server: true,
         },
         agents: Agents {
             enabled: true,
@@ -57,6 +62,32 @@ fn settings_survive_reopening_the_store() {
     drop(fixture.store);
     let store = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(store.settings().unwrap(), changed());
+}
+
+#[test]
+fn category_names_and_the_ones_turned_off_are_kept() {
+    let mut fixture = open();
+    let mut settings = Settings::default();
+    settings.categories.turn_on(Category::Social, false);
+    settings.categories.rename(Category::Forums, "Lists");
+    settings.categories.rename(Category::Updates, "News");
+    fixture.store.save_settings(&settings).unwrap();
+    settings.categories.rename(Category::Updates, "");
+    fixture.store.save_settings(&settings).unwrap();
+    drop(fixture.store);
+    let store = Store::open(&fixture.path, &common::key()).unwrap();
+    let kept = store.settings().unwrap().categories;
+    assert_eq!(kept, settings.categories);
+    assert_eq!(
+        (
+            kept.is_on(Category::Social),
+            Category::ALL
+                .iter()
+                .map(|&category| kept.name(category))
+                .collect::<Vec<_>>()
+        ),
+        (false, vec!["Primary", "Updates", "Promotions", "Social", "Lists"])
+    );
 }
 
 #[test]

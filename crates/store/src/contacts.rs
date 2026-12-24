@@ -185,7 +185,7 @@ pub(crate) fn record_envelope(
         _ => {
             if first_count(tx, Direction::Received, message_id, envelope)? {
                 for sender in &envelope.from {
-                    let bulk = envelope.bulk || is_automated(sender);
+                    let bulk = envelope.marks.sent_in_bulk() || is_automated(sender);
                     record(tx, sender, Direction::Received, at, bulk)?;
                 }
             }
@@ -795,7 +795,7 @@ mod tests {
         let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
         let me = person("", "me@example.com");
         let mut list = message(1, person("", "x-list@example.com"), vec![me.clone()], 10);
-        list.envelope.bulk = true;
+        list.envelope.marks.unsubscribe = true;
         let no_reply = message(2, person("X Robot", "no-reply@example.com"), vec![me.clone()], 10);
         let person_mail = message(3, person("", "x-person@example.com"), vec![me], 10);
         store.add_messages(inbox, &[list, no_reply, person_mail]).unwrap();
@@ -819,7 +819,7 @@ mod tests {
         let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
         let me = person("", "me@example.com");
         let mut list = message(1, person("", "ann@example.com"), vec![me.clone()], 10);
-        list.envelope.bulk = true;
+        list.envelope.marks.unsubscribe = true;
         let personal = message(2, person("", "ann@example.com"), vec![me], 20);
         store.add_messages(inbox, &[list, personal]).unwrap();
         assert_eq!(emails(store.suggest("ann", 5).unwrap()), ["ann@example.com"]);
