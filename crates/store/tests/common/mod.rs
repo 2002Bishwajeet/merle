@@ -1,10 +1,11 @@
 #![allow(dead_code)] // guard: each test binary uses a different subset of these helpers
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use engine::{
     Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxId, MailboxRole,
-    MessageSummary, Query, TlsMode, Uid,
+    MessageSummary, Protocol, Query, TlsMode, Uid,
 };
 use mail_store::{Key, Order, Store, StoredMessage};
 use tempfile::TempDir;
@@ -24,6 +25,7 @@ pub fn account(id: u64) -> Account {
     Account {
         id: AccountId(id),
         name: None,
+        protocol: Protocol::Imap,
         host: "127.0.0.1".into(),
         port: 3143,
         tls: TlsMode::Plain,
@@ -35,6 +37,7 @@ pub fn account(id: u64) -> Account {
             reply_to: None,
             signature: String::new(),
         }),
+        oauth: None,
     }
 }
 
@@ -100,4 +103,26 @@ pub fn summary(stored: &StoredMessage) -> MessageSummary {
         envelope: stored.envelope.clone(),
         modseq: stored.modseq,
     }
+}
+
+/// The median of nine timed runs of `f`, after one run to warm the page cache: one slow run on a
+/// shared CI runner doesn't move it.
+pub fn median<T>(mut f: impl FnMut() -> T) -> Duration {
+    std::hint::black_box(f());
+    let mut times: Vec<Duration> = (0..9)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(f());
+            start.elapsed()
+        })
+        .collect();
+    times.sort_unstable();
+    times[times.len() / 2]
+}
+
+/// The [`median`] of `f`, failing when it is over `budget`.
+pub fn median_under<T>(label: &str, budget: Duration, f: impl FnMut() -> T) -> Duration {
+    let typical = median(f);
+    assert!(typical < budget, "median {label}: {typical:?}, budget {budget:?}");
+    typical
 }

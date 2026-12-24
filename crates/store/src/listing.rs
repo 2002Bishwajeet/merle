@@ -10,6 +10,11 @@ use crate::{Result, Store};
 pub(crate) const SNOOZED: &str =
     "EXISTS (SELECT 1 FROM snoozed s WHERE s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id)";
 
+/// A mailbox's threads in [`Store::threads_in`] order, with what orders them, from the
+/// `mailbox_threads_newest` index alone.
+const NEWEST_THREADS: &str = "SELECT thread_id, newest_date, newest_id FROM mailbox_threads
+     WHERE mailbox_id = ?1 ORDER BY newest_date DESC, newest_id DESC";
+
 /// A thread as one mailbox lists it: its newest message there, and what its messages there are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
@@ -28,6 +33,22 @@ pub struct ThreadRow {
     pub unread: bool,
     /// Whether any of them is flagged.
     pub flagged: bool,
+    /// The start of the newest message's text, empty until its body is stored.
+    pub snippet: String,
+}
+
+/// The query behind [`Store::rows`] for a page of `threads` threads.
+fn rows_sql(threads: usize) -> String {
+    let placeholders = vec!["?"; threads].join(", ");
+    // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
+    // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
+    format!(
+        "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
+         count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0), m.snippet
+         FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+         WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
+         GROUP BY m.thread_id"
+    )
 }
 
 impl Store {
@@ -40,19 +61,32 @@ impl Store {
 
     /// The threads with a message in any of `mailboxes` that isn't snoozed, each with the mailbox
     /// it is listed in, newest first by their newest message there, as one list; undated messages
-    /// sort last.
+    /// sort last, and a thread as new in two mailboxes comes first in the higher mailbox id.
     pub fn threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<(MailboxId, ThreadId)>> {
-        let placeholders = vec!["?"; mailboxes.len()].join(", ");
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.mailbox_id, m.thread_id FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id IN ({placeholders}) AND NOT {SNOOZED} GROUP BY c.mailbox_id, m.thread_id
-             ORDER BY max(coalesce(m.date, -1)) DESC, max(m.id) DESC"
-        ))?;
-        let rows = stmt.query_map(
-            params_from_iter(mailboxes.iter().map(|mailbox| mailbox.0)),
-            |row| Ok((MailboxId(row.get(0)?), ThreadId(row.get(1)?))),
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut stmt = self.conn.prepare_cached(NEWEST_THREADS)?;
+        // One mailbox comes in order from the index: reading only the ids keeps a 60,000-message
+        // inbox within 10 ms.
+        if let [mailbox] = *mailboxes {
+            let mut rows = stmt.query([mailbox.0])?;
+            let mut threads = Vec::new();
+            while let Some(row) = rows.next()? {
+                threads.push((mailbox, ThreadId(row.get(0)?)));
+            }
+            return Ok(threads);
+        }
+        let mut listed = Vec::new();
+        for (i, &mailbox) in mailboxes.iter().enumerate() {
+            if mailboxes[..i].contains(&mailbox) {
+                continue;
+            }
+            let mut rows = stmt.query([mailbox.0])?;
+            while let Some(row) = rows.next()? {
+                let newest: (i64, u64, u64) = (row.get(1)?, row.get(2)?, mailbox.0);
+                listed.push((newest, (mailbox, ThreadId(row.get(0)?))));
+            }
+        }
+        listed.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
+        Ok(listed.into_iter().map(|(_, thread)| thread).collect())
     }
 
     /// The rows of `threads` in `mailbox`, in the order given. A thread with no message there is
@@ -71,16 +105,7 @@ impl Store {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = vec!["?"; threads.len()].join(", ");
-        // SQLite fills the bare columns of an aggregate query with exactly one max() from the row
-        // that holds the max (https://sqlite.org/lang_select.html#bareagg): the newest message.
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.thread_id, m.id, c.uid, m.sender, m.subject, m.date, max(coalesce(m.date, -1)),
-             count(*), sum(c.flags & {SEEN} = 0), sum(c.flags & {FLAGGED} != 0)
-             FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id = ? AND {SNOOZED} = ? AND m.thread_id IN ({placeholders})
-             GROUP BY m.thread_id"
-        ))?;
+        let mut stmt = self.conn.prepare_cached(&rows_sql(threads.len()))?;
         let arguments = [mailbox.0, u64::from(snoozed)]
             .into_iter()
             .chain(threads.iter().map(|thread| thread.0));
@@ -101,6 +126,7 @@ impl Store {
                 count: row.get(7)?,
                 unread: row.get::<_, usize>(8)? > 0,
                 flagged: row.get::<_, usize>(9)? > 0,
+                snippet: row.get(10)?,
             })
         })?;
         let mut found: Vec<ThreadRow> = rows.collect::<rusqlite::Result<_>>()?;
@@ -118,6 +144,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// How many messages `mailbox` holds, read or not, snoozed ones aside.
+    pub fn message_count(&self, mailbox: MailboxId) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT count(*) FROM mailbox_messages c WHERE c.mailbox_id = ?1 AND NOT {SNOOZED}"
+        ))?;
+        Ok(stmt.query_row([mailbox.0], |row| row.get(0))?)
+    }
+
     /// The mailboxes of `account` by name, each with how many of its messages are unread.
     pub fn mailboxes_with_unread(&self, account: AccountId) -> Result<Vec<(MailboxId, Mailbox, usize)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
@@ -130,5 +164,347 @@ impl Store {
             Ok((id, mailbox, row.get(8)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::{Envelope, Flags, MessageSummary};
+    use proptest::prelude::*;
+    use rusqlite::{Connection, OptionalExtension};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::messages::move_copies;
+    use crate::query_plan;
+    use crate::{KeySource, MIGRATIONS, TestKey};
+
+    const MAILBOXES: [MailboxId; 3] = [MailboxId(1), MailboxId(2), MailboxId(3)];
+
+    fn store() -> (TempDir, Store) {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+                 INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX'), (2, 1, 'Archive'), (3, 1, 'Trash');",
+            )
+            .unwrap();
+        (dir, store)
+    }
+
+    /// What `threads_in` returned before the `mailbox_threads` table (#426).
+    fn grouped(store: &Store, mailboxes: &[MailboxId]) -> Vec<(MailboxId, ThreadId)> {
+        let placeholders = vec!["?"; mailboxes.len()].join(", ");
+        let mut stmt = store
+            .conn
+            .prepare(&format!(
+                "SELECT c.mailbox_id, m.thread_id FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+                 WHERE c.mailbox_id IN ({placeholders}) AND NOT {SNOOZED} GROUP BY c.mailbox_id, m.thread_id
+                 ORDER BY max(coalesce(m.date, -1)) DESC, max(m.id) DESC"
+            ))
+            .unwrap();
+        stmt.query_map(params_from_iter(mailboxes.iter().map(|m| m.0)), |row| {
+            Ok((MailboxId(row.get(0)?), ThreadId(row.get(1)?)))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    type Newest = (u64, u64, i64, u64);
+
+    fn table(store: &Store) -> Vec<Newest> {
+        newest(store, "SELECT * FROM mailbox_threads ORDER BY 1, 2")
+    }
+
+    fn recounted(store: &Store) -> Vec<Newest> {
+        newest(
+            store,
+            &format!(
+                "SELECT c.mailbox_id, m.thread_id, max(coalesce(m.date, -1)), max(m.id)
+                 FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+                 WHERE NOT {SNOOZED} GROUP BY 1, 2 ORDER BY 1, 2"
+            ),
+        )
+    }
+
+    fn newest(store: &Store, sql: &str) -> Vec<Newest> {
+        let mut stmt = store.conn.prepare(sql).unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn message_id(n: u8) -> String {
+        format!("{n}@example.com")
+    }
+
+    fn stored(store: &Store, n: u8) -> Option<(MessageId, ThreadId)> {
+        store
+            .conn
+            .query_row(
+                "SELECT id, thread_id FROM messages WHERE message_id = ?1",
+                [message_id(n)],
+                |row| Ok((MessageId(row.get(0)?), ThreadId(row.get(1)?))),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Add {
+            mailbox: usize,
+            message: u8,
+            subject: &'static str,
+            date: Option<u8>,
+            in_reply_to: Option<u8>,
+            reference: Option<u8>,
+        },
+        Remove {
+            mailbox: usize,
+            pick: usize,
+        },
+        Move {
+            from: usize,
+            to: usize,
+            pick: usize,
+        },
+        Settle {
+            mailbox: usize,
+        },
+        Snooze {
+            mailbox: usize,
+            message: u8,
+            early: bool,
+        },
+        Unsnooze {
+            mailbox: usize,
+            message: u8,
+        },
+        Wake,
+        RemoveMessage {
+            message: u8,
+        },
+        RemoveMailbox {
+            mailbox: usize,
+        },
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        let mailbox = 0..MAILBOXES.len();
+        let message = 0..16u8;
+        prop_oneof![
+            6 => (
+                mailbox.clone(),
+                message.clone(),
+                prop::sample::select(vec!["Lunch", "Re: Lunch", "Plans"]),
+                prop::option::of(0..4u8),
+                prop::option::of(message.clone()),
+                prop::option::of(message.clone()),
+            )
+                .prop_map(|(mailbox, message, subject, date, in_reply_to, reference)| Op::Add {
+                    mailbox,
+                    message,
+                    subject,
+                    date,
+                    in_reply_to,
+                    reference,
+                }),
+            2 => (mailbox.clone(), any::<usize>()).prop_map(|(mailbox, pick)| Op::Remove { mailbox, pick }),
+            3 => (mailbox.clone(), mailbox.clone(), any::<usize>())
+                .prop_map(|(from, to, pick)| Op::Move { from, to, pick }),
+            1 => mailbox.clone().prop_map(|mailbox| Op::Settle { mailbox }),
+            2 => (mailbox.clone(), message.clone(), any::<bool>())
+                .prop_map(|(mailbox, message, early)| Op::Snooze { mailbox, message, early }),
+            1 => (mailbox.clone(), message.clone()).prop_map(|(mailbox, message)| Op::Unsnooze { mailbox, message }),
+            1 => Just(Op::Wake),
+            1 => message.prop_map(|message| Op::RemoveMessage { message }),
+            1 => mailbox.prop_map(|mailbox| Op::RemoveMailbox { mailbox }),
+        ]
+    }
+
+    /// Applies `op`; one that names a message or mailbox no longer there does nothing.
+    fn apply(store: &mut Store, op: &Op, next_uid: &mut u32) {
+        let at = |seconds: u8| UNIX_EPOCH + Duration::from_secs(u64::from(seconds) * 100);
+        match *op {
+            Op::Add {
+                mailbox,
+                message,
+                subject,
+                date,
+                in_reply_to,
+                reference,
+            } => {
+                *next_uid += 1;
+                let summary = MessageSummary {
+                    uid: Uid::new(*next_uid).unwrap(),
+                    flags: Flags::default(),
+                    envelope: Envelope {
+                        subject: Some(subject.into()),
+                        date: date.map(at),
+                        message_id: Some(message_id(message)),
+                        in_reply_to: in_reply_to.map(message_id),
+                        references: reference.map(message_id).into_iter().collect(),
+                        ..Envelope::default()
+                    },
+                    modseq: None,
+                };
+                store.add_messages(MAILBOXES[mailbox], &[summary]).ok();
+            }
+            Op::Remove { mailbox, pick } => {
+                let uids = store.uids(MAILBOXES[mailbox]).unwrap();
+                if !uids.is_empty() {
+                    store
+                        .remove_messages(MAILBOXES[mailbox], &[uids[pick % uids.len()]])
+                        .unwrap();
+                }
+            }
+            Op::Move { from, to, pick } => {
+                let uids = store.uids(MAILBOXES[from]).unwrap();
+                if !uids.is_empty() && from != to {
+                    let tx = store.write().unwrap();
+                    if move_copies(&tx, MAILBOXES[from], MAILBOXES[to], &[uids[pick % uids.len()]]).is_ok() {
+                        tx.commit().unwrap();
+                    }
+                }
+            }
+            Op::Settle { mailbox } => store.settle_moves(MAILBOXES[mailbox]).unwrap(),
+            Op::Snooze {
+                mailbox,
+                message,
+                early,
+            } => {
+                if let Some((_, thread)) = stored(store, message) {
+                    let until = if early { at(1) } else { at(3) };
+                    store.snooze(MAILBOXES[mailbox], thread, until).unwrap();
+                }
+            }
+            Op::Unsnooze { mailbox, message } => {
+                if let Some((_, thread)) = stored(store, message) {
+                    store.unsnooze(MAILBOXES[mailbox], thread).unwrap();
+                }
+            }
+            Op::Wake => {
+                store.wake_snoozed(at(2)).unwrap();
+            }
+            Op::RemoveMessage { message } => {
+                if let Some((id, _)) = stored(store, message) {
+                    store.remove_message(id).unwrap();
+                }
+            }
+            Op::RemoveMailbox { mailbox } => store.remove_mailbox(MAILBOXES[mailbox]).unwrap(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_thread_table_stays_in_step_with_every_write(ops in prop::collection::vec(op(), 1..40)) {
+            let (_dir, mut store) = store();
+            let mut next_uid = 0;
+            for op in &ops {
+                apply(&mut store, op, &mut next_uid);
+                prop_assert_eq!(table(&store), recounted(&store), "after {:?}", op);
+            }
+        }
+
+        #[test]
+        fn threads_in_lists_what_the_old_query_did(ops in prop::collection::vec(op(), 1..40)) {
+            let (_dir, mut store) = store();
+            let mut next_uid = 0;
+            for op in &ops {
+                apply(&mut store, op, &mut next_uid);
+                for mailbox in MAILBOXES {
+                    prop_assert_eq!(store.threads_in(&[mailbox]).unwrap(), grouped(&store, &[mailbox]));
+                }
+                prop_assert_eq!(store.threads_in(&MAILBOXES).unwrap(), grouped(&store, &MAILBOXES));
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_message_or_mailbox_takes_its_threads_out_of_the_table() {
+        let (_dir, mut store) = store();
+        let mut next_uid = 0;
+        for (mailbox, message) in [(0, 1), (0, 2), (1, 1), (1, 3), (2, 4)] {
+            let add = Op::Add {
+                mailbox,
+                message,
+                subject: "Lunch",
+                date: Some(message),
+                in_reply_to: None,
+                reference: None,
+            };
+            apply(&mut store, &add, &mut next_uid);
+        }
+        apply(&mut store, &Op::RemoveMessage { message: 1 }, &mut next_uid);
+        apply(&mut store, &Op::RemoveMailbox { mailbox: 1 }, &mut next_uid);
+        store
+            .conn
+            .execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        assert_eq!((table(&store), recounted(&store).len()), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn listing_reads_only_the_thread_tables_index() {
+        let (_dir, store) = store();
+        assert_eq!(
+            query_plan(&store, NEWEST_THREADS, [1]),
+            ["SEARCH mailbox_threads USING COVERING INDEX mailbox_threads_newest (mailbox_id=?)"]
+        );
+    }
+
+    #[test]
+    fn paging_rows_reads_the_mailbox_index_without_scanning_messages() {
+        let (_dir, store) = store();
+        // The temp B-tree groups the mailbox's copies by thread: no index is in that order.
+        assert_eq!(
+            query_plan(&store, &rows_sql(64), [1u64; 66]),
+            [
+                "SEARCH c USING INDEX sqlite_autoindex_mailbox_messages_1 (mailbox_id=?)",
+                "CORRELATED SCALAR SUBQUERY 1",
+                "SEARCH s USING PRIMARY KEY (message_id=? AND mailbox_id=?)",
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+                "USE TEMP B-TREE FOR GROUP BY",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_upgraded_store_lists_the_threads_it_held() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mail.db");
+        let key = TestKey.key().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
+             INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
+             INSERT INTO messages (id, account_id, sender, recipients, cc, refs, date, thread_id) VALUES
+                 (1, 1, '', '', '', '', 10, 1), (2, 1, '', '', '', '', 30, 1),
+                 (3, 1, '', '', '', '', 20, 3), (4, 1, '', '', '', '', NULL, 4), (5, 1, '', '', '', '', 40, 5);
+             INSERT INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords) VALUES
+                 (1, 1, 1, 0, ''), (2, 1, 2, 0, ''), (3, 1, 3, 0, ''), (4, 1, 4, 0, ''), (5, 1, 5, 0, '');
+             INSERT INTO snoozed (message_id, mailbox_id, until) VALUES (5, 1, 2000);",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path, &key).unwrap();
+        assert_eq!(
+            store.threads(MailboxId(1)).unwrap(),
+            [ThreadId(1), ThreadId(3), ThreadId(4)]
+        );
     }
 }

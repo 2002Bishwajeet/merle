@@ -1,6 +1,8 @@
 //! What composing needs apart from the screen: the draft kept in the store while it is written,
 //! reading the addresses typed into a field, and the checks before sending.
 
+use std::sync::Arc;
+
 use crate::{AccountId, Address, MessageId};
 
 /// Attachments over this many bytes in total get a warning: many servers refuse such mail.
@@ -18,9 +20,12 @@ pub enum Answer {
 /// saved to the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachedFile {
+    /// Empty for a file kept in the store.
     pub path: String,
     pub name: String,
     pub size: u64,
+    /// The file the store keeps in place of one on disk, as an agent attached it.
+    pub kept: Option<u64>,
 }
 
 /// An image pasted or dropped into the text of a rich draft, which refers to it as
@@ -30,8 +35,13 @@ pub struct InlineImage {
     pub content_id: String,
     pub name: String,
     pub content_type: String,
-    pub data: Vec<u8>,
+    /// Shared, so the copies of the draft made to keep, save and send it don't copy the image.
+    pub data: Arc<[u8]>,
 }
+
+/// The types an inline image may be: those every mail reader shows, and no SVG, which can carry
+/// scripts.
+pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 impl InlineImage {
     /// Whether `text` still shows the image: a draft sends and keeps only those it does.
@@ -62,6 +72,9 @@ pub struct LocalDraft {
     pub quoted: String,
     /// The same as HTML, when the original had HTML: what a rich draft sends.
     pub quoted_html: String,
+    /// HTML an agent wrote, sanitised: sent in place of HTML made from `text`, which is then its
+    /// plain-text part as it stands.
+    pub written_html: String,
     /// The images the text shows.
     pub inline: Vec<InlineImage>,
     pub in_reply_to: Option<String>,
@@ -93,6 +106,7 @@ impl LocalDraft {
             plain: false,
             quoted: String::new(),
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
@@ -355,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn recipients_are_every_to_cc_and_bcc_address_and_the_size_counts_images() {
+    fn recipients_are_every_address_the_size_counts_images_and_copies_share_them() {
         let draft = LocalDraft {
             to: vec![address(None, "to@example.org")],
             cc: vec![address(None, "cc@example.org")],
@@ -365,32 +379,36 @@ mod tests {
                 content_id: "a@x".into(),
                 name: "a.png".into(),
                 content_type: "image/png".into(),
-                data: vec![0; 5],
+                data: vec![0; 5].into(),
             }],
             attachments: vec![
                 AttachedFile {
                     path: "/tmp/a".into(),
                     name: "a".into(),
                     size: 3,
+                    kept: None,
                 },
                 AttachedFile {
                     path: "/tmp/b".into(),
                     name: "b".into(),
                     size: 4,
+                    kept: None,
                 },
             ],
             ..LocalDraft::new(1, AccountId(1), address(None, "me@example.org"))
         };
         let emails: Vec<String> = draft.recipients().into_iter().map(|a| a.email).collect();
+        let shared = Arc::ptr_eq(&draft.clone().inline[0].data, &draft.inline[0].data);
         assert_eq!(
-            (emails, draft.attachments_size()),
+            (emails, draft.attachments_size(), shared),
             (
                 vec![
                     "to@example.org".to_owned(),
                     "cc@example.org".to_owned(),
                     "bcc@example.org".to_owned()
                 ],
-                12
+                12,
+                true
             )
         );
     }

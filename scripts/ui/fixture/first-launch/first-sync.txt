@@ -1,0 +1,67 @@
+# The first launch against the local mail fixture (scripts/fixture/, seeded), in a profile of its
+# own, since the shared fixture profile already holds accounts: Return on the welcome, alice's
+# address, for which autoconfig finds nothing, so the sign-in opens with the server fields; the
+# fixture's server and her app password, then Sign in. Seal your letters follows, in light and
+# dark, then Create my key and the key ready. The first sync step (#258) follows her sync to the
+# end; `progress` then reports it 3,120 of 5,040 headers into her Inbox, as it reads mid-sync, in
+# light and dark. The light swatch and compact rows apply live, then the dark swatch, and Open
+# inbox opens her Inbox, still syncing.
+key enter
+wait-idle
+type alice@rust-mail.test
+key enter
+wait-idle
+click setup-host
+type 127.0.0.1
+click setup-port
+key ctrl-a
+type 31993
+click setup-password
+type alice-fixture-pw
+key enter
+wait-idle 60000
+appearance light
+wait-idle
+wait 600
+screenshot seal-light.png
+appearance dark
+wait-idle
+wait 600
+screenshot seal-dark.png
+click seal-go
+wait 600
+screenshot seal-ready-dark.png
+appearance light
+wait-idle
+wait 600
+screenshot seal-ready-light.png
+click seal-continue
+wait-idle 60000
+wait 600
+screenshot first-sync-done-light.png
+progress INBOX 3120 5040
+# The bar eases to the new ratio.
+wait 500
+screenshot first-sync-mid-light.png
+# An account that syncs is never idle, so its sync is done again before the dark print decodes.
+synced
+appearance dark
+wait-idle
+wait 600
+progress INBOX 3120 5040
+wait 500
+screenshot first-sync-mid-dark.png
+synced
+click first-sync-appearance-light
+click first-sync-density-compact
+wait-idle
+wait 600
+screenshot first-sync-chosen-light.png
+click first-sync-appearance-dark
+wait-idle
+wait 600
+screenshot first-sync-chosen-dark.png
+progress INBOX 3120 5040
+click first-sync-continue
+wait 500
+screenshot first-sync-inbox-dark.png

@@ -1,25 +1,29 @@
 //! What agents do over MCP, as the app shows it (ADR-0006, SPEC §3.7): the approval card of a
 //! send an agent asked for, and the activity log with each call's draft or send.
 
+use std::io::{BufReader, Cursor};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use engine::{Address, LocalDraft};
-use mail_mime::display_address;
+use engine::{
+    Address, Identities, InlineImage, LocalDraft, MailKey, MailboxId, MessageId, Uid, is_format_char,
+};
+use gpui_kit::RenderImage;
+use mail_mime::{Draft, build_message, display_address, image_texts, shown_images};
 use mail_store::{AgentCall, AgentSend, AgentSendState, Store};
+
+use crate::attachments::preview;
+use crate::compose::format_size;
+use crate::reader::{Body, OpenMessage};
 
 /// How many logged calls the activity view lists, newest first.
 pub(crate) const ACTIVITY_SHOWN: usize = 100;
 
-/// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too.
-pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
-    let list = |addresses: &[Address]| {
-        addresses
-            .iter()
-            .map(display_address)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut fields = vec![("From", display_address(&draft.from)), ("To", list(&draft.to))];
+/// The headers of the message an agent asks to send, as it would go: every recipient, Bcc too, and
+/// the text of each image in its HTML, which goes out unseen behind the image.
+pub fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)> {
+    let list = |addresses: &[Address]| addresses.iter().map(shown_address).collect::<Vec<_>>().join(", ");
+    let mut fields = vec![("From", shown_address(&draft.from)), ("To", list(&draft.to))];
     if !draft.cc.is_empty() {
         fields.push(("Cc", list(&draft.cc)));
     }
@@ -27,20 +31,203 @@ pub(crate) fn approval_fields(draft: &LocalDraft) -> Vec<(&'static str, String)>
         fields.push(("Bcc", list(&draft.bcc)));
     }
     fields.push(("Subject", crate::labels::subject(Some(&draft.subject))));
+    if !draft.plain {
+        let texts = image_texts(&draft.written_html);
+        fields.extend(texts.into_iter().map(|text| ("Image text", text)));
+    }
     fields
 }
 
-/// The whole text that would go: the agent's words, and the quote or forward below them.
+/// An address as the card shows it: a domain that is not plain ASCII appears as punycode and
+/// apart from the local part (`jose @ xn--bcher-kva.example`), so a look-alike of a colleague's
+/// domain cannot pass for it.
+pub(crate) fn shown_address(address: &Address) -> String {
+    let Some((local, domain)) = address.email.rsplit_once('@') else {
+        return display_address(address);
+    };
+    if domain.is_ascii() {
+        return display_address(address);
+    }
+    let ascii = punycode_domain(domain);
+    let email = format!("{local} @ {ascii}");
+    match &address.name {
+        Some(name) => format!("{name} <{email}>"),
+        None => email,
+    }
+}
+
+/// The exact domain, label by label, with no UTS46 mapping: a non-ASCII label becomes `xn--` and
+/// its punycode, or its `\u{..}` escapes when it can't be encoded, so a character the mapping
+/// would fold away (a fullwidth letter) stays visible.
+fn punycode_domain(domain: &str) -> String {
+    domain
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                label.to_owned()
+            } else {
+                idna::punycode::encode_str(label)
+                    .map_or_else(|| label.escape_unicode().to_string(), |p| format!("xn--{p}"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The whole text that would go, an HTML email's plain-text part: the agent's words, and the quote
+/// or forward below them.
 pub(crate) fn approval_body(draft: &LocalDraft) -> String {
     format!("{}{}", draft.text, draft.quoted)
 }
 
-/// Who asks, for the card's title.
-pub(crate) fn asker(send: &AgentSend) -> String {
-    match send.client.trim() {
-        "" => "An agent".to_owned(),
-        client => client.to_owned(),
+/// The UID the preview of a send is shown under. It names no stored message, and the preview's
+/// images are in it, so the reader fetches nothing for it.
+const PREVIEW_UID: Uid = match Uid::new(1) {
+    Some(uid) => uid,
+    None => panic!("1 is a valid UID"),
+};
+
+/// The HTML message an agent asks to send, `send`, for a reader of its own to lay out as it lays
+/// out received mail: built from `draft` as it is sent, without the attached files the card lists,
+/// and read back. Builds and parses the message: call it off the UI thread.
+pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Identities) -> OpenMessage {
+    let raw = build_message(&Draft::from_local(draft, identities, Vec::new()));
+    let parsed = Body::parse(&raw);
+    OpenMessage {
+        key: MailKey {
+            account: draft.account,
+            mailbox: MailboxId(0),
+            uid: PREVIEW_UID,
+        },
+        message: MessageId(send),
+        subject: crate::labels::subject(Some(&draft.subject)).into(),
+        sender: display_address(&draft.from).into(),
+        date: "Not sent yet".into(),
+        folder: "Draft".into(),
+        recipients: crate::labels::addressees(draft.to.iter().chain(&draft.cc), &draft.from.email).into(),
+        body: parsed.body,
+        sender_email: None,
+        loads_remote_content: false,
+        junk: false,
+        unsubscribe: None,
+        attachments: parsed.attachments,
+        thread: Vec::new(),
+        trust: None,
     }
+}
+
+/// A file the message an agent asks to send carries, as the approval card lists it.
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovalFile {
+    pub name: String,
+    pub content_type: String,
+    /// The bytes that would go, read from where they are kept.
+    pub size: u64,
+    /// A thumbnail of an image.
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+impl ApprovalFile {
+    /// Its type and size, e.g. "image/png · 2 KB".
+    pub fn description(&self) -> String {
+        format!("{} \u{b7} {}", self.content_type, format_size(self.size))
+    }
+}
+
+/// The images `draft` shows inline; a plain-text one shows none.
+fn shown_inline(draft: &LocalDraft) -> impl Iterator<Item = &InlineImage> {
+    shown_images(
+        &draft.inline,
+        &draft.text,
+        &draft.written_html,
+        &draft.quoted_html,
+    )
+    .filter(|_| !draft.plain)
+}
+
+/// Whether [`approval_files`] has anything to list for `draft`.
+pub(crate) fn carries_files(draft: &LocalDraft) -> bool {
+    !draft.attachments.is_empty() || shown_inline(draft).next().is_some()
+}
+
+/// Every file `draft` carries, read one at a time from the store or the disk, with a thumbnail
+/// of each image, and then every image it shows inline, however small it draws it; a
+/// file that can't be read is listed as missing. Reads and decodes: call it off the UI thread.
+pub(crate) fn approval_files(store: &Store, draft: &LocalDraft) -> Vec<ApprovalFile> {
+    let inline = shown_inline(draft).map(|image| ApprovalFile {
+        name: image.name.clone(),
+        content_type: image.content_type.clone(),
+        size: u64::try_from(image.data.len()).unwrap_or(u64::MAX),
+        preview: preview(Cursor::new(&image.data)),
+    });
+    draft
+        .attachments
+        .iter()
+        .map(|file| {
+            let (content_type, size, preview) = match file.kept {
+                Some(id) => match store.kept_file(id).ok().flatten() {
+                    Some((content_type, data)) => {
+                        let shown = content_type
+                            .starts_with("image/")
+                            .then(|| preview(Cursor::new(&data)));
+                        (
+                            content_type,
+                            u64::try_from(data.len()).unwrap_or(u64::MAX),
+                            shown.flatten(),
+                        )
+                    }
+                    None => ("missing".to_owned(), 0, None),
+                },
+                None => {
+                    let content_type = mail_mime::content_type(&file.name).to_owned();
+                    let shown = content_type.starts_with("image/").then(|| {
+                        std::fs::File::open(&file.path)
+                            .ok()
+                            .and_then(|opened| preview(BufReader::new(opened)))
+                    });
+                    let size = std::fs::metadata(&file.path).map_or(0, |metadata| metadata.len());
+                    (content_type, size, shown.flatten())
+                }
+            };
+            ApprovalFile {
+                name: file.name.clone(),
+                content_type,
+                size,
+                preview,
+            }
+        })
+        .chain(inline)
+        .collect()
+}
+
+/// Who asks, for the card's title: the name the agent gave itself, without format characters.
+pub fn asker(send: &AgentSend) -> String {
+    let client: String = send
+        .client
+        .trim()
+        .chars()
+        .filter(|&c| !is_format_char(c))
+        .collect();
+    if client.is_empty() {
+        "An agent".to_owned()
+    } else {
+        client
+    }
+}
+
+/// Under the card's title: the name above is the agent's own word, and how much text follows.
+pub fn approval_note(body: &str) -> String {
+    format!(
+        "Via agent. The name above is what the agent reported about itself, not verified. \
+         Nothing goes until you approve it: check every recipient, every attachment and all {} \
+         characters of the text.",
+        body.chars().count()
+    )
+}
+
+/// Whether a card scrolled to `offset` (zero or negative) of `max` has shown its last line.
+pub fn seen_whole_body(offset: f32, max: f32) -> bool {
+    max <= 0.0 || -offset >= max - 1.0
 }
 
 /// One line of the activity view.
@@ -89,6 +276,7 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
         return Some(match state {
             Some(AgentSendState::Pending) => format!("Send{subject} waits for your approval"),
             Some(AgentSendState::Approved) => format!("Send{subject} approved"),
+            Some(AgentSendState::Returned) => format!("Send{subject} approved, not sent"),
             Some(AgentSendState::Rejected) | None => "Send rejected".to_owned(),
         });
     }
@@ -110,10 +298,23 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     })
 }
 
+/// The demo send's body, as an agent writes it with format `markdown`.
+#[cfg(any(test, feature = "driver"))]
+const DEMO_NOTES: &str = "Hi Grace,\n\nHere are the notes from Tuesday's review:\n\n\
+    - The release moves to the **14th**.\n\
+    - The migration guide needs *one more pass*.\n\n\
+    The full list is on [the wiki](https://wiki.example.org/release).\n\nThanks,";
+
 /// A send an agent asks for, as the driver's `agent-send` command makes one: to grace@ from the
-/// first account, waiting for approval.
+/// first account, written in Markdown, waiting for approval.
 #[cfg(any(test, feature = "driver"))]
 pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
+    ask_for_demo_send_quoting(store, "")
+}
+
+/// [`ask_for_demo_send`] as a reply that quotes `quoted_html` below.
+#[cfg(any(test, feature = "driver"))]
+pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) -> Result<u64, String> {
     let account = store
         .accounts()
         .map_err(|error| error.to_string())?
@@ -130,10 +331,9 @@ pub(crate) fn ask_for_demo_send(store: &mut Store) -> Result<u64, String> {
             email: "ada@example.org".into(),
         }],
         subject: "Notes from Tuesday".into(),
-        text: "Hi Grace,\n\nHere are the notes from Tuesday's review. The release moves to the \
-               14th, and the migration guide needs one more pass.\n\nThanks,\n"
-            .into(),
-        plain: true,
+        text: mail_mime::markdown_to_text(DEMO_NOTES),
+        written_html: mail_mime::sanitize_agent_html(&mail_mime::markdown_to_html(DEMO_NOTES)),
+        quoted_html: quoted_html.into(),
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())
     };
     let client = "claude-code";
@@ -196,6 +396,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mapped_away_character_in_the_domain_stays_visible() {
+        let shown = shown_address(&address("bob@\u{ff45}xample.com"));
+        assert!(
+            shown.starts_with("bob @ xn--") && shown.ends_with(".com"),
+            "{shown}"
+        );
+        assert_ne!(shown, "bob @ example.com");
+        assert_eq!(
+            shown_address(&address("jose@b\u{fc}cher.example")),
+            "jose @ xn--bcher-kva.example"
+        );
+    }
+
+    #[test]
     fn the_approval_card_shows_the_whole_message() {
         let draft = LocalDraft {
             to: vec![address("grace@example.org")],
@@ -218,6 +432,244 @@ mod tests {
                 ],
                 "Here they are.\n\nGrace wrote:\n> Notes?".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_renders_the_html_as_sent() {
+        let (_directory, mut store, account) = store();
+        let send = ask_for_demo_send(&mut store).unwrap();
+        let (_, draft) = store.pending_agent_send().unwrap().unwrap();
+        let identities = store.accounts().unwrap()[0].identities.clone();
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(
+            &draft,
+            &identities,
+            Vec::new(),
+        )));
+        let sent_html = mail_mime::sanitize_html(sent.html.as_deref().unwrap_or_default(), &sent.attachments);
+        let preview = approval_preview(send, &draft, &identities);
+        let shown = match &preview.body {
+            Body::Html { html, .. } => Some(html.html.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            (
+                draft.account,
+                preview.message,
+                shown
+                    .as_deref()
+                    .map(|html| html.contains("<strong>14th</strong>")),
+                shown,
+            ),
+            (account, MessageId(send), Some(true), Some(sent_html.html))
+        );
+    }
+
+    #[test]
+    fn the_approval_card_renders_the_html_as_sent_with_every_element_painted() {
+        let agent_html = "<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>\
+            <p>Para<br>Break</p><hr><div>Block <span>Inline</span></div>\
+            <ul><li>Bullet</li></ul><ol start=\"3\"><li>Numbered</li></ol>\
+            <table><caption>Caption</caption><thead><tr><th>Header</th></tr></thead>\
+            <tbody><tr><td colspan=\"0\">Cell</td></tr></tbody><tfoot><tr><td>Footer</td></tr></tfoot></table>\
+            <p><a href=\"https://example.org/\">Link</a> <b>Bold</b> <strong>Strong</strong> <i>Italic</i> \
+            <em>Stressed</em> <u>Underlined</u> <s>Struck</s> <code>Code</code></p>\
+            <pre>Verbatim</pre><blockquote>Quoted</blockquote><img src=\"cid:none@x\" alt=\"Missing\">";
+        let words = [
+            "One",
+            "Two",
+            "Three",
+            "Four",
+            "Five",
+            "Six",
+            "Para",
+            "Break",
+            "Block",
+            "Inline",
+            "Bullet",
+            "Numbered",
+            "Caption",
+            "Header",
+            "Cell",
+            "Footer",
+            "Link",
+            "https://example.org/",
+            "Bold",
+            "Strong",
+            "Italic",
+            "Stressed",
+            "Underlined",
+            "Struck",
+            "Code",
+            "Verbatim",
+            "Quoted",
+            "Missing",
+        ];
+        let (_directory, store, account) = store();
+        let draft = LocalDraft {
+            written_html: mail_mime::sanitize_agent_html(agent_html),
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let preview = approval_preview(1, &draft, &store.accounts().unwrap()[0].identities);
+        let Body::Html { html, .. } = &preview.body else {
+            panic!("the preview has no HTML");
+        };
+        let (page, document) = mail_render::open(
+            html,
+            &[],
+            600.,
+            1.,
+            mail_render::Remote::Blocked,
+            &mail_render::Session::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let found = words.map(|word| (word, document.find(word, 0).unwrap().0.map(|found| found.rect)));
+        document.find("nowhere in the message", 0).unwrap();
+        let tiles: Vec<_> = (0..page.tiles())
+            .map(|index| document.paint(index).unwrap().unwrap())
+            .collect();
+        let inside = |at: u16, start: f32, length: f32| (start..start + length).contains(&f32::from(at));
+        let inked = |rect: mail_render::Rect| {
+            let rows = tiles
+                .iter()
+                .flat_map(|tile| tile.rgba.as_chunks::<{ 600 * 4 }>().0);
+            (0u16..)
+                .zip(rows)
+                .filter(|&(y, _)| inside(y, rect.y, rect.height))
+                .flat_map(|(_, row)| (0u16..).zip(row.as_chunks::<4>().0))
+                .any(|(x, pixel)| inside(x, rect.x, rect.width) && pixel[1] < 160)
+        };
+        let unpainted: Vec<&str> = found
+            .into_iter()
+            .filter(|(_, rect)| !rect.is_some_and(&inked))
+            .map(|(word, _)| word)
+            .collect();
+        assert_eq!(unpainted, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_approval_card_lists_the_text_of_each_image() {
+        let fields = |plain| {
+            let draft = LocalDraft {
+                written_html:
+                    r#"<img src="cid:a" alt="Q3 &amp; Q4"><img src="cid:b"><img src="cid:a" alt="Again">"#
+                        .into(),
+                plain,
+                ..LocalDraft::new(1, AccountId(1), address("demo1@example.org"))
+            };
+            let mut fields = approval_fields(&draft);
+            fields.retain(|(label, _)| *label == "Image text");
+            fields
+        };
+        assert_eq!(
+            (fields(false), fields(true)),
+            (
+                vec![
+                    ("Image text", "Q3 & Q4".to_owned()),
+                    ("Image text", "Again".to_owned())
+                ],
+                Vec::new()
+            )
+        );
+    }
+
+    #[test]
+    fn the_approval_card_shows_the_plain_text_part_one_tab_away() {
+        let (_directory, mut store, _) = store();
+        ask_for_demo_send(&mut store).unwrap();
+        let (_, draft) = store.pending_agent_send().unwrap().unwrap();
+        let identities = store.accounts().unwrap()[0].identities.clone();
+        let sent = mail_mime::parse(&build_message(&Draft::from_local(
+            &draft,
+            &identities,
+            Vec::new(),
+        )));
+        let sent_text = sent.text.unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(
+            (
+                sent_text.starts_with(&approval_body(&draft)),
+                approval_body(&draft).contains("- The release moves to the 14th."),
+                approval_body(&draft).contains("the wiki <https://wiki.example.org/release>"),
+            ),
+            (true, true, true)
+        );
+    }
+
+    #[test]
+    fn the_approval_card_lists_every_attachment() {
+        use base64::Engine as _;
+        let (_directory, mut store, account) = store();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let kept = |store: &mut Store, name: &str, content_type: &str, data: &[u8]| engine::AttachedFile {
+            path: String::new(),
+            name: name.into(),
+            size: 1,
+            kept: Some(store.keep_file(content_type, data).unwrap()),
+        };
+        let draft = LocalDraft {
+            attachments: vec![
+                kept(&mut store, "dot.png", "image/png", &png),
+                kept(&mut store, "notes.pdf", "application/pdf", b"%PDF-1.7"),
+            ],
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
+            .into_iter()
+            .map(|file| (file.name, file.content_type, file.size, file.preview.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "dot.png".into(),
+                    "image/png".into(),
+                    u64::try_from(png.len()).unwrap(),
+                    true
+                ),
+                ("notes.pdf".into(), "application/pdf".into(), 8, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_approval_card_lists_an_inline_image_the_html_draws_at_no_size() {
+        use base64::Engine as _;
+        let (_directory, store, account) = store();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let image = |content_id: &str, name: &str| engine::InlineImage {
+            content_id: content_id.into(),
+            name: name.into(),
+            content_type: "image/png".into(),
+            data: png.clone().into(),
+        };
+        let draft = LocalDraft {
+            text: "Hi".into(),
+            written_html: r#"<p>Hi</p><img src="cid:x" width="0" height="0">"#.into(),
+            quoted_html: r#"<blockquote><img src="cid:q"></blockquote>"#.into(),
+            inline: vec![
+                image("x", "hidden.png"),
+                image("y", "unused.png"),
+                image("q", "quoted.png"),
+            ],
+            ..LocalDraft::new(1, account, address("demo1@example.org"))
+        };
+        let listed: Vec<(String, String, u64, bool)> = approval_files(&store, &draft)
+            .into_iter()
+            .map(|file| (file.name, file.content_type, file.size, file.preview.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            ["hidden.png", "quoted.png"].map(|name| (
+                name.into(),
+                "image/png".into(),
+                u64::try_from(png.len()).unwrap(),
+                true
+            ))
         );
     }
 

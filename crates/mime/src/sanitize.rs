@@ -13,9 +13,11 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
+use crate::unpainted::{lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
-/// `<style>` blocks, and nothing that loads from the network.
+/// `<style>` blocks, and nothing that loads from the network. Captions stand above their tables,
+/// and an image the message doesn't hold is its `alt` text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SanitizedHtml {
     /// Remote URLs are replaced by `remote:N`, an index into `remote_resources`, and `cid:`
@@ -67,7 +69,7 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
-    let html = cut_deep_nesting(&html);
+    let html = show_missing_images(&lift_captions(&cut_deep_nesting(&html)));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
@@ -110,7 +112,7 @@ pub(crate) fn builder() -> Builder<'static> {
 
 /// ammonia's output, which is well formed, with elements nested deeper than [`MAX_DEPTH`] dropped
 /// and their text kept.
-fn cut_deep_nesting(html: &str) -> String {
+pub(crate) fn cut_deep_nesting(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut kept = Vec::new();
     let mut rest = html;
@@ -460,14 +462,14 @@ fn raw_text_len(html: &str, name: &str) -> usize {
     html.len()
 }
 
-fn tag_name(tag: &str) -> &str {
+pub(crate) fn tag_name(tag: &str) -> &str {
     tag.split(['\t', '\n', '\x0c', '\r', ' ', '/', '>'])
         .next()
         .unwrap_or_default()
 }
 
 /// Bytes of the tag `html` starts with, `>` included. Quotes count only around attribute values.
-fn tag_len(html: &str) -> usize {
+pub(crate) fn tag_len(html: &str) -> usize {
     let bytes = html.as_bytes();
     let mut i = 1;
     while i < bytes.len() {
@@ -496,6 +498,12 @@ pub fn html_to_text(html: &str) -> String {
     let shallow = shallow(html);
     let html = shallow.as_deref().unwrap_or(html);
     to_text(html)
+}
+
+/// Plain text of HTML that [`sanitize_agent_html`](crate::sanitize_agent_html) wrote, captions
+/// included. [`html_to_text`] leaves them out: a sender's `<style>` block may hide their table.
+pub fn written_text(html: &str) -> String {
+    html_to_text(&lift_captions(html))
 }
 
 /// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
@@ -779,6 +787,7 @@ mod tests {
         Attachment {
             name: None,
             content_type: "image/png".into(),
+            charset: None,
             size: 1,
             content_id: Some(content_id.into()),
             part: vec![1],
@@ -992,10 +1001,11 @@ mod tests {
             "color:red;;font-size:0",
         ] {
             let html = format!(
-                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none"><img alt="missing image" src="cid:none">"#
             );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(text.contains("missing image"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
         }
     }
@@ -1010,11 +1020,22 @@ mod tests {
             "font-size:/**/0",
             "visibility/**/:hidden",
         ] {
-            let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
+            let html = format!(
+                r#"<p>shown</p><p style="{style}">secret</p><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none">"#
+            );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
         }
+    }
+
+    #[test]
+    fn a_caption_its_table_hides_reaches_no_text() {
+        let clipped = r#"<table style="max-height:0;overflow:hidden"><caption>secret</caption></table>"#;
+        let shown = r#"<table style="color:red"><caption>shown</caption></table>"#;
+        assert_eq!(visible_text(&format!("{clipped}{shown}"), &[]).trim(), "shown");
+        let styled = r#"<style>.h{display:none}</style><p>shown</p><table class="h"><caption>secret</caption></table>"#;
+        assert_eq!(html_to_text(styled).trim(), "shown");
     }
 
     #[test]

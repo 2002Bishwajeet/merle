@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f513298ca00c7e60208260cce80c3cd77a29f6369602b6f5bb1c3181e1614598 # shrinks to ops = [Add { mailbox: 0, message: 11, subject: "Lunch", date: None, in_reply_to: None, reference: None }, Add { mailbox: 1, message: 11, subject: "Lunch", date: None, in_reply_to: None, reference: None }]
+cc 25de80dc21afe388420af3dee99e091960219c8c303a7b0d04a09ff00d684dfc # shrinks to ops = [RemoveMailbox { mailbox: 1 }, Add { mailbox: 0, message: 0, subject: "Lunch", date: None, in_reply_to: None, reference: None }, Add { mailbox: 2, message: 0, subject: "Lunch", date: None, in_reply_to: None, reference: None }, Move { from: 2, to: 1, pick: 0 }]

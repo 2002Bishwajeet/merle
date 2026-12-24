@@ -1,12 +1,75 @@
-# The welcome card a new profile opens with, in light and dark (#255; ui-check.sh plays it again
-# at 900x700), then Enter on its focused button: the account setup.
+# The first launch (docs/DESIGN.md "Onboarding") in light and dark; ui-check.sh plays it again at
+# 900x700. The welcome over its etching, then Return on Get started: the address step; with
+# ada@gmail.com, signing in with Google; with grace@example.net, whose server is only guessed, the
+# notice and the checkbox trusting it, asked for before anything connects; with ada@example.com, whose settings autoconfig finds, the sign-in with the servers found; Change's
+# IMAP and SMTP fields; and signing in to a server that never answers. Each print decodes off the
+# UI thread and cross-fades in, so every step waits until the onboarding is idle and the fade has
+# run. The seal and first sync steps need a server that answers, so
+# scripts/ui/fixture/first-launch/first-sync.txt takes them against the mail fixture.
 appearance light
+wait-idle
+wait 600
 screenshot welcome-light.png
 appearance dark
+wait-idle
+wait 600
 screenshot welcome-dark.png
 key enter
 wait-idle
+wait 600
+screenshot address-dark.png
 appearance light
-screenshot setup-first-run-light.png
+wait-idle
+wait 600
+screenshot address-light.png
+type ada@gmail.com
+key enter
+wait-idle
+wait 600
+screenshot sign-in-google-light.png
 appearance dark
-screenshot setup-first-run-dark.png
+wait-idle
+wait 600
+screenshot sign-in-google-dark.png
+click onboarding-back
+key ctrl-a
+type grace@example.net
+key enter
+wait-idle
+wait 600
+click add-account
+wait 100
+screenshot sign-in-untrusted-dark.png
+appearance light
+wait-idle
+wait 600
+screenshot sign-in-untrusted-light.png
+click onboarding-back
+key ctrl-a
+type ada@example.com
+key enter
+wait-idle
+wait 600
+screenshot sign-in-light.png
+appearance dark
+wait-idle
+wait 600
+screenshot sign-in-dark.png
+click setup-edit-servers
+wait 600
+screenshot sign-in-servers-dark.png
+appearance light
+wait-idle
+wait 600
+screenshot sign-in-servers-light.png
+# A server that never answers (TEST-NET-1) keeps it signing in.
+click setup-host
+key ctrl-a
+type 192.0.2.1
+click setup-password
+type app password
+click add-account
+screenshot sign-in-checking-light.png
+appearance dark
+wait 600
+screenshot sign-in-checking-dark.png

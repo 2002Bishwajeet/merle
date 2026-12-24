@@ -2,6 +2,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use engine::oauth::{Client, Grant, RefreshKeeper};
+use engine::{Credential, Provider};
 use keyring_core::CredentialStore;
 
 use crate::{Error, Result, Store};
@@ -21,8 +23,14 @@ pub const HOME_VARIABLE: &str = "RUST_MAIL_HOME";
 pub fn profile_directory() -> Option<PathBuf> {
     match std::env::var_os(HOME_VARIABLE) {
         Some(directory) => Some(PathBuf::from(directory)),
-        None => dirs::data_dir().map(|data| data.join("rust-mail")),
+        None => default_profile_directory(),
     }
+}
+
+/// `rust-mail` in `~/Library/Application Support` on macOS, in `%APPDATA%` on Windows, in
+/// `$XDG_DATA_HOME` (by default `~/.local/share`) on Linux.
+fn default_profile_directory() -> Option<PathBuf> {
+    dirs::data_dir().map(|data| data.join("rust-mail"))
 }
 
 /// The name of an account's password in the keyring: its login. Every profile shares the OS
@@ -106,16 +114,8 @@ fn open_profile_in(directory: Option<PathBuf>, keys: &dyn KeySource, create: boo
     } else if !database.exists() {
         return Err(Error::NoProfile(database.display().to_string()));
     }
-    let store = Store::open_with(&database, keys)?;
-    let key = keys.key()?;
+    let (store, key) = Store::open_keyed(&database, keys)?;
     Ok(OpenedProfile { database, key, store })
-}
-
-/// The IMAP password of `account` in the OS keyring, where the app saves it at sign-in.
-pub fn account_password(account: &engine::Account) -> Result<String> {
-    Passwords::system()?
-        .get(&account.host, &account.username)?
-        .ok_or_else(|| Error::Key(format!("no password saved for account {}", account.id.0)))
 }
 
 /// Why the keyring kept or gave back no account password.
@@ -131,7 +131,7 @@ pub enum PasswordError {
     Remove(String),
 }
 
-/// Account passwords in a keyring, by [`password_login`].
+/// Account passwords, or OAuth refresh tokens, in a keyring, by [`password_login`].
 #[derive(Clone)]
 pub struct Passwords(Arc<CredentialStore>);
 
@@ -177,8 +177,64 @@ impl Passwords {
         }
     }
 
+    /// Makes an [`in_memory`](Passwords::in_memory) keyring fail the next call for `username` at `host`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_next(&self, host: &str, username: &str) {
+        let entry = self.entry(host, username).expect("the mock makes any entry");
+        let credential: &keyring_core::mock::Cred =
+            entry.as_any().downcast_ref().expect("the keyring is in memory");
+        credential.set_error(keyring_core::Error::PlatformFailure("locked".into()));
+    }
+
     fn entry(&self, host: &str, username: &str) -> keyring_core::Result<keyring_core::Entry> {
         keyring_core::Entry::new_in_store(&self.0, KEYRING_SERVICE, &password_login(host, username))
+    }
+}
+
+/// How `account` signs in, from the secret the app saved in the OS keyring at sign-in: its
+/// password, or the refresh token of its OAuth grant, with this build's client.
+pub fn account_credential(account: &engine::Account) -> Result<Credential> {
+    credential_in(
+        Passwords::system()?,
+        account,
+        account.oauth.and_then(Provider::client),
+    )
+}
+
+/// A refresh token the provider rotates replaces the one in `passwords`.
+fn credential_in(
+    passwords: Passwords,
+    account: &engine::Account,
+    client: Option<Client>,
+) -> Result<Credential> {
+    let secret = passwords
+        .get(&account.host, &account.username)?
+        .ok_or_else(|| Error::Key(format!("no password saved for account {}", account.id.0)))?;
+    let Some(provider) = account.oauth else {
+        return Ok(Credential::Password(secret));
+    };
+    let client =
+        client.ok_or_else(|| Error::Key(format!("this build can't sign in with {}", provider.name())))?;
+    let keeper = KeyringKeeper {
+        passwords,
+        host: account.host.clone(),
+        username: account.username.clone(),
+    };
+    Ok(Credential::OAuth(
+        Grant::new(client, secret).kept_by(Arc::new(keeper)),
+    ))
+}
+
+struct KeyringKeeper {
+    passwords: Passwords,
+    host: String,
+    username: String,
+}
+
+impl RefreshKeeper for KeyringKeeper {
+    fn keep(&self, refresh_token: String) {
+        // ponytail: a failed save keeps the old token, which the provider still takes for a while.
+        drop(self.passwords.set(&self.host, &self.username, &refresh_token));
     }
 }
 
@@ -219,9 +275,115 @@ impl KeySource for TestKey {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_profile_directory_on_windows_is_in_appdata() {
+        let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        assert_eq!(default_profile_directory(), Some(appdata.join("rust-mail")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_keyring_on_windows_is_credential_manager() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(
+            store.vendor().contains("Windows Credential Manager"),
+            "{}",
+            store.vendor()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_default_profile_directory_on_macos_is_in_application_support() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(
+            default_profile_directory(),
+            Some(home.join("Library/Application Support/rust-mail"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_default_profile_directory_on_linux_is_in_the_xdg_data_directory() {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| std::env::home_dir().unwrap().join(".local/share"));
+        assert_eq!(default_profile_directory(), Some(data.join("rust-mail")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keyring_on_macos_is_the_keychain() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(store.vendor().starts_with("macOS Keychain"), "{}", store.vendor());
+    }
+
+    #[test]
+    fn stored_names_are_unchanged() {
+        assert_eq!(KEYRING_SERVICE, "rust-mail");
+        if std::env::var_os(HOME_VARIABLE).is_none() {
+            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
+        }
+    }
+
+    fn mock_entry() -> keyring::Entry {
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        keyring::Entry {
+            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_account_without_a_saved_password_cannot_sign_in_and_is_named() {
+        let error = credential_in(Passwords::in_memory(), &account(7), None).unwrap_err();
+        assert_eq!(error, Error::Key("no password saved for account 7".into()));
+    }
+
+    #[test]
+    fn an_account_signs_in_with_the_password_the_app_saved() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "hunter2").unwrap();
+        let credential = credential_in(passwords, &account(1), None).unwrap();
+        assert_eq!(credential.secret(), "hunter2");
+    }
+
+    #[test]
+    fn a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "one").unwrap();
+        passwords.fail_next("imap.example.com", "ada");
+        let failed = passwords.get("imap.example.com", "ada");
+        assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
+        passwords.fail_next("imap.example.com", "ada");
+        let refused = credential_in(passwords, &account(1), None).unwrap_err();
+        assert!(
+            matches!(refused, Error::Password(PasswordError::Read(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_keyring_that_fails_to_save_or_remove_says_so() {
+        let passwords = Passwords::in_memory();
+        passwords.fail_next("imap.example.org", "ada");
+        let saved = passwords.set("imap.example.org", "ada", "one");
+        passwords.set("imap.example.org", "ada", "one").unwrap();
+        passwords.fail_next("imap.example.org", "ada");
+        let removed = passwords.delete("imap.example.org", "ada");
+        assert!(
+            matches!(
+                (&saved, &removed),
+                (Err(PasswordError::Save(_)), Err(PasswordError::Remove(_)))
+            ),
+            "{saved:?} {removed:?}"
+        );
+    }
 
     #[test]
     fn a_keyring_keeps_passwords_per_login_and_has_none_for_another() {
@@ -249,39 +411,6 @@ mod tests {
                 passwords.delete("imap.example.org", "ada")
             ),
             (Ok(None), Ok(()))
-        );
-    }
-
-    /// Makes the keyring fail the next call on `username`'s entry at `host`.
-    fn fail_next(passwords: &Passwords, host: &str, username: &str) {
-        let entry = passwords.entry(host, username).unwrap();
-        let credential: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
-        credential.set_error(keyring_core::Error::PlatformFailure("locked".into()));
-    }
-
-    #[test]
-    fn a_keyring_that_fails_to_answer_is_an_error_not_a_missing_password() {
-        let passwords = Passwords::in_memory();
-        passwords.set("imap.example.org", "ada", "one").unwrap();
-        fail_next(&passwords, "imap.example.org", "ada");
-        let failed = passwords.get("imap.example.org", "ada");
-        assert!(matches!(failed, Err(PasswordError::Read(_))), "{failed:?}");
-    }
-
-    #[test]
-    fn a_keyring_that_fails_to_save_or_remove_says_so() {
-        let passwords = Passwords::in_memory();
-        fail_next(&passwords, "imap.example.org", "ada");
-        let saved = passwords.set("imap.example.org", "ada", "one");
-        passwords.set("imap.example.org", "ada", "one").unwrap();
-        fail_next(&passwords, "imap.example.org", "ada");
-        let removed = passwords.delete("imap.example.org", "ada");
-        assert!(
-            matches!(
-                (&saved, &removed),
-                (Err(PasswordError::Save(_)), Err(PasswordError::Remove(_)))
-            ),
-            "{saved:?} {removed:?}"
         );
     }
 
@@ -322,23 +451,67 @@ mod tests {
     }
 
     #[test]
-    fn stored_names_are_unchanged() {
-        assert_eq!(KEYRING_SERVICE, "rust-mail");
-        if std::env::var_os(HOME_VARIABLE).is_none() {
-            assert_eq!(profile_directory().unwrap().file_name().unwrap(), "rust-mail");
-        }
-    }
-
-    fn mock_entry() -> keyring::Entry {
-        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
-        keyring::Entry {
-            inner: keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, "profile").unwrap(),
-        }
+    fn passwords_are_named_by_login_with_a_lowercase_host() {
+        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
     }
 
     #[test]
-    fn passwords_are_named_by_login_with_a_lowercase_host() {
-        assert_eq!(password_login("IMAP.Example.com", "Ada"), "Ada@imap.example.com");
+    fn an_oauth_account_signs_in_with_the_refresh_token_in_passwords_and_saves_a_rotated_one_there() {
+        let endpoint = engine::testing::TokenEndpoint::start(vec![(
+            200,
+            engine::testing::TokenEndpoint::tokens("access", Some("rotated"), 3600),
+        )]);
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "first").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Google);
+        let client = engine::testing::test_client(&endpoint);
+        let Credential::OAuth(grant) = credential_in(passwords.clone(), &account, Some(client)).unwrap()
+        else {
+            panic!("an OAuth account signs in with a grant");
+        };
+        let access = grant.access_token().unwrap();
+        let sent = engine::testing::TokenEndpoint::field(&endpoint.requests()[0], "refresh_token");
+        assert_eq!(
+            (
+                access.as_str(),
+                sent.as_deref(),
+                passwords.get("imap.example.com", "ada")
+            ),
+            ("access", Some("first"), Ok(Some("rotated".to_owned())))
+        );
+    }
+
+    #[test]
+    fn an_oauth_account_with_a_saved_refresh_token_cannot_sign_in_without_this_builds_client() {
+        let passwords = Passwords::in_memory();
+        passwords.set("imap.example.com", "ada", "refresh").unwrap();
+        let mut account = account(1);
+        account.oauth = Some(Provider::Microsoft);
+        assert!(matches!(
+            credential_in(passwords, &account, None),
+            Err(Error::Key(_))
+        ));
+    }
+
+    fn account(id: u64) -> engine::Account {
+        engine::Account {
+            id: engine::AccountId(id),
+            name: None,
+            protocol: engine::Protocol::Imap,
+            host: "imap.example.com".into(),
+            port: 993,
+            tls: engine::TlsMode::Implicit,
+            username: "ada".into(),
+            smtp: engine::SmtpServer::named_like("imap.example.com", "ada"),
+            identities: engine::Identities::new(engine::Identity {
+                name: None,
+                email: "ada@example.com".into(),
+                reply_to: None,
+                signature: String::new(),
+            }),
+            oauth: None,
+        }
     }
 
     #[test]

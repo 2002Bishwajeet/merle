@@ -36,7 +36,7 @@ fn parse(markdown: &str) -> Vec<Node> {
 /// The `text/html` body for `markdown`.
 pub fn markdown_to_html(markdown: &str) -> String {
     let mut html = String::new();
-    for node in parse(markdown) {
+    for node in strict_blocks(markdown).into_iter().flat_map(parse) {
         block_html(&node, false, &mut html);
     }
     html
@@ -45,7 +45,101 @@ pub fn markdown_to_html(markdown: &str) -> String {
 /// The `text/plain` body for `markdown`: its words without the markup, links followed by their
 /// address, list items by their marker.
 pub fn markdown_to_text(markdown: &str) -> String {
-    blocks_text(&parse(markdown), "\n\n")
+    strict_blocks(markdown)
+        .into_iter()
+        .map(|blocks| blocks_text(&parse(blocks), "\n\n"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `markdown` cut before each line CommonMark would carry on into the list item or quote above
+/// it (lazy continuation): a line neither indented under the item nor marked `>` itself starts a
+/// block of its own, as the user typed it. Fenced code is never cut.
+fn strict_blocks(markdown: &str) -> Vec<&str> {
+    #[derive(Clone, Copy)]
+    enum Open {
+        Quote,
+        /// A list item whose content starts at this column.
+        Item(usize),
+    }
+    let mut cuts = vec![0];
+    let mut open = None;
+    let mut fence = None;
+    let mut start = 0;
+    for line in markdown.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let rest = text.trim_start_matches([' ', '\t']);
+        let indent = columns(&text[..text.len() - rest.len()]);
+        if let Some((mark, len)) = fence {
+            if closes_fence(rest.trim_start_matches(['>', ' ', '\t']), mark, len) {
+                fence = None;
+            }
+        } else if rest.is_empty() {
+            open = None;
+        } else {
+            let block = if let Some(quoted) = rest.strip_prefix('>') {
+                open = Some(Open::Quote);
+                quoted.trim_start()
+            } else if let Some(content) = list_item(rest) {
+                open = Some(Open::Item(indent + rest.len() - content.len()));
+                content
+            } else {
+                let lazy = match open {
+                    Some(Open::Quote) => true,
+                    Some(Open::Item(column)) => indent < column,
+                    None => false,
+                };
+                if lazy {
+                    cuts.push(start);
+                    open = None;
+                }
+                rest
+            };
+            fence = opening_fence(block);
+        }
+        start += line.len();
+    }
+    cuts.push(markdown.len());
+    cuts.windows(2).map(|cut| &markdown[cut[0]..cut[1]]).collect()
+}
+
+/// The columns leading spaces and tabs take, a tab reaching the next multiple of four.
+fn columns(indent: &str) -> usize {
+    indent.chars().fold(0, |column, c| {
+        if c == '\t' {
+            column + 4 - column % 4
+        } else {
+            column + 1
+        }
+    })
+}
+
+/// What follows the marker of `line`, when it starts a list item.
+fn list_item(line: &str) -> Option<&str> {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marker = match digits {
+        0 if line.starts_with(['-', '*', '+']) => 1,
+        1..=9 if line[digits..].starts_with(['.', ')']) => digits + 1,
+        _ => return None,
+    };
+    let after = &line[marker..];
+    let marks: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    let thematic_break =
+        marks.len() >= 3 && ['-', '*', '_'].iter().any(|mark| marks.iter().all(|c| c == mark));
+    (!thematic_break && (after.is_empty() || after.starts_with([' ', '\t'])))
+        .then(|| after.trim_start_matches([' ', '\t']))
+}
+
+/// The mark and length of the code fence `block` opens, if it opens one.
+fn opening_fence(block: &str) -> Option<(char, usize)> {
+    let mark = block.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = block.len() - block.trim_start_matches(mark).len();
+    (len >= 3).then_some((mark, len))
+}
+
+fn closes_fence(block: &str, mark: char, len: usize) -> bool {
+    let marks = block.len() - block.trim_start_matches(mark).len();
+    marks >= len && block[marks..].trim().is_empty()
 }
 
 /// `text` safe inside HTML text and quoted attribute values.
@@ -316,6 +410,40 @@ mod tests {
             ),
             "Hi Ada, see the notes <https://example.org/n> or https://example.org.\nThanks\n\n\
              - one\n- two\n  more\n\n1. first\n\n> quoted\n\n[image: chart.png]"
+        );
+    }
+
+    #[test]
+    fn lazy_continuation_after_a_list_item_or_quote_line_starts_a_new_line() {
+        assert_eq!(
+            [
+                markdown_to_html("- one\ntwo"),
+                markdown_to_html("> quoted\nnext"),
+                markdown_to_text("- one\ntwo"),
+                markdown_to_text("> quoted\nnext"),
+            ],
+            [
+                "<ul>\n<li>one</li>\n</ul>\n<p>two</p>\n",
+                "<blockquote>\n<p>quoted</p>\n</blockquote>\n<p>next</p>\n",
+                "- one\ntwo",
+                "> quoted\nnext",
+            ]
+        );
+    }
+
+    #[test]
+    fn lazy_continuation_is_not_cut_from_indented_or_quoted_lines_or_code() {
+        assert_eq!(
+            [
+                markdown_to_html("- one\n  more"),
+                markdown_to_html("> quoted\n> more"),
+                markdown_to_html("```\n- one\ntwo\n```"),
+            ],
+            [
+                "<ul>\n<li>one<br>\nmore</li>\n</ul>\n",
+                "<blockquote>\n<p>quoted<br>\nmore</p>\n</blockquote>\n",
+                "<pre><code>- one\ntwo</code></pre>\n",
+            ]
         );
     }
 

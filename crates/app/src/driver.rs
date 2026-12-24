@@ -7,9 +7,14 @@
 //!
 //! ```text
 //! open gallery        open the component gallery (or `open inbox`) and drive that window
+//! resize 900x700      reopen the inbox in a window of that size
 //! seed 10000          add a demo account: that many generated messages and five newsletters
 //! deliver photos      put a message with photos and other files attached atop the last demo Inbox
+//! deliver undownloaded  put a message whose body isn't downloaded atop the last demo Inbox
 //! agent-send          have an agent ask to send a message from the first account, as over MCP
+//! update-ready 0.4.0  show that version as downloaded and ready to install on restart
+//! progress INBOX 3120 5040  report the newest account's sync that far through that mailbox
+//! synced              report the newest account's sync done
 //! key j 10            press a key, optionally repeated before the next frame
 //! type from:ada       type text into whatever has focus
 //! click add-account   click the element with that id, or a sidebar row as `alice@x.org/Archive`
@@ -20,6 +25,8 @@
 //! wait 500            advance the clock 500 ms, so animations and timers run
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
+//! status offline      show the last account offline (or syncing, refused, no-password)
+//! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
 //! ```
@@ -36,7 +43,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::autoconfig::{self, Net};
-use engine::{MailKey, MailboxRole, Uid};
+use engine::oauth::Client;
+use engine::{MailKey, MailboxRole, SyncEvent, Uid};
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
@@ -47,8 +55,9 @@ use gpui_kit::{
 use tempfile::TempDir;
 
 use crate::gallery::Gallery;
+use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::{Inbox, Mail, demo};
+use crate::{Body, Inbox, Mail, demo};
 
 /// Set to `stdin` to run the driver instead of the app.
 pub const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";
@@ -85,22 +94,52 @@ enum View {
     Gallery,
 }
 
+/// A body still to come that `body` shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waiting {
+    Fetching,
+    Failed,
+}
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Open(View),
+    Resize(Size<Pixels>),
     Seed(usize),
     Deliver(&'static [u8]),
+    Announce(&'static [u8]),
     AgentSend,
-    Key { key: String, count: usize },
+    UpdateReady(String),
+    Progress {
+        mailbox: String,
+        done: usize,
+        total: usize,
+    },
+    Synced,
+    Key {
+        key: String,
+        count: usize,
+    },
     Type(String),
     Click(String),
-    Drag { from: String, to: String },
+    Drag {
+        from: String,
+        to: String,
+    },
     Hover(String),
-    Scroll { target: String, pixels: f32 },
-    Drop { target: String, path: PathBuf },
+    Scroll {
+        target: String,
+        pixels: f32,
+    },
+    Drop {
+        target: String,
+        path: PathBuf,
+    },
     Wait(Duration),
     WaitIdle(Duration),
     Appearance(ThemeMode),
+    Status(Status),
+    Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
 }
@@ -140,9 +179,28 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 .map_err(|_| format!("seed: expected a message count, got {argument:?}"))?,
         ),
         "agent-send" => Command::AgentSend,
+        "update-ready" if !argument.is_empty() => Command::UpdateReady(argument.into()),
+        "update-ready" => return Err("update-ready: missing version".into()),
+        "progress" => match argument.split_whitespace().collect::<Vec<_>>()[..] {
+            [mailbox, done, total] => match (done.parse(), total.parse()) {
+                (Ok(done), Ok(total)) => Command::Progress {
+                    mailbox: mailbox.into(),
+                    done,
+                    total,
+                },
+                _ => return Err(format!("progress: bad counts in {argument:?}")),
+            },
+            _ => return Err("progress: expected a mailbox, the messages stored and their total".into()),
+        },
+        "synced" => Command::Synced,
         "deliver" => match argument {
             "photos" => Command::Deliver(demo::PHOTOS),
-            _ => return Err(format!("deliver: expected photos, got {argument:?}")),
+            "undownloaded" => Command::Announce(demo::UNDOWNLOADED),
+            _ => {
+                return Err(format!(
+                    "deliver: expected photos or undownloaded, got {argument:?}"
+                ));
+            }
         },
         "type" if !argument.is_empty() => Command::Type(argument.into()),
         "type" => return Err("type: missing text".into()),
@@ -179,6 +237,10 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "gallery" => Command::Open(View::Gallery),
             _ => return Err(format!("open: expected inbox or gallery, got {argument:?}")),
         },
+        "resize" => match parse_size(argument) {
+            Some((width, height)) => Command::Resize(size(px(width), px(height))),
+            None => return Err(format!("resize: expected WIDTHxHEIGHT, got {argument:?}")),
+        },
         "wait" => Command::Wait(milliseconds("wait")?),
         "wait-idle" if argument.is_empty() => Command::WaitIdle(IDLE_TIMEOUT),
         "wait-idle" => Command::WaitIdle(milliseconds("wait-idle")?),
@@ -187,6 +249,22 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             "dark" => Command::Appearance(ThemeMode::Dark),
             _ => return Err(format!("appearance: expected light or dark, got {argument:?}")),
         },
+        "status" => Command::Status(match argument {
+            "syncing" => Status::Syncing,
+            "offline" => Status::Offline,
+            "refused" => Status::LoginRefused,
+            "no-password" => Status::NoPassword,
+            _ => {
+                return Err(format!(
+                    "status: expected syncing, offline, refused or no-password, got {argument:?}"
+                ));
+            }
+        }),
+        "body" => Command::Body(match argument {
+            "fetching" => Waiting::Fetching,
+            "failed" => Waiting::Failed,
+            _ => return Err(format!("body: expected fetching or failed, got {argument:?}")),
+        }),
         "screenshot" if !argument.is_empty() => Command::Screenshot(argument.into()),
         "screenshot" => return Err("screenshot: missing path".into()),
         "notification-click" => Command::NotificationClick(
@@ -228,6 +306,7 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     };
     profile.autoconfig = Arc::new(DemoNet);
     profile.keys = Arc::new(DemoKeys);
+    profile.oauth = Arc::new(|_| Some(demo_client()));
     for account in [fixture::ALICE, fixture::BOB] {
         profile
             .passwords
@@ -237,8 +316,22 @@ pub fn profile() -> Result<(Profile, Option<TempDir>), String> {
     Ok((profile, scratch))
 }
 
+/// An OAuth client for scripted runs, so the screens that sign in with a provider show; its pages
+/// don't exist.
+fn demo_client() -> Client {
+    Client {
+        authorize_url: "https://oauth.invalid/authorize".into(),
+        token_url: "https://oauth.invalid/token".into(),
+        client_id: "demo".into(),
+        client_secret: None,
+        scope: String::new(),
+        extra: Vec::new(),
+        redirect_host: "127.0.0.1".into(),
+    }
+}
+
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com, and example.net's mail goes to example.com's server.
+/// database knows example.com and gmail.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -249,7 +342,11 @@ const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="exam
 
 impl Net for DemoNet {
     fn get(&self, url: &str) -> Option<String> {
-        (url == format!("{}example.com", autoconfig::ISPDB)).then(|| DEMO_CONFIG.to_owned())
+        match url.strip_prefix(autoconfig::ISPDB)? {
+            "example.com" => Some(DEMO_CONFIG.to_owned()),
+            "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            _ => None,
+        }
     }
 
     fn mx(&self, domain: &str) -> Option<String> {
@@ -391,6 +488,15 @@ impl Driver {
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, view, self.size)?;
                 Ok(format!(",\"view\":\"{view:?}\""))
             }
+            Command::Resize(size) => {
+                self.size = size;
+                (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                Ok(format!(
+                    ",\"size\":\"{}x{}\"",
+                    f32::from(size.width),
+                    f32::from(size.height)
+                ))
+            }
             Command::Seed(count) => {
                 let started = Instant::now();
                 let mail = self.mail.clone();
@@ -407,12 +513,15 @@ impl Driver {
                     started.elapsed().as_millis()
                 ))
             }
-            Command::Deliver(raw) => {
+            Command::Deliver(raw) | Command::Announce(raw) => {
+                let put = match command {
+                    Command::Announce(_) => demo::announce,
+                    _ => demo::deliver,
+                };
                 let mail = self.mail.clone();
                 let delivered = self.cx.update(|cx| {
                     mail.update(cx, |mail, cx| {
-                        let delivered =
-                            demo::deliver(mail.store_mut(), raw).map_err(|error| error.to_string())?;
+                        let delivered = put(mail.store_mut(), raw).map_err(|error| error.to_string())?;
                         mail.reload(cx);
                         Ok::<_, String>(delivered)
                     })
@@ -432,6 +541,57 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"send\":{send}"))
+            }
+            Command::Status(status) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        mail.set_status(
+                            account.ok_or("status: seed a demo account first")?,
+                            status.clone(),
+                        );
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"status\":\"{status:?}\""))
+            }
+            Command::Body(waiting) => {
+                let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
+                let body = match waiting {
+                    Waiting::Fetching => Body::Fetching,
+                    Waiting::Failed => Body::Failed("network error: connection reset".into()),
+                };
+                self.cx.update(|cx| {
+                    let reader = inbox.read(cx).reader().clone();
+                    reader.update(cx, |reader, cx| {
+                        let (key, message) = reader.shown().ok_or("body: no message is open")?;
+                        if !reader.waits_for_body() {
+                            return Err("body: the open message's body is here; open one not downloaded");
+                        }
+                        reader.set_body(key, message, body.into(), cx);
+                        Ok(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"body\":\"{waiting:?}\""))
+            }
+            Command::UpdateReady(version) => {
+                self.cx
+                    .update(|cx| crate::update::pretend_ready(&version, cx))
+                    .map_err(|error| error.to_string())?;
+                self.cx.run_until_parked();
+                Ok(String::new())
+            }
+            Command::Progress { mailbox, done, total } => {
+                self.report_sync(SyncEvent::Progress { mailbox, done, total })?;
+                Ok(format!(",\"done\":{done},\"total\":{total}"))
+            }
+            Command::Synced => {
+                self.report_sync(SyncEvent::Watching)?;
+                Ok(String::new())
             }
             Command::Key { key, count } => {
                 self.on_window(|window, cx| {
@@ -606,6 +766,24 @@ impl Driver {
         }
     }
 
+    /// Reports `event` for the newest account, as its sync does.
+    fn report_sync(&mut self, event: SyncEvent) -> Result<(), String> {
+        let mail = self.mail.clone();
+        self.cx.update(|cx| {
+            mail.update(cx, |mail, cx| {
+                let account = mail
+                    .accounts()
+                    .last()
+                    .map(|state| state.account.id)
+                    .ok_or("there is no account")?;
+                mail.report_sync(account, event, cx);
+                Ok::<_, String>(())
+            })
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
     fn first_inbox_key(&mut self, uid: u32) -> Result<MailKey, String> {
         let mail = self.mail.clone();
         let account = self
@@ -650,10 +828,39 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_flows_parse() {
+        let flows = [
+            include_str!("../../../scripts/ui/reader.txt"),
+            include_str!("../../../scripts/ui/fixture/reader.txt"),
+        ];
+        for line in flows.iter().flat_map(|flow| flow.lines()) {
+            assert!(parse(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
     fn deliver_names_a_built_in_message() {
         assert_eq!(parse("deliver photos"), Ok(Some(Command::Deliver(demo::PHOTOS))));
+        assert_eq!(
+            parse("deliver undownloaded"),
+            Ok(Some(Command::Announce(demo::UNDOWNLOADED)))
+        );
         assert!(parse("deliver").is_err());
         assert!(parse("deliver mail.eml").is_err());
+    }
+
+    #[test]
+    fn resize_takes_a_width_and_a_height() {
+        assert_eq!(
+            [parse("resize 900x700"), parse("resize 900")],
+            [
+                Ok(Some(Command::Resize(size(
+                    Pixels::from(900.),
+                    Pixels::from(700.)
+                )))),
+                Err("resize: expected WIDTHxHEIGHT, got \"900\"".into()),
+            ]
+        );
     }
 
     #[test]
@@ -728,6 +935,21 @@ mod tests {
     }
 
     #[test]
+    fn progress_takes_a_mailbox_and_counts() {
+        assert_eq!(
+            parse("progress INBOX 3120 5040"),
+            Ok(Some(Command::Progress {
+                mailbox: "INBOX".into(),
+                done: 3120,
+                total: 5040
+            }))
+        );
+        assert!(parse("progress INBOX 3120").is_err());
+        assert!(parse("progress INBOX many 5040").is_err());
+        assert_eq!(parse("synced"), Ok(Some(Command::Synced)));
+    }
+
+    #[test]
     fn seed_takes_a_message_count() {
         assert_eq!(parse("seed 10000"), Ok(Some(Command::Seed(10_000))));
         assert!(parse("seed lots").is_err());
@@ -782,6 +1004,81 @@ mod tests {
             Ok(Some(Command::NotificationClick(7)))
         );
         assert!(parse("notification-click latest").is_err());
+    }
+
+    #[test]
+    fn status_and_body_name_the_state_to_show() {
+        assert_eq!(
+            parse("status refused"),
+            Ok(Some(Command::Status(Status::LoginRefused)))
+        );
+        assert_eq!(parse("body failed"), Ok(Some(Command::Body(Waiting::Failed))));
+        assert!(parse("status lost").is_err());
+        assert!(parse("body missing").is_err());
+    }
+
+    #[test]
+    fn the_states_flow_screenshots_each_state_in_light_and_dark() {
+        let commands: Vec<Command> = include_str!("../../../scripts/ui/states.txt")
+            .lines()
+            .filter_map(|line| parse(line).unwrap_or_else(|error| panic!("{line:?}: {error}")))
+            .collect();
+        let shots: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Screenshot(path) => Some(path.display().to_string()),
+                _ => None,
+            })
+            .collect();
+        let states = [
+            "body-loading",
+            "body-error",
+            "offline",
+            "login-refused",
+            "empty-folder",
+            "loading-rows",
+            "inbox-zero",
+            "gallery",
+        ];
+        let missing: Vec<String> = states
+            .iter()
+            .flat_map(|state| ["light", "dark"].map(|mode| format!("states-{state}-{mode}.png")))
+            .filter(|shot| !shots.contains(shot))
+            .collect();
+        let sizes: Vec<&Command> = commands
+            .iter()
+            .filter(|command| matches!(command, Command::Resize(_)))
+            .collect();
+        assert_eq!(missing, Vec::<String>::new());
+        assert_eq!(
+            sizes,
+            vec![&Command::Resize(size(Pixels::from(1280.), Pixels::from(800.)))]
+        );
+    }
+
+    #[test]
+    fn the_states_flow_sets_each_shots_appearance_after_the_last_open() {
+        let mut mode = None;
+        let mut mismatched = Vec::new();
+        for line in include_str!("../../../scripts/ui/states.txt").lines() {
+            match parse(line) {
+                Ok(Some(Command::Open(_))) => mode = None,
+                Ok(Some(Command::Appearance(set))) => mode = Some(set),
+                Ok(Some(Command::Screenshot(path))) => {
+                    let name = path.display().to_string();
+                    let expected = if name.ends_with("-dark.png") {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    };
+                    if mode != Some(expected) {
+                        mismatched.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(mismatched, Vec::<String>::new());
     }
 
     #[test]

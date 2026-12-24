@@ -1,17 +1,25 @@
+// A release build on Windows opens no console window beside the app's own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use app::Mail;
 use app::components::EmptyState;
 use gpui_kit::component::Theme;
-use gpui_kit::{AppContext as _, Context, IntoElement, Render, SharedString, TaskExt as _, Window};
+use gpui_kit::{AppContext as _, Context, IntoElement, QuitMode, Render, SharedString, TaskExt as _, Window};
 
 struct StartupError(SharedString);
 
 impl Render for StartupError {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        EmptyState::new(self.0.clone())
+        EmptyState::empty(self.0.clone())
     }
 }
 
 fn main() {
+    #[allow(unsafe_code)]
+    // SAFETY: the first thing `main` does, before anything starts a thread.
+    unsafe {
+        app::update::set_certificate_paths();
+    }
     #[cfg(feature = "driver")]
     if std::env::var_os(app::driver::MODE_VARIABLE).is_some() {
         std::process::exit(app::driver::run());
@@ -31,44 +39,52 @@ fn main() {
     let _instance = match app::desktop::claim_instance() {
         Ok(instance) => instance,
         Err(app::desktop::AlreadyRunning) => {
-            eprintln!("Merle is already running");
+            if !app::desktop::wake_running() {
+                eprintln!("Merle is already running");
+            }
             return;
         }
     };
 
-    gpui_kit::application()
+    // `on_window_closed` below decides whether closing the window quits; GPUI's default quits outside
+    // macOS even with the tray icon up.
+    let application = gpui_kit::application()
         .with_assets(app::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            app::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if !app::desktop::keeps_running(cx) {
-                    cx.quit();
-                }
+        .with_quit_mode(QuitMode::Explicit);
+    // macOS reopens the running app, not a second one, when it is launched again.
+    application.on_reopen(|cx| app::open_inbox(None, cx));
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        app::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if !app::desktop::keeps_running(cx) {
+                cx.quit();
+            }
+        })
+        .detach();
+        #[cfg(any(debug_assertions, feature = "driver"))]
+        if gallery {
+            gpui_kit::open_window(app::window_options(cx), cx, |window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+                cx.new(|cx| app::gallery::Gallery::new(window, cx))
             })
-            .detach();
-            #[cfg(any(debug_assertions, feature = "driver"))]
-            if gallery {
-                gpui_kit::open_window(app::window_options(cx), cx, |window, cx| {
+            .detach_and_log_err(cx);
+            return;
+        }
+        match profile.and_then(|profile| Mail::open(profile, cx)) {
+            Ok(mail) => {
+                app::desktop::start(cx);
+                app::update::start(&mail, cx);
+                app::keep_mail(mail, cx);
+                app::open_inbox(None, cx);
+            }
+            Err(error) => {
+                gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {
                     Theme::sync_system_appearance(Some(window), cx);
-                    cx.new(|cx| app::gallery::Gallery::new(window, cx))
+                    cx.new(|_| StartupError(format!("Merle can't open its mail: {error}").into()))
                 })
                 .detach_and_log_err(cx);
-                return;
             }
-            match profile.and_then(|profile| Mail::open(profile, cx)) {
-                Ok(mail) => {
-                    app::desktop::start(cx);
-                    app::keep_mail(mail, cx);
-                    app::open_inbox(None, cx);
-                }
-                Err(error) => {
-                    gpui_kit::open_window(app::window_options(cx), cx, move |window, cx| {
-                        Theme::sync_system_appearance(Some(window), cx);
-                        cx.new(|_| StartupError(format!("Merle can't open its mail: {error}").into()))
-                    })
-                    .detach_and_log_err(cx);
-                }
-            }
-        });
+        }
+    });
 }

@@ -113,7 +113,15 @@ fn has_hex_colour(line: &str) -> bool {
     })
 }
 
+/// Fails when `directory` is outside the checkout the test runs in: checkouts sharing a `CARGO_TARGET_DIR`
+/// reuse each other's binaries, whose compile-time paths point at the other checkout's sources.
 fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
+    let checkout = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it for every test it runs");
+    assert!(
+        directory.starts_with(&checkout),
+        "this test was built in another checkout and would scan {}, not {checkout}; rebuild it",
+        directory.display()
+    );
     for entry in std::fs::read_dir(directory).expect("read the source directory") {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
@@ -144,6 +152,28 @@ fn app_code_outside_the_theme_has_no_colour_or_pixel_literals() {
         offenders.is_empty(),
         "move these into crates/app/src/theme:\n{}",
         offenders.join("\n")
+    );
+}
+
+#[test]
+fn a_binary_built_in_another_checkout_does_not_pass_the_scan() {
+    let checkout = tempfile::tempdir().unwrap();
+    let scan = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals",
+        ])
+        .env("CARGO_MANIFEST_DIR", checkout.path())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&scan.stdout),
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    assert!(
+        !scan.status.success() && said.contains("built in another checkout"),
+        "{said}"
     );
 }
 

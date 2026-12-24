@@ -4,25 +4,60 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, relative,
 };
 use jiff::tz::TimeZone;
 use mail_store::{StoredMessage, ThreadRow};
 
-use crate::components::{EmptyState, MessageRow};
+use crate::components::{EmptyState, LoadingRows, MessageRow};
 use crate::mail::Mail;
-use crate::{dates, labels};
+use crate::{dates, labels, theme};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
 const PAGES_KEPT: usize = 4;
+
+/// How long a row takes to collapse once its thread leaves the list (docs/DESIGN.md, "Motion").
+pub(crate) const COLLAPSE: Duration = Duration::from_millis(140);
+
+/// A row whose thread just left the list, drawn collapsing above the row that took its place.
+struct Leaving {
+    at: usize,
+    row: ThreadRow,
+    since: Instant,
+}
+
+/// How much of a leaving row's height is left, from 1 to 0, easing out; none at all with reduced
+/// motion.
+fn collapse_left(elapsed: Duration, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 0.;
+    }
+    let done = (elapsed.as_secs_f32() / COLLAPSE.as_secs_f32()).min(1.);
+    (1. - done).powi(3)
+}
+
+/// Where the one thread that is in `old` and not in `new` was, if `new` is `old` without it.
+pub(crate) fn removed_index(old: &[(MailboxId, ThreadId)], new: &[(MailboxId, ThreadId)]) -> Option<usize> {
+    if old.len() != new.len() + 1 {
+        return None;
+    }
+    let at = old
+        .iter()
+        .zip(new)
+        .position(|(was, now)| was != now)
+        .unwrap_or(new.len());
+    old[at + 1..].iter().eq(&new[at..]).then_some(at)
+}
 
 /// Messages carried from the list to a mailbox in the sidebar.
 pub(crate) struct Dragged {
@@ -50,6 +85,9 @@ impl Render for DragPreview {
 }
 
 type ClearSearch = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Fills the context menu of the rows it acts on: the one clicked, or every marked one when that
+/// is marked.
+type RowMenu = Rc<dyn Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu>;
 
 pub(crate) enum Rows {
     /// No mailbox to show yet.
@@ -62,6 +100,17 @@ pub(crate) enum Rows {
     Snoozed(Vec<(ThreadRow, SystemTime)>),
     /// Scheduled messages, the soonest first, each with when it goes. They can't be marked.
     Scheduled(Vec<(LocalDraft, SystemTime)>),
+}
+
+/// What a mailbox listed with no rows shows (docs/DESIGN.md, "States").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Empty {
+    /// Its rows are still to come: an account listed is syncing.
+    Loading,
+    /// Inbox zero.
+    Zero,
+    /// Any other mailbox, in one sentence.
+    Folder(SharedString),
 }
 
 /// What a mark is kept under: the thread in a mailbox, whose newest message changes as mail
@@ -109,7 +158,10 @@ impl Rows {
 pub(crate) struct ThreadList {
     mail: Entity<Mail>,
     clear_search: ClearSearch,
+    row_menu: RowMenu,
     rows: Rows,
+    /// What the mailbox listed shows while it has no rows.
+    pub(crate) empty: Empty,
     pages: Vec<(usize, Vec<Option<ThreadRow>>)>,
     /// Rows marked for an action on several at once.
     checked: HashSet<Mark>,
@@ -118,21 +170,55 @@ pub(crate) struct ThreadList {
     zone: TimeZone,
     now: SystemTime,
     cursor: Option<usize>,
+    /// The list's focus, which shows the focus ring on the cursor's row while keys move it.
+    pub(crate) focus: Option<FocusHandle>,
+    leaving: Option<Leaving>,
 }
 
 impl ThreadList {
-    pub(crate) fn new(mail: Entity<Mail>, clear_search: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub(crate) fn new(
+        mail: Entity<Mail>,
+        clear_search: impl Fn(&mut Window, &mut App) + 'static,
+        row_menu: impl Fn(Vec<ThreadRow>, PopupMenu, &mut App) -> PopupMenu + 'static,
+    ) -> Self {
         Self {
             mail,
             clear_search: Rc::new(clear_search),
+            row_menu: Rc::new(row_menu),
             rows: Rows::Nothing,
+            empty: Empty::Loading,
             pages: Vec::new(),
             checked: HashSet::new(),
             anchor: None,
             zone: TimeZone::system(),
             now: SystemTime::now(),
             cursor: None,
+            focus: None,
+            leaving: None,
         }
+    }
+
+    /// The threads listed, when this is a mailbox's list.
+    pub(crate) fn threads(&self) -> &[(MailboxId, ThreadId)] {
+        match &self.rows {
+            Rows::Threads(threads) => threads,
+            _ => &[],
+        }
+    }
+
+    /// Draws `row`, which was listed at `at` until now, collapsing out of the list, or stops
+    /// drawing one.
+    pub(crate) fn set_leaving(&mut self, leaving: Option<(usize, ThreadRow)>) {
+        self.leaving = leaving.map(|(at, row)| Leaving {
+            at,
+            row,
+            since: Instant::now(),
+        });
+    }
+
+    /// Whether a row is drawn collapsing out of the list.
+    pub(crate) fn is_collapsing(&self) -> bool {
+        self.leaving.is_some()
     }
 
     pub(crate) fn set_rows(&mut self, rows: Rows) {
@@ -169,6 +255,43 @@ impl ThreadList {
         at.into_iter()
             .filter_map(|index| self.row(index, cx).cloned())
             .collect()
+    }
+
+    /// An overlay on the row at `index` that opens its context menu, and keeps the row
+    /// highlighted while the menu is open.
+    fn context_menu(
+        &self,
+        index: IndexPath,
+        row: ThreadRow,
+        cx: &Context<ListState<Self>>,
+    ) -> impl IntoElement + use<> {
+        let (list, fill) = (cx.weak_entity(), self.row_menu.clone());
+        div()
+            .id(("message-menu", row.message.0))
+            .absolute()
+            .inset_0()
+            .context_menu(move |menu, window, cx| {
+                let highlight =
+                    move |list: &mut ListState<Self>, on: bool, window: &mut Window, cx: &mut Context<_>| {
+                        list.set_right_clicked_index(on.then_some(index), window, cx);
+                        cx.notify();
+                    };
+                let rows = list.update(cx, |list, cx| {
+                    highlight(list, true, window, cx);
+                    let threads = list.delegate_mut();
+                    match threads.is_checked(&row) {
+                        true => threads.checked_rows(cx),
+                        false => vec![row.clone()],
+                    }
+                });
+                let list = list.clone();
+                cx.subscribe_in(&cx.entity(), window, move |_, _, _: &DismissEvent, window, cx| {
+                    list.update(cx, |list, cx| highlight(list, false, window, cx))
+                        .ok();
+                })
+                .detach();
+                fill(rows.unwrap_or_default(), menu, cx)
+            })
     }
 
     fn is_checked(&self, row: &ThreadRow) -> bool {
@@ -300,15 +423,22 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
         count: 1,
         unread: !message.flags.seen,
         flagged: message.flags.flagged,
+        snippet: message.snippet,
     }
 }
 
-fn sender(row: &ThreadRow) -> String {
-    let name = labels::sender(row.from.first());
-    match row.count {
-        0 | 1 => name,
-        count => format!("{name} ({count})"),
-    }
+/// The row of a thread or message, dated `date`.
+fn message_row(row: &ThreadRow, date: String) -> MessageRow {
+    MessageRow::new(
+        labels::sender(row.from.first()),
+        labels::subject(row.subject.as_deref()),
+        date,
+    )
+    .address(row.from.first().map_or_default(|from| from.email.clone()))
+    .count(row.count)
+    .snippet(row.snippet.clone())
+    .unread(row.unread)
+    .flagged(row.flagged)
 }
 
 impl ListDelegate for ThreadList {
@@ -321,10 +451,14 @@ impl ListDelegate for ThreadList {
     fn render_item(
         &mut self,
         index: IndexPath,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let (zone, now) = (self.zone.clone(), self.now);
+        let keyboard = window.last_input_was_keyboard()
+            && self.focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let cursor = self.cursor;
+        let focused = |at: usize| keyboard && cursor == Some(at);
         if let Some(hit) = self.server_hit(index.row) {
             let envelope = &hit.summary.envelope;
             let date = envelope
@@ -341,11 +475,13 @@ impl ListDelegate for ThreadList {
                 labels::subject(envelope.subject.as_deref()),
                 date,
             )
+            .address(envelope.from.first().map_or_default(|from| from.email.clone()))
             .unread(!hit.summary.flags.seen)
             .flagged(hit.summary.flags.flagged)
             .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row));
-            return Some(message.list_item(id, cx));
+            .cursor(self.cursor == Some(index.row))
+            .focused(focused(index.row));
+            return Some(message.list_item(id));
         }
         if let Some((draft, at)) = self.scheduled(index.row) {
             let to = labels::recipients(
@@ -358,8 +494,9 @@ impl ListDelegate for ThreadList {
                 dates::when(*at, now, &zone),
             )
             .density(crate::settings::density(cx))
-            .cursor(self.cursor == Some(index.row));
-            return Some(message.list_item(("scheduled", draft.id), cx));
+            .cursor(self.cursor == Some(index.row))
+            .focused(focused(index.row));
+            return Some(message.list_item(("scheduled", draft.id)));
         }
         let at = index.row;
         let row = self.row(at, cx)?.clone();
@@ -381,11 +518,10 @@ impl ListDelegate for ThreadList {
             _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
-        let message = MessageRow::new(sender(row), labels::subject(row.subject.as_deref()), date)
-            .unread(row.unread)
-            .flagged(row.flagged)
+        let message = message_row(row, date)
             .density(crate::settings::density(cx))
             .cursor(self.cursor == Some(at))
+            .focused(focused(at))
             .checked(checked);
         let on_click = cx.listener(move |state: &mut ListState<Self>, event: &ClickEvent, _, cx| {
             let modifiers = event.modifiers();
@@ -400,27 +536,66 @@ impl ListDelegate for ThreadList {
             }
             cx.notify();
         });
-        Some(
-            message
-                .list_item(("message", id), cx)
-                .on_click(on_click)
-                .on_drag(dragged, move |_, _, _, cx| {
-                    cx.new(|_| DragPreview(preview.clone().into()))
-                }),
-        )
+        let item = message
+            .list_item(("message", id))
+            .on_click(on_click)
+            .on_drag(dragged, move |_, _, _, cx| {
+                cx.new(|_| DragPreview(preview.clone().into()))
+            })
+            .child(self.context_menu(index, row.clone(), cx));
+        let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
+            return Some(item);
+        };
+        let elapsed = leaving.since.elapsed();
+        if elapsed < COLLAPSE {
+            window.request_animation_frame();
+        }
+        let density = crate::settings::density(cx);
+        let height = theme::message_row_height(density).to_pixels(window.rem_size());
+        let left = height * collapse_left(elapsed, cx.reduce_motion());
+        let item = item.relative().top(left);
+        if at != leaving.at || f32::from(left) <= 0. {
+            return Some(item);
+        }
+        let date = leaving
+            .row
+            .date
+            .map_or_default(|date| dates::short(date, now, &zone));
+        let ghost = div()
+            .absolute()
+            .bottom(relative(1.))
+            .left_0()
+            .w_full()
+            .h(left)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(height)
+                    .flex_shrink_0()
+                    .child(message_row(&leaving.row, date).density(density)),
+            );
+        Some(item.child(ghost))
     }
 
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) -> impl IntoElement {
-        match self.rows {
-            Rows::Snoozed(_) => return EmptyState::new("Nothing is snoozed. Press B to snooze a thread."),
-            Rows::Scheduled(_) => return EmptyState::new("Nothing is scheduled."),
-            _ if !self.searching() => return EmptyState::new("No messages here."),
-            _ => {}
-        }
-        let clear_search = self.clear_search.clone();
-        EmptyState::new("No messages match.").action("clear-search", "Clear search", move |_, window, cx| {
-            clear_search(window, cx);
-        })
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
+        let empty: AnyElement = match (&self.rows, &self.empty) {
+            (Rows::Snoozed(_), _) => {
+                EmptyState::empty("Nothing is snoozed. Press B to snooze a thread.").into_any_element()
+            }
+            (Rows::Scheduled(_), _) => EmptyState::empty("Nothing is scheduled.").into_any_element(),
+            (Rows::Found(..), _) => {
+                let clear_search = self.clear_search.clone();
+                EmptyState::empty("No messages match.")
+                    .action("clear-search", "Clear search", move |_, window, cx| {
+                        clear_search(window, cx);
+                    })
+                    .into_any_element()
+            }
+            (_, Empty::Loading) => LoadingRows::new(crate::settings::density(cx)).into_any_element(),
+            (_, Empty::Zero) => EmptyState::zero("Archived mail is in Archive").into_any_element(),
+            (_, Empty::Folder(sentence)) => EmptyState::empty(sentence.clone()).into_any_element(),
+        };
+        empty
     }
 
     fn set_selected_index(
@@ -439,6 +614,30 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_collapse_takes_140_ms_and_eases_out() {
+        assert_eq!(collapse_left(Duration::ZERO, false), 1.);
+        assert_eq!(collapse_left(Duration::from_millis(140), false), 0.);
+        assert_eq!(collapse_left(Duration::from_millis(500), false), 0.);
+        assert!(collapse_left(Duration::from_millis(70), false) < 0.5);
+    }
+
+    #[test]
+    fn reduced_motion_collapses_instantly() {
+        assert_eq!(collapse_left(Duration::ZERO, true), 0.);
+    }
+
+    #[test]
+    fn a_removed_row_is_found_by_comparing_the_lists() {
+        let thread = |n| (MailboxId(1), ThreadId(n));
+        let old = [thread(1), thread(2), thread(3)];
+        assert_eq!(removed_index(&old, &[thread(2), thread(3)]), Some(0));
+        assert_eq!(removed_index(&old, &[thread(1), thread(3)]), Some(1));
+        assert_eq!(removed_index(&old, &[thread(1), thread(2)]), Some(2));
+        assert_eq!(removed_index(&old, &[thread(1), thread(3), thread(4)]), None);
+        assert_eq!(removed_index(&old, &old), None);
+    }
+
     fn row(count: usize, from: Vec<Address>) -> ThreadRow {
         ThreadRow {
             thread: ThreadId(1),
@@ -451,6 +650,7 @@ mod tests {
             count,
             unread: false,
             flagged: false,
+            snippet: String::new(),
         }
     }
 
@@ -473,12 +673,41 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_of_several_counts_them() {
-        assert_eq!(sender(&row(3, ada(Some("Ada Lovelace")))), "Ada Lovelace (3)");
+    fn rows_take_the_snippet_from_the_store() {
+        let mut thread = row(3, ada(Some("Ada Lovelace")));
+        thread.snippet = "Noon works.".into();
+        thread.unread = true;
+        assert_eq!(
+            message_row(&thread, "18:00".into()),
+            MessageRow::new("Ada Lovelace", "(no subject)", "18:00")
+                .address("ada@example.org")
+                .count(3)
+                .snippet("Noon works.")
+                .unread(true)
+        );
+    }
+
+    #[test]
+    fn found_rows_take_the_snippet_from_the_store() {
+        let message = StoredMessage {
+            id: MessageId(1),
+            mailbox: MailboxId(1),
+            uid: None,
+            thread: ThreadId(1),
+            body_fetched: true,
+            flags: engine::Flags::default(),
+            modseq: None,
+            envelope: engine::Envelope::default(),
+            snippet: "Noon works.".into(),
+        };
+        assert_eq!(found(message).snippet, "Noon works.");
     }
 
     #[test]
     fn a_sender_with_a_blank_name_is_their_address() {
-        assert_eq!(sender(&row(1, ada(Some("  ")))), "ada@example.org");
+        assert_eq!(
+            message_row(&row(1, ada(Some("  "))), String::new()),
+            MessageRow::new("ada@example.org", "(no subject)", "").address("ada@example.org")
+        );
     }
 }

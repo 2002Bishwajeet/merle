@@ -11,13 +11,13 @@ use crate::theme::{StyledText as _, TextRole};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The sentence the reader shows in place of a body it can't show yet, with a Retry button when
-/// the download failed.
+/// The sentence the reader shows in place of a body it can't show yet, with a Download anyway
+/// button when it is too large to download by itself.
 #[derive(IntoElement)]
 pub struct BodyNotice {
     id: ElementId,
     text: SharedString,
-    retry: Option<ClickHandler>,
+    download: Option<ClickHandler>,
 }
 
 impl BodyNotice {
@@ -25,12 +25,12 @@ impl BodyNotice {
         Self {
             id: id.into(),
             text: text.into(),
-            retry: None,
+            download: None,
         }
     }
 
-    pub fn on_retry(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.retry = Some(Rc::new(handler));
+    pub fn on_download(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.download = Some(Rc::new(handler));
         self
     }
 }
@@ -49,11 +49,11 @@ impl RenderOnce for BodyNotice {
                     .child(self.text)
                     .test_support(),
             )
-            .when_some(self.retry, |notice, handler| {
+            .when_some(self.download, |notice, handler| {
                 notice.child(
-                    Button::new("retry-download")
+                    Button::new("download-anyway")
                         .small()
-                        .label("Retry")
+                        .label("Download anyway")
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             })

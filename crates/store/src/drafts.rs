@@ -1,9 +1,12 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId};
+use engine::{
+    AccountId, Answer, AttachedFile, InlineImage, LocalDraft, MessageId, SavedDraft, Uid, UidValidity,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::messages::{FIELD, RECORD, decode_addresses, encode_addresses, unix_seconds};
+use crate::outbox::add_draft_versions;
 use crate::{Result, Store};
 
 const ANSWERS: [(Answer, &str); 3] = [
@@ -18,17 +21,69 @@ pub const UNDO_SEND_MIN: u32 = 5;
 pub const UNDO_SEND_MAX: u32 = 30;
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, recipients, cc, bcc, \
-    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html";
+    subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
 impl Store {
     /// Saves `draft` in place of the version saved before. Saved this way, by the user, an
     /// agent's draft is no longer the agent's to change.
+    /// The draft is owed to the server until a save of this version is queued.
     pub fn put_draft(&mut self, draft: &LocalDraft) -> Result<()> {
         let tx = self.write()?;
         write_draft(&tx, draft)?;
         tx.execute("DELETE FROM agent_drafts WHERE draft = ?1", [draft.id])?;
+        tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft.id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// A save of `draft` to the server is queued: it is no longer owed, unless it was kept again
+    /// since it was built.
+    pub fn draft_queued_for_server(&mut self, draft: &LocalDraft) -> Result<()> {
+        if self.draft(draft.id)?.as_ref() == Some(draft) {
+            self.conn
+                .execute("UPDATE drafts SET owed = 0 WHERE id = ?1", [draft.id])?;
+        }
+        Ok(())
+    }
+
+    /// The drafts being written whose latest version no save to the server was queued for, and
+    /// that may go there: not those to be encrypted.
+    pub fn drafts_owed(&self) -> Result<Vec<LocalDraft>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed = 1 AND sending = 0 AND encrypt = 0 ORDER BY id"
+        ))?;
+        let drafts = stmt.query_map([], draft)?;
+        let drafts: Vec<LocalDraft> = drafts.collect::<rusqlite::Result<_>>()?;
+        self.all_with_images(drafts)
+    }
+
+    /// Keeps `draft`, written from `copy` in the Drafts mailbox, as a draft whose next save to the
+    /// server replaces `copy`. The copy holds it, so it isn't owed to the server.
+    pub fn adopt_draft(&mut self, draft: &LocalDraft, copy: SavedDraft) -> Result<()> {
+        let tx = self.write()?;
+        write_draft(&tx, draft)?;
+        add_draft_versions(&tx, draft.account, draft.id, &[copy])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The draft being written that is saved on the server as message `uid` of the mailbox with
+    /// `uid_validity`.
+    pub fn draft_saved_as(
+        &self,
+        account: AccountId,
+        uid_validity: UidValidity,
+        uid: Uid,
+    ) -> Result<Option<LocalDraft>> {
+        let sql = format!(
+            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE account_id = ?1 AND sending = 0 AND id IN
+             (SELECT draft FROM draft_versions WHERE account_id = ?1 AND uid_validity = ?2 AND uid = ?3)"
+        );
+        let found = self
+            .conn
+            .query_row(&sql, params![account.0, uid_validity.get(), uid.get()], draft)
+            .optional()?;
+        Ok(found.map(|found| self.with_images(found)).transpose()?)
     }
 
     /// `draft` with its images, which its row doesn't hold.
@@ -44,7 +99,7 @@ impl Store {
                     content_id: row.get(0)?,
                     name: row.get(1)?,
                     content_type: row.get(2)?,
-                    data: row.get(3)?,
+                    data: row.get::<_, Vec<u8>>(3)?.into(),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -134,10 +189,14 @@ impl Store {
 
     /// Takes `draft` back from being sent, unless the sender took it already. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
-        Ok(self.conn.execute(
+        let taken_back = self.conn.execute(
             "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0 WHERE id = ?1 AND sending = 1",
             [draft],
-        )? > 0)
+        )? > 0;
+        if taken_back {
+            crate::agent_log::give_back(&self.conn, draft)?;
+        }
+        Ok(taken_back)
     }
 
     /// The drafts of every account scheduled with [`Store::schedule`] that the sender hasn't
@@ -251,7 +310,7 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
     };
     tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO drafts ({DRAFT_COLUMNS}, saved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
     ))?
     .execute(params![
         draft.id,
@@ -273,9 +332,11 @@ pub(crate) fn write_draft(tx: &Connection, draft: &LocalDraft) -> Result<()> {
         draft.sign,
         draft.plain,
         draft.quoted_html,
+        draft.written_html,
         unix_seconds(SystemTime::now()),
     ])?;
-    put_images(tx, draft)
+    put_images(tx, draft)?;
+    crate::files::link_kept_files(tx, draft)
 }
 
 /// Stores the images new to `draft` and forgets those it no longer has; one kept before is
@@ -306,7 +367,7 @@ fn put_images(conn: &Connection, draft: &LocalDraft) -> Result<()> {
             image.content_id,
             image.name,
             image.content_type,
-            image.data
+            &*image.data
         ])?;
     }
     Ok(())
@@ -355,6 +416,7 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
         sign: row.get(16)?,
         plain: row.get(17)?,
         quoted_html: row.get(18)?,
+        written_html: row.get(19)?,
         inline: Vec::new(),
     })
 }
@@ -362,7 +424,13 @@ fn draft(row: &Row) -> rusqlite::Result<LocalDraft> {
 fn encode_files(files: &[AttachedFile]) -> String {
     let records: Vec<String> = files
         .iter()
-        .map(|file| format!("{}{FIELD}{}{FIELD}{}", file.path, file.name, file.size))
+        .map(|file| match file.kept {
+            Some(kept) => format!(
+                "{}{FIELD}{}{FIELD}{}{FIELD}{kept}",
+                file.path, file.name, file.size
+            ),
+            None => format!("{}{FIELD}{}{FIELD}{}", file.path, file.name, file.size),
+        })
         .collect();
     records.join(&RECORD.to_string())
 }
@@ -375,25 +443,128 @@ fn decode_files(text: &str) -> Vec<AttachedFile> {
                 path: fields.next()?.to_owned(),
                 name: fields.next()?.to_owned(),
                 size: fields.next()?.parse().ok()?,
+                kept: fields.next().and_then(|kept| kept.parse().ok()),
             })
         })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{Account, Address, Identities, Identity, InlineImage, TlsMode};
     use tempfile::TempDir;
 
     use super::*;
     use crate::{KeySource, TestKey};
 
-    fn store(dir: &TempDir) -> Store {
+    fn image(content_id: &str) -> InlineImage {
+        InlineImage {
+            content_id: content_id.into(),
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 0].into(),
+        }
+    }
+
+    #[test]
+    fn a_draft_kept_since_it_was_queued_for_the_server_is_owed_to_it() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let first = LocalDraft {
+            encrypt: false,
+            ..draft(1, None)
+        };
+        let owed = |store: &Store| -> Vec<u64> {
+            store
+                .drafts_owed()
+                .unwrap()
+                .into_iter()
+                .map(|draft| draft.id)
+                .collect()
+        };
+        store.put_draft(&first).unwrap();
+        let kept = owed(&store);
+        store.draft_queued_for_server(&first).unwrap();
+        let queued = owed(&store);
+        store
+            .put_draft(&LocalDraft {
+                subject: "Edited".into(),
+                ..first.clone()
+            })
+            .unwrap();
+        store.draft_queued_for_server(&first).unwrap();
+        assert_eq!((kept, queued, owed(&store)), (vec![1], vec![], vec![1]));
+    }
+
+    #[test]
+    fn a_draft_to_be_encrypted_or_being_sent_is_not_owed_to_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store
+            .put_draft(&LocalDraft {
+                encrypt: false,
+                sending: true,
+                ..draft(2, None)
+            })
+            .unwrap();
+        assert_eq!(store.drafts_owed().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_draft_adopted_from_its_copy_on_the_server_replaces_it_when_saved() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let copy = SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(3).unwrap(),
+        };
+        let adopted = LocalDraft {
+            encrypt: false,
+            ..draft(1, None)
+        };
+        store.adopt_draft(&adopted, copy).unwrap();
+        let save = engine::Action::AppendDraft {
+            draft: 1,
+            message: b"Subject: x\r\n\r\nx".to_vec(),
+            replaces: Vec::new(),
+        };
+        store.queue(AccountId(1), &save).unwrap();
+        let replaces = match store.next_action(AccountId(1)).unwrap().map(|next| next.action) {
+            Some(engine::Action::AppendDraft { replaces, .. }) => replaces,
+            _ => Vec::new(),
+        };
+        assert_eq!((replaces, store.drafts_owed().unwrap()), (vec![copy], Vec::new()));
+    }
+
+    #[test]
+    fn a_draft_is_found_by_the_message_that_holds_its_save_on_the_server() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        store.put_draft(&draft(2, None)).unwrap();
+        let saved = |uid| SavedDraft {
+            uid_validity: UidValidity::new(7).unwrap(),
+            uid: Uid::new(uid).unwrap(),
+        };
+        store.draft_saved(AccountId(1), 0, 1, &[saved(5)]).unwrap();
+        store.draft_saved(AccountId(1), 0, 2, &[saved(6)]).unwrap();
+        let found = |uid| {
+            store
+                .draft_saved_as(AccountId(1), UidValidity::new(7).unwrap(), Uid::new(uid).unwrap())
+                .unwrap()
+                .map(|draft| draft.id)
+        };
+        assert_eq!([found(5), found(6), found(8)], [Some(1), Some(2), None]);
+    }
+
+    pub(crate) fn store(dir: &TempDir) -> Store {
         let mut store = Store::open(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
         store
             .save_account(&Account {
                 id: AccountId(1),
                 name: None,
+                protocol: engine::Protocol::Imap,
                 host: "localhost".into(),
                 port: 993,
                 tls: TlsMode::Implicit,
@@ -405,6 +576,7 @@ mod tests {
                     reply_to: None,
                     signature: String::new(),
                 }),
+                oauth: None,
             })
             .unwrap();
         store
@@ -414,15 +586,6 @@ mod tests {
         Address {
             name: Some("Someone, Else".into()),
             email: email.into(),
-        }
-    }
-
-    fn image(content_id: &str) -> InlineImage {
-        InlineImage {
-            content_id: content_id.into(),
-            name: "a.png".into(),
-            content_type: "image/png".into(),
-            data: vec![0x89, b'P', b'N', b'G', 0],
         }
     }
 
@@ -440,6 +603,7 @@ mod tests {
             plain: false,
             quoted: "\n\nOn Monday, Bob wrote:\n> Lunch?".into(),
             quoted_html: "<p>On Monday, Bob wrote:</p><blockquote>Lunch?</blockquote>".into(),
+            written_html: "<p>Sounds <strong>good</strong>.</p>".into(),
             inline: vec![image("a@x"), image("b@x")],
             in_reply_to: Some("m1@example.com".into()),
             references: vec!["m0@example.com".into(), "m1@example.com".into()],
@@ -448,11 +612,13 @@ mod tests {
                     path: "/home/ada/notes, final.pdf".into(),
                     name: "notes, final.pdf".into(),
                     size: 2_400_000,
+                    kept: None,
                 },
                 AttachedFile {
                     path: "/tmp/a.png".into(),
                     name: "a.png".into(),
                     size: 7,
+                    kept: Some(3),
                 },
             ],
             sending: false,

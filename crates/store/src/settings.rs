@@ -1,9 +1,10 @@
 use std::time::SystemTime;
 
 use engine::{
-    Accent, Acceptance, AccountId, Agents, Appearance, Density, KeyOrigin, MailboxAccess, Settings,
+    Accent, Acceptance, AccountId, AgentTool, Agents, Appearance, Density, Junk, KeyOrigin, MAX_LIST_WIDTH,
+    MIN_LIST_WIDTH, MailboxAccess, Settings, ToolAccess, UpdateChannel,
 };
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::messages::unix_seconds;
 use crate::{Result, Store};
@@ -16,8 +17,13 @@ const FIND_KEYS: &str = "find_keys";
 /// An address's key is looked up online at most this often, in seconds.
 const LOOKUP_EVERY: u64 = 24 * 60 * 60;
 const COMPOSE_PLAIN: &str = "compose_plain";
-const AGENTS: &str = "agents";
+const MAX_BODY: &str = "max_body";
+const CHECK_UPDATES: &str = "check_updates";
+const UPDATE_CHANNEL: &str = "update_channel";
+const LIST_WIDTH: &str = "list_width";
+pub(crate) const AGENTS: &str = "agents";
 const AGENTS_SEND: &str = "agents_send";
+const AGENTS_EXECUTABLES: &str = "agents_executables";
 
 /// A contact's OpenPGP public key as the store keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,9 +31,11 @@ pub struct KeptKey {
     pub key: Vec<u8>,
     pub origin: KeyOrigin,
     pub acceptance: Acceptance,
+    /// A different key Autocrypt offered after the user decided on `key`, until they review it.
+    pub pending: Option<Vec<u8>>,
 }
 
-const KEPT_KEY: &str = "SELECT address, key, origin, acceptance FROM public_keys";
+const KEPT_KEY: &str = "SELECT address, key, origin, acceptance, pending_key FROM public_keys";
 
 fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
     let (origin, acceptance): (String, String) = (row.get(2)?, row.get(3)?);
@@ -37,6 +45,7 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
             key: row.get(1)?,
             origin: KeyOrigin::from_key(&origin).unwrap_or(KeyOrigin::Imported),
             acceptance: Acceptance::from_key(&acceptance).unwrap_or_default(),
+            pending: row.get(4)?,
         },
     ))
 }
@@ -44,7 +53,11 @@ fn kept_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, KeptKey)> {
 impl Store {
     /// The saved settings; the default for any never saved, or saved by a newer version.
     pub fn settings(&self) -> Result<Settings> {
-        let mut values = self.conn.prepare("SELECT name, value FROM settings")?;
+        Self::settings_on(&self.conn)
+    }
+
+    fn settings_on(conn: &Connection) -> Result<Settings> {
+        let mut values = conn.prepare("SELECT name, value FROM settings")?;
         let values: Vec<(String, String)> = values
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -59,11 +72,11 @@ impl Store {
         let mut agents = Agents {
             enabled: flag(AGENTS, defaults.agents.enabled),
             send_with_approval: flag(AGENTS_SEND, defaults.agents.send_with_approval),
+            executable_attachments: flag(AGENTS_EXECUTABLES, defaults.agents.executable_attachments),
             ..Agents::default()
         };
-        let mut accounts = self
-            .conn
-            .prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
+        let mut accounts =
+            conn.prepare("SELECT account_id, hidden, decrypt FROM agent_accounts ORDER BY account_id")?;
         for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
             let (account, hidden, decrypt): (AccountId, bool, bool) = row?;
             if hidden {
@@ -73,7 +86,15 @@ impl Store {
                 agents.decrypt_accounts.push(account);
             }
         }
-        let mut mailboxes = self.conn.prepare(
+        let mut junk = Junk::default();
+        let mut accounts =
+            conn.prepare("SELECT account_id, filter, trust_server FROM junk_accounts ORDER BY account_id")?;
+        for row in accounts.query_map([], |row| Ok((AccountId(row.get(0)?), row.get(1)?, row.get(2)?)))? {
+            let (account, filter, trusted) = row?;
+            junk.set_filter(account, filter);
+            junk.trust_server(account, trusted);
+        }
+        let mut mailboxes = conn.prepare(
             "SELECT account_id, mailbox, visible FROM agent_mailboxes ORDER BY account_id, mailbox",
         )?;
         agents.mailboxes = mailboxes
@@ -85,6 +106,17 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut recipients = conn.prepare("SELECT address FROM agent_recipients ORDER BY address")?;
+        agents.recipients = recipients
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut tools = conn.prepare("SELECT account_id, tool FROM agent_tools ORDER BY account_id, tool")?;
+        for row in tools.query_map([], |row| Ok((AccountId(row.get(0)?), row.get::<_, String>(1)?)))? {
+            let (account, tool) = row?;
+            agents
+                .tools
+                .extend(AgentTool::from_key(&tool).map(|tool| ToolAccess { account, tool }));
+        }
         Ok(Settings {
             appearance: value(APPEARANCE)
                 .and_then(Appearance::from_key)
@@ -98,15 +130,49 @@ impl Store {
             auto_encrypt: flag(AUTO_ENCRYPT, defaults.auto_encrypt),
             find_keys: flag(FIND_KEYS, defaults.find_keys),
             compose_plain: flag(COMPOSE_PLAIN, defaults.compose_plain),
+            max_body: value(MAX_BODY)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(defaults.max_body),
+            check_updates: flag(CHECK_UPDATES, defaults.check_updates),
+            update_channel: value(UPDATE_CHANNEL).and_then(UpdateChannel::from_key),
+            list_width: value(LIST_WIDTH)
+                .and_then(|value| value.parse().ok())
+                .map_or(defaults.list_width, |width: u32| {
+                    width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+                }),
+            junk,
             agents,
         })
     }
 
-    /// Replaces the saved settings with `settings`.
+    /// Replaces the saved settings with `settings`. To change the saved ones, use
+    /// [`change_settings`](Self::change_settings): a copy read earlier would show agents an
+    /// account added since.
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
+        let tx = self.write()?;
+        Self::save_settings_on(&tx, settings)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes the saved settings and returns them, with no other connection writing in between.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let tx = self.write()?;
+        let mut settings = Self::settings_on(&tx)?;
+        change(&mut settings);
+        Self::save_settings_on(&tx, &settings)?;
+        tx.commit()?;
+        Ok(settings)
+    }
+
+    fn save_settings_on(tx: &Connection, settings: &Settings) -> Result<()> {
         let flag = |on: bool| if on { "1" } else { "0" };
         let agents = &settings.agents;
-        let tx = self.write()?;
+        let max_body = settings.max_body.to_string();
+        let list_width = settings
+            .list_width
+            .clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
+            .to_string();
         for (name, value) in [
             (APPEARANCE, settings.appearance.key()),
             (DENSITY, settings.density.key()),
@@ -114,13 +180,36 @@ impl Store {
             (AUTO_ENCRYPT, flag(settings.auto_encrypt)),
             (FIND_KEYS, flag(settings.find_keys)),
             (COMPOSE_PLAIN, flag(settings.compose_plain)),
+            (MAX_BODY, max_body.as_str()),
+            (CHECK_UPDATES, flag(settings.check_updates)),
+            (
+                UPDATE_CHANNEL,
+                settings.update_channel.map_or("", UpdateChannel::key),
+            ),
+            (LIST_WIDTH, list_width.as_str()),
             (AGENTS, flag(agents.enabled)),
             (AGENTS_SEND, flag(agents.send_with_approval)),
+            (AGENTS_EXECUTABLES, flag(agents.executable_attachments)),
         ] {
             tx.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = ?2",
                 params![name, value],
+            )?;
+        }
+        tx.execute("DELETE FROM junk_accounts", [])?;
+        let mut accounts = settings.junk.unfiltered_accounts.clone();
+        accounts.extend(&settings.junk.trusting_accounts);
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            tx.execute(
+                "INSERT INTO junk_accounts (account_id, filter, trust_server) VALUES (?1, ?2, ?3)",
+                params![
+                    account.0,
+                    settings.junk.filters(account),
+                    settings.junk.trusts_server(account)
+                ],
             )?;
         }
         tx.execute("DELETE FROM agent_accounts", [])?;
@@ -146,7 +235,20 @@ impl Store {
                 params![access.account.0, access.mailbox, access.visible],
             )?;
         }
-        tx.commit()?;
+        tx.execute("DELETE FROM agent_recipients", [])?;
+        for address in &agents.recipients {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_recipients (address) VALUES (?1)",
+                [address],
+            )?;
+        }
+        tx.execute("DELETE FROM agent_tools", [])?;
+        for access in &agents.tools {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_tools (account_id, tool) VALUES (?1, ?2)",
+                params![access.account.0, access.tool.key()],
+            )?;
+        }
         Ok(())
     }
 
@@ -198,18 +300,49 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered,
-    /// unless the user imported a key for the address, accepted one found for it online, or mail
-    /// sent later offered one. A different key than the one kept is undecided again.
+    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered, in
+    /// place of an undecided key from older mail or found online. A key the user decided on stays:
+    /// a different `key` from newer mail waits beside it as pending, for the user to review.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
-        self.conn.execute(
+        let (address, at) = (address.to_lowercase(), unix_seconds(at));
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
              ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
-                 acceptance = iif(key = ?2, acceptance, 'undecided')
-             WHERE autocrypt_at < ?3
-                 OR (origin IN ('wkd', 'keyserver') AND acceptance IN ('undecided', 'rejected'))",
-            params![address.to_lowercase(), key, unix_seconds(at)],
+                 pending_key = iif(key = ?2, pending_key, NULL),
+                 pending_at = iif(key = ?2, pending_at, NULL)
+             WHERE (autocrypt_at < ?3 AND (key = ?2 OR acceptance = 'undecided'))
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance = 'undecided')",
+            params![address, key, at],
+        )?;
+        tx.execute(
+            "UPDATE public_keys SET pending_key = ?2, pending_at = ?3
+             WHERE address = ?1 AND key != ?2 AND acceptance != 'undecided'
+                 AND coalesce(autocrypt_at < ?3, TRUE) AND coalesce(pending_at < ?3, TRUE)",
+            params![address, key, at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Uses the key pending for `address` in place of the one kept, accepted.
+    pub fn use_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET key = pending_key, autocrypt_at = pending_at,
+                 origin = 'autocrypt', acceptance = 'accepted', pending_key = NULL, pending_at = NULL
+             WHERE address = ?1 AND pending_key IS NOT NULL",
+            [address.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the key kept for `address` and drops the one pending; only mail sent later than the
+    /// mail that offered it can offer another.
+    pub fn dismiss_pending_key(&mut self, address: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE public_keys SET pending_key = NULL WHERE address = ?1",
+            [address.to_lowercase()],
         )?;
         Ok(())
     }

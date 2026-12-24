@@ -2,7 +2,7 @@
 //! on the server, and only a login it accepts is saved, synced and kept in the keyring.
 
 use app::Profile;
-use app::mail::{Mail, MailEvent, NewAccount, Status};
+use app::mail::{AccountError, AccountField, Mail, MailEvent, NewAccount, Status};
 use gpui_kit::{Entity, TestAppContext};
 use tempfile::TempDir;
 
@@ -16,6 +16,7 @@ fn alice(password: &str) -> NewAccount {
         port: fixture::IMAPS_PORT,
         username: fixture::ALICE.email.into(),
         smtp: None,
+        oauth: None,
     }
 }
 
@@ -82,7 +83,7 @@ async fn fixture_an_account_the_server_accepts_is_saved_kept_in_the_keyring_and_
 }
 
 #[gpui_kit::test]
-async fn fixture_a_refused_login_says_so_and_saves_nothing(cx: &mut TestAppContext) {
+async fn fixture_a_refused_login_sits_under_the_password(cx: &mut TestAppContext) {
     if !fixture::start() {
         return;
     }
@@ -98,6 +99,48 @@ async fn fixture_a_refused_login_says_so_and_saves_nothing(cx: &mut TestAppConte
     });
     assert_eq!(
         (added, alice_password(&passwords), accounts),
-        (Err(REFUSED.to_owned()), None, (0, 0))
+        (
+            Err(AccountError::new(AccountField::Password, REFUSED)),
+            None,
+            (0, 0)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn fixture_an_unreachable_server_sits_under_the_server_with_details(cx: &mut TestAppContext) {
+    if !fixture::start() {
+        return;
+    }
+    let (_directory, mail, passwords) = open(cx);
+    let closed = std::net::TcpListener::bind((fixture::HOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let unreachable = NewAccount {
+        port: closed,
+        ..alice(fixture::ALICE.password)
+    };
+    let error = mail
+        .update(cx, |mail, cx| mail.add_account(unreachable, cx))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            error.field,
+            error.message,
+            error.detail.is_some(),
+            alice_password(&passwords)
+        ),
+        (
+            AccountField::ImapHost,
+            format!(
+                "Can't reach {}:{closed}. Check the server and port.",
+                fixture::HOST
+            ),
+            true,
+            None
+        )
     );
 }

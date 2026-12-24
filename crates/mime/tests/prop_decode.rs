@@ -75,6 +75,7 @@ proptest! {
             attachments: vec![attachment("text/plain"), attachment("application/octet-stream")],
             rich: false,
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
         };
         let raw = build_message(&draft);
