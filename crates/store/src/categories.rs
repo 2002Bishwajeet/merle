@@ -1,10 +1,13 @@
 //! The category each message in an Inbox is filed under (#175), and what the user moved where.
 
+use std::iter::{once, repeat};
+
 use engine::{
     AccountId, Category, CategoryStore, Filed, HeaderMarks, Lacking, MessageId, StoreMode, category_by_model,
     category_by_rules, category_model_is_ready, category_tokens, fallback_category, header_fields,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::types::Null;
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params, params_from_iter};
 
 use crate::junk::{Lessons, MESSAGES, readable, wrote_to_sender};
 use crate::messages::{inflated_body, load, mark_bits};
@@ -251,27 +254,36 @@ fn by_model(
     account: AccountId,
     tokens: impl FnOnce() -> Vec<String>,
 ) -> Result<Option<Category>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
-         WHERE account_id = ?1 AND token = ?2",
-    )?;
-    let mut learned = |token: &str| -> Result<[u32; 5]> {
-        Ok(stmt
-            .query_row(params![account.0, token], |row| {
-                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?])
-            })
-            .optional()?
-            .unwrap_or_default())
-    };
-    let messages = learned(MESSAGES)?;
+    let messages = learned(conn, account, &[MESSAGES.to_owned()])?;
+    let messages = messages.first().copied().unwrap_or_default();
     if !category_model_is_ready(messages) {
         return Ok(None);
     }
-    let tokens: Vec<[u32; 5]> = tokens()
-        .iter()
-        .map(|token| learned(token))
-        .collect::<Result<_>>()?;
-    Ok(category_by_model(messages, &tokens))
+    let learned = learned(conn, account, &tokens())?;
+    Ok(category_by_model(messages, &learned))
+}
+
+/// How often each of `tokens` that was learned was seen in each category, in no order.
+fn learned(conn: &Connection, account: AccountId, tokens: &[String]) -> Result<Vec<[u32; 5]>> {
+    const AT_ONCE: usize = 100;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT in_primary, in_updates, in_promotions, in_social, in_forums FROM junk_tokens
+         WHERE account_id = ? AND token IN ({})",
+        ["?"; AT_ONCE].join(", ")
+    ))?;
+    let mut learned = Vec::with_capacity(tokens.len());
+    for tokens in tokens.chunks(AT_ONCE) {
+        let tokens = tokens.iter().map(|token| token as &dyn ToSql);
+        let filled = tokens.chain(repeat(&Null as &dyn ToSql)).take(AT_ONCE);
+        let rows = stmt.query_map(
+            params_from_iter(once(&account.0 as &dyn ToSql).chain(filled)),
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]),
+        )?;
+        for row in rows {
+            learned.push(row?);
+        }
+    }
+    Ok(learned)
 }
 
 fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {

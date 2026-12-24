@@ -59,6 +59,11 @@ opt-level = 3
 [profile.dev.package.rusqlite]
 opt-level = 3
 
+# Filing a message under a category takes under 2 ms (#175); an unoptimised inflate of its body
+# spends a tenth of that.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 # S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
