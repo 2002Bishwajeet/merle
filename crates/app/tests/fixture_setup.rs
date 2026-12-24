@@ -13,7 +13,9 @@ fn alice(password: &str) -> NewAccount {
         email: fixture::ALICE.email.into(),
         password: password.into(),
         host: fixture::HOST.into(),
+        protocol: engine::Protocol::Imap,
         port: fixture::IMAPS_PORT,
+        tls: engine::TlsMode::Implicit,
         username: fixture::ALICE.email.into(),
         smtp: None,
         oauth: None,
@@ -85,6 +87,62 @@ async fn fixture_an_account_the_server_accepts_is_saved_kept_in_the_keyring_and_
             Some(fixture::ALICE.password.to_owned()),
             vec![fixture::ALICE.email.to_owned()],
             Status::UpToDate
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn fixture_an_added_pop3_account_downloads_its_mail_into_its_inbox(cx: &mut TestAppContext) {
+    if !fixture::start() {
+        return;
+    }
+    fixture::reset();
+    let (_directory, mail, _passwords) = open(cx);
+    let (statuses, changes) = async_channel::unbounded();
+    cx.update(|cx| {
+        cx.subscribe(&mail, move |mail, event: &MailEvent, cx| {
+            if *event == MailEvent::Changed
+                && let Some(state) = mail.read(cx).accounts().first()
+            {
+                statuses.try_send(state.status.clone()).ok();
+            }
+        })
+        .detach();
+    });
+    let pop3 = |password: &str| NewAccount {
+        protocol: engine::Protocol::Pop3 {
+            delete_after_days: None,
+        },
+        port: fixture::POP3S_PORT,
+        ..alice(password)
+    };
+    let refused = mail
+        .update(cx, |mail, cx| mail.add_account(pop3("not-alice-fixture-pw"), cx))
+        .await
+        .map_err(|error| error.field);
+    let added = mail
+        .update(cx, |mail, cx| mail.add_account(pop3(fixture::ALICE.password), cx))
+        .await;
+    let mut status = Status::Syncing;
+    while status == Status::Syncing {
+        status = changes.recv().await.unwrap();
+    }
+    let inbox = cx.update(|cx| {
+        let mail = mail.read(cx);
+        let mailboxes = mail.store().mailboxes(mail.accounts()[0].account.id).unwrap();
+        let (inbox, _) = mailboxes
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(engine::MailboxRole::Inbox))
+            .unwrap();
+        mail.store().uids(inbox).unwrap().len()
+    });
+    assert_eq!(
+        (refused, added, status, inbox),
+        (
+            Err(AccountField::Password),
+            Ok(()),
+            Status::UpToDate,
+            fixture::seeded("INBOX")
         )
     );
 }

@@ -32,7 +32,8 @@ impl AccountSetup {
         self.stage == Some(SetupStage::Address) || (self.editing.is_none() && !self.asks_for_servers(cx))
     }
 
-    /// Whether the page shows the IMAP and SMTP fields: they were asked for, or nothing was found.
+    /// Whether the page shows the fields of the incoming and the SMTP server: they were asked for, or
+    /// nothing was found.
     fn asks_for_servers(&self, cx: &App) -> bool {
         self.servers_shown || (!self.password_only && self.found_hosts_in_form(cx).is_empty())
     }
@@ -504,7 +505,7 @@ impl AccountSetup {
         )
     }
 
-    /// The IMAP and SMTP servers side by side; an error runs under both.
+    /// The incoming and SMTP servers side by side; an error runs under both.
     fn server_columns(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let checking = self.checking.is_some();
@@ -512,11 +513,11 @@ impl AccountSetup {
             named(id, page_field(state, false, wrong, window, cx).disabled(checking))
         };
         let wrong = |field| self.error.as_ref().is_some_and(|error| error.field == field);
-        let pair = |imap: Div, smtp: Div| {
+        let pair = |incoming: Div, smtp: Div| {
             h_flex()
                 .items_start()
                 .gap(space.xl)
-                .child(imap.flex_1().min_w_0())
+                .child(incoming.flex_1().min_w_0())
                 .child(smtp.flex_1().min_w_0())
         };
         let heading = |protocol| div().text_role(TextRole::Label).child(protocol);
@@ -540,7 +541,10 @@ impl AccountSetup {
             .id("setup-servers")
             .test_support()
             .gap(space.md)
-            .child(pair(heading("IMAP"), heading("SMTP")))
+            .child(match self.editing {
+                Some(_) => pair(heading(self.protocol()), heading("SMTP")),
+                None => pair(self.protocol_choice(cx), heading("SMTP")).items_center(),
+            })
             .child(pair(
                 labelled_field(
                     "Server",
@@ -604,6 +608,23 @@ impl AccountSetup {
                 ),
             ))
             .children(self.page_error(AccountField::SmtpUsername, cx))
+    }
+
+    /// IMAP or POP3, over the incoming server's fields of an account being added.
+    fn protocol_choice(&self, cx: &Context<Self>) -> Div {
+        let button = |id, label, pop3: bool| {
+            choice(id, label, self.pop3 == pop3, cx)
+                .disabled(self.checking.is_some())
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_protocol(pop3, window, cx)))
+        };
+        div().child(
+            choices(cx)
+                .id("setup-protocol")
+                .test_support()
+                .h(theme::form_control_height())
+                .child(button("setup-protocol-imap", "IMAP", false))
+                .child(button("setup-protocol-pop3", "POP3", true)),
+        )
     }
 
     fn security_choice(&self, smtp: bool, cx: &Context<Self>) -> Div {

@@ -39,6 +39,7 @@ pub struct Trouble {
     /// What is wrong in a word or two, for the menu.
     brief: SharedString,
     pub fix: Fix,
+    icon: IconName,
     /// It lasts until someone acts, unlike a server that is out of reach for a while.
     pub urgent: bool,
 }
@@ -67,6 +68,7 @@ impl Trouble {
             Status::LoginRefused => Some("Password refused"),
             Status::Untrusted => Some("Certificate refused"),
             Status::Offline => Some("Can't reach the server"),
+            Status::InUse => Some("Mailbox in use"),
             Status::Stopped(_) => Some("Sync stopped"),
             _ => None,
         };
@@ -82,15 +84,25 @@ impl Trouble {
                 sign_in,
             ),
             (Status::Offline, _) => (format!("Can't reach {host}{}", since()), Fix::TryAgain),
+            (Status::InUse, _) => (
+                format!("The mailbox at {host} is in use elsewhere{}", since()),
+                Fix::TryAgain,
+            ),
             (Status::Untrusted, _) => (format!("{host} can't prove who it is{}", since()), Fix::TryAgain),
             (Status::Stopped(error), _) => (format!("Sync stopped{}: {error}", when()), Fix::TryAgain),
         };
         let text = SharedString::from(text);
+        let (icon, urgent) = match state.status {
+            Status::Offline => (IconName::WifiOff, false),
+            Status::InUse => (IconName::Clock, false),
+            _ => (IconName::CircleAlert, true),
+        };
         Some(Self {
             brief: brief.map_or_else(|| text.clone(), SharedString::from),
             text,
             fix,
-            urgent: state.status != Status::Offline,
+            icon,
+            urgent,
         })
     }
 
@@ -106,9 +118,9 @@ impl Trouble {
 
     fn lined(&self, words: SharedString, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (icon, colour) = match self.urgent {
-            true => (IconName::CircleAlert, theme.danger),
-            false => (IconName::WifiOff, theme.muted_foreground),
+        let colour = match self.urgent {
+            true => theme.danger,
+            false => theme.muted_foreground,
         };
         h_flex()
             .min_w_0()
@@ -116,7 +128,7 @@ impl Trouble {
             .text_role(TextRole::Chrome)
             .text_color(theme.foreground)
             .child(
-                Icon::new(icon)
+                Icon::new(self.icon)
                     .size(TextRole::Meta.line_height())
                     .text_color(colour),
             )
@@ -188,10 +200,16 @@ mod tests {
             }
         });
         let trouble = |text: &str, brief: &str, fix, urgent| {
+            let icon = if urgent {
+                IconName::CircleAlert
+            } else {
+                IconName::WifiOff
+            };
             Some(Trouble {
                 text: text.to_owned().into(),
                 brief: brief.to_owned().into(),
                 fix,
+                icon,
                 urgent,
             })
         };
@@ -229,6 +247,47 @@ mod tests {
                     Fix::TryAgain,
                     true
                 ),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn pop3_trouble_tells_a_mailbox_in_use_from_a_server_out_of_reach_and_a_refused_password(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        let id = crate::demo::seed(&mut store, 0).unwrap();
+        let mut account = store.accounts().unwrap().remove(0);
+        account.protocol = engine::Protocol::Pop3 {
+            delete_after_days: None,
+        };
+        store.save_account(&account).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let in_use = Error::Busy {
+            reason: "[IN-USE] locked by another session".into(),
+            wait: None,
+        };
+        let said = mail.update(cx, |mail, cx| {
+            let brief = |mail: &Mail| {
+                let trouble = Trouble::of(&mail.accounts()[0]).unwrap();
+                (trouble.brief.to_string(), trouble.fix, trouble.urgent)
+            };
+            mail.report_sync(id, retrying(in_use), cx);
+            let in_use = brief(mail);
+            mail.report_sync(id, down(), cx);
+            let unreachable = brief(mail);
+            mail.set_status(id, Status::LoginRefused);
+            [in_use, unreachable, brief(mail)]
+        });
+        assert_eq!(
+            said,
+            [
+                ("Mailbox in use".to_owned(), Fix::TryAgain, false),
+                ("Can't reach the server".to_owned(), Fix::TryAgain, false),
+                ("Password refused".to_owned(), Fix::UpdatePassword, true),
             ]
         );
     }

@@ -3,7 +3,7 @@
 # page for a new password, whose server no lookup finds; editing an account; and adding one, which
 # asks for the address, then signs in with a password, at Google (its button under the pointer, and
 # while the browser is open), at Microsoft, at servers that have to be checked first or at ones typed
-# in. The mail of an account that is in shows in fixture/alice.txt.
+# in, over IMAP or POP3; and a sixth account, whose POP3 mailbox another app holds. The mail of an account that is in shows in fixture/alice.txt.
 # At 1280x800, then at 900x700 without the etching. Light and dark.
 resize 1280x800
 seed 30
@@ -166,6 +166,12 @@ expect setup-host
 screenshot accounts-15-servers-light.png
 appearance dark
 screenshot accounts-15-servers-dark.png
+click setup-protocol-pop3
+wait 300
+screenshot accounts-15-pop3-dark.png
+appearance light
+wait 500
+screenshot accounts-15-pop3-light.png
 resize 900x700
 appearance dark
 wait-idle
@@ -192,3 +198,16 @@ expect setup-host
 screenshot accounts-19-servers-900x700-light.png
 appearance dark
 screenshot accounts-19-servers-900x700-dark.png
+key escape
+key escape
+key escape
+resize 1280x800
+seed 0
+status in-use
+wait-idle
+click account
+wait 300
+screenshot accounts-20-in-use-menu-dark.png
+appearance light
+wait 500
+screenshot accounts-20-in-use-menu-light.png
