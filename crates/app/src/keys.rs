@@ -18,6 +18,7 @@ pub(crate) const PALETTE: &str = command!("k");
 /// The input and the list send the same keys as a secondary Enter, so they search the server from there too.
 pub(crate) const SERVER_SEARCH: &str = command!("enter");
 pub(crate) const COPY: &str = command!("c");
+pub(crate) const SELECT_ALL: &str = command!("a");
 pub(crate) const FIND: &str = command!("f");
 pub(crate) const SETTINGS: &str = command!(",");
 pub(crate) const APPROVE: &str = command!("shift-enter");
@@ -42,10 +43,11 @@ pub(crate) const HIDE: &str = "cmd-h";
 pub(crate) const QUIT: &str = "cmd-q";
 
 #[cfg(test)]
-const TABLE: [&str; 21] = [
+const TABLE: [&str; 22] = [
     PALETTE,
     SERVER_SEARCH,
     COPY,
+    SELECT_ALL,
     FIND,
     SETTINGS,
     APPROVE,

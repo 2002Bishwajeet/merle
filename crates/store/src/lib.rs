@@ -43,7 +43,7 @@ pub use key::{
     DATABASE, HOME_VARIABLE, KEYRING_SERVICE, Key, KeySource, KeyringKey, OpenedProfile, PROFILE,
     PasswordError, Passwords, account_credential, open_profile, password_login, profile_directory,
 };
-pub use listing::ThreadRow;
+pub use listing::{DatedThread, ThreadRow};
 #[cfg(any(test, feature = "testing"))]
 pub use messages::bodies_loaded;
 pub use messages::{SNIPPET_CHARS, StoredMessage};

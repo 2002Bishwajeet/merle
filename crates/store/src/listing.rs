@@ -15,6 +15,15 @@ pub(crate) const SNOOZED: &str =
 const NEWEST_THREADS: &str = "SELECT thread_id, newest_date, newest_id FROM mailbox_threads
      WHERE mailbox_id = ?1 ORDER BY newest_date DESC, newest_id DESC";
 
+/// A thread and the mailbox it is listed in, with the date of its newest message there.
+pub type DatedThread = ((MailboxId, ThreadId), Option<SystemTime>);
+
+/// The date `mailbox_threads` keeps as seconds since the epoch, -1 for an undated message.
+fn sent(seconds: i64) -> Option<SystemTime> {
+    let seconds = u64::try_from(seconds).ok()?;
+    Some(UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
 /// A thread as one mailbox lists it: its newest message there, and what its messages there are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
@@ -66,14 +75,20 @@ impl Store {
     /// it is listed in, newest first by their newest message there, as one list; undated messages
     /// sort last, and a thread as new in two mailboxes comes first in the higher mailbox id.
     pub fn threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<(MailboxId, ThreadId)>> {
+        let threads = self.dated_threads_in(mailboxes)?;
+        Ok(threads.into_iter().map(|(thread, _)| thread).collect())
+    }
+
+    /// [`Store::threads_in`], each thread with the date of its newest message there.
+    pub fn dated_threads_in(&self, mailboxes: &[MailboxId]) -> Result<Vec<DatedThread>> {
         let mut stmt = self.conn.prepare_cached(NEWEST_THREADS)?;
-        // One mailbox comes in order from the index: reading only the ids keeps a 60,000-message
-        // inbox within 10 ms.
+        // One mailbox comes in order from the index: reading only it keeps a 60,000-message inbox
+        // within 10 ms.
         if let [mailbox] = *mailboxes {
             let mut rows = stmt.query([mailbox.0])?;
             let mut threads = Vec::new();
             while let Some(row) = rows.next()? {
-                threads.push((mailbox, ThreadId(row.get(0)?)));
+                threads.push(((mailbox, ThreadId(row.get(0)?)), sent(row.get(1)?)));
             }
             return Ok(threads);
         }
@@ -89,7 +104,10 @@ impl Store {
             }
         }
         listed.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(listed.into_iter().map(|(_, thread)| thread).collect())
+        Ok(listed
+            .into_iter()
+            .map(|((date, ..), thread)| (thread, sent(date)))
+            .collect())
     }
 
     /// The rows of `threads` in `mailbox`, in the order given. A thread with no message there is

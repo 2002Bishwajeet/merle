@@ -107,7 +107,8 @@ impl RenderOnce for FetchLine {
             .test_support()
             .aria_label(self.line.clone())
             .flex_shrink_0()
-            .px(space.md)
+            .pl(theme::list_text_inset())
+            .pr(space.md)
             .pb(space.sm)
             .gap(space.sm)
             .child(
