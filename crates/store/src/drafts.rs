@@ -24,14 +24,18 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message, answer, sender, re
     subject, body, quoted, in_reply_to, refs, attachments, sending, encrypt, sign, plain, quoted_html, written_html";
 
 /// The drafts of account `?1` that only this computer has. An agent's encrypted draft can have a
-/// save in the Drafts mailbox, which lists it already, or one on its way to Trash or back.
+/// save on its way to the server, one the Drafts mailbox lists already or will at its next sync, or
+/// one on its way to Trash or back.
 const KEPT_HERE: &str = "account_id = ?1 AND sending = 0 AND encrypt = 1
     AND id NOT IN (SELECT draft FROM agent_sends WHERE state = 'pending')
     AND id NOT IN (SELECT draft FROM trashed_drafts)
+    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = drafts.account_id
+        AND o.action = 'draft' AND o.draft = drafts.id AND o.failed IS NULL)
     AND NOT EXISTS (SELECT 1 FROM draft_versions v
         JOIN mailboxes b ON b.account_id = v.account_id AND b.uid_validity = v.uid_validity
-        JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
-        WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts')";
+        LEFT JOIN mailbox_messages c ON c.mailbox_id = b.id AND c.uid = v.uid
+        WHERE v.account_id = drafts.account_id AND v.draft = drafts.id AND b.role = 'drafts'
+        AND (c.uid IS NOT NULL OR v.uid >= b.uid_next))";
 
 /// Leaves out the drafts in Trash with their copy ([`Store::trash_drafts`]).
 pub(crate) const NOT_TRASHED: &str = "id NOT IN (SELECT draft FROM trashed_drafts WHERE restored = 0)";
@@ -642,6 +646,51 @@ pub(crate) mod tests {
         };
         store.trash_drafts(AccountId(1), &messages, None, None).unwrap();
         assert_eq!((recorded, saved, kept_here(&store)), (vec![4], vec![], vec![]));
+    }
+
+    #[test]
+    fn a_draft_whose_save_is_on_its_way_to_the_server_is_not_kept_here() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let synced = |store: &mut Store, uid_next| {
+            let mailbox = engine::Mailbox {
+                name: "Drafts".into(),
+                delimiter: None,
+                role: Some(engine::MailboxRole::Drafts),
+                spare_role: None,
+                sync: Some(engine::SyncState {
+                    uid_validity: UidValidity::new(1).unwrap(),
+                    uid_next: Uid::new(uid_next).unwrap(),
+                    message_count: 0,
+                    highest_modseq: None,
+                }),
+            };
+            store.save_mailbox(AccountId(1), &mailbox).unwrap();
+        };
+        synced(&mut store, 7);
+        store.put_draft(&draft(1, None)).unwrap();
+        let save = engine::Action::AppendDraft {
+            draft: 1,
+            message: b"Subject: x\r\n\r\nx".to_vec(),
+            replaces: Vec::new(),
+        };
+        store.queue(AccountId(1), &save).unwrap();
+        let queued = kept_here(&store);
+        let id = store.next_action(AccountId(1)).unwrap().unwrap().id;
+        store.give_up(id, "refused").unwrap();
+        let refused = kept_here(&store);
+        let copy = SavedDraft {
+            uid_validity: UidValidity::new(1).unwrap(),
+            uid: Uid::new(7).unwrap(),
+        };
+        store.draft_saved(AccountId(1), id, 1, &[copy]).unwrap();
+        let saved = kept_here(&store);
+        synced(&mut store, 8);
+        let deleted_elsewhere = kept_here(&store);
+        assert_eq!(
+            (queued, refused, saved, deleted_elsewhere),
+            (vec![], vec![1], vec![], vec![1])
+        );
     }
 
     #[test]
