@@ -65,20 +65,18 @@ fi
 # branch. It runs here, after the suite, with the test binaries built (gate.contract in .harness/config.toml). `ergane
 # ci-gate` compares the hash with the trail's and reads the output for blocks that ran no tests.
 contract=
-run_contract() {
-  git fetch -q --depth 1 origin "$1" || return 1
-  contract=$(git rev-parse -q --verify FETCH_HEAD:verify.sh) || return 0
-  git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh && bash .harness/gate/contract.sh
-}
 if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME:-}" != push ]; then
   trail=refs/ergane/trail/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}
-  git ls-remote --exit-code origin "$trail" > /dev/null
-  case $? in
-    2) ;;   # no trail: not a harness branch
-    0) check verify run_contract "$trail" ;;
-    *) check verify bash -c 'echo "could not ask origin for the trail ref"; exit 1' ;;
-  esac
-  [ -n "$contract" ] && { echo contract-log-begin; cat .harness/gate/verify.log; echo contract-log-end; }
+  git ls-remote --exit-code origin "$trail" > /dev/null; code=$?
+  if [ $code = 2 ]; then : # no trail: not a harness branch
+  elif [ $code != 0 ] || ! git fetch -q --depth 1 origin "$trail"; then
+    check verify bash -c 'echo "could not read the trail ref from origin"; exit 1'
+  elif ! contract=$(git rev-parse -q --verify FETCH_HEAD:verify.sh); then echo "SKIP verify (no contract on the trail)"
+  else
+    git show FETCH_HEAD:verify.sh > .harness/gate/contract.sh
+    check verify bash .harness/gate/contract.sh
+    echo "contract-log-begin $contract"; cat .harness/gate/verify.log; echo "contract-log-end $contract"
+  fi
 fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
