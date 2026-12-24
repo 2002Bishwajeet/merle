@@ -55,8 +55,6 @@ jobs:
       - run: cargo install cargo-packager --locked --version 0.11.8
       - name: Package
         if: runner.os != 'macOS' || env.RELEASE != 'true'
-        # Windows doesn't build yet (#271): its installer is left out until it does, without failing the check.
-        continue-on-error: ${{ runner.os == 'Windows' }}
         shell: bash
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
@@ -105,6 +103,8 @@ jobs:
           echo "notarisation: $status"
           test "$status" = Accepted
           xcrun stapler staple "$dmg"
+          # Stapling changes the .dmg, so the update signature made before it no longer matches. The updater doesn't use it.
+          rm -f "$dmg.sig"
           spctl --assess --type open --context context:primary-signature -v "$dmg"
       - name: Remove the signing keychain
         if: always() && runner.os == 'macOS'
@@ -122,12 +122,13 @@ jobs:
             dist/*-setup.exe
             dist/Merle.app.tar.gz
             dist/*.sig
-          # Windows doesn't build yet (#271): a missing setup only warns until it does.
-          if-no-files-found: ${{ runner.os == 'Windows' && 'warn' || 'error' }}
+          if-no-files-found: error
 
+  # Runs only when every build succeeded: `gh release create` refuses a release that exists, so an incomplete one
+  # couldn't be completed by re-running the failed job.
   publish:
     needs: build
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -161,7 +162,7 @@ jobs:
           else echo "::warning::no update-signing key: publishing $TAG without $latest"; fi
           cd dist
           shopt -s nullglob
-          files=(merle_* Merle_* *-setup.exe Merle.app.tar.gz*)
+          files=(merle_* Merle_* Merle.app.tar.gz*)
           [ ${#files[@]} -gt 0 ] || { echo "no installers to publish"; exit 1; }
           sha256sum "${files[@]}" > SHA256SUMS
           # Release notes: the written summary in docs/releases/<tag>.md, then the list of merged PRs.

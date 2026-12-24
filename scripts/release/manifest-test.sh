@@ -36,8 +36,23 @@ published() {
 unsigned_package() { packages 0.3.0; rm "$tmp/dist/Merle.app.tar.gz.sig"; ! "$script" "$tmp/dist" v0.3.0 2>/dev/null; }
 no_key() { packages 0.3.0-alpha.2; ! NO_KEY=1 "$script" "$tmp/dist" v0.3.0-alpha.2; }
 
+# The publish step's own list, on everything the three builds upload: GitHub refuses a second asset of the same name.
+each_package_once() {
+  local list
+  list=$(grep -m1 -oE 'files=\(.*\)' "$(dirname "$script")/../../.github/workflows/release.yml") || return 1
+  rm -rf "$tmp/dist"; mkdir "$tmp/dist"
+  (
+    cd "$tmp/dist" || exit 1
+    touch merle_0.3.0_{x86_64.AppImage,amd64.deb,x64-setup.exe}{,.sig} Merle_0.3.0_aarch64.dmg Merle.app.tar.gz{,.sig}
+    shopt -s nullglob
+    eval "$list"
+    [ "$(printf '%s\n' "${files[@]}" | sort)" = "$(printf '%s\n' * | sort)" ]
+  )
+}
+
 check "an alpha tag writes a signed latest-alpha.json" published v0.3.0-alpha.2 latest-alpha.json latest.json
 check "a plain tag writes a signed latest.json" published v0.3.0 latest.json latest-alpha.json
 check "a package without a signature fails" unsigned_package
 check "a manifest that can't be signed fails" no_key
+check "every package is published, each once" each_package_once
 exit $fail

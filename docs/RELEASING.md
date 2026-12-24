@@ -28,7 +28,7 @@ Merle follows semver and has two channels:
 - Alphas count up within a version: `0.2.0-alpha.1`, `0.2.0-alpha.2`, and so on. Each one gets its own `docs/releases/<tag>.md`.
 - The stable release of that version is the plain `0.2.0`. After it, the next alpha is `0.3.0-alpha.1`, or `0.2.1-alpha.1` for a fix-only release.
 - The workflow decides the channel from the tag: a tag with a `-` part is published as a pre-release, a plain tag as the latest release. The updater follows the same split (see "What the release publishes"). Both are built, signed and notarised the same way.
-- Every release ships the macOS `.dmg` and the Linux AppImage and `.deb`; the workflow fails if one is missing. The Windows setup joins them once Windows builds (#271): until then a missing setup only warns.
+- Every release ships the macOS `.dmg`, the Linux AppImage and `.deb`, and the Windows setup. If one build fails, nothing is published: choose **Re-run failed jobs** on the workflow run, and the full release is published once every build has succeeded.
 
 The tag must match the workspace version. The installers are named from the version and the release from the tag, so a mismatch publishes `merle_0.1.0_amd64.deb` under "Merle 0.2.0".
 
@@ -117,7 +117,7 @@ Upload `dist/Merle_*.dmg`.
 
 ### Windows
 
-On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git Bash). The script builds OpenSSL with Strawberry Perl from `C:\Strawberry`, since Git Bash's own perl lacks modules it needs; set `OPENSSL_SRC_PERL` when yours is elsewhere. cargo-packager fetches NSIS itself. Upload `dist/merle_*-setup.exe`. The job stays `continue-on-error` until Windows builds (#271).
+On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git Bash). The script builds OpenSSL with Strawberry Perl from `C:\Strawberry`, since Git Bash's own perl lacks modules it needs; set `OPENSSL_SRC_PERL` when yours is elsewhere. cargo-packager fetches NSIS itself. Upload `dist/merle_*-setup.exe`.
 
 ## Signing and notarising on macOS
 
