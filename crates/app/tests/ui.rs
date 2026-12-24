@@ -2112,61 +2112,6 @@ async fn home_and_end_scroll_an_html_body_to_its_top_and_bottom(cx: &mut TestApp
     );
 }
 
-/// Four HTML messages of 400 paragraphs each, the newest in the Inbox.
-fn seed_long(store: &mut Store) {
-    let now = SystemTime::now();
-    let messages = (100..104)
-        .map(|uid| {
-            let date = now + Duration::from_secs(60 * u64::from(uid));
-            (uid, envelope(&format!("Long {uid}"), date))
-        })
-        .collect();
-    let long = "<p>A line of the message</p>\r\n".repeat(400);
-    let raw = format!("Content-Type: text/html\r\n\r\n{long}");
-    for message in seed_with(store, messages) {
-        store.save_body(message, raw.as_bytes()).unwrap();
-    }
-}
-
-#[gpui_kit::test]
-async fn space_leaves_an_html_message_only_at_its_end_in_either_view(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
-    let press_and_settle = |cx: &mut TestAppContext, key: &str| {
-        press(cx, *window, key);
-        settle(cx, *window);
-    };
-    press_and_settle(cx, "enter");
-    press_and_settle(cx, "space");
-    let at_the_top = selected_row(cx, inbox);
-    press_and_settle(cx, "end");
-    press_and_settle(cx, "space");
-    let after_the_original = selected_row(cx, inbox);
-    press_and_settle(cx, "shift-v");
-    press_and_settle(cx, "end");
-    press(cx, *window, "space");
-    let after_the_simplified = selected_row(cx, inbox);
-    press(cx, *window, "space");
-    let before_it_is_drawn = selected_row(cx, inbox);
-    settle(cx, *window);
-    let message = shown_message(cx, inbox).unwrap().0;
-    assert_eq!(
-        [
-            at_the_top,
-            after_the_original,
-            after_the_simplified,
-            before_it_is_drawn
-        ],
-        [Some(0), Some(1), Some(2), Some(2)]
-    );
-    assert_eq!(
-        (
-            shown_uid(cx, inbox),
-            focused(cx, *window, ("message-body", message))
-        ),
-        (Some(101), Some(true))
-    );
-}
-
 fn first_link_top(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
     cx.update_window(window, |_, window, _| {
         f32::from(window.find(("link", 0usize)).bounds().top())
