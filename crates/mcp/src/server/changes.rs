@@ -10,7 +10,7 @@ use engine::{
     holds_junk,
 };
 use mail_store::{
-    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, Store, Undone,
+    AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, LoggedChange, Store, Undone,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -117,6 +117,35 @@ fn state(id: u64, account: AccountId, mailbox: &str, flags: &Flags) -> Value {
         "flagged": flags.flagged,
         "keywords": flags.keywords,
     })
+}
+
+/// What [`state`] keeps of where a message was.
+#[derive(Deserialize)]
+struct Place {
+    account: u64,
+    mailbox: String,
+}
+
+/// Whether the user still lets agents make `change`, so that they may take it back: its tool is on
+/// for the account of every message, and agents see the mailbox each goes back to and, but for
+/// Trash, the one it is in.
+fn still_allowed(agents: &Agents, places: &Places, change: &LoggedChange) -> bool {
+    let (Some(tool), Ok(before), Ok(after)) = (
+        AgentTool::from_key(&change.tool),
+        serde_json::from_str::<Vec<Place>>(&change.before),
+        serde_json::from_str::<Vec<Place>>(&change.after),
+    ) else {
+        return false;
+    };
+    let sees = |place: &Place| {
+        let account = AccountId(place.account);
+        let role = places
+            .values()
+            .find(|(of, name, _)| *of == account && *name == place.mailbox)
+            .and_then(|(.., role)| *role);
+        agents.allows_tool(account, tool) && agents.sees_mailbox(account, &place.mailbox, role)
+    };
+    before.iter().all(sees) && (tool == AgentTool::Trash || after.iter().all(sees))
 }
 
 /// Refuses anything but a user keyword: never a system flag such as `\Deleted`, nor a keyword
@@ -362,9 +391,23 @@ impl<C: Connect> MailServer<C> {
 
     fn undo_change(&self, change: u64) -> Reply {
         let mut store = self.store();
-        self.change_access(&store)?;
+        let agents = self.change_access(&store)?;
+        let client = client();
+        let logged = store.agent_change(change, &client).map_err(store_failed)?;
+        if let Some(logged) = logged.filter(|logged| logged.undone_at.is_none())
+            && !still_allowed(&agents, &places(&store).map_err(store_failed)?, &logged)
+        {
+            return Err(refused(
+                "tool_off",
+                &format!(
+                    "Change {change} can't be undone: since then the user switched {} off for its account, \
+                     or hid the account or a mailbox of its messages. Nothing was changed.",
+                    logged.tool
+                ),
+            ));
+        }
         let undone = store
-            .undo_agent_change(change, &client(), SystemTime::now())
+            .undo_agent_change(change, &client, SystemTime::now())
             .map_err(store_failed)?;
         match undone {
             Undone::Undone => Ok(pretty(&json!({ "undone": true, "change": change }))),
@@ -549,7 +592,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Takes back a change you made with mark_read, mark_unread, flag, unflag, add_keyword, remove_keyword, move or trash, by the change it returned, on the mail server too. Says so when the server's change can't be taken back.",
+        description = "Takes back a change you made with mark_read, mark_unread, flag, unflag, add_keyword, remove_keyword, move or trash, by the change it returned, on the mail server too. Only while the user still has that tool on for the account and shows you its mailboxes. Says so when the server's change can't be taken back.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

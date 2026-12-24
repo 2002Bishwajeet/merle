@@ -165,21 +165,36 @@ impl Store {
             "SELECT id, at, client, tool, before, after, undone_at FROM agent_changes
              ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit], |row| {
-            Ok(LoggedChange {
-                id: row.get(0)?,
-                at: UNIX_EPOCH + Duration::from_secs(row.get(1)?),
-                client: row.get(2)?,
-                tool: row.get(3)?,
-                before: row.get(4)?,
-                after: row.get(5)?,
-                undone_at: row
-                    .get::<_, Option<u64>>(6)?
-                    .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
-            })
-        })?;
+        let rows = stmt.query_map([limit], logged)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Change `id`, if agent `client` made it.
+    pub fn agent_change(&self, id: u64, client: &str) -> Result<Option<LoggedChange>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, at, client, tool, before, after, undone_at FROM agent_changes
+                 WHERE id = ?1 AND client = ?2",
+                params![id, client],
+                logged,
+            )
+            .optional()?)
+    }
+}
+
+fn logged(row: &Row) -> rusqlite::Result<LoggedChange> {
+    Ok(LoggedChange {
+        id: row.get(0)?,
+        at: UNIX_EPOCH + Duration::from_secs(row.get(1)?),
+        client: row.get(2)?,
+        tool: row.get(3)?,
+        before: row.get(4)?,
+        after: row.get(5)?,
+        undone_at: row
+            .get::<_, Option<u64>>(6)?
+            .map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
+    })
 }
 
 /// Why `client` may make no change at `now`: the day's limit is checked first, as it lasts longer.

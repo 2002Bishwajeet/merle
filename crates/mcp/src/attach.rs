@@ -100,6 +100,7 @@ const CONTENT_ID_MAX: usize = 100;
 /// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none. Refuses
 /// HTML that names an image neither has too: the owner who approves it would see no sign of it.
 pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {
+    let shown = image_content_ids(&draft.written_html);
     let mut seen: Vec<&str> = draft
         .inline
         .iter()
@@ -117,15 +118,16 @@ pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refu
         if seen.contains(&id) {
             return Err(Refused::ContentIdTwice(id.to_owned()));
         }
-        if !draft.written_html.contains(&format!("cid:{id}")) {
-            return Err(Refused::NotShown(id.to_owned()));
-        }
         seen.push(id);
     }
-    match image_content_ids(&draft.written_html)
-        .into_iter()
-        .find(|id| !seen.contains(&id.as_str()))
+    if let Some(id) = given
+        .iter()
+        .filter_map(Attachment::content_id)
+        .find(|id| !shown.iter().any(|shown| shown == id))
     {
+        return Err(Refused::NotShown(id.to_owned()));
+    }
+    match shown.into_iter().find(|id| !seen.contains(&id.as_str())) {
         Some(id) => Err(Refused::NoSuchImage(id)),
         None => Ok(()),
     }
@@ -292,6 +294,14 @@ mod tests {
         assert_eq!(
             check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
             Err(Refused::ContentIdTwice("a".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_catch_one_only_the_text_names() {
+        assert_eq!(
+            check_inline(&[inline("chart@x")], &draft("<p>See cid:chart@x</p>")),
+            Err(Refused::NotShown("chart@x".into()))
         );
     }
 

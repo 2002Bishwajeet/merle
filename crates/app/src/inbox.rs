@@ -130,6 +130,8 @@ actions!(
 
 const CLIPPED_NOTE: &str = "Part of this email is wider than the card and cut off here. Scroll to its end, then read it \
      under Plain text to approve it.";
+const TRUNCATED_NOTE: &str = "This email is too long to show in full here. Scroll to its end, then read it under Plain \
+     text to approve it.";
 const LIST_KEY_CONTEXT: &str = "MessageList";
 pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
@@ -407,6 +409,21 @@ struct AgentPreview {
     _building: Task<()>,
     /// Draws the card again as the reader renders and scrolls: Approve waits for it.
     _drawing: Subscription,
+}
+
+impl AgentPreview {
+    /// The note for HTML on screen that no scrolling shows whole: it is approved from its plain
+    /// text.
+    fn cut_off(&self, cx: &App) -> Option<&'static str> {
+        let reader = self.reader.read(cx);
+        if self.plain_text {
+            None
+        } else if reader.truncates() {
+            Some(TRUNCATED_NOTE)
+        } else {
+            reader.clips().then_some(CLIPPED_NOTE)
+        }
+    }
 }
 
 /// What dragging the list column's edge carries.
@@ -3913,7 +3930,7 @@ impl Inbox {
             .agent_preview
             .as_ref()
             .filter(|preview| preview.send == send.id);
-        let clipped = preview.is_some_and(|preview| !preview.plain_text && preview.reader.read(cx).clips());
+        let cut_off = preview.and_then(|preview| preview.cut_off(cx));
         let mut fields = agents::approval_fields(draft);
         fields.extend(self.mail.read(cx).protection_lines(draft));
         let theme = cx.theme();
@@ -3945,11 +3962,26 @@ impl Inbox {
             .child(
                 v_flex()
                     .gap(space.xs)
-                    .children(fields.into_iter().map(|(label, value)| {
+                    .children(fields.into_iter().enumerate().map(|(index, (label, value))| {
                         h_flex()
+                            .items_start()
                             .gap(space.sm)
-                            .child(div().text_role(TextRole::Chrome).text_color(muted).child(label))
-                            .child(div().text_role(TextRole::Chrome).child(value))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_role(TextRole::Chrome)
+                                    .text_color(muted)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .id(("agent-send-field", index))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_role(TextRole::Chrome)
+                                    .child(value)
+                                    .test_support(),
+                            )
                     })),
             )
             .when(!files.is_empty(), |card| {
@@ -3987,13 +4019,13 @@ impl Inbox {
                         })),
                 )
             })
-            .when(clipped, |card| {
+            .when_some(cut_off, |card, note| {
                 card.child(
                     div()
-                        .id("agent-send-clipped")
+                        .id("agent-send-cut-off")
                         .text_role(TextRole::Chrome)
                         .text_color(muted)
-                        .child(CLIPPED_NOTE)
+                        .child(note)
                         .test_support(),
                 )
             })
@@ -4093,7 +4125,7 @@ impl Inbox {
         {
             return;
         }
-        let reader = cx.new(Reader::new);
+        let reader = cx.new(Reader::preview);
         reader.update(cx, |reader, cx| {
             reader.clear(Placeholder::Notice("Rendering the message\u{2026}".into()), cx);
         });
@@ -4169,7 +4201,7 @@ impl Inbox {
     }
 
     /// Whether the HTML of the waiting send, unless it goes as plain text, was shown to its end.
-    /// HTML wider than the card is cut off there, so its plain text must be on screen as well.
+    /// HTML the card cuts off must have its plain text on screen as well.
     fn agent_html_seen(&self, cx: &App) -> bool {
         let Some((send, draft)) = self.mail.read(cx).pending_agent_send() else {
             return false;
@@ -4179,7 +4211,7 @@ impl Inbox {
                 let reader = preview.reader.read(cx);
                 preview.send == send.id
                     && reader.shows_end(MessageId(send.id))
-                    && (preview.plain_text || !reader.clips())
+                    && preview.cut_off(cx).is_none()
             })
     }
 
@@ -4202,8 +4234,9 @@ impl Inbox {
                 Some(preview) if preview.reader.read(cx).notice().is_some() => {
                     "The email is still being rendered."
                 }
-                Some(preview) if !preview.plain_text && preview.reader.read(cx).clips() => CLIPPED_NOTE,
-                _ => "Scroll to the end of the email before approving it.",
+                preview => preview
+                    .and_then(|preview| preview.cut_off(cx))
+                    .unwrap_or("Scroll to the end of the email before approving it."),
             };
             window.push_notification(why, cx);
             return;
