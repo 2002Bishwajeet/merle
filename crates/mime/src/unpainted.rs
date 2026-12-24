@@ -86,7 +86,7 @@ fn close(open: &mut Vec<Open>, body: &mut Open) {
 }
 
 /// `html` as ammonia writes it, with the `alt` text of each image left without a `src` in the
-/// image's place, as a browser shows it.
+/// image's place, as a browser shows it: in the image's own `style`, so what hid it hides the text.
 pub(crate) fn show_missing_images(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -95,7 +95,10 @@ pub(crate) fn show_missing_images(html: &str) -> String {
         out.push_str(&rest[..start]);
         rest = after;
         match attribute(tag, "alt").filter(|_| attribute(tag, "src").is_none()) {
-            Some(alt) if !alt.trim().is_empty() => out.push_str(alt),
+            Some(alt) if !alt.trim().is_empty() => match attribute(tag, "style") {
+                Some(style) => out.extend(["<span style=\"", style, "\">", alt, "</span>"]),
+                None => out.push_str(alt),
+            },
             _ => out.push_str(tag),
         }
     }
@@ -185,6 +188,17 @@ mod tests {
         assert_eq!(
             sanitize_html(html, &[]).html,
             "<p>See a &lt;b&gt; &quot;chart&quot;<img></p>"
+        );
+    }
+
+    #[test]
+    fn the_text_of_a_missing_image_keeps_the_style_of_the_image() {
+        let html = "<img style=\"display:none\" alt=\"secret\" src=\"cid:none@x\">\
+                    <img alt=\"red\" style=\"color:red;font-family:&quot;A&quot;\">";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            "<span style=\"display:none\">secret</span>\
+             <span style=\"color:red;font-family:&quot;A&quot;\">red</span>"
         );
     }
 

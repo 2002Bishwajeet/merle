@@ -995,10 +995,11 @@ mod tests {
             "color:red;;font-size:0",
         ] {
             let html = format!(
-                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div>"#
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div><img style="{style}" alt="secret image" src="cid:none"><img alt="missing image" src="cid:none">"#
             );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
+            assert!(text.contains("missing image"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
         }
     }
@@ -1013,7 +1014,9 @@ mod tests {
             "font-size:/**/0",
             "visibility/**/:hidden",
         ] {
-            let html = format!(r#"<p>shown</p><p style="{style}">secret</p>"#);
+            let html = format!(
+                r#"<p>shown</p><p style="{style}">secret</p><img style="{style}" alt="secret image" src="cid:none">"#
+            );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
