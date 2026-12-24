@@ -840,12 +840,7 @@ impl Inbox {
             let kept = selected
                 .filter(|_| !new_search)
                 .and_then(|row| list.delegate().index_of(&row))
-                .or_else(|| {
-                    let drafts = list.delegate().scheduled_rows();
-                    drafts
-                        .iter()
-                        .position(|(draft, _)| Some(draft.id) == selected_draft)
-                });
+                .or_else(|| list.delegate().scheduled_index(selected_draft?));
             let in_its_place = before
                 .filter(|_| unchanged)
                 .map(|row| row.min(rows.saturating_sub(1)));

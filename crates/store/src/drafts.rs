@@ -245,18 +245,18 @@ impl Store {
     /// with [`Store::schedule`], the soonest first. One waiting out its undo-send window isn't
     /// among them.
     pub fn scheduled_drafts(&self) -> Result<Vec<(LocalDraft, Departure)>> {
-        let now = unix_seconds(SystemTime::now());
+        let now = SystemTime::now();
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {DRAFT_COLUMNS}, send_at FROM drafts WHERE sending IN ({TAKEN}, {WAITING})
              OR (sending = {HELD} AND (scheduled = 1 OR send_at IS NULL OR send_at <= ?1))
              ORDER BY send_at, id"
         ))?;
-        let drafts = stmt.query_map([now], |row| {
+        let drafts = stmt.query_map([unix_seconds(now)], |row| {
             let at: Option<u64> = row.get("send_at")?;
             let at = at.map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
             let departure = match (row.get("sending")?, at) {
                 (TAKEN, _) => Departure::OnItsWay,
-                (HELD, Some(at)) if at > SystemTime::now() => Departure::At(at),
+                (HELD, Some(at)) if at > now => Departure::At(at),
                 _ => Departure::WhenOnline,
             };
             Ok((draft(row)?, departure))
@@ -320,7 +320,7 @@ impl Store {
     /// When the next draft of `account` held by [`Store::hand_over`] is due.
     pub fn next_send_at(&self, account: AccountId) -> Result<Option<SystemTime>> {
         let at: Option<u64> = self.conn.query_row(
-            "SELECT MIN(send_at) FROM drafts WHERE account_id = ?1 AND sending = 1",
+            &format!("SELECT MIN(send_at) FROM drafts WHERE account_id = ?1 AND sending = {HELD}"),
             [account.0],
             |row| row.get(0),
         )?;
@@ -331,7 +331,7 @@ impl Store {
     /// returns how many there were. Scheduled drafts keep their time.
     pub fn send_held_now(&mut self) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE drafts SET send_at = NULL WHERE sending = 1 AND scheduled = 0",
+            &format!("UPDATE drafts SET send_at = NULL WHERE sending = {HELD} AND scheduled = 0"),
             [],
         )?)
     }

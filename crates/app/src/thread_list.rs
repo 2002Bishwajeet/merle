@@ -603,14 +603,17 @@ impl ThreadList {
 
     /// The scheduled message at `index`, with when it goes.
     pub(crate) fn scheduled(&self, index: usize) -> Option<&(LocalDraft, Departure)> {
-        self.scheduled_rows().get(index)
+        match &self.rows {
+            Rows::Scheduled(drafts) => drafts.get(index),
+            _ => None,
+        }
     }
 
-    /// The scheduled messages listed, or none while it lists anything else.
-    pub(crate) fn scheduled_rows(&self) -> &[(LocalDraft, Departure)] {
+    /// Where the scheduled message `draft` is listed.
+    pub(crate) fn scheduled_index(&self, draft: u64) -> Option<usize> {
         match &self.rows {
-            Rows::Scheduled(drafts) => drafts,
-            _ => &[],
+            Rows::Scheduled(drafts) => drafts.iter().position(|(listed, _)| listed.id == draft),
+            _ => None,
         }
     }
 
