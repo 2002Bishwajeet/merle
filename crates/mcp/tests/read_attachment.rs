@@ -162,7 +162,7 @@ impl Setup {
     }
 
     fn server(&self) -> MailServer<Fake> {
-        MailServer::new(self.store(), Fake(self.imap.clone()))
+        MailServer::new(self.store(), Fake(self.imap.clone())).ignoring_agent_settings()
     }
 
     fn following(&self, change: impl FnOnce(&mut engine::Agents)) -> MailServer<Fake> {
@@ -171,7 +171,7 @@ impl Setup {
         settings.agents.enabled = true;
         change(&mut settings.agents);
         store.save_settings(&settings).unwrap();
-        self.server().following_agent_settings()
+        MailServer::new(self.store(), Fake(self.imap.clone()))
     }
 
     /// A message in `mailbox` whose stored body is `raw`, its attachments listed as sync lists

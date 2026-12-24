@@ -79,6 +79,7 @@ const SKIPPED_REBUILT: &str = "The mailbox was rebuilt on the server since the a
     this message could not be matched. Let the app sync first.";
 const AGENTS_OFF: &str = "Agent access to mail is off. The user can turn it on in the app's Settings.";
 const LOG_FAILED: &str = "The agent activity log could not be written.";
+const LOG_FAILED_ON_READ: &str = "The agent activity log could not be written, so nothing was returned.";
 const LOG_FAILED_AFTER_SUCCESS: &str = "The agent activity log could not be written. The call itself \
     completed; do not repeat it.";
 const UNDECRYPTABLE: &str = "[This message is encrypted with OpenPGP and could not be decrypted.]";
@@ -472,22 +473,25 @@ struct ReviseArgs {
 }
 
 impl<C: Connect> MailServer<C> {
+    /// Shows only the accounts and mailboxes the user allowed agents in the store's settings,
+    /// and nothing while agent access is off. Which accounts' encrypted mail is decrypted, with
+    /// the store's secret keys, follows the settings too. The settings are read on every call.
     pub fn new(store: Store, connect: C) -> Self {
         Self {
             store: Shared::new(store),
             connect,
-            follow_settings: false,
+            follow_settings: true,
             imap_sessions: Arc::new(Semaphore::new(IMAP_SESSIONS)),
             running: Arc::default(),
             tool_router: Self::tool_router() + Self::change_router(),
         }
     }
 
-    /// Shows only the accounts and mailboxes the user allowed agents in the store's settings,
-    /// and nothing while agent access is off. Which accounts' encrypted mail is decrypted, with
-    /// the store's secret keys, follows the settings too. The settings are read on every call.
-    pub fn following_agent_settings(mut self) -> Self {
-        self.follow_settings = true;
+    /// Shows every account and mailbox, whatever the settings say.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn ignoring_agent_settings(mut self) -> Self {
+        self.follow_settings = false;
         self
     }
 
@@ -1113,11 +1117,16 @@ impl<C: Connect> MailServer<C> {
             ),
             Attachment::Forwarded(forwarded) => self.forwarded(forwarded, total.room()).await?,
         };
+        // The sender of a message named its attachments: a refusal quoting one is email content.
+        let told = |refused: Refused| match attachment {
+            Attachment::Given(_) => refused.into(),
+            Attachment::Forwarded(_) => fenced(&json!({ "refused": refused.to_string() })),
+        };
         total.add(data.len())?;
-        let name = crate::attach::checked(&name, &content_type, &data, executables)?;
+        let name = crate::attach::checked(&name, &content_type, &data, executables).map_err(told)?;
         if let Some(content_id) = attachment.content_id() {
             if !engine::INLINE_TYPES.contains(&content_type.to_ascii_lowercase().as_str()) {
-                return Err(Refused::NotAnImage(name).into());
+                return Err(told(Refused::NotAnImage(name)));
             }
             return Ok(Kept::Inline(InlineImage {
                 content_id: content_id.to_owned(),
@@ -1541,6 +1550,7 @@ impl<C: Connect> ServerHandler for MailServer<C> {
             .peer_info()
             .map(|info| cut(one_line(&info.client_info.name), CLIENT_MAX_CHARS).0);
         let writes = WRITE_TOOLS.contains(&tool.as_str());
+        let reads = !writes && tool != "undo_action" && AgentTool::from_key(&tool).is_none();
         let (refused, mut reservation) = {
             let mut running = lock_running(&self.running);
             let store = self.store();
@@ -1607,6 +1617,9 @@ impl<C: Connect> ServerHandler for MailServer<C> {
         }
         drop(running);
         match (logged, response) {
+            (Err(_), _) if reads => Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::text(LOG_FAILED_ON_READ),
+            ]))),
             (Err(_), Ok(CallToolResponse::Complete(mut result))) => {
                 let note = if result.is_error == Some(true) {
                     LOG_FAILED

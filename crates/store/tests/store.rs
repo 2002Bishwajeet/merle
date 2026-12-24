@@ -405,7 +405,12 @@ struct CreatedOnFirstUse(Mutex<Option<Key>>);
 
 impl KeySource for CreatedOnFirstUse {
     fn key(&self) -> mail_store::Result<Key> {
-        if let Some(key) = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+        let key = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        key.ok_or_else(|| Error::Key("there is none".into()))
+    }
+
+    fn new_key(&self) -> mail_store::Result<Key> {
+        if let Ok(key) = self.key() {
             return Ok(key);
         }
         thread::sleep(Duration::from_millis(50));
@@ -432,4 +437,18 @@ fn first_opens_at_once_agree_on_the_key() {
     });
     let stored = keys.0.lock().unwrap().clone().unwrap();
     assert!(Store::open(&path, &stored).is_ok());
+}
+
+#[test]
+fn a_store_whose_key_is_gone_is_refused_and_no_new_key_is_made() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("mail.db");
+    let keys = CreatedOnFirstUse(Mutex::new(None));
+    drop(Store::open_with(&path, &keys).unwrap());
+    *keys.0.lock().unwrap() = None;
+    let refused = Store::open_with(&path, &keys).err();
+    assert_eq!(
+        (refused, keys.0.lock().unwrap().clone()),
+        (Some(Error::Key("there is none".into())), None)
+    );
 }

@@ -2,7 +2,7 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{address, open};
+use common::{Fixture, address, open};
 use engine::{AccountId, Action, LocalDraft, MailboxRole, Messages, SavedDraft, SyncState, Uid, UidValidity};
 use mail_store::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AGENT_DRAFTS, AGENT_SENDS_PER_DAY, AGENT_SENDS_PER_HOUR,
@@ -56,6 +56,48 @@ fn agent_log_shows_the_newest_calls_first() {
         .map(|call| call.tool)
         .collect();
     assert_eq!(log, ["read_message", "search"]);
+}
+
+/// The store's database, as other code with its key opens it.
+fn database(fixture: &Fixture) -> rusqlite::Connection {
+    let database = rusqlite::Connection::open(&fixture.path).unwrap();
+    let key = "11".repeat(32);
+    database
+        .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+        .unwrap();
+    database
+}
+
+#[test]
+fn a_logged_call_cannot_be_changed() {
+    let mut fixture = open();
+    fixture.store.log_agent_call(&call("send_email")).unwrap();
+    let changed = database(&fixture).execute("UPDATE agent_log SET tool = 'search'", []);
+    assert_eq!(
+        (
+            changed.is_err(),
+            fixture.store.agent_log(1).unwrap()[0].tool.as_str()
+        ),
+        (true, "send_email")
+    );
+}
+
+#[test]
+fn only_calls_logged_over_a_year_ago_can_be_deleted() {
+    let mut fixture = open();
+    let days_ago = |days: u64| SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for (tool, days) in [("read_message", 366), ("search", 364)] {
+        let old = AgentCall {
+            at: days_ago(days),
+            ..call(tool)
+        };
+        fixture.store.log_agent_call(&old).unwrap();
+    }
+    let delete = |tool: &str| database(&fixture).execute("DELETE FROM agent_log WHERE tool = ?1", [tool]);
+    assert_eq!(
+        (delete("read_message").ok(), delete("search").ok()),
+        (Some(1), None)
+    );
 }
 
 #[test]

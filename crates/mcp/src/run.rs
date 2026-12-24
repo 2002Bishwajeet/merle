@@ -41,8 +41,7 @@ fn serve(keys: &dyn KeySource) -> Result<(), String> {
     let server = MailServer::new(
         store,
         KeyringConnect::new(imap::web_tls(), mail_store::account_credential),
-    )
-    .following_agent_settings();
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -183,7 +183,7 @@ impl Setup {
     }
 
     fn server(&self) -> MailServer<Fake> {
-        MailServer::new(self.store(), Fake(self.imap.clone()))
+        MailServer::new(self.store(), Fake(self.imap.clone())).ignoring_agent_settings()
     }
 
     fn add(&self, messages: &[MessageSummary]) -> Vec<MessageId> {
@@ -781,7 +781,7 @@ impl Connect for Offline {
 #[tokio::test]
 async fn create_draft_works_offline_through_the_outbox() {
     let setup = setup();
-    let client = connect(MailServer::new(setup.store(), Offline)).await;
+    let client = connect(MailServer::new(setup.store(), Offline).ignoring_agent_settings()).await;
     let args = json!({"to": ["bob@example.com"], "subject": "Lunch?", "body": "Noon?"});
     let result = call(&client, "create_draft", args).await;
     let reply: Value = serde_json::from_str(text(&result)).unwrap();
@@ -820,7 +820,7 @@ async fn stalled_imap_connections_release_their_permits() {
         attempts: Arc::new(AtomicUsize::new(0)),
         server: setup.imap.clone(),
     };
-    let client = connect(MailServer::new(setup.store(), stalls)).await;
+    let client = connect(MailServer::new(setup.store(), stalls).ignoring_agent_settings()).await;
     let args = json!({"id": id.0});
     let first = call(&client, "read_message", args.clone());
     let second = call(&client, "read_message", args.clone());
@@ -891,6 +891,30 @@ async fn failed_log_write_on_a_failed_call_does_not_claim_completion() {
         ),
         (true, true, false)
     );
+}
+
+#[tokio::test]
+async fn a_read_that_cannot_be_logged_returns_no_mail() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    block_log_writes(&setup);
+    let mut results = Vec::new();
+    for (tool, args) in [
+        ("list_mailboxes", json!({})),
+        ("search", json!({})),
+        ("read_message", json!({"id": 1})),
+        ("read_thread", json!({"id": 1})),
+        ("read_attachment", json!({"id": 1, "attachments": [0]})),
+    ] {
+        let result = call(&client, tool, args).await;
+        results.push((failed(&result), result.content.len(), text(&result).to_owned()));
+    }
+    let withheld = (
+        true,
+        1,
+        "The agent activity log could not be written, so nothing was returned.".to_owned(),
+    );
+    assert_eq!(results, vec![withheld; 5]);
 }
 
 fn raw_filler() -> Vec<u8> {
@@ -1041,13 +1065,13 @@ fn follow_settings(setup: &Setup, change: impl FnOnce(&mut engine::Agents)) -> M
     change(&mut settings.agents);
     store.save_settings(&settings).unwrap();
     drop(store);
-    setup.server().following_agent_settings()
+    MailServer::new(setup.store(), Fake(setup.imap.clone()))
 }
 
 #[tokio::test]
 async fn nothing_is_served_while_agent_access_is_off() {
     let setup = setup();
-    let client = connect(setup.server().following_agent_settings()).await;
+    let client = connect(follow_settings(&setup, |_| {})).await;
     let results = [
         call(&client, "list_mailboxes", json!({})).await,
         call(&client, "search", json!({})).await,
@@ -1589,7 +1613,7 @@ async fn concurrent_calls_over_the_per_minute_cap_are_refused() {
     let setup = setup();
     let id = not_downloaded(&setup, &raw("On the server", "Fetched on demand."));
     synced_inbox(&setup).await;
-    let client = Arc::new(connect(MailServer::new(setup.store(), Hangs)).await);
+    let client = Arc::new(connect(MailServer::new(setup.store(), Hangs).ignoring_agent_settings()).await);
     let calls: Vec<_> = (0..70)
         .map(|_| {
             let client = client.clone();

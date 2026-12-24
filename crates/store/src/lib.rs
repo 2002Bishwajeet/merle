@@ -136,6 +136,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0039_categories.sql"),
     include_str!("../migrations/0040_spare_roles.sql"),
     include_str!("../migrations/0041_trashed_drafts.sql"),
+    include_str!("../migrations/0042_agent_log_append_only.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -203,7 +204,8 @@ impl Store {
     fn open_keyed(path: &Path, keys: &dyn KeySource) -> Result<(Store, Key)> {
         let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
-        let key = keys.key()?;
+        let holds_mail = std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
+        let key = if holds_mail { keys.key() } else { keys.new_key() }?;
         Ok((Store::open(path, &key)?, key))
     }
 

@@ -116,7 +116,7 @@ async fn agent_searches_reads_a_thread_and_saves_a_draft_on_the_server() {
     let dir = TempDir::new().unwrap();
     let mut store = reopened(&dir);
     seed(&mut store).await;
-    let client = connect(MailServer::new(store, Alice)).await;
+    let client = connect(MailServer::new(store, Alice).ignoring_agent_settings()).await;
 
     let found = unfenced(&call(&client, "search", json!({"query": "plans release"})).await);
     let first = *ids(&found).first().expect("search finds the thread");
@@ -170,7 +170,7 @@ async fn forward_off_the_allowlist_leaves_no_draft_on_the_server() {
     settings.agents.enabled = true;
     settings.agents.allow_recipient("bob@rust-mail.test", true);
     store.save_settings(&settings).unwrap();
-    let client = connect(MailServer::new(store, Alice).following_agent_settings()).await;
+    let client = connect(MailServer::new(store, Alice)).await;
 
     let found = unfenced(&call(&client, "search", json!({"query": "plans release"})).await);
     let first = *ids(&found).first().expect("search finds the thread");

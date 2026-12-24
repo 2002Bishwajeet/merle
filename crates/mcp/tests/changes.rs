@@ -154,7 +154,7 @@ impl Setup {
             agents.enabled = true;
             change(agents);
         });
-        MailServer::new(self.store(), Fake(self.imap.clone())).following_agent_settings()
+        MailServer::new(self.store(), Fake(self.imap.clone()))
     }
 
     /// A server that lets agents use `tools` on Ada's account.
@@ -378,7 +378,7 @@ async fn more_than_50_ids_are_refused() {
 async fn changes_are_queued_and_shown_locally_while_offline() {
     let setup = setup().await;
     setup.allowing(&[AgentTool::MarkRead, AgentTool::Move]);
-    let client = connect(MailServer::new(setup.store(), Offline).following_agent_settings()).await;
+    let client = connect(MailServer::new(setup.store(), Offline)).await;
     let ids = setup.ids();
     change(&call(&client, "mark_read", json!({"ids": [ids[0]]})).await);
     change(&call(&client, "move", json!({"ids": [ids[1]], "to": "Projects"})).await);
@@ -479,6 +479,28 @@ async fn change_tools_are_off_by_default_and_refused_with_a_typed_reason() {
         ),
         (false, vec!["tool_off".to_owned(); 8], false)
     );
+}
+
+#[tokio::test]
+async fn the_server_threat_model_names_the_boundary_of_every_tool() {
+    let setup = setup().await;
+    let server = setup.server_with(|agents| {
+        agents.send_with_approval = true;
+        for &tool in AgentTool::ALL {
+            agents.allow_tool(ADA, tool, true);
+        }
+    });
+    let mut named: Vec<&str> = include_str!("../../../docs/SECURITY-SERVER.md")
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .filter_map(|line| line.split('|').nth(1))
+        .flat_map(|tools| tools.split('`').skip(1).step_by(2))
+        .collect();
+    let offered = connect(server).await.list_all_tools().await.unwrap();
+    let mut offered: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
+    named.sort_unstable();
+    offered.sort_unstable();
+    assert_eq!(named, offered);
 }
 
 #[tokio::test]
@@ -743,6 +765,37 @@ async fn trash_moves_to_trash_and_undo_action_brings_messages_back() {
             setup.subjects_on_server("INBOX").await.len()
         ),
         (vec!["Message 1".to_owned()], false, 0, 3)
+    );
+}
+
+#[tokio::test]
+async fn trash_files_mail_where_agents_do_not_see_it_and_move_never_does() {
+    let setup = setup().await;
+    let tools = [AgentTool::Move, AgentTool::Trash];
+    let client = connect(setup.allowing(&tools)).await;
+    let ids = setup.ids();
+    let trashed = call(&client, "trash", json!({"ids": [ids[0]]})).await;
+    let read = call(&client, "read_message", json!({"id": ids[0]})).await;
+    let found = call(&client, "search", json!({"query": ""})).await;
+    let to_trash = json!({"ids": [ids[1]], "to": "Trash"});
+    let hidden = call(&client, "move", to_trash.clone()).await;
+    let shown = setup.server_with(|agents| agents.show_mailbox(ADA, "Trash", true));
+    let visible = call(&connect(shown).await, "move", to_trash).await;
+    assert_eq!(
+        (failed(&trashed), setup.mailbox_of(ids[0]), failed(&read)),
+        (false, "Trash".to_owned(), true)
+    );
+    assert_eq!(
+        ["Message 1", "Message 2"].map(|subject| text(&found).contains(subject)),
+        [false, true]
+    );
+    assert_eq!(
+        (reason(&hidden), reason(&visible), setup.mailbox_of(ids[1])),
+        (
+            "no_visible_mailbox".to_owned(),
+            "use_trash".to_owned(),
+            "INBOX".to_owned()
+        )
     );
 }
 
