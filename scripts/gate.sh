@@ -24,10 +24,11 @@ mkdir -p .harness/gate
 sha=$(git rev-parse --short HEAD)
 results=()
 fail=0
-# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests (CI runs them as parallel jobs).
+# GATE_PART=lint runs everything but the tests, GATE_PART=test only the tests and the branch's acceptance contract (CI
+# runs them as parallel jobs).
 check() {
   local name=$1; shift
-  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [ "$name" != test ] && return ;; esac
+  case ${GATE_PART:-all} in lint) [ "$name" = test ] && return ;; test) [[ $name != test && $name != verify ]] && return ;; esac
   local log=.harness/gate/$name.log
   "$@" >"$log" 2>&1
   local code=$?
@@ -62,6 +63,24 @@ if [ ${#scope[@]} = 0 ]; then echo "SKIP clippy, test (no crate affected)"; else
     check test cargo nextest run "${tests[@]}" --locked --no-tests=warn
   fi
 fi
+# The branch's acceptance contract, when it has one: verify.sh on its trail ref, which the harness pushes before the
+# branch. It runs here, after the suite, with the test binaries built (gate.contract in .harness/config.toml). `ergane
+# ci-gate` compares the hash with the trail's and reads the output for blocks that ran no tests.
+contract=
+if [ -n "${CI:-}" ] && [ "${GATE_PART:-all}" != lint ] && [ "${GITHUB_EVENT_NAME:-}" != push ]; then
+  trail=refs/ergane/trail/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}
+  git ls-remote --exit-code origin "$trail" > /dev/null; code=$?
+  if [ $code = 2 ]; then : # no trail: not a harness branch
+  elif [ $code != 0 ] || ! git fetch -q --depth 1 origin "$trail"; then
+    check verify bash -c 'echo "could not read the trail ref from origin"; exit 1'
+  elif ! contract=$(git rev-parse -q --verify FETCH_HEAD:verify.sh); then echo "SKIP verify (no contract on the trail)"
+  else
+    # Through run_contract, so a script that can't be written fails instead of running as an empty one.
+    run_contract() { git show "$contract" > .harness/gate/contract.sh && bash .harness/gate/contract.sh; }
+    check verify run_contract
+    echo "contract-log-begin $contract"; cat .harness/gate/verify.log; printf '\ncontract-log-end %s\n' "$contract"
+  fi
+fi
 check deny cargo deny --log-level error check
 check boundaries scripts/harness/boundaries.sh
 check pinned-actions scripts/harness/pinned-actions.sh
@@ -78,6 +97,6 @@ else
   check main-sync "${ergane[@]}" main-sync
   check diff-guard "${ergane[@]}" diff-guard
 fi
-printf '{"sha":"%s","pass":%s,"checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
+printf '{"sha":"%s","pass":%s,"contract":"%s","checks":[%s]}\n' "$sha" "$([ $fail = 0 ] && echo true || echo false)" "$contract" "$(IFS=,; echo "${results[*]}")" > .harness/gate.json
 cat .harness/gate.json
 exit $fail
