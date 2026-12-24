@@ -90,7 +90,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - Original / Simplified is a two-option segmented control.
 - **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", with an `ok` seal glyph. A failed signature is in `error`, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
 - **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
-- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`.
+- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`. It shows only when there is something to see: tracking pixels are dropped, never offered.
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, in the remote-content bar's shape but in `ink`: "This looks like junk · Not junk". Its images never load.
 - **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`).
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
