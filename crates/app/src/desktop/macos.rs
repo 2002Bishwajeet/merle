@@ -15,6 +15,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDictionary, NSString, ns_string};
 
 use super::{Request, target, text};
+use crate::menu::WindowCommand;
 
 /// The bundle the installer makes (`package.metadata.packager` in crates/app/Cargo.toml): the
 /// notification centre shows its name and icon. A build run outside it shows no notifications.
@@ -77,6 +78,27 @@ pub(super) fn show_badge(badge: Option<&str>) {
     NSApplication::sharedApplication(main_thread)
         .dockTile()
         .setBadgeLabel(badge.as_deref());
+}
+
+/// Runs `command` on the key window when that isn't the main window, which GPUI's always are: a
+/// panel such as About takes the keys and leaves the window behind it main. Says whether it did.
+pub(crate) fn panel_takes(command: WindowCommand) -> bool {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    let Some(panel) = app
+        .keyWindow()
+        .filter(|key| app.mainWindow().as_ref() != Some(key))
+    else {
+        return false;
+    };
+    match command {
+        WindowCommand::Close => panel.performClose(None),
+        WindowCommand::Minimize => panel.performMiniaturize(None),
+        WindowCommand::Zoom => panel.performZoom(None),
+    }
+    true
 }
 
 /// Shows the system's About panel, or brings it to the front: the icon, name and version, and

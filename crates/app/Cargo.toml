@@ -82,7 +82,7 @@ notify-rust = "4.19"
 [target.'cfg(target_os = "macos")'.dependencies]
 # The system's About panel and the Dock badge, with the AppKit bindings GPUI already builds.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString"] }
 
 [dev-dependencies]

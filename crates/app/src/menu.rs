@@ -1,7 +1,7 @@
 //! The menu bar, which GPUI shows on macOS only: the app menu with About, Check for
 //! Updates, Settings, Hide and Quit, then File and Window.
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, Window, actions};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::inbox::{NewMessage, OpenSettings};
 use crate::keys;
@@ -35,24 +35,43 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     // The Inbox window takes this first, unless it is closed or shows Settings or a dialog.
     cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
-    cx.on_action(|_: &CloseWindow, cx| on_active_window(Window::remove_window, cx));
-    cx.on_action(|_: &Minimize, cx| on_active_window(|window| window.minimize_window(), cx));
-    cx.on_action(|_: &Zoom, cx| on_active_window(|window| window.zoom_window(), cx));
+    cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
+    cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
+    cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
     if cfg!(target_os = "macos") {
         cx.bind_keys(bindings());
     }
     cx.set_menus(menus());
 }
 
-/// Deferred, as [`CheckForUpdates`] is.
-fn on_active_window(act: fn(&mut Window), cx: &mut App) {
-    cx.defer(move |cx| {
-        if let Some(window) = cx.active_window()
-            && let Err(error) = window.update(cx, |_, window, _| act(window))
-        {
-            log::warn!("the window closed before its menu command ran: {error:#}");
+#[derive(Clone, Copy)]
+pub(crate) enum WindowCommand {
+    Close,
+    Minimize,
+    Zoom,
+}
+
+/// Runs `command` on the window with the keys. That can be a panel of AppKit's own, such as About,
+/// while GPUI's active window is still the one behind it. From a task of its own, as [`About`] is.
+fn on_key_window(command: WindowCommand, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        #[cfg(target_os = "macos")]
+        if crate::desktop::panel_takes(command) {
+            return;
         }
-    });
+        cx.update(|cx| {
+            if let Some(window) = cx.active_window()
+                && let Err(error) = window.update(cx, |_, window, _| match command {
+                    WindowCommand::Close => window.remove_window(),
+                    WindowCommand::Minimize => window.minimize_window(),
+                    WindowCommand::Zoom => window.zoom_window(),
+                })
+            {
+                log::warn!("the window closed before its menu command ran: {error:#}");
+            }
+        });
+    })
+    .detach();
 }
 
 /// In no key context, so they also work while typing.
