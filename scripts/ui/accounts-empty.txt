@@ -1,0 +1,53 @@
+# The account screens over a profile with no mail to speak of: the menu over the empty Inbox, a page
+# opened from an empty folder, and that folder again after it. Light and dark.
+resize 1280x800
+seed 0
+wait-idle
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+wait 300
+key e
+# The undo toast leaves after five seconds.
+wait 5500
+expect-label quiet No mail waiting.
+click account
+wait 300
+appearance light
+wait 300
+screenshot accounts-20-menu-empty-inbox-light.png
+appearance dark
+wait 300
+screenshot accounts-20-menu-empty-inbox-dark.png
+key escape
+click demo1@example.org/Drafts
+wait-idle
+expect-label quiet Nothing half-written.
+click account
+wait 300
+# Past the account and its Update password, to Add account.
+key down
+key down
+key down
+key enter
+wait-idle
+expect-label page-title Which address?
+expect-gone quiet
+wait 300
+screenshot accounts-21-from-empty-folder-dark.png
+appearance light
+wait 300
+screenshot accounts-21-from-empty-folder-light.png
+key escape
+wait-idle
+expect-label quiet Nothing half-written.
+expect-gone page-title
+wait 300
+screenshot accounts-22-folder-again-light.png
+appearance dark
+wait 300
+screenshot accounts-22-folder-again-dark.png
