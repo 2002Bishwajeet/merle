@@ -42,7 +42,7 @@ impl ServerSearch {
         let query = query.for_server();
         let mut searched: Vec<&Mailbox> = mailboxes
             .iter()
-            .filter(|m| m.role != Some(MailboxRole::Trash) && !holds_junk(&m.name, m.role))
+            .filter(|m| m.purpose() != Some(MailboxRole::Trash) && !holds_junk(&m.name, m.purpose()))
             .filter(|_| query != Query::Or(Vec::new()))
             .collect();
         searched.sort_by_key(|m| m.role != Some(MailboxRole::Inbox));
@@ -157,6 +157,7 @@ mod tests {
             name: name.into(),
             delimiter: Some('/'),
             role: Some(role),
+            spare_role: None,
             sync: None,
         }
     }

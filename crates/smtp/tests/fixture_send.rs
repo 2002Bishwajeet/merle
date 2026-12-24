@@ -102,6 +102,7 @@ impl ImapSession for Imap {
                     name,
                     delimiter: Some('/'),
                     role,
+                    spare_role: None,
                     sync: None,
                 })
             })

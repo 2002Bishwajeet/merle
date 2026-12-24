@@ -162,6 +162,7 @@ mod tests {
             name: "INBOX".into(),
             delimiter: None,
             role: None,
+            spare_role: None,
             sync: None,
         };
         let inbox = store.save_mailbox(AccountId(1), &inbox).unwrap();

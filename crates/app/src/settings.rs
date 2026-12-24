@@ -1004,10 +1004,11 @@ impl SettingsScreen {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_, mailbox)| {
-                    let (name, role) = (mailbox.name, mailbox.role);
+                    let (role, purpose) = (mailbox.role, mailbox.purpose());
+                    let name = mailbox.name;
                     Checkbox::new(SharedString::from(format!("agents-folder-{}-{name}", id.0)))
                         .label(role.map_or_else(|| name.clone(), |role| crate::inbox::role_name(role).to_owned()))
-                        .checked(agents.sees_mailbox(id, &name, role))
+                        .checked(agents.sees_mailbox(id, &name, purpose))
                         .disabled(!agents.sees_account(id))
                         .on_click(cx.listener(move |this, on: &bool, _, cx| {
                             let on = *on;

@@ -228,6 +228,7 @@ async fn adding_asks_for_the_address_then_the_password_and_ends_in_the_new_inbox
             name: "INBOX".into(),
             delimiter: None,
             role: Some(engine::MailboxRole::Inbox),
+            spare_role: None,
             sync: None,
         };
         let inbox = mail.store_mut().save_mailbox(account, &inbox).unwrap();

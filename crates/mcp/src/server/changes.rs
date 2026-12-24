@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, Action, AgentTool, Agents, Category, Connect, Flags, MailboxRole, Messages, SNOOZED,
+    AccountId, Action, AgentTool, Agents, Category, Connect, Flags, Mailbox, MailboxRole, Messages, SNOOZED,
     StoreMode, holds_junk,
 };
 use mail_store::{
@@ -139,11 +139,11 @@ fn still_allowed(agents: &Agents, places: &Places, change: &LoggedChange) -> boo
     };
     let sees = |place: &Place| {
         let account = AccountId(place.account);
-        let role = places
+        let purpose = places
             .values()
-            .find(|(of, name, _)| *of == account && *name == place.mailbox)
-            .and_then(|(.., role)| *role);
-        agents.allows_tool(account, tool) && agents.sees_mailbox(account, &place.mailbox, role)
+            .find(|(of, mailbox)| *of == account && mailbox.name == place.mailbox)
+            .and_then(|(_, mailbox)| mailbox.purpose());
+        agents.allows_tool(account, tool) && agents.sees_mailbox(account, &place.mailbox, purpose)
     };
     before.iter().all(sees) && (tool == AgentTool::Trash || after.iter().all(sees))
 }
@@ -196,12 +196,12 @@ fn target<'a>(
 ) -> Result<(engine::MailboxId, &'a str), String> {
     let in_account = || places.iter().filter(|(_, (a, ..))| *a == account);
     let found = match target {
-        Target::Named(name) => in_account().find(|(_, (_, n, _))| n == name).or_else(|| {
+        Target::Named(name) => in_account().find(|(_, (_, m))| m.name == *name).or_else(|| {
             name.eq_ignore_ascii_case("archive")
-                .then(|| in_account().find(|(_, (.., role))| *role == Some(MailboxRole::Archive)))
+                .then(|| in_account().find(|(_, (_, m))| m.role == Some(MailboxRole::Archive)))
                 .flatten()
         }),
-        Target::Role(role) => in_account().find(|(_, (.., r))| *r == Some(*role)),
+        Target::Role(role) => in_account().find(|(_, (_, m))| m.role == Some(*role)),
     };
     let unseen = || {
         refused(
@@ -212,7 +212,7 @@ fn target<'a>(
             ),
         )
     };
-    let Some((id, (_, name, role))) = found else {
+    let Some((id, (_, mailbox))) = found else {
         return Err(match target {
             Target::Role(role) => refused(
                 "no_visible_mailbox",
@@ -221,16 +221,17 @@ fn target<'a>(
             Target::Named(_) => unseen(),
         });
     };
+    let (name, purpose) = (&mailbox.name, mailbox.purpose());
     if tool == AgentTool::Trash {
         return Ok((*id, name));
     }
-    if !agents.sees_mailbox(account, name, *role) {
+    if !agents.sees_mailbox(account, name, purpose) {
         return Err(unseen());
     }
-    if holds_junk(name, *role) {
+    if holds_junk(name, purpose) {
         return Err(refused("junk", "Agents may not move mail into Junk."));
     }
-    if *role == Some(MailboxRole::Trash) {
+    if purpose == Some(MailboxRole::Trash) {
         return Err(refused(
             "use_trash",
             "Move to Trash with the trash tool, which the user switches on apart.",
@@ -291,7 +292,8 @@ impl<C: Connect> MailServer<C> {
         for id in ids {
             let message = stored(&store, id).map_err(|why| refused("no_such_message", &why))?;
             let place = places.get(&message.mailbox);
-            let (Some((account, name, _)), true) = (place, visible(&store, Some(&agents), &message, &places))
+            let (Some((account, Mailbox { name, .. })), true) =
+                (place, visible(&store, Some(&agents), &message, &places))
             else {
                 return Err(refused("no_such_message", &super::no_message(id)));
             };
