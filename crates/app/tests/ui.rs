@@ -846,16 +846,11 @@ async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_pick
     let Opened { window, inbox, .. } = &open_two_accounts(cx).await;
     let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
     click(cx, *window, "account");
-    let items: Vec<_> = cx
-        .update_window(*window, |_, window, cx| {
-            window.render_frame(cx);
-            let items = window.find_all_by_role(Role::MenuItem);
-            items
-                .iter()
-                .filter_map(|item| item.label().map(str::to_owned))
-                .collect()
-        })
-        .unwrap();
+    let items = menu_items(cx, *window);
+    let trouble = cx.update(|cx| {
+        let accounts = inbox.read(cx).mail().read(cx).accounts();
+        accounts[0].status_line().expect("a demo account can't sync")
+    });
     press(cx, *window, "down");
     press(cx, *window, "down");
     press(cx, *window, "enter");
@@ -864,12 +859,25 @@ async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_pick
     assert_eq!(
         items,
         [
-            "Ada Lovelace, demo1@example.org",
-            "Ada Lovelace, demo2@example.org",
-            "Add account"
+            format!("Ada Lovelace, demo1@example.org, {trouble}"),
+            format!("Ada Lovelace, demo2@example.org, {trouble}"),
+            "Add account".to_owned(),
         ]
     );
     assert_eq!(shown, Some(second));
+}
+
+#[gpui_kit::test]
+async fn the_unread_dot_sits_before_the_avatar(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let (dot, text) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            let first = |id: &'static str| window.find_all(id)[0].bounds();
+            (first("unread-dot"), first("message-text"))
+        })
+        .unwrap();
+    assert!(dot.right() <= text.left() - px(32.), "dot {dot:?}, text {text:?}");
 }
 
 #[gpui_kit::test]
