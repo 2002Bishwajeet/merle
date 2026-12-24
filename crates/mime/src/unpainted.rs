@@ -1,9 +1,9 @@
-//! Text of an HTML body that Blitz and html2text leave out: a table's caption, and what stands in
-//! for an image that isn't there.
+//! What of an HTML body Blitz and html2text don't draw: a table's caption, what stands in for an
+//! image that isn't there, and the images nobody can see.
 
 use std::borrow::Cow;
 
-use crate::sanitize::{tag_len, tag_name};
+use crate::sanitize::{hides_content, tag_len, tag_name};
 use crate::written::{attribute, unescape};
 
 const CAPTION: &str = "<caption";
@@ -124,6 +124,52 @@ pub(crate) fn replace_images(html: &str, mut replace: impl FnMut(&str, &mut Stri
     }
     out.push_str(rest);
     out
+}
+
+/// The widest and tallest an image is still taken for a tracking pixel, in pixels.
+const PIXEL: f64 = 2.;
+
+/// `html` as ammonia writes it, without the remote images nobody can see: loading one shows the
+/// reader nothing, and tells the sender the message was opened.
+pub(crate) fn drop_tracking_pixels(html: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for (start, _) in html.match_indices("<img ") {
+        let tag = &html[start..start + tag_len(&html[start..])];
+        let remote = attribute(tag, "src").is_some_and(|src| src.starts_with("remote:"));
+        if remote && unseen(tag) {
+            out.push_str(&html[kept..start]);
+            kept = start + tag.len();
+        }
+    }
+    if kept == 0 {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[kept..]);
+    Cow::Owned(out)
+}
+
+/// Whether the image `tag` says it is hidden, or no larger than [`PIXEL`] on the sides it gives.
+fn unseen(tag: &str) -> bool {
+    let style = attribute(tag, "style").unwrap_or_default();
+    let declarations = || {
+        style
+            .split(';')
+            .filter_map(|declaration| declaration.split_once(':'))
+            .map(|(name, value)| (name.trim(), value))
+    };
+    let hidden = declarations()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("font-size"))
+        .any(|(name, value)| hides_content(&format!("{name}:{value}")));
+    let tiny = |side: &str| {
+        let styled = declarations().find(|(name, _)| name.eq_ignore_ascii_case(side));
+        let length = styled.map(|(_, value)| value).or_else(|| attribute(tag, side))?;
+        let length = length.split('!').next().unwrap_or_default().trim();
+        let length = length.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        Some(length.parse::<f64>().is_ok_and(|length| length <= PIXEL))
+    };
+    let sides = [tiny("width"), tiny("height")];
+    hidden || sides.contains(&Some(true)) && !sides.contains(&Some(false))
 }
 
 /// The `alt` text of every image of `html` as [`sanitize_agent_html`](crate::sanitize_agent_html)

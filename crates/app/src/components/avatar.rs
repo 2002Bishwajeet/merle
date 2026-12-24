@@ -6,7 +6,7 @@ use gpui_kit::{
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// A sender's initial in `ink` on one of the four label tints, the same tint for an address
-/// every time.
+/// every time, with a `line` edge that keeps it apart from a selected row and a near-black sheet.
 #[derive(IntoElement)]
 pub struct Avatar {
     initial: SharedString,
@@ -59,6 +59,8 @@ impl RenderOnce for Avatar {
             .justify_center()
             .rounded(theme.radius_full())
             .bg(theme::label_tint(theme, self.tint))
+            .border_1()
+            .border_color(theme.border)
             .text_role(TextRole::Chrome)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)

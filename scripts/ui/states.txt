@@ -13,29 +13,37 @@ deliver undownloaded
 key k
 wait-idle
 body fetching
+expect body-loading
 appearance light
 screenshot states-body-loading-light.png
 appearance dark
 screenshot states-body-loading-dark.png
 body failed
+expect retry-download
+expect-gone body-loading
 screenshot states-body-error-dark.png
 appearance light
 screenshot states-body-error-light.png
 status offline
+expect-label sync-strip Offline
 screenshot states-offline-light.png
 appearance dark
 screenshot states-offline-dark.png
 status refused
+expect-label sync-strip refused the password
 screenshot states-login-refused-dark.png
 appearance light
 screenshot states-login-refused-light.png
 status no-password
 click demo1@example.org/Drafts
 wait-idle
+expect empty-state
 screenshot states-empty-folder-light.png
 appearance dark
 screenshot states-empty-folder-dark.png
 progress Drafts 1 5
+expect loading-rows
+expect-gone empty-state
 screenshot states-loading-rows-dark.png
 appearance light
 screenshot states-loading-rows-light.png
@@ -57,6 +65,8 @@ wait 300
 key e
 # The undo toast leaves after five seconds.
 wait 5500
+expect empty-state
+expect-gone undo
 screenshot states-inbox-zero-light.png
 appearance dark
 screenshot states-inbox-zero-dark.png

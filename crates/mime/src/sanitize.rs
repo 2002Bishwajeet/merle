@@ -13,17 +13,18 @@ use html5ever::tree_builder::{
 use html5ever::{QualName, TokenizerResult, local_name, ns};
 
 use crate::Attachment;
-use crate::unpainted::{lift_captions, show_missing_images};
+use crate::unpainted::{drop_tracking_pixels, lift_captions, show_missing_images};
 
 /// HTML that is safe to render (ADR-0004): no scripts, forms, frames, event handlers or
-/// `<style>` blocks, and nothing that loads from the network. Captions stand above their tables,
-/// and an image the message doesn't hold is its `alt` text.
+/// `<style>` blocks, and nothing that loads from the network. Tracking pixels are gone, captions
+/// stand above their tables, and an image the message doesn't hold is its `alt` text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SanitizedHtml {
     /// Remote URLs are replaced by `remote:N`, an index into `remote_resources`, and `cid:`
     /// URLs by `attachment:N`, an index into the attachments passed to [`sanitize_html`].
     pub html: String,
-    /// Blocked remote URLs (images, CSS `url()`, stylesheets), for "load remote content".
+    /// Blocked remote URLs (images, CSS `url()`, stylesheets), for "load remote content". Empty
+    /// when `html` points at none; otherwise it may still hold a dropped tracking pixel's.
     pub remote_resources: Vec<String>,
     /// The attachments an `attachment:N` URL points at, by index, ascending: the message's
     /// inline images.
@@ -69,8 +70,12 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
-    let html = show_missing_images(&lift_captions(&cut_deep_nesting(&html)));
+    let html = cut_deep_nesting(&html);
+    let html = show_missing_images(&lift_captions(&drop_tracking_pixels(&html)));
     let mut remote: Vec<_> = std::mem::take(&mut *resolver.remote()).into_iter().collect();
+    if !["\"remote:", "(remote:"].iter().any(|used| html.contains(used)) {
+        remote.clear();
+    }
     remote.sort_unstable_by_key(|&(_, index)| index);
     let remote_resources = remote.into_iter().map(|(url, _)| url).collect();
     let inline = std::mem::take(&mut *lock(&resolver.inline)).into_iter().collect();
@@ -529,7 +534,7 @@ pub(crate) fn visible_text(html: &str, attachments: &[Attachment]) -> String {
     to_text(&sanitize(html, attachments, true).html)
 }
 
-fn hides_content(style: &str) -> bool {
+pub(crate) fn hides_content(style: &str) -> bool {
     style.split(';').any(|declaration| {
         let Some((name, value)) = declaration.split_once(':') else {
             return false;
@@ -881,6 +886,40 @@ mod tests {
                 vec!["https://t.example/pixel.gif".to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn a_message_whose_only_remote_images_are_unseen_has_nothing_to_load() {
+        let pixels = [
+            r#"width="1" height="1""#,
+            r#"width="0" height="0""#,
+            r#"height="1px""#,
+            r#"style="width:1px;height:1px""#,
+            r#"style="display: none !important""#,
+            r#"width="600" style="visibility:hidden""#,
+        ];
+        for pixel in pixels {
+            let out = clean(&format!(
+                r#"<p>Hi</p><img src="https://t.example/open?u=1" {pixel} alt="x">"#
+            ));
+            assert_eq!(
+                (out.html.as_str(), out.remote_resources),
+                ("<p>Hi</p>", Vec::new()),
+                "{pixel}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_a_tracking_pixel_leaves_the_other_images() {
+        let out = clean(
+            r#"<img src="https://t.example/open" width="1" height="1"><img src="https://a.example/logo.png" width="120" height="1"><img src="https://a.example/hr.png" width="100%" height="1"><img src="https://a.example/x.png" style="font-size:0">"#,
+        );
+        assert_eq!(
+            out.html,
+            r#"<img src="remote:1" width="120" height="1"><img src="remote:2" width="100%" height="1"><img src="remote:3" style="font-size:0">"#
+        );
+        assert_eq!(out.remote_resources[1], "https://a.example/logo.png");
     }
 
     #[test]
