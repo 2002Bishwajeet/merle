@@ -1298,9 +1298,9 @@ mod tests {
         }
     }
 
+    #[test]
     /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
     /// sizes, and `text_sm`, which a form field's label uses.
-    #[test]
     fn kit_control_text_is_14_px_under_the_14_px_base_font() {
         let sizes = [
             div().button_text_size(Size::Medium),
