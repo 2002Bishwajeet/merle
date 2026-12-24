@@ -436,12 +436,16 @@ mod tests {
                 markdown_to_html("- one\n\n  two\nthree"),
                 markdown_to_text("- one\n\n  two\nthree"),
                 markdown_to_html("- one\n  - deep\n\n  two\nthree"),
+                markdown_to_html("- one\n\n  two\n  more"),
+                markdown_to_html("- one\n\ntwo\nmore"),
             ],
             [
                 "<ul>\n<li><p>one</p>\n<p>two</p>\n</li>\n</ul>\n<p>three</p>\n",
                 "- one\n\n  two\nthree",
                 "<ul>\n<li><p>one</p>\n<ul>\n<li>deep</li>\n</ul>\n<p>two</p>\n</li>\n</ul>\n\
                  <p>three</p>\n",
+                "<ul>\n<li><p>one</p>\n<p>two<br>\nmore</p>\n</li>\n</ul>\n",
+                "<ul>\n<li>one</li>\n</ul>\n<p>two<br>\nmore</p>\n",
             ]
         );
     }
@@ -453,15 +457,11 @@ mod tests {
                 markdown_to_html("- one\n  more"),
                 markdown_to_html("> quoted\n> more"),
                 markdown_to_html("```\n- one\ntwo\n```"),
-                markdown_to_html("- one\n\n  two\n  more"),
-                markdown_to_html("- one\n\ntwo\nmore"),
             ],
             [
                 "<ul>\n<li>one<br>\nmore</li>\n</ul>\n",
                 "<blockquote>\n<p>quoted<br>\nmore</p>\n</blockquote>\n",
                 "<pre><code>- one\ntwo</code></pre>\n",
-                "<ul>\n<li><p>one</p>\n<p>two<br>\nmore</p>\n</li>\n</ul>\n",
-                "<ul>\n<li>one</li>\n</ul>\n<p>two<br>\nmore</p>\n",
             ]
         );
     }

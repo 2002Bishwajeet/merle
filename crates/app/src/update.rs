@@ -697,6 +697,11 @@ mod tests {
     use crate::Profile;
     use crate::settings::Area;
 
+    /// The key of this platform in the manifest's `platforms`.
+    fn platform_key() -> String {
+        target().unwrap()
+    }
+
     /// Serves files by path over HTTP on a local port, and keeps the head of every request.
     struct Server {
         url: String,
@@ -808,7 +813,7 @@ mod tests {
     ) -> Server {
         let served = served.to_vec();
         Server::start(move |url| {
-            let platform = target().unwrap();
+            let platform = platform_key();
             let manifest = serde_json::json!({
                 "version": version,
                 "platforms": {
@@ -864,7 +869,7 @@ mod tests {
                 let manifest = serde_json::json!({
                     "version": version,
                     "platforms": {
-                        target().unwrap(): {
+                        platform_key(): {
                             "url": format!("{url}/merle.AppImage"),
                             "signature": signer.sign(PACKAGE),
                             "format": "appimage",
@@ -1117,23 +1122,26 @@ mod tests {
         let config = server.config(&signer.public_key());
         let signed = signed_release(&config).unwrap();
         let update = find(&version("0.1.0"), config).unwrap().expect("an update");
-        let platform = target().unwrap();
         let with = |key: &str| {
             let mut signed = signed.clone();
             let RemoteReleaseData::Static { platforms } = &mut signed.data else {
                 panic!("a static manifest");
             };
-            let mine = platforms.remove(&platform).unwrap();
+            let mine = platforms.remove(&platform_key()).unwrap();
             platforms.insert(key.to_owned(), mine);
             signed
         };
-        assert!(is_signed_for(&with(&platform), &update, &platform));
-        assert!(!is_signed_for(&with("elsewhere-x86_64"), &update, &platform));
+        assert!(is_signed_for(&with(&platform_key()), &update, &platform_key()));
+        assert!(!is_signed_for(
+            &with("elsewhere-x86_64"),
+            &update,
+            &platform_key()
+        ));
         let other_format = Update {
             format: cargo_packager_updater::UpdateFormat::Nsis,
             ..update
         };
-        assert!(!is_signed_for(&signed, &other_format, &platform));
+        assert!(!is_signed_for(&signed, &other_format, &platform_key()));
     }
 
     #[test]

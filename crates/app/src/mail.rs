@@ -3185,6 +3185,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// A file on a disk with room for `room` bytes, and for as many again once `spare` is dropped.
+    struct FullDisk {
+        written: Vec<u8>,
+        room: usize,
+        spare: std::rc::Weak<()>,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let room = if self.spare.strong_count() == 0 {
+                2 * self.room
+            } else {
+                self.room
+            };
+            let fits = bytes.len().min(room - self.written.len());
+            if fits == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.written.extend_from_slice(&bytes[..fits]);
+            Ok(fits)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn mail_moved_to_junk_is_left_out_of_what_arrived() {
         let mailbox = MailboxId(1);
@@ -4003,33 +4030,6 @@ pub(crate) mod tests {
             (Ok(()), true, true, Ok(()))
         );
         assert!(kept(&mut store, message, &download.attachment.part) == Some(expected));
-    }
-
-    /// A file on a disk with room for `room` bytes, and for as many again once `spare` is dropped.
-    struct FullDisk {
-        written: Vec<u8>,
-        room: usize,
-        spare: std::rc::Weak<()>,
-    }
-
-    impl Write for FullDisk {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let room = if self.spare.strong_count() == 0 {
-                2 * self.room
-            } else {
-                self.room
-            };
-            let fits = bytes.len().min(room - self.written.len());
-            if fits == 0 {
-                return Err(std::io::ErrorKind::StorageFull.into());
-            }
-            self.written.extend_from_slice(&bytes[..fits]);
-            Ok(fits)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 
     #[test]
