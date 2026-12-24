@@ -1,0 +1,39 @@
+# Outside the workspace: it needs nightly and cargo-fuzz (scripts/fuzz.sh), so the gate doesn't build it.
+[workspace]
+
+[package]
+name = "fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+html5ever = "0.40"
+imap = { path = "../crates/imap", features = ["fuzzing"] }
+libfuzzer-sys = "0.4"
+mail-mime = { path = "../crates/mime" }
+
+[[bin]]
+name = "imap"
+path = "fuzz_targets/imap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mime"
+path = "fuzz_targets/mime.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+bench = false
