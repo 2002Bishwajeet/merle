@@ -6,6 +6,7 @@ wait-idle
 appearance light
 key j
 wait-idle
+expect-label message-body On inboxes
 key enter
 screenshot reader-keyboard-body-focused.png
 key down 3
@@ -23,4 +24,6 @@ appearance dark
 screenshot reader-keyboard-second-link-dark.png
 key escape
 key j
+wait-idle
+expect-label message-body Your order NW-48213
 screenshot reader-keyboard-back-to-list-dark.png

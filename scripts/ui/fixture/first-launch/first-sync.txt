@@ -11,6 +11,7 @@ wait-idle
 type alice@rust-mail.test
 key enter
 wait-idle
+expect setup-sign-in
 click setup-host
 type 127.0.0.1
 click setup-port
@@ -20,6 +21,7 @@ click setup-password
 type alice-fixture-pw
 key enter
 wait-idle 60000
+expect seal
 appearance light
 wait-idle
 wait 600
@@ -30,6 +32,7 @@ wait 600
 screenshot seal-dark.png
 click seal-go
 wait 600
+expect seal-ready
 screenshot seal-ready-dark.png
 appearance light
 wait-idle
@@ -38,6 +41,7 @@ screenshot seal-ready-light.png
 click seal-continue
 wait-idle 60000
 wait 600
+expect first-sync
 screenshot first-sync-done-light.png
 progress INBOX 3120 5040
 # The bar eases to the new ratio.
@@ -64,4 +68,6 @@ screenshot first-sync-chosen-dark.png
 progress INBOX 3120 5040
 click first-sync-continue
 wait 500
+expect-gone first-sync
+expect alice@rust-mail.test/Inbox
 screenshot first-sync-inbox-dark.png

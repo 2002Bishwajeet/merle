@@ -127,6 +127,16 @@ fn a_key_with_an_expired_lifetime_is_expired_though_a_user_id_added_later_names_
 }
 
 #[test]
+fn a_user_id_revoked_with_an_old_expiry_does_not_expire_the_key_once_its_expiry_is_removed() {
+    let expiring = TestKey::new(&[ANN, WORK]).certify(1, Some(10)).revoke_user(1, 2);
+    let unlimited = expiring.clone().certify_user(0, 3, None);
+    assert_eq!(
+        (uses(&expiring, 20), uses(&unlimited, 20)),
+        ((false, false), (true, true))
+    );
+}
+
+#[test]
 fn a_primary_key_whose_self_signatures_name_no_uses_signs() {
     let certifies = TestKey::with_signing_subkey(&[ANN]).revoke_subkey(Subkey::Signing, 1);
     let unsaid = certifies.clone().certify_plainly(2);

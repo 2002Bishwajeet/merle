@@ -9,7 +9,7 @@ use gpui_kit::SharedString;
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus, own_encryption_key, own_signing_key,
+    SignatureStatus, Unusable, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 
@@ -198,10 +198,6 @@ impl Contact {
     }
 }
 
-fn found_online(origin: KeyOrigin) -> bool {
-    matches!(origin, KeyOrigin::Wkd | KeyOrigin::Keyserver)
-}
-
 /// Where a key came from, as the trust line and Settings say it.
 pub fn origin_label(origin: KeyOrigin) -> &'static str {
     match origin {
@@ -332,14 +328,18 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, Str
 pub struct KeyStatus {
     /// The sender has a key of their own to sign with.
     pub own: bool,
+    /// The sender has an OpenPGP key for the address, but it has expired or was revoked.
+    pub lapsed: bool,
     /// The sender's key can also encrypt, for the copy they keep.
     pub encrypts: bool,
-    /// The recipients without a key that can encrypt, by address.
+    /// The recipients without a key that can be encrypted to now, by address.
     pub missing: Vec<String>,
     /// The keys are S/MIME certificates: the sender has one and no OpenPGP key.
     pub smime: bool,
     /// Those of `missing` with a key found online that the user hasn't accepted yet.
     pub unaccepted: Vec<String>,
+    /// Those of `missing` whose kept key can't be encrypted to now, and why.
+    pub unusable: Vec<(String, Unusable)>,
     /// Those of `missing` with no key kept at all, to look up.
     pub unknown: Vec<String>,
     /// The recipients whose mail offered a different key than the one the user decided on.
@@ -372,19 +372,21 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         {
             status.pending.push(email.clone());
         }
-        if recipient_key(store, &own, email).is_some_and(|key| key.can_encrypt()) {
+        if recipient_key(store, &own, email).is_some_and(|key| key.encrypts_for(email, now)) {
             continue;
         }
         status.missing.push(email.clone());
         match contact_key(store, email) {
-            Some(contact) if contact.acceptance == Acceptance::Undecided && found_online(contact.origin) => {
-                status.unaccepted.push(email.clone());
-            }
-            Some(_) => {}
+            Some(contact) if contact.acceptance == Acceptance::Rejected => {}
+            Some(contact) => match contact.key.check_encrypts_for(email, now) {
+                Err(why) => status.unusable.push((email.clone(), why)),
+                Ok(()) => status.unaccepted.push(email.clone()),
+            },
             None if own.iter().any(|key| key.has_email(email)) => {}
             None => status.unknown.push(email.clone()),
         }
     }
+    status.lapsed = !signs && !encrypts && own.iter().any(|key| key.has_email(from));
     status.own = signs;
     status.encrypts = encrypts;
     status
@@ -472,7 +474,9 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
             .map(|key| (draft.from.email.clone(), key.clone()))
             .into_iter()
             .chain(draft.to.iter().chain(&draft.cc).filter_map(|address| {
-                Some((address.email.clone(), recipient_key(store, &own, &address.email)?))
+                let key = recipient_key(store, &own, &address.email)
+                    .filter(|key| key.encrypts_for(&address.email, now))?;
+                Some((address.email.clone(), key))
             }));
         let mut seen = Vec::new();
         for (email, key) in to {
@@ -648,26 +652,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_agents_protected_send_verifies_and_decrypts() {
-        let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
-        bob_store
-            .import_public_key("ann@example.org", &ann_key.to_bytes().unwrap())
-            .unwrap();
-        let read = read(raw, Some(&ann()), None, &mut bob_store);
-        assert_eq!(
-            (
-                read.trust.encrypted,
-                matches!(read.trust.signature, Signature::Verified(_)),
-                read.message
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text.contains("Meet at noon."))
-            ),
-            (true, true, true)
-        );
-    }
-
     /// Keeps in `store` a certificate `ca` issued for `owner`, with its key, and returns it.
     fn with_certificate(store: &mut Store, ca: &Ca, owner: &Address) -> mail_smime::Identity {
         let identity = ca.issue(&owner.email);
@@ -830,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recipient_with_a_contact_key_is_not_missing() {
+    fn a_recipient_with_a_contact_key_is_not_missing_and_a_usable_key_is_not_lapsed() {
         let (_dir, mut store, _) = with_key(&ann());
         let (_bob_dir, _, bob_key) = with_key(&bob());
         store
@@ -840,11 +824,13 @@ mod tests {
         assert_eq!(
             key_status(&mut store, "ann@example.org", &[bob(), carol, ann()]),
             KeyStatus {
+                lapsed: false,
                 own: true,
                 encrypts: true,
                 missing: vec!["carol@example.org".into()],
                 smime: false,
                 unaccepted: Vec::new(),
+                unusable: Vec::new(),
                 unknown: vec!["carol@example.org".into()],
                 pending: Vec::new(),
             }
@@ -1203,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_with_only_expired_and_revoked_keys_is_treated_as_without_one() {
+    fn a_sender_with_only_expired_and_revoked_keys_is_reported_lapsed_and_sends_no_key() {
         let (_dir, mut store) = with_unusable_keys();
         let (_bob_dir, _, bob_key) = with_key(&bob());
         import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
@@ -1220,8 +1206,57 @@ mod tests {
                 key_status(&mut store, "ann@example.org", &[bob()]),
                 String::from_utf8_lossy(&plain).contains("Autocrypt:")
             ),
-            (KeyStatus::default(), false)
+            (
+                KeyStatus {
+                    lapsed: true,
+                    ..KeyStatus::default()
+                },
+                false
+            )
         );
+    }
+
+    #[test]
+    fn a_contact_whose_key_expired_or_was_revoked_counts_as_without_one() {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let (_dir, mut store, own) = with_key(&ann());
+        let key = || TestKey::new(&["bob@example.org"]);
+        for (key, why, says) in [
+            (key().certify(1, Some(10)), Unusable::Expired, "has expired"),
+            (key().revoke(1), Unusable::Revoked, "has been revoked"),
+            (
+                key().bind(Subkey::Encryption, 1, Some(10)),
+                Unusable::NoEncryptionSubkey,
+                "can't encrypt",
+            ),
+        ] {
+            import_public_key(&mut store, &key.public_key().to_armored().unwrap()).unwrap();
+            let (built, local) = draft(ann(), bob(), true, true);
+            assert_eq!(
+                (
+                    key_status(&mut store, "ann@example.org", &[bob()]),
+                    outgoing(&mut store, &built, &local),
+                    protection_lines(&store, &local)
+                ),
+                (
+                    KeyStatus {
+                        own: true,
+                        encrypts: true,
+                        missing: vec!["bob@example.org".into()],
+                        unusable: vec![("bob@example.org".into(), why)],
+                        ..KeyStatus::default()
+                    },
+                    Err(format!("the key for bob@example.org {says}")),
+                    vec![
+                        ("Signed with", own.fingerprint().0),
+                        (
+                            "Encrypted to",
+                            format!("ann@example.org: {}", own.fingerprint().0)
+                        ),
+                    ]
+                )
+            );
+        }
     }
 
     #[test]

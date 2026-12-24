@@ -1325,7 +1325,6 @@ mod tests {
                 binary_literal(b"BINARY[1.2]<0> ~{3}\r\nab\0"),
                 binary_literal(b"binary[1]<8> {2+}\r\nok"),
                 binary_literal(b"BINARY[1]<0> NIL"),
-                binary_literal(b"BINARY[1]<8> \"\""),
                 binary_literal(b"BODY[1]<0> {2}\r\nok"),
                 binary_literal(b"BINARY[1]<0> ~{9}\r\nshort"),
             ],
@@ -1333,11 +1332,15 @@ mod tests {
                 Some(b"ab\0".to_vec()),
                 Some(b"ok".to_vec()),
                 Some(Vec::new()),
-                Some(Vec::new()),
                 None,
                 None
             ]
         );
+    }
+
+    #[test]
+    fn a_binary_item_past_the_end_of_its_part_gives_nothing() {
+        assert_eq!(binary_literal(b"BINARY[1]<8> \"\""), Some(Vec::new()));
     }
 
     #[tokio::test]

@@ -436,8 +436,6 @@ dependencies = [
  "imap",
  "jiff 1.1.1",
  "jpeg-decoder",
- "keyring",
- "keyring-core",
  "ksni",
  "log",
  "mail-mcp",
@@ -450,6 +448,9 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "png",
  "rmcp",
  "rustls",
@@ -3129,7 +3130,6 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 name = "fixture"
 version = "0.2.0-alpha.3"
 dependencies = [
- "base64 0.22.1",
  "rustls",
 ]
 

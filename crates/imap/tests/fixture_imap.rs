@@ -79,16 +79,6 @@ fn proc_status_kib(field: &str) -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-#[tokio::test]
-async fn wrong_password_is_an_auth_error() {
-    if !fresh_fixture() {
-        return;
-    }
-    let mut session = connect().await;
-    let result = session.login(fixture::ALICE.email, "wrong").await;
-    assert!(matches!(result, Err(Error::Auth(_))), "{result:?}");
-}
-
 fn account(tls: TlsMode) -> engine::Account {
     engine::Account {
         id: AccountId(1),

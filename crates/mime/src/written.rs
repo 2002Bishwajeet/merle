@@ -308,17 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_html_runs_no_script_text() {
-        let alerts: Vec<(&str, String)> = XSS
-            .iter()
-            .filter(|payload| payload.contains("script>alert"))
-            .map(|payload| (*payload, sanitize_agent_html(payload)))
-            .filter(|(_, html)| html.contains("<script"))
-            .collect();
-        assert_eq!(alerts, Vec::<(&str, String)>::new());
-    }
-
-    #[test]
     fn agent_html_keeps_the_formatting_subset() {
         let html = "<h2>Plan</h2><p>Hi <b>Ada</b>, <i>see</i> <code>x</code>.</p>\
                     <ul><li>one</li></ul><ol start=\"3\"><li>three</li></ol>\

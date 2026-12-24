@@ -493,8 +493,9 @@ async fn filter_leaves_the_mail_a_renumbered_inbox_starts_with_alone() {
     server.change_uid_validity("INBOX").unwrap();
     sync(&server, &mut store).await;
     let old = filter(&server, &mut store, ACCOUNT).await;
-    let new = arrives(&server, &mut store, &flagged("new")).await;
-    assert_eq!((old, new), (0, 1));
+    server.deliver("INBOX", &flagged("new")).unwrap();
+    let new_copies = arrives(&server, &mut store, &flagged("new")).await;
+    assert_eq!((old, new_copies), (0, 2));
 }
 
 #[tokio::test]
@@ -537,21 +538,29 @@ async fn filter_moves_both_copies_of_junk_delivered_twice_at_once() {
 }
 
 #[tokio::test]
-async fn filter_leaves_junk_moved_back_elsewhere_in_the_inbox() {
-    let (server, mut fixture) = trained().await;
-    let store = &mut fixture.store;
-    arrives(&server, store, &new_junk()).await;
-    sync(&server, store).await;
-    let uid = Uid::new(last_junk(store)).unwrap();
-    let mut elsewhere = session(&server).await;
-    elsewhere.select("Spam").await.unwrap();
-    elsewhere.move_messages(&[uid], "INBOX").await.unwrap();
-    sync_mailbox(&mut elsewhere, store, ACCOUNT, "INBOX", |_| {})
-        .await
-        .unwrap();
-    let moved = filter(&server, store, ACCOUNT).await;
-    sync(&server, store).await;
-    assert_eq!((moved, count(store, "INBOX")), (0, 11));
+async fn filter_tells_junk_delivered_again_from_junk_moved_back_elsewhere() {
+    let mut moved = Vec::new();
+    for delivered in [true, false] {
+        let (server, mut fixture) = trained().await;
+        let store = &mut fixture.store;
+        arrives(&server, store, &new_junk()).await;
+        sync(&server, store).await;
+        let mut elsewhere = session(&server).await;
+        if delivered {
+            server.deliver("INBOX", &new_junk()).unwrap();
+        } else {
+            let uid = Uid::new(last_junk(store)).unwrap();
+            elsewhere.select("Spam").await.unwrap();
+            elsewhere.move_messages(&[uid], "INBOX").await.unwrap();
+        }
+        sync_mailbox(&mut elsewhere, store, ACCOUNT, "INBOX", |_| {})
+            .await
+            .unwrap();
+        let again = filter(&server, store, ACCOUNT).await;
+        sync(&server, store).await;
+        moved.push((again, count(store, "INBOX")));
+    }
+    assert_eq!(moved, [(1, 10), (0, 11)]);
 }
 
 #[tokio::test]
@@ -601,15 +610,21 @@ async fn junk_stays_shown_while_the_server_refuses_to_make_a_junk_mailbox() {
 async fn junk_given_up_returns_to_the_inbox_judged() {
     let (server, mut fixture) = without_junk().await;
     let store = &mut fixture.store;
+    sync(&server, store).await;
+    let waiting = count(store, "Junk");
     let queued = store.next_action(ACCOUNT).unwrap().unwrap();
     let last = std::time::SystemTime::UNIX_EPOCH;
     store.defer(queued.id, 5, last).unwrap();
+    server.fail_next("create_mailbox", Error::Deferred("NO [UNAVAILABLE]".into()));
     let mut imap = session(&server).await;
     let refused = replay(&mut imap, store, ACCOUNT).await.refused.len();
     sync(&server, store).await;
     let again = filter(&server, store, ACCOUNT).await;
     let left = store.mailboxes(ACCOUNT).unwrap().len();
-    assert_eq!((refused, again, count(store, "INBOX"), left), (1, 0, 1, 1));
+    assert_eq!(
+        (waiting, refused, again, count(store, "INBOX"), left),
+        (1, 1, 0, 1, 1)
+    );
 }
 
 /// [`trained`], on a server that keeps a copy of all mail in "All Mail" too.

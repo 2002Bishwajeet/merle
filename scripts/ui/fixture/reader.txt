@@ -11,20 +11,25 @@ key enter
 wait-idle 60000
 key k
 wait-idle 60000
+expect unsubscribe
+expect remote-bar
 screenshot reader-55-01-newsletter-light.png
 appearance dark
 screenshot reader-55-01-newsletter-dark.png
 click unsubscribe
 # The dialog fades in.
 wait 500
+expect dialog
 screenshot reader-55-02-unsubscribe-dark.png
 appearance light
 screenshot reader-55-02-unsubscribe-light.png
 key escape
 wait 500
+expect-gone dialog
 key ctrl-f
 type 30%
 wait-idle 60000
+expect find-result
 screenshot reader-55-03-find-light.png
 appearance dark
 screenshot reader-55-03-find-dark.png
@@ -32,6 +37,8 @@ key escape
 key escape
 key k
 wait-idle 60000
+expect-label message-body Lisbon in March
+expect-gone find-bar
 screenshot reader-55-04-thread-dark.png
 appearance light
 screenshot reader-55-04-thread-light.png
@@ -49,6 +56,7 @@ type surprise party
 wait-idle 60000
 key enter
 wait-idle 60000
+expect trust-line
 screenshot reader-253-encrypted-light.png
 appearance dark
 screenshot reader-253-encrypted-dark.png
@@ -59,6 +67,7 @@ type train times
 wait-idle 60000
 key enter
 wait-idle 60000
+expect review-key
 screenshot reader-253-signed-dark.png
 appearance light
 screenshot reader-253-signed-light.png
@@ -69,6 +78,8 @@ type quarterly
 wait-idle 60000
 key enter
 wait-idle 60000
+expect trust-line
+expect-gone review-key
 screenshot reader-253-undecryptable-light.png
 appearance dark
 screenshot reader-253-undecryptable-dark.png
