@@ -2,14 +2,14 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    AccountId, Action, Flags, JUNK, MailboxId, MailboxRole, Messages, NOT_JUNK, Queued, Reverse, SavedDraft,
-    StoreMode, Uid, UidValidity, Undo, holds_junk,
+    AccountId, Action, Flags, JUNK, MailboxId, MailboxRole, MessageId, Messages, NOT_JUNK, Queued, Reverse,
+    SavedDraft, StoreMode, Uid, UidValidity, Undo, holds_junk,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::agent_log::AGENT_DRAFTS;
-use crate::junk::note_mark;
+use crate::junk::{note_mark, note_swapped, take_back_mark};
 use crate::messages::{
     empty_mailbox, flag_bits, flags_from, move_copies, non_zero, parse_role, remove_copies, remove_orphan,
     role_name, set_flags, unix_seconds,
@@ -45,7 +45,7 @@ impl Store {
         if let Action::Junk { messages, junk } = action {
             let mailbox = current_mailbox(&tx, account, messages)?;
             for (_, message) in messages_at(&tx, mailbox, &messages.uids)? {
-                note_mark(&tx, message, Some(*junk))?;
+                note_mark(&tx, message, *junk)?;
             }
         }
         let undo = queue_in(&tx, account, action)?;
@@ -302,17 +302,17 @@ impl Store {
             "UPDATE mailboxes SET synced_at = ?2 WHERE id = ?1",
             params![mailbox.0, now],
         )?;
-        let settled: Vec<u64> = tx
-            .prepare(
-                "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM outbox o JOIN mailboxes b
-                     ON b.account_id = o.account_id AND b.name = o.target WHERE b.id = ?1)
-                 RETURNING message_id",
-            )?
-            .query_map([mailbox.0], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for message in settled {
-            remove_orphan(&tx, message)?;
+        if !files_queued(&tx, mailbox)? {
+            let settled: Vec<u64> = tx
+                .prepare(
+                    "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL
+                     RETURNING message_id",
+                )?
+                .query_map([mailbox.0], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for message in settled {
+                remove_orphan(&tx, message)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -351,6 +351,14 @@ pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
         (None, Reverse::Queue(reverse)) => {
             queue_in(tx, undo.account, reverse)?;
         }
+        (None, Reverse::Unmark { messages, actions }) => {
+            for message in messages {
+                take_back_mark(tx, message.0)?;
+            }
+            for action in actions {
+                queue_in(tx, undo.account, action)?;
+            }
+        }
         (None, Reverse::Nothing) => {}
         (None, Reverse::Impossible) => return Err(Error::Irreversible),
     }
@@ -374,6 +382,16 @@ pub(crate) fn first_free_in(conn: &Connection, from: u64, below: u64) -> Result<
         params![from, below],
         |row| row.get(0),
     )?)
+}
+
+/// Whether a queued action files messages in `mailbox`.
+pub(crate) fn files_queued(conn: &Connection, mailbox: MailboxId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM outbox o JOIN mailboxes b ON b.account_id = o.account_id AND b.name = o.target
+             WHERE b.id = ?1",
+        )?
+        .exists([mailbox.0])?)
 }
 
 pub(crate) fn queued_on(conn: &Connection, mailbox: MailboxId) -> Result<Vec<Action>> {
@@ -506,14 +524,6 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
                 {
                     set_flags(tx, mailbox, uid, &stored, None)?;
                     changed.push((Some(uid), message));
-                    if *mode == StoreMode::Remove
-                        && flags
-                            .keywords
-                            .iter()
-                            .any(|k| [JUNK, NOT_JUNK].contains(&k.as_str()))
-                    {
-                        note_mark(tx, message, None)?;
-                    }
                 }
             }
             let uids: Vec<Uid> = changed.iter().filter_map(|(uid, _)| *uid).collect();
@@ -536,7 +546,7 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             let target = mailbox_id(tx, account, to)?;
             let moved = messages_at(tx, from, &messages.uids)?;
             move_copies(tx, from, target, &messages.uids)?;
-            let reverse = move_back(tx, &moved, to, &messages.mailbox, None)?;
+            let reverse = move_back(tx, &moved, to, &messages.mailbox)?;
             (moved, reverse)
         }
         Action::MoveBack {
@@ -544,12 +554,15 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             message_ids,
             to,
             keyword,
+            restored,
         } => {
             let from = mailbox_id(tx, account, from)?;
             let to = mailbox_id(tx, account, to)?;
             let moved = move_found(tx, account, (from, to), message_ids)?;
             if let Some(keyword) = keyword {
-                unmark(tx, to, &moved, keyword)?;
+                for (_, message) in &moved {
+                    swap_keywords(tx, to, *message, keyword, restored.as_deref())?;
+                }
             }
             (moved, Reverse::Nothing)
         }
@@ -602,7 +615,7 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
             let moved;
             (filed_under, moved) = file_locally(tx, account, messages, role)?;
             let reverse = match &filed_under {
-                Some(to) => move_back(tx, &moved, to, &messages.mailbox, None)?,
+                Some(to) => move_back(tx, &moved, to, &messages.mailbox)?,
                 None => Reverse::Impossible,
             };
             (moved, reverse)
@@ -610,22 +623,19 @@ pub(crate) fn queue_in(tx: &Transaction, account: AccountId, action: &Action) ->
         Action::Junk { messages, junk } => {
             let from = current_mailbox(tx, account, messages)?;
             let marked = messages_at(tx, from, &messages.uids)?;
-            let on = keyword_of(*junk);
-            let kept = mark(tx, from, &messages.uids, (on, keyword_of(!*junk)))?;
+            let swapped = mark(tx, from, &messages.uids, *junk)?;
             let target = junk_target(tx, account, from, *junk)?;
-            let reverse = match &target {
-                Some((to, name)) => {
-                    move_copies(tx, from, *to, &messages.uids)?;
-                    move_back(tx, &marked, name, &messages.mailbox, Some(on))?
-                }
-                None if marked.is_empty() || !kept => Reverse::Nothing,
-                None => Reverse::Queue(Action::Flag {
-                    messages: messages.clone(),
-                    mode: StoreMode::Remove,
-                    flags: keywords(on),
-                }),
-            };
+            if let Some((to, _)) = &target {
+                move_copies(tx, from, *to, &messages.uids)?;
+            }
             filed_under = target.map(|(_, name)| name);
+            let reverse = unmarking(
+                tx,
+                (messages, *junk),
+                &marked,
+                swapped.as_deref(),
+                filed_under.as_deref(),
+            )?;
             (marked, reverse)
         }
         Action::AppendDraft {
@@ -670,14 +680,8 @@ const NOT_QUEUED: u64 = 0;
 type Changed = (Option<Uid>, u64);
 
 /// The move that takes `moved` back from `from` to `to` on the server, finding them by
-/// Message-ID, and takes `keyword` off them: impossible when one of them has none.
-fn move_back(
-    tx: &Transaction,
-    moved: &[Changed],
-    from: &str,
-    to: &str,
-    keyword: Option<&str>,
-) -> Result<Reverse> {
+/// Message-ID: impossible when one of them has none.
+fn move_back(tx: &Transaction, moved: &[Changed], from: &str, to: &str) -> Result<Reverse> {
     Ok(match header_ids(tx, moved)? {
         None => Reverse::Impossible,
         Some(ids) if ids.is_empty() => Reverse::Nothing,
@@ -685,8 +689,61 @@ fn move_back(
             from: from.to_owned(),
             message_ids,
             to: to.to_owned(),
-            keyword: keyword.map(str::to_owned),
+            keyword: None,
+            restored: None,
         }),
+    })
+}
+
+/// What takes back marking `messages`, found as `marked`, junk or not junk: `swapped` are those
+/// whose keyword [`mark`] exchanged, `None` where the server keeps no keywords, and `filed_under` is
+/// where they moved.
+fn unmarking(
+    tx: &Transaction,
+    (messages, junk): (&Messages, bool),
+    marked: &[Changed],
+    swapped: Option<&[Changed]>,
+    filed_under: Option<&str>,
+) -> Result<Reverse> {
+    let (on, off) = (keyword_of(junk), keyword_of(!junk));
+    let rest: Vec<Changed> = marked
+        .iter()
+        .filter(|changed| !swapped.unwrap_or_default().contains(changed))
+        .copied()
+        .collect();
+    let mut actions = Vec::new();
+    if let Some(from) = filed_under {
+        for (moved, restored) in [(rest.as_slice(), None), (swapped.unwrap_or_default(), Some(off))] {
+            let Some(message_ids) = header_ids(tx, moved)? else {
+                return Ok(Reverse::Impossible);
+            };
+            if !message_ids.is_empty() {
+                actions.push(Action::MoveBack {
+                    from: from.to_owned(),
+                    message_ids,
+                    to: messages.mailbox.clone(),
+                    keyword: Some(on.to_owned()),
+                    restored: restored.map(str::to_owned),
+                });
+            }
+        }
+    } else if let Some(swapped) = swapped {
+        for (changed, mode, keyword) in [(marked, StoreMode::Remove, on), (swapped, StoreMode::Add, off)] {
+            if !changed.is_empty() {
+                actions.push(Action::Flag {
+                    messages: Messages {
+                        uids: changed.iter().filter_map(|(uid, _)| *uid).collect(),
+                        ..messages.clone()
+                    },
+                    mode,
+                    flags: keywords(keyword),
+                });
+            }
+        }
+    }
+    Ok(Reverse::Unmark {
+        messages: marked.iter().map(|(_, message)| MessageId(*message)).collect(),
+        actions,
     })
 }
 
@@ -701,48 +758,57 @@ pub(crate) fn keywords(keyword: &str) -> Flags {
     }
 }
 
-/// Puts the keyword `on` on the copies at `uids` in `mailbox` and takes `off` off them, where the
-/// server keeps keywords: `false` where it doesn't.
-fn mark(tx: &Transaction, mailbox: MailboxId, uids: &[Uid], (on, off): (&str, &str)) -> Result<bool> {
+/// Puts the keyword for `junk` on the copies at `uids` in `mailbox` and takes the opposite one off
+/// them, where the server keeps keywords: `None` where it doesn't, and else the messages that had
+/// the opposite one.
+fn mark(tx: &Transaction, mailbox: MailboxId, uids: &[Uid], junk: bool) -> Result<Option<Vec<Changed>>> {
     let kept: bool = tx.query_row(
         "SELECT keywords FROM mailboxes WHERE id = ?1",
         [mailbox.0],
         |row| row.get(0),
     )?;
     if !kept {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut swapped = Vec::new();
     for &uid in uids {
-        if let Some((_, mut flags)) = copy_at(tx, mailbox, uid)? {
-            flags.apply(StoreMode::Remove, &keywords(off));
-            flags.apply(StoreMode::Add, &keywords(on));
+        if let Some((message, mut flags)) = copy_at(tx, mailbox, uid)? {
+            if flags.apply(StoreMode::Remove, &keywords(keyword_of(!junk))) {
+                note_swapped(tx, message)?;
+                swapped.push((Some(uid), message));
+            }
+            flags.apply(StoreMode::Add, &keywords(keyword_of(junk)));
             set_flags(tx, mailbox, uid, &flags, None)?;
         }
     }
-    Ok(true)
+    Ok(Some(swapped))
 }
 
-/// Takes the junk mark `keyword` off the copies of `messages` in `mailbox`, for the filter too.
-fn unmark(tx: &Transaction, mailbox: MailboxId, messages: &[Changed], keyword: &str) -> Result<()> {
-    let mut copy = tx.prepare_cached(
-        "SELECT flags, keywords FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2",
-    )?;
-    let mut write = tx.prepare_cached(
-        "UPDATE mailbox_messages SET keywords = ?3 WHERE mailbox_id = ?1 AND message_id = ?2",
-    )?;
-    for (_, message) in messages {
-        note_mark(tx, *message, None)?;
-        let flags = copy
-            .query_row(params![mailbox.0, message], |row| {
-                Ok(flags_from(row.get(0)?, &row.get::<_, String>(1)?))
-            })
-            .optional()?;
-        if let Some(mut flags) = flags
-            && flags.apply(StoreMode::Remove, &keywords(keyword))
-        {
-            write.execute(params![mailbox.0, message, flags.keywords.join(" ")])?;
-        }
+/// Takes the keyword `off` the copy of `message` in `mailbox`, and puts `on` back on it.
+fn swap_keywords(
+    tx: &Transaction,
+    mailbox: MailboxId,
+    message: u64,
+    off: &str,
+    on: Option<&str>,
+) -> Result<()> {
+    let flags = tx
+        .prepare_cached(
+            "SELECT flags, keywords FROM mailbox_messages WHERE mailbox_id = ?1 AND message_id = ?2",
+        )?
+        .query_row(params![mailbox.0, message], |row| {
+            Ok(flags_from(row.get(0)?, &row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let Some(mut flags) = flags else {
+        return Ok(());
+    };
+    flags.apply(StoreMode::Remove, &keywords(off));
+    if let Some(on) = on {
+        flags.apply(StoreMode::Add, &keywords(on));
     }
+    tx.prepare_cached("UPDATE mailbox_messages SET keywords = ?3 WHERE mailbox_id = ?1 AND message_id = ?2")?
+        .execute(params![mailbox.0, message, flags.keywords.join(" ")])?;
     Ok(())
 }
 
@@ -854,8 +920,13 @@ fn revert(
                     changed,
                 )?;
             }
-            if let Ok(mailbox) = current_mailbox(tx, account, messages) {
-                unmark(tx, mailbox, changed, keyword_of(*junk))?;
+            let mailbox = current_mailbox(tx, account, messages).ok();
+            for (_, message) in changed {
+                let swapped = take_back_mark(tx, *message)?;
+                if let Some(mailbox) = mailbox {
+                    let restored = swapped.then(|| keyword_of(!*junk));
+                    swap_keywords(tx, mailbox, *message, keyword_of(*junk), restored)?;
+                }
             }
         }
         Action::MoveBack { .. }
@@ -981,7 +1052,8 @@ fn pairs(changed: Option<&str>) -> Vec<Changed> {
 }
 
 /// Puts the messages of a move, as [`messages_at`] found them, back from `to` into `from`, a
-/// mailbox name and the UIDVALIDITY the move was made under.
+/// mailbox name and the UIDVALIDITY the move was made under. A copy the move dropped, as `to` had
+/// the message already, is made again, so the next sync doesn't take it for new mail.
 fn put_back(
     tx: &Transaction,
     account: AccountId,
@@ -1005,12 +1077,19 @@ fn put_back(
         "UPDATE OR IGNORE mailbox_messages SET mailbox_id = ?1, uid = ?2
          WHERE mailbox_id = ?3 AND uid IS NULL AND message_id = ?4",
     )?;
+    let mut again = tx.prepare_cached(
+        "INSERT OR IGNORE INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
+         SELECT message_id, ?1, ?2, flags, keywords FROM mailbox_messages
+         WHERE message_id = ?4 AND mailbox_id IN (?1, ?3) LIMIT 1",
+    )?;
     let mut left = tx.prepare_cached(
         "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL AND message_id = ?2",
     )?;
     for &(uid, message) in moved {
-        if let (Some((from, _)), Some(uid)) = (from, uid) {
-            back.execute(params![from, uid.get(), to, message])?;
+        if let (Some((from, _)), Some(uid)) = (from, uid)
+            && back.execute(params![from, uid.get(), to, message])? == 0
+        {
+            again.execute(params![from, uid.get(), to, message])?;
         }
         if left.execute(params![to, message])? > 0 {
             remove_orphan(tx, message)?;
@@ -1086,7 +1165,12 @@ pub(crate) fn columns<'a>(action: &'a Action, filed_under: Option<&'a str>) -> A
         mode: mode.and_then(|mode| MODES.iter().find(|(m, _)| *m == mode).map(|(_, name)| *name)),
         flags: flags.map(flag_bits),
         keywords: match action {
-            Action::MoveBack { keyword, .. } => keyword.clone(),
+            Action::MoveBack {
+                keyword, restored, ..
+            } => keyword.as_ref().map(|keyword| match restored {
+                Some(restored) => format!("{keyword} {restored}"),
+                None => keyword.clone(),
+            }),
             _ => flags.map(|f| f.keywords.join(" ")),
         },
         target,
@@ -1147,11 +1231,14 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
         }
         "moveback" => {
             let message_ids: String = row.get(11)?;
+            let keywords: Option<String> = row.get(7)?;
+            let mut keywords = keywords.iter().flat_map(|k| k.split(' ')).map(str::to_owned);
             return Ok(Action::MoveBack {
                 from: row.get(2)?,
                 message_ids: message_ids.split_whitespace().map(str::to_owned).collect(),
                 to: row.get(8)?,
-                keyword: row.get(7)?,
+                keyword: keywords.next(),
+                restored: keywords.next(),
             });
         }
         _ => {}

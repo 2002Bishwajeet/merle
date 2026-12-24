@@ -382,38 +382,51 @@ impl SettingsScreen {
             ))
     }
 
-    /// How each account tells junk from good mail. A POP3 account has no junk filter.
+    /// How each account tells junk from good mail. A POP3 account has no junk filter, and says so.
     fn junk(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let space = cx.theme().spacing_tokens();
-        let mail = self.mail.read(cx);
-        let filtered: Vec<_> = mail
-            .accounts()
+        let accounts = self.mail.read(cx).accounts();
+        if accounts.is_empty() {
+            return None;
+        }
+        let (filtered, unfiltered): (Vec<_>, Vec<_>) = accounts
             .iter()
-            .filter(|state| matches!(state.account.protocol, Protocol::Imap))
-            .collect();
+            .partition(|state| matches!(state.account.protocol, Protocol::Imap));
         let section = v_flex().w_full().gap(space.md).child(heading("Junk mail"));
         let learns = format!(
             "Merle learns from what you mark, after {LEARN_FROM} messages of each kind. It never moves mail from \
              people you wrote to."
         );
-        match filtered.as_slice() {
-            [] => None,
+        let section = match filtered.as_slice() {
+            [] => section,
             [state] => {
                 let [moves, trusts] = self.junk_switches(state, cx);
-                Some(
-                    section
-                        .child(setting("Move junk out of the Inbox", learns, moves, cx))
-                        .child(setting(
-                            "Trust the server's verdict",
-                            "Leave this off unless your mail server filters junk itself: a sender can fake the \
-                             headers.",
-                            trusts,
-                            cx,
-                        )),
-                )
+                section
+                    .child(setting("Move junk out of the Inbox", learns, moves, cx))
+                    .child(setting(
+                        "Trust the server's verdict",
+                        "Leave this off unless your mail server filters junk itself: a sender can fake the \
+                         headers.",
+                        trusts,
+                        cx,
+                    ))
             }
-            several => Some(self.junk_table(section, &learns, several, cx)),
-        }
+            several => self.junk_table(section, &learns, several, cx),
+        };
+        Some(section.children((!unfiltered.is_empty()).then(|| {
+            let names: Vec<_> = unfiltered.iter().map(|state| state.label()).collect();
+            muted_line(
+                format!(
+                    "No filter for {}: Merle doesn't move new mail of POP3 accounts to Junk. You can still mark it \
+                     yourself.",
+                    names.join(", ")
+                ),
+                cx,
+            )
+            .max_w(theme::accounts::settings_note_width())
+            .id("junk-pop3")
+            .test_support()
+        })))
     }
 
     fn junk_switches(&self, state: &AccountState, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {

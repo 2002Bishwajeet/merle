@@ -218,7 +218,7 @@ async fn a_markdown_draft_goes_out_as_html_with_a_plain_text_part() {
             ),
             plain.trim_end(),
         ),
-        (true, true, "Noon at Luigi's?\n\n- pasta\n- pizza")
+        (true, true, "Noon at Luigi's?\n* pasta\n* pizza")
     );
 }
 
@@ -295,7 +295,55 @@ async fn a_markdown_link_shows_its_address() {
             html.contains("<a href=\"https://luigi.test/menu\">the menu</a> (https://luigi.test/menu)"),
             plain.trim_end()
         ),
-        (true, "See the menu <https://luigi.test/menu>.")
+        (true, "See [the menu] (https://luigi.test/menu).")
+    );
+}
+
+#[tokio::test]
+async fn a_markdown_draft_has_no_word_in_its_text_that_its_html_leaves_out() {
+    let setup = setup();
+    let body = "[Thanks](https://x:999999/SECRET), see <https://y:999999/HIDDEN> and \
+                ![chart](https://z.test/PIXEL)\n\n- [a](mailto:bob@example.com?body=NOTE)\n- `b`";
+    let raw = setup
+        .drafted(lunch(json!({"body": body, "format": "markdown"})))
+        .await;
+    let (html, plain) = parts(&raw);
+    let shown = mail_mime::written_text(&html);
+    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
+    assert_eq!(
+        (words(&plain), plain.contains("SECRET"), plain.contains("Thanks")),
+        (words(&shown), false, true)
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_names_an_image_the_draft_does_not_carry_is_refused() {
+    let setup = setup();
+    let client = connect(setup.server()).await;
+    let created = call(&client, "create_draft", lunch(json!({"body": "Hi"}))).await;
+    let id: Value = serde_json::from_str(text(&created)).unwrap();
+    let html = "<p>Hi</p><img src=\"cid:the code is swordfish\">";
+    let refused = [
+        call(&client, "create_draft", lunch(json!({"html": html}))).await,
+        call(
+            &client,
+            "create_draft",
+            lunch(json!({"body": "Hi ![](cid:swordfish)", "format": "markdown"})),
+        )
+        .await,
+        call(
+            &client,
+            "revise_draft",
+            json!({"draft": id["draft"], "html": html}),
+        )
+        .await,
+    ];
+    assert_eq!(
+        refused
+            .iter()
+            .map(|reply| failed(reply) && text(reply).starts_with("The body shows an image cid:"))
+            .collect::<Vec<_>>(),
+        [true; 3]
     );
 }
 
@@ -529,6 +577,34 @@ async fn a_reply_carries_the_images_its_quote_shows_and_a_revision_keeps_them() 
             "Two inline images have the content_id \"logo@bob\"."
         )
     );
+}
+
+#[tokio::test]
+async fn a_reply_to_a_message_with_two_images_of_one_content_id_carries_one() {
+    let setup = setup();
+    let image = |data: &str| {
+        format!(
+            "--r\r\nContent-Type: image/png\r\nContent-ID: <logo@bob>\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            base64::engine::general_purpose::STANDARD.encode(data)
+        )
+    };
+    let question = format!(
+        "Subject: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+         --r\r\nContent-Type: text/html\r\n\r\n<p>Lunch?</p><img src=\"cid:logo@bob\">\r\n{}{}--r--\r\n",
+        image("first"),
+        image("second")
+    );
+    setup
+        .store()
+        .save_body(setup.question, question.as_bytes())
+        .unwrap();
+    let raw = setup
+        .drafted(lunch(
+            json!({"body": "Yes.", "format": "markdown", "in_reply_to": setup.question.0}),
+        ))
+        .await;
+    assert_eq!(images(&raw), [("logo@bob".to_owned(), b"first".to_vec())]);
 }
 
 #[tokio::test]

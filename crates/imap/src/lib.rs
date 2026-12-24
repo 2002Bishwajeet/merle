@@ -917,14 +917,14 @@ fn uid_label(uid: Uid) -> String {
 }
 
 /// The value of a `BINARY[part]<origin>` FETCH item, `raw` being the item: its literal (or
-/// literal8), or nothing for NIL.
+/// literal8), or nothing for NIL or `""`, as past the end of the part.
 fn binary_literal(raw: &[u8]) -> Option<Vec<u8>> {
     let (name, value) = raw.split_at(raw.iter().position(|&byte| byte == b' ')?);
     let value = &value[1..];
     if !name.to_ascii_uppercase().starts_with(b"BINARY[") {
         return None;
     }
-    if value.eq_ignore_ascii_case(b"NIL") {
+    if value.eq_ignore_ascii_case(b"NIL") || value == b"\"\"" {
         return Some(Vec::new());
     }
     let rest = value.strip_prefix(b"~").unwrap_or(value).strip_prefix(b"{")?;
@@ -1346,6 +1346,11 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn a_binary_item_past_the_end_of_its_part_gives_nothing() {
+        assert_eq!(binary_literal(b"BINARY[1]<8> \"\""), Some(Vec::new()));
     }
 
     #[tokio::test]
