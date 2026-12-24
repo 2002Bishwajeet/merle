@@ -2047,29 +2047,13 @@ async fn the_arrow_keys_scroll_the_reader_a_line_and_the_page_keys_a_page(cx: &m
 
 #[gpui_kit::test]
 async fn the_page_keys_scroll_a_plain_text_body(cx: &mut TestAppContext) {
-    let mut added = Vec::new();
-    let Opened { window, .. } = &open_with(cx, |store| {
-        added = seed_with(
-            store,
-            vec![(100, envelope("Long", SystemTime::now() + Duration::from_secs(60)))],
-        );
-        let long = "A line of the message\r\n".repeat(400);
-        let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
-        store.save_body(added[0], raw.as_bytes()).unwrap();
-    })
-    .await;
+    let Opened { window, .. } = &open_with(cx, seed_long).await;
     press(cx, *window, "enter");
     settle(cx, *window);
-    let text_top = |cx: &mut TestAppContext| {
-        cx.update_window(*window, |_, window, _| {
-            f32::from(window.find(("text-piece", 0usize)).bounds().top())
-        })
-        .unwrap()
-    };
-    let before = text_top(cx);
+    let before = piece_top(cx, *window).unwrap();
     press(cx, *window, "pagedown");
     settle(cx, *window);
-    assert!(text_top(cx) < before);
+    assert!(piece_top(cx, *window).unwrap() < before);
 }
 
 #[gpui_kit::test]

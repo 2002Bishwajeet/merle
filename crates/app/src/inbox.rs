@@ -1281,12 +1281,7 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListEvent::Select(index) => {
-                self.list
-                    .update(cx, |list, _| list.delegate_mut().anchor = Some(index.row));
-                self.show_selected(cx);
-                self.mark_shown_read_soon(window, cx);
-            }
+            ListEvent::Select(index) => self.picked(index.row, window, cx),
             ListEvent::Confirm(_) if self.listing == Listing::Scheduled => {
                 self.edit_scheduled(window, cx);
             }
@@ -1325,8 +1320,13 @@ impl Inbox {
         self.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(row)), window, cx);
             list.scroll_to_selected_item(window, cx);
-            list.delegate_mut().anchor = Some(row);
         });
+        self.picked(row, window, cx);
+    }
+
+    fn picked(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.list
+            .update(cx, |list, _| list.delegate_mut().anchor = Some(row));
         self.show_selected(cx);
         self.mark_shown_read_soon(window, cx);
     }

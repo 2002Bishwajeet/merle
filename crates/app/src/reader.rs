@@ -30,11 +30,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _,
-    Pixels, Point, Render, RenderImage, Rgba, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
-    Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px, relative,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyboardButton, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
+    Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
+    img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
@@ -865,8 +865,7 @@ impl Reader {
         let drawn = match &self.page {
             Some(page) if self.shows_page() => {
                 let last = page.layout.tiles().saturating_sub(1);
-                let laid_out = f32::from(range + height) + 1. >= page.layout.height;
-                laid_out
+                self.scroll_covers(page.layout.height)
                     && !page.layout.truncated
                     && self.target() == Some(page.target)
                     && page
@@ -1074,13 +1073,31 @@ impl Reader {
                 .is_some_and(|item| item.bottom() <= bottom);
         }
         let range = self.scroll.max_offset().y;
-        if let Some(page) = self.page.as_ref().filter(|_| self.shows_page()) {
-            // The scroll range is stale until the page's first frame.
-            if f32::from(range + self.scroll.bounds().size.height) + 1. < page.layout.height {
-                return false;
-            }
+        if let Some(page) = self.page.as_ref().filter(|_| self.shows_page())
+            && !self.scroll_covers(page.layout.height)
+        {
+            return false;
         }
         seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+    }
+
+    /// Whether the scroll range takes in a page this tall. It is stale until the page's first frame.
+    fn scroll_covers(&self, height: f32) -> bool {
+        f32::from(self.scroll.max_offset().y + self.scroll.bounds().size.height) + 1. >= height
+    }
+
+    /// The focus and the keys that work whether or not a message is shown.
+    fn reading<E: InteractiveElement>(&self, element: E, cx: &mut Context<Self>) -> E {
+        element
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: true });
+            }))
+            .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: false });
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
     }
 
     fn page_down(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -2219,18 +2236,10 @@ impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refocus_body_if_focus_hidden(window, cx);
         let Some(message) = self.message.clone() else {
-            return v_flex()
+            return self
+                .reading(v_flex(), cx)
                 .flex_1()
                 .min_w_0()
-                .track_focus(&self.focus_handle)
-                .key_context(KEY_CONTEXT)
-                .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
-                    cx.emit(ReaderEvent::Step { next: true });
-                }))
-                .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
-                    cx.emit(ReaderEvent::Step { next: false });
-                }))
-                .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
                 .children(match &self.placeholder {
                     Placeholder::Blank => None,
                     Placeholder::Hint => Some(EmptyState::quiet(KEY_HINT)),
@@ -2263,8 +2272,6 @@ impl Render for Reader {
         let body = div()
             .id(("message-body", id))
             .test_support()
-            .track_focus(&self.focus_handle)
-            .key_context(KEY_CONTEXT)
             .role(Role::Document)
             .aria_label(message.subject.clone())
             .when(self.shows_page(), |body| {
@@ -2282,16 +2289,10 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &PageUp, window, cx| {
                 this.scroll_by(-this.page_height(window), cx);
             }))
-            .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_to_top(cx)))
             .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| this.scroll_to_bottom(cx)))
-            .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
-                cx.emit(ReaderEvent::Step { next: true });
-            }))
-            .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
-                cx.emit(ReaderEvent::Step { next: false });
-            }))
             .size_full();
+        let body = self.reading(body, cx);
         let body = match (&message.body, &self.plain_text) {
             (Body::Failed(_), _) => body.child(self.render_failed(&message, cx)),
             (_, Some(plain_text)) => body.child(render_plain_text(plain_text, id, cx)),
