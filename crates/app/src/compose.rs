@@ -160,6 +160,10 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// The draft was discarded, which can't be undone; [`Closed`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Discarded;
+
 /// The user asked for Settings, to make or import a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenKeySettings;
@@ -439,6 +443,7 @@ pub struct Compose {
 }
 
 impl EventEmitter<Closed> for Compose {}
+impl EventEmitter<Discarded> for Compose {}
 impl EventEmitter<Sent> for Compose {}
 impl EventEmitter<OpenKeySettings> for Compose {}
 
@@ -945,6 +950,7 @@ impl Compose {
                         this.unsaved_on_server = None;
                         this.mail
                             .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
+                        cx.emit(Discarded);
                         cx.emit(Closed);
                     })
                     .ok();

@@ -53,7 +53,7 @@ use crate::components::{
     Avatar, Count, EmptyState, FetchLine, MailboxRow, SyncStrip, ToolbarButton, dismiss_undo_toast,
     status_toast, toast_text, undo_toast, with_offer,
 };
-use crate::compose::{self, Closed, Compose, OpenKeySettings, Sent};
+use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
@@ -327,7 +327,8 @@ struct ServerResults {
 
 /// What [`UndoLast`] takes back.
 enum Undoable {
-    Change(Undo),
+    /// One gesture's changes, a batch for each account and mailbox.
+    Change(Vec<Undo>),
     /// The draft waiting out its undo-send window.
     Send(u64),
     /// The draft scheduled to be sent later.
@@ -1871,7 +1872,23 @@ impl Inbox {
             .ok()
     }
 
-    /// Queues `actions`, and offers to undo them with a toast saying `done` when there is one.
+    /// Queues `action`, which offers no undo, so [`UndoLast`] no longer reaches what came before it.
+    /// Returns whether it was queued.
+    fn queue_for_good(
+        &mut self,
+        account: AccountId,
+        action: &MailAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let queued = self.queue(account, action, window, cx).is_some();
+        if queued {
+            self.forget_undo(window, cx);
+        }
+        queued
+    }
+
+    /// Queues `actions`, one gesture, and offers to undo them all with one toast saying `done`.
     fn queue_all(
         &mut self,
         actions: Vec<(AccountId, MailAction)>,
@@ -1879,12 +1896,12 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let single = actions.len() == 1;
-        for (account, action) in actions {
-            let undo = self.queue(account, &action, window, cx);
-            if let (true, Some(undo)) = (single, undo) {
-                self.offer_undo(Undoable::Change(undo), done.to_owned(), window, cx);
-            }
+        let undos: Vec<_> = actions
+            .into_iter()
+            .filter_map(|(account, action)| self.queue(account, &action, window, cx))
+            .collect();
+        if !undos.is_empty() {
+            self.offer_undo(Undoable::Change(undos), done.to_owned(), window, cx);
         }
     }
 
@@ -1963,6 +1980,13 @@ impl Inbox {
         })
     }
 
+    /// Leaves [`UndoLast`] nothing to take back.
+    fn forget_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_undo = None;
+        self.send_window = None;
+        dismiss_undo_toast(window, cx);
+    }
+
     fn undo_last(&mut self, _: &UndoLast, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.last_undo.take() else {
             return;
@@ -1970,7 +1994,10 @@ impl Inbox {
         self.send_window = None;
         dismiss_undo_toast(window, cx);
         let undone = match last {
-            Undoable::Change(undo) => self.mail.update(cx, |mail, cx| mail.undo(&undo, cx)),
+            Undoable::Change(undos) => self.mail.update(cx, |mail, cx| {
+                let undone = undos.iter().map(|undo| mail.undo(undo, cx));
+                undone.fold(Ok(()), Result::and)
+            }),
             Undoable::Send(draft) | Undoable::Scheduled(draft) => {
                 match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
                     Ok(Some(draft)) => {
@@ -2203,6 +2230,7 @@ impl Inbox {
         let from = match moved {
             Ok(from) => from,
             Err(error) => {
+                self.forget_undo(window, cx);
                 window.push_notification(format!("That didn't work: {error}"), cx);
                 return;
             }
@@ -2354,6 +2382,7 @@ impl Inbox {
             return;
         };
         let mut read = Vec::new();
+        let mut actions = Vec::new();
         for mailbox in self.listed_mailboxes(place) {
             let mail = self.mail.read(cx);
             let uids = match category {
@@ -2379,9 +2408,10 @@ impl Inbox {
                     mode: StoreMode::Add,
                     flags: seen(),
                 };
-                self.queue(account, &action, window, cx);
+                actions.push((account, action));
             }
         }
+        self.queue_all(actions, "Marked all as read", window, cx);
         crate::desktop::read(&read, cx);
     }
 
@@ -2505,7 +2535,7 @@ impl Inbox {
                             let mut queued = false;
                             for (account, messages) in doomed {
                                 let delete = MailAction::Delete { messages };
-                                queued |= this.queue(account, &delete, window, cx).is_some();
+                                queued |= this.queue_for_good(account, &delete, window, cx);
                             }
                             if queued {
                                 push_status(window, format!("Deleted {messages}"), cx);
@@ -2691,9 +2721,13 @@ impl Inbox {
             subject,
         );
         match snoozed {
-            Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
+            Err(error) => {
+                self.forget_undo(window, cx);
+                window.push_notification(format!("That didn't work: {error}"), cx);
+            }
             // Undo would wake a thread snoozed again rather than give it its former time.
             Ok(()) if snoozed_again => {
+                self.forget_undo(window, cx);
                 push_status(window, done, cx);
             }
             Ok(()) => self.offer_undo(Undoable::Snooze(targets), done, window, cx),
@@ -2709,6 +2743,9 @@ impl Inbox {
     }
 
     fn unsnooze_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        if !targets.is_empty() {
+            self.forget_undo(window, cx);
+        }
         for (row, account, _) in targets {
             let unsnoozed = self
                 .mail
@@ -2734,20 +2771,13 @@ impl Inbox {
         };
         match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
             Ok(Some(draft)) => {
-                self.forget_scheduled_undo(draft.id, window, cx);
+                self.forget_undo(window, cx);
                 self.refresh(window, cx);
                 self.open_compose(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
             }
             Ok(None) => window.push_notification("It's already on its way.", cx),
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
-        }
-    }
-
-    fn forget_scheduled_undo(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.last_undo, Some(Undoable::Scheduled(id)) if id == draft) {
-            self.last_undo = None;
-            dismiss_undo_toast(window, cx);
         }
     }
 
@@ -2781,7 +2811,7 @@ impl Inbox {
                             .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
                         match deleted {
                             Ok(true) => {
-                                this.forget_scheduled_undo(id, window, cx);
+                                this.forget_undo(window, cx);
                                 this.refresh(window, cx);
                             }
                             Ok(false) => window.push_notification("It's already on its way.", cx),
@@ -3053,6 +3083,9 @@ impl Inbox {
             cx.subscribe_in(&compose, window, |this, _, sent: &Sent, window, cx| {
                 this.on_sent(*sent, window, cx);
             }),
+            cx.subscribe_in(&compose, window, |this, _, _: &Discarded, window, cx| {
+                this.forget_undo(window, cx);
+            }),
             cx.subscribe_in(&compose, window, |this, _, _: &OpenKeySettings, window, cx| {
                 this.show_settings_at(Area::Encryption, window, cx);
             }),
@@ -3189,7 +3222,7 @@ impl Inbox {
     fn new_folder_in(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.folder_names(account);
         let create = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
-            this.queue(
+            this.queue_for_good(
                 account,
                 &MailAction::CreateMailbox { name: name.clone() },
                 window,
@@ -3230,7 +3263,7 @@ impl Inbox {
         let rename = move |this: &mut Self, name: String, window: &mut Window, cx: &mut Context<Self>| {
             let to = bulk::renamed(&from, delimiter, &name);
             if to != from {
-                this.queue(
+                this.queue_for_good(
                     account,
                     &MailAction::RenameMailbox {
                         from: from.clone(),
@@ -3287,7 +3320,7 @@ impl Inbox {
                     let (this, name) = (this.clone(), name.clone());
                     window.defer(cx, move |window, cx| {
                         this.update(cx, |this, cx| {
-                            this.queue(account, &MailAction::DeleteMailbox { name }, window, cx);
+                            this.queue_for_good(account, &MailAction::DeleteMailbox { name }, window, cx);
                         })
                         .ok();
                     });
@@ -4548,7 +4581,10 @@ impl Inbox {
         };
         self.agent_scroll = ScrollHandle::new();
         let note = match self.mail.update(cx, |mail, cx| mail.reject_agent_send(send, cx)) {
-            Ok(()) => "Rejected. The agent is told it wasn't sent.".to_owned(),
+            Ok(()) => {
+                self.forget_undo(window, cx);
+                "Rejected. The agent is told it wasn't sent.".to_owned()
+            }
             Err(error) => format!("That didn't work: {error}."),
         };
         self.preview_agent_send(cx);
@@ -7394,6 +7430,241 @@ mod tests {
                 Some(Place::Unified(MailboxRole::Inbox)),
                 Some((AccountId(1), Some(MailboxRole::Inbox)))
             )
+        );
+    }
+
+    /// The unified Inbox over two demo accounts.
+    async fn two_accounts(cx: &mut TestAppContext) -> Demo {
+        let (directory, window, inbox, _) = unified_inbox(cx).await;
+        let mail = cx.update(|cx| inbox.read(cx).mail.clone());
+        Demo {
+            _directory: directory,
+            mail,
+            window,
+            inbox,
+        }
+    }
+
+    /// The UIDs of each account's Inbox, all of them and the unread ones.
+    fn inbox_uids(demo: &Demo, cx: &mut TestAppContext) -> Vec<[Vec<Uid>; 2]> {
+        cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let mailboxes = &demo.inbox.read(cx).mailboxes;
+            mailboxes
+                .iter()
+                .filter(|mailbox| mailbox.role == Some(MailboxRole::Inbox))
+                .map(|inbox| {
+                    [
+                        store.uids(inbox.id).unwrap(),
+                        store.unread_uids(inbox.id).unwrap(),
+                    ]
+                })
+                .collect()
+        })
+    }
+
+    fn toasts(demo: &Demo, cx: &mut TestAppContext) -> usize {
+        cx.update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap()
+    }
+
+    fn undo(demo: &Demo, cx: &mut TestAppContext) {
+        demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+    }
+
+    fn archive_everything(demo: &Demo, cx: &mut TestAppContext) {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.check_all(&SelectAll, window, cx);
+            inbox.archive(&Archive, window, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn archiving_marked_mail_of_two_accounts_is_one_toast_and_one_undo(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        archive_everything(&demo, cx);
+        let archived: Vec<usize> = inbox_uids(&demo, cx).iter().map(|[all, _]| all.len()).collect();
+        let shown = toasts(&demo, cx);
+        undo(&demo, cx);
+        assert_eq!((archived, shown, inbox_uids(&demo, cx)), (vec![0, 0], 1, before));
+    }
+
+    #[gpui_kit::test]
+    async fn marking_all_read_in_two_accounts_is_one_toast_and_one_undo(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.mark_all_read(&MarkAllRead, window, cx);
+        });
+        let unread: Vec<usize> = inbox_uids(&demo, cx)
+            .iter()
+            .map(|[_, unread]| unread.len())
+            .collect();
+        let shown = toasts(&demo, cx);
+        undo(&demo, cx);
+        assert_eq!((unread, shown, inbox_uids(&demo, cx)), (vec![0, 0], 1, before));
+    }
+
+    #[gpui_kit::test]
+    async fn undo_takes_back_what_it_can_of_a_gesture_and_says_when_some_is_left(cx: &mut TestAppContext) {
+        let demo = two_accounts(cx).await;
+        let before = inbox_uids(&demo, cx);
+        archive_everything(&demo, cx);
+        let stuck = demo.inbox.update(cx, |inbox, _| {
+            let Some(Undoable::Change(undos)) = &mut inbox.last_undo else {
+                panic!("the archive can be undone");
+            };
+            undos[0].queued = 0;
+            undos[0].reverse = engine::Reverse::Impossible;
+            undos[0].account
+        });
+        undo(&demo, cx);
+        let undo_toast_gone = Duration::from_millis(500);
+        cx.executor().advance_clock(undo_toast_gone);
+        cx.run_until_parked();
+        let restored: Vec<bool> = inbox_uids(&demo, cx)
+            .iter()
+            .zip(&before)
+            .map(|(now, before)| now == before)
+            .collect();
+        assert_eq!(
+            (restored, toasts(&demo, cx)),
+            (vec![stuck != AccountId(1), stuck != AccountId(2)], 1)
+        );
+    }
+
+    fn open_folder(demo: &Demo, cx: &mut TestAppContext, name: &str) {
+        demo.run(cx, &|inbox, window, cx| {
+            let folder = inbox.mailboxes.iter().find(|mailbox| mailbox.name == name);
+            let folder = folder.expect("the folder is listed").id;
+            inbox.select(Place::Mailbox(folder), window, cx);
+            select_first(inbox, window, cx);
+        });
+    }
+
+    /// Snoozes the selected thread for an hour.
+    fn snooze_selected(demo: &Demo, cx: &mut TestAppContext, again: bool) {
+        demo.run(cx, &|inbox, window, cx| {
+            let targets = inbox.targets(window, cx).into_iter();
+            let targets = targets.map(|(row, account, _)| (account, row.mailbox, row.thread));
+            let until = SystemTime::now() + Duration::from_secs(60 * 60);
+            inbox.snooze_until(targets.collect(), None, until, again, window, cx);
+        });
+    }
+
+    fn open_local(demo: &Demo, cx: &mut TestAppContext, view: LocalView) {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_local(Some(view), window, cx);
+            select_first(inbox, window, cx);
+        });
+    }
+
+    fn schedule_a_message(demo: &Demo, cx: &mut TestAppContext) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.clone();
+            let draft = mail_mime::Draft::new(&account.identities.default_identity());
+            let draft = compose::local_draft(mail.new_draft_id(), account.id, None, draft);
+            let at = SystemTime::now() + Duration::from_secs(60 * 60);
+            mail.schedule(draft, at, cx).unwrap();
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_gesture_that_cant_be_undone_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        type Gesture = fn(&Demo, &mut TestAppContext);
+        let gestures: [(&str, Gesture); 9] = [
+            ("delete forever", |demo, cx| {
+                let trash = demo.mailbox(cx, MailboxRole::Trash);
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.select(Place::Mailbox(trash), window, cx);
+                    inbox.empty_trash(&EmptyTrash, window, cx);
+                });
+                demo.press(cx, "enter");
+                assert_eq!(demo.held(cx, [MailboxRole::Trash]), [0]);
+            }),
+            ("snooze again", |demo, cx| {
+                open_local(demo, cx, LocalView::Snoozed);
+                snooze_selected(demo, cx, true);
+            }),
+            ("unsnooze", |demo, cx| {
+                open_local(demo, cx, LocalView::Snoozed);
+                let left = demo.run(cx, &|inbox, window, cx| inbox.unsnooze(&Unsnooze, window, cx));
+                assert_eq!(left, 0);
+            }),
+            ("create a folder", |demo, cx| {
+                demo.run(cx, &|inbox, window, cx| inbox.new_folder(&NewFolder, window, cx));
+                cx.update_window(demo.window, |_, window, cx| window.input("Receipts", cx))
+                    .unwrap();
+                demo.press(cx, "enter");
+                open_folder(demo, cx, "Receipts");
+            }),
+            ("rename a folder", |demo, cx| {
+                open_folder(demo, cx, "Receipts");
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.rename_folder(&RenameFolder, window, cx);
+                });
+                demo.press(cx, "end");
+                cx.update_window(demo.window, |_, window, cx| window.input(" 2026", cx))
+                    .unwrap();
+                demo.press(cx, "enter");
+                open_folder(demo, cx, "Receipts 2026");
+            }),
+            ("delete a folder", |demo, cx| {
+                open_folder(demo, cx, "Receipts 2026");
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.delete_folder(&DeleteFolder, window, cx);
+                });
+                demo.press(cx, "enter");
+                let names = cx.update(|cx| demo.inbox.read(cx).folder_names(AccountId(1)));
+                assert!(!names.contains(&"Receipts 2026".to_owned()));
+            }),
+            ("delete a scheduled message", |demo, cx| {
+                schedule_a_message(demo, cx);
+                open_local(demo, cx, LocalView::Scheduled);
+                demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+                demo.press(cx, "enter");
+                assert_eq!(cx.update(|cx| demo.inbox.read(cx).row_count(cx)), 0);
+            }),
+            ("edit a scheduled message", |demo, cx| {
+                schedule_a_message(demo, cx);
+                open_local(demo, cx, LocalView::Scheduled);
+                let left = demo.run(cx, &|inbox, window, cx| inbox.edit_scheduled(window, cx));
+                assert_eq!(left, 0);
+            }),
+            ("discard a draft", |demo, cx| {
+                demo.run(cx, &|inbox, window, cx| {
+                    inbox.new_message(&NewMessage, window, cx);
+                });
+                click(demo, cx, "compose-discard");
+                demo.press(cx, "enter");
+                assert!(cx.update(|cx| demo.inbox.read(cx).compose().is_none()));
+            }),
+        ];
+        let demo = Demo::open(cx, 20).await;
+        demo.run(cx, &select_first);
+        snooze_selected(&demo, cx, false);
+        demo.run(cx, &|inbox, window, cx| {
+            select_first(inbox, window, cx);
+            inbox.delete(&Delete, window, cx);
+        });
+        let mut reversed = Vec::new();
+        for (name, gesture) in gestures {
+            open_folder(&demo, cx, "INBOX");
+            demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+            let archived = demo.held(cx, [MailboxRole::Archive]);
+            gesture(&demo, cx);
+            let dialog_gone = Duration::from_millis(500);
+            cx.executor().advance_clock(dialog_gone);
+            cx.run_until_parked();
+            undo(&demo, cx);
+            if demo.held(cx, [MailboxRole::Archive]) != archived {
+                reversed.push(name);
+            }
+        }
+        assert!(
+            reversed.is_empty(),
+            "undo after these reversed the archive: {reversed:?}"
         );
     }
 
