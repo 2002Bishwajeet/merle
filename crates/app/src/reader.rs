@@ -2599,7 +2599,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn switching_appearance_renders_the_open_message_again(cx: &mut TestAppContext) {
+    async fn switching_appearance_draws_the_open_message_again(cx: &mut TestAppContext) {
         themed(ThemeMode::Light, cx);
         let reader = reader_showing(cx, "<p>Hello</p>");
         let light = painted_on(cx, &reader);
