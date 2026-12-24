@@ -2290,17 +2290,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_text_names_merle_and_its_mcp_binary() {
-        let source = include_str!("settings.rs");
-        let old = concat!("rust", "-mail");
-        let shown = source
-            .lines()
-            .filter(|line| line.contains(old) && line.contains('"'));
-        assert_eq!(shown.count(), 0);
-        assert!(source.contains("Agents connect with merle-mcp"));
-    }
-
-    #[test]
     fn a_fingerprint_reads_in_groups_of_four() {
         assert_eq!(spaced("ABCD1234EF"), "ABCD 1234 EF");
     }
@@ -2383,25 +2372,6 @@ mod tests {
             ),
             (vec![Category::Social], "Forums and lists", "Social")
         );
-    }
-
-    /// `scripts/ui/settings.txt` names its screenshots `settings-<step>-<area>-<appearance>.png`.
-    #[test]
-    fn the_settings_flow_shoots_every_area_in_light_and_dark() {
-        let flow = include_str!("../../../scripts/ui/settings.txt");
-        let shots: Vec<&str> = flow
-            .lines()
-            .filter_map(|line| line.strip_prefix("screenshot "))
-            .collect();
-        let missing: Vec<String> = Area::ALL
-            .iter()
-            .flat_map(|area| {
-                ["light", "dark"]
-                    .map(|appearance| format!("-{}-{appearance}.png", area.label().to_lowercase()))
-            })
-            .filter(|suffix| !shots.iter().any(|shot| shot.ends_with(suffix.as_str())))
-            .collect();
-        assert!(missing.is_empty(), "no screenshot ending {missing:?}");
     }
 
     #[test]

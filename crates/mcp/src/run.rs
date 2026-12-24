@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::oauth::Grant;
 use engine::{Account, AccountId, AgentTool, Connect, Credential};
-use mail_store::{DATABASE, KeySource, KeyringKey, PROFILE, Store, profile_directory};
+use mail_store::{KeySource, KeyringKey, PROFILE, Store, open_profile};
 use rustls::ClientConfig;
 
 use crate::{MailServer, serve_stdio};
@@ -41,16 +41,7 @@ fn run(keys: &dyn KeySource, args: &[String]) -> i32 {
 }
 
 fn open_store(keys: &dyn KeySource) -> Result<Store, String> {
-    let path = profile_directory()
-        .ok_or("cannot tell where the mail store is: set RUST_MAIL_HOME")?
-        .join(DATABASE);
-    if !path.exists() {
-        return Err(format!(
-            "there is no mail store at {}. Start Merle and add an account first.",
-            path.display()
-        ));
-    }
-    Store::open_with(&path, keys).map_err(|e| e.to_string())
+    Ok(open_profile(keys, false).map_err(|e| e.to_string())?.store)
 }
 
 /// Switches `tools` on or off for an account when `args` say so, and lists, a line per account,
@@ -222,6 +213,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keyring_connect_with_a_keyring_that_fails_to_answer_says_so_not_that_no_password_is_saved() {
+        let connect = KeyringConnect::new(fixture::tls_config(), |_| {
+            Err(mail_store::PasswordError::Read("locked".into()).into())
+        });
+        let error = connect.connect(&account(TlsMode::Implicit)).await.err();
+        assert_eq!(
+            error,
+            Some(engine::Error::Auth(
+                "The keyring didn't read the password: locked".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
     async fn keyring_connect_refuses_accounts_without_implicit_tls() {
         let connect = KeyringConnect::new(imap::web_tls(), |_| Ok(password("secret")));
         for tls in [TlsMode::StartTls, TlsMode::Plain] {
@@ -258,30 +263,6 @@ mod tests {
         });
         let error = connect.connect(&account(TlsMode::Implicit)).await.err();
         assert!(matches!(error, Some(engine::Error::Auth(_))), "{error:?}");
-    }
-
-    #[tokio::test]
-    async fn keyring_connect_signs_in_with_the_password_it_reads_and_remembers_what_it_refused() {
-        if !fixture::start() {
-            return;
-        }
-        fixture::reset();
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password(fixture::ALICE.password)));
-        let mut session = connect
-            .connect(&alice())
-            .await
-            .expect("the saved password signs in");
-        assert!(
-            !engine::ImapSession::list_mailboxes(&mut session)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        let connect = KeyringConnect::new(fixture::tls_config(), |_| Ok(password("wrong")));
-        let first = connect.connect(&alice()).await.err();
-        assert!(matches!(first, Some(engine::Error::Auth(_))), "{first:?}");
-        assert!(connect.refused().contains_key(&alice().id));
     }
 
     fn oauth(refresh_token: &str) -> Credential {

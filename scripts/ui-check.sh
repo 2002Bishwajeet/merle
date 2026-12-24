@@ -9,7 +9,7 @@
 # the 10,000-message Inbox open, and alice's account synced and in IDLE, since driver builds know
 # the fixture's passwords. From seeding the fixture to the end it holds the host-wide lock the
 # fixture_* tests take (crates/fixture), so it never resets the server under another worktree's
-# tests. Renders with Mesa lavapipe
+# tests; the fixture starts and seeds while the app builds. Renders with Mesa lavapipe
 # when it is installed, so local and CI numbers compare. The budget is about 15% over the baseline
 # in docs/spikes/gpui-kit.md, so it catches regressions; it is not the SPEC's 100 MB, which the app
 # doesn't meet yet (#107). Exits non-zero on any failure.
@@ -26,9 +26,18 @@ xvfb=(xvfb-run -a -s '-screen 0 1280x800x24')
 # CI builds the real release profile. Locally the `ui` profile (Cargo.toml) rebuilds much faster.
 # Its idle RSS is only a warning; the release build on CI is the one that counts.
 cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo release || echo ui)}
+fixture=0
+if command -v podman >/dev/null; then
+  exec 9>/tmp/rust-mail-fixture.lock
+  flock 9
+  # podman's conmon outlives the container start and keeps every fd it inherits: with the lock's,
+  # it would hold the lock until the fixture stops.
+  (scripts/fixture/up.sh && scripts/fixture/seed.sh) 9>&- &
+  fixture=$!
+fi
 bin=$(cargo build -p app --features driver --profile "$cargo_profile" --locked --message-format=json-render-diagnostics |
   jq -r 'select(.executable != null) | .executable' | tail -1)
-[ -x "$bin" ] || { echo "ui-check: build failed"; exit 1; }
+[ -x "$bin" ] || { echo "ui-check: build failed"; wait; exit 1; }
 mkdir -p "$out"
 profile=$(mktemp -d)
 trap 'rm -rf "$profile"' EXIT
@@ -42,18 +51,9 @@ for flow in "$PWD"/scripts/ui/*.txt; do play "$flow"; done
 root=$PWD; mkdir -p "$out/900x700"
 (cd "$out/900x700" && GPUI_KIT_DRIVER_SIZE=900x700 GPUI_KIT_DRIVER=stdin "${xvfb[@]}" "$bin" <"$root/scripts/ui/onboarding.txt") ||
   { echo "FAIL onboarding.txt at 900x700"; fail=1; }
-fixture=0
-if ! command -v podman >/dev/null; then
-  echo "ui-check: SKIP scripts/ui/fixture (podman is not installed)"
-else
-  exec 9>"${TMPDIR:-/tmp}/rust-mail-fixture.lock"
-  flock 9
-  # podman's conmon outlives the container start and keeps every fd it inherits: with the lock's,
-  # it would hold the lock until the fixture stops.
-  if scripts/fixture/up.sh 9>&- && scripts/fixture/seed.sh 9>&-; then fixture=1
-  else echo "FAIL the mail fixture didn't start or seed"; fail=1; fi
-fi
-if [ $fixture = 1 ]; then
+if [ $fixture = 0 ]; then echo "ui-check: SKIP scripts/ui/fixture (podman is not installed)"
+elif ! wait $fixture; then echo "FAIL the mail fixture didn't start or seed"; fail=1; fixture=0; fi
+if [ $fixture != 0 ]; then
   # A first launch needs a profile without accounts: each of these gets a temporary one.
   for flow in "$PWD"/scripts/ui/fixture/first-launch/*.txt; do play "$flow"; done
   for flow in "$PWD"/scripts/ui/fixture/*.txt; do RUST_MAIL_HOME=$profile play "$flow"; done

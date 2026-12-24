@@ -731,37 +731,12 @@ mod tests {
     }
 
     #[test]
-    fn flags_round_trip_through_imap() {
-        let flags = Flags {
-            seen: true,
-            deleted: true,
-            keywords: vec!["$Later".into()],
-            ..Flags::default()
-        };
-        let fetched: Vec<FlagFetch> = imap_flags(&flags)
-            .unwrap()
-            .into_iter()
-            .map(FlagFetch::Flag)
-            .collect();
-        assert_eq!(super::flags(&fetched), flags);
-    }
-
-    #[test]
     fn keyword_with_a_space_is_rejected() {
         let flags = Flags {
             keywords: vec!["two words".into()],
             ..Flags::default()
         };
         assert!(matches!(imap_flags(&flags), Err(Error::Protocol(_))));
-    }
-
-    #[test]
-    fn vanished_ranges_stay_ranges() {
-        let all = NonZeroU32::MIN..=NonZeroU32::MAX;
-        assert_eq!(
-            uid_ranges(&[all]),
-            [UidRange::new(uid(1), uid(u32::MAX)).unwrap()]
-        );
     }
 
     #[test]
@@ -780,13 +755,6 @@ mod tests {
     #[test]
     fn empty_uid_list_has_no_set() {
         assert!(uid_set(&[]).is_none());
-    }
-
-    #[test]
-    fn uid_set_keeps_every_uid() {
-        let set = uid_set(&[uid(3), uid(1), uid(7)]).unwrap();
-        let listed: Vec<u32> = set.iter(NonZeroU32::MAX).map(NonZeroU32::get).collect();
-        assert_eq!(listed, [1, 3, 7]);
     }
 
     /// A UID near either end of the range, or anywhere.

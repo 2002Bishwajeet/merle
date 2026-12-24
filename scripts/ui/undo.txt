@@ -9,23 +9,30 @@ appearance light
 key e
 # The toast fades in.
 wait 500
+expect-label row:0 On inboxes
+expect undo
 screenshot undo-01-archived-light.png
 appearance dark
 screenshot undo-01-archived-dark.png
 key ctrl-z
 wait-idle
 wait 500
+expect-label row:0 Weekly Digest #42
+expect-gone undo
 screenshot undo-02-restored-dark.png
 appearance light
 screenshot undo-02-restored-light.png
 key s
 wait 500
+expect-label row:1 Flagged
+expect undo
 screenshot undo-03-flagged-light.png
 appearance dark
 screenshot undo-03-flagged-dark.png
 click undo
 wait-idle
 wait 500
+expect-gone undo
 screenshot undo-04-unflagged-dark.png
 appearance light
 screenshot undo-04-unflagged-light.png
@@ -40,12 +47,16 @@ type Shall we try the new place by the station at noon?
 key ctrl-enter
 wait-idle
 wait 500
+expect-gone compose
+expect undo
 screenshot undo-05-sending-light.png
 appearance dark
 screenshot undo-05-sending-dark.png
 key ctrl-z
 wait-idle
 wait 500
+expect compose
+expect-gone undo
 screenshot undo-06-unsent-dark.png
 appearance light
 screenshot undo-06-unsent-light.png

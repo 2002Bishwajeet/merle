@@ -9,19 +9,23 @@ wait-idle
 appearance light
 key c
 wait-idle
+expect compose
 screenshot compose-01-new-light.png
 appearance dark
 screenshot compose-01-new-dark.png
 click compose-show-cc
 type ada
+expect compose-cc-suggestions
 screenshot compose-02-suggestions-dark.png
 appearance light
 screenshot compose-02-suggestions-light.png
 key enter
 key escape
 wait-idle
+expect-gone compose
 key r
 wait-idle
+expect compose-original
 screenshot compose-03-reply-light.png
 appearance dark
 screenshot compose-03-reply-dark.png
@@ -31,14 +35,17 @@ screenshot compose-04-written-dark.png
 appearance light
 screenshot compose-04-written-light.png
 drop compose-header compose-01-new-light.png
+expect compose-attachments-size
 screenshot compose-05-attachments-light.png
 appearance dark
 screenshot compose-05-attachments-dark.png
 key escape
 wait-idle
+expect-gone compose
 screenshot compose-06-closed-dark.png
 key r
 wait-idle
+expect compose-attachments-size
 screenshot compose-07-resumed-dark.png
 appearance light
 screenshot compose-07-resumed-light.png
@@ -52,11 +59,13 @@ type The notes are attached.
 key ctrl-enter
 # The dialog fades in.
 wait 500
+expect dialog
 screenshot compose-08-no-subject-light.png
 appearance dark
 screenshot compose-08-no-subject-dark.png
 key enter
 wait 500
+expect dialog
 screenshot compose-09-no-attachment-dark.png
 appearance light
 screenshot compose-09-no-attachment-light.png
@@ -64,4 +73,5 @@ key escape
 wait 500
 key escape
 wait-idle
+expect-gone compose
 screenshot compose-10-kept-light.png

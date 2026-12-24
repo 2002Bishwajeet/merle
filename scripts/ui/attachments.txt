@@ -7,6 +7,8 @@ deliver photos
 # The first newsletter was selected before the message arrived above it.
 key k
 wait-idle
+expect-label message-body Photos from Lisbon
+expect save-attachment-0
 appearance light
 screenshot attachments-01-light.png
 appearance dark
@@ -14,11 +16,13 @@ screenshot attachments-01-dark.png
 # Simplified, the body no longer shows the banner, so it is listed with the others, previewed.
 key shift-v
 wait-idle
+expect simplified-text
 screenshot attachments-02-simplified-dark.png
 appearance light
 screenshot attachments-02-simplified-light.png
 key shift-v
 wait-idle
+expect-gone simplified-text
 hover save-attachment-0
 # The tooltip fades in.
 wait 1000

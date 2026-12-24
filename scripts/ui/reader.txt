@@ -5,6 +5,8 @@
 # header, centred body and reply buttons (#253) show in light and dark, at 1280x800 and 900x700.
 seed 1
 wait-idle
+expect-label message-body Weekly Digest #42
+expect remote-bar
 appearance light
 screenshot reader-01-original.png
 appearance dark
@@ -12,10 +14,13 @@ screenshot reader-01-original-dark.png
 appearance light
 key shift-v
 wait-idle
+expect simplified-text
 screenshot reader-01-simplified.png
 key shift-v
 key j
 wait-idle
+expect-label message-body On inboxes
+expect-gone simplified-text
 screenshot reader-29-original.png
 key shift-v
 wait-idle
@@ -23,6 +28,7 @@ screenshot reader-29-simplified.png
 key shift-v
 key j
 wait-idle
+expect-label message-body Your order NW-48213
 screenshot reader-30-original.png
 key shift-v
 wait-idle
@@ -30,6 +36,7 @@ screenshot reader-30-simplified.png
 key shift-v
 key j
 wait-idle
+expect-label message-body Release v0.4.0
 screenshot reader-31-original.png
 key shift-v
 wait-idle
@@ -37,6 +44,7 @@ screenshot reader-31-simplified.png
 key shift-v
 key j
 wait-idle
+expect-label message-body Winter roasts
 screenshot reader-32-original.png
 key shift-v
 wait-idle
@@ -51,12 +59,18 @@ screenshot reader-31-original-dark.png
 key j
 key j
 wait-idle
+expect-label message-body Invoice 1
+expect plain-text
 screenshot reader-plain-dark.png
 appearance light
 screenshot reader-plain-light.png
-# Below 1200 px the toolbar keeps its icons and tooltips.
+# Below 1200 px the toolbar keeps its icons and tooltips, and Enter opens the reader over the list.
 resize 900x700
 wait-idle
+key enter
+wait-idle
+expect message-body
+expect back
 screenshot reader-900-light.png
 appearance dark
 screenshot reader-900-dark.png

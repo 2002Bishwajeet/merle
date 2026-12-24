@@ -9,6 +9,7 @@ wait-idle 60000
 key c
 wait-idle
 type bob
+expect compose-to-suggestions
 screenshot alice-compose-01-suggested-light.png
 appearance dark
 screenshot alice-compose-01-suggested-dark.png
@@ -21,9 +22,14 @@ screenshot alice-compose-02-written-dark.png
 appearance light
 screenshot alice-compose-02-written-light.png
 key ctrl-enter
+wait 500
+expect undo
+send-now
 wait-idle 60000
 # The notification fades in.
 wait 500
+expect-gone compose
+expect-gone undo
 screenshot alice-compose-03-sent-light.png
 appearance dark
 screenshot alice-compose-03-sent-dark.png
@@ -31,6 +37,7 @@ key ctrl-k
 type Sent – alice
 key enter
 wait-idle 60000
+expect-label row:0 Lunch on Friday
 screenshot alice-compose-04-in-sent-dark.png
 appearance light
 screenshot alice-compose-04-in-sent-light.png

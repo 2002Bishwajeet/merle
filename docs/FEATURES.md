@@ -8,7 +8,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Account setup** — add or edit an IMAP/SMTP account, login checked before saving — `crates/app/src/setup.rs` `AccountSetup` `AccountForm`, `crates/app/src/mail.rs` `NewAccount` — `setup.rs` unit tests, `crates/app/tests/fixture_setup.rs` — `inbox.txt` (first screen), `fixture/alice.txt`
 - **Server autoconfig** — finds IMAP/SMTP servers from the address (domain config, provider database, MX) — `crates/engine/src/autoconfig.rs` `lookup` `Found` `Source`, `crates/app/src/autoconfig.rs` `HttpNet` — `autoconfig.rs` unit tests — `settings.txt`
-- **Passwords in the keyring** — app passwords stored per login in the OS keyring — `crates/app/src/profile.rs` `Passwords` `Profile` — `profile.rs` unit tests
+- **Passwords in the keyring** — app passwords stored per login in the OS keyring — `crates/store/src/key.rs` `Passwords` `PasswordError`, used by `crates/app/src/profile.rs` `Profile` — `key.rs` unit tests
 - **Multiple accounts, unified inbox** — several accounts side by side and an "All inboxes" view — `crates/app/src/inbox.rs` `Place::Unified`, `crates/app/src/mail.rs` `AccountState` — `crates/store/tests/listing.rs` `threads_of_several_mailboxes_*` — `fixture/unified.txt`
 - **Sending identities** — reply goes out as the identity it was addressed to; default identity — `crates/engine/src/identity.rs` `Identities` `Identity` — `identity.rs` unit tests, `crates/mime/src/build.rs` `reply_is_sent_as_the_identity_*`
 
@@ -104,7 +104,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Settings screen** — accounts, appearance, notifications, keys, agents, about; changes apply at once — `crates/app/src/settings.rs` `SettingsScreen`, `crates/engine/src/settings.rs` `Settings`, `crates/store/src/settings.rs` — `crates/store/tests/settings.rs`, `crates/engine/src/settings.rs` tests — `settings.txt`, `fixture/settings.txt`
 - **Theme, density, accent** — light/dark, comfortable/compact rows, accent colour — `crates/app/src/theme/mod.rs`, `crates/engine/src/settings.rs` `Appearance` `Density` `Accent` — `crates/app/src/theme/mod.rs` tests (WCAG), `ui.rs` `compact_rows_*` — `settings.txt`
-- **Updates** — checks its channel's manifest on GitHub (`latest.json` for Stable; for Alpha `latest-alpha.json` too; the build's own channel unless chosen in Settings → About), trusting its version only once its own signature checks out, at start and daily (Settings → About can turn it off, or Check now), downloads the package in the background, verifies its minisign signature against the compiled-in key on download and again before installing, and installs on Restart to update; a .deb is told to use its package manager — `crates/app/src/update.rs` `start` `Install` `State` `about_section`, `packaging/updater.pub`, `scripts/release/manifest.sh` — `update.rs` tests — `settings.txt`
+- **Updates** — checks its channel's manifest on GitHub (`latest.json` for Stable; for Alpha `latest-alpha.json` too; the build's own channel unless chosen in Settings → About), trusting its version only once its own signature checks out, at start and daily (Settings → About can turn it off, or Check now) and when asked from the macOS app menu, which answers in a dialog, downloads the package in the background, verifies its minisign signature against the compiled-in key on download and again before installing, and installs on Restart to update; a .deb is told to use its package manager — `crates/app/src/update.rs` `start` `Install` `State` `about_section` `check_and_tell`, `packaging/updater.pub`, `scripts/release/manifest.sh` — `update.rs` tests — `settings.txt`
 - **Component gallery** — every shared component in every state — `crates/app/src/gallery.rs` `Gallery`, `crates/app/src/components/` — `crates/app/tests/components.rs` — `gallery.txt`
 
 ## Agents (MCP)
@@ -119,7 +119,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Demo account** — seeds N generated messages plus the corpus newsletters — `crates/app/src/demo.rs` `seed` `deliver` — `demo.rs` tests
 - **UI driver** — plays `scripts/ui/*.txt` flows headless and takes screenshots — `crates/app/src/driver.rs` `run` — `driver.rs` tests
-- **Mail fixture** — local IMAP/SMTP server and seeded corpus for tests — `crates/fixture/src/lib.rs`, `scripts/fixture/` — `crates/fixture/tests/fixture_smoke.rs`
+- **Mail fixture** — local IMAP/SMTP server and seeded corpus for tests — `crates/fixture/src/lib.rs`, `scripts/fixture/` — `crates/imap/tests/fixture_imap.rs`, `crates/smtp/tests/fixture_send.rs`
 
 ## In progress
 

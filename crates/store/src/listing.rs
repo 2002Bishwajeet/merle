@@ -243,13 +243,13 @@ impl Store {
 mod tests {
     use engine::{Envelope, Flags, MessageSummary};
     use proptest::prelude::*;
-    use rusqlite::Connection;
+    use rusqlite::OptionalExtension;
     use tempfile::TempDir;
 
     use super::*;
     use crate::messages::move_copies;
-    use crate::query_plan;
-    use crate::{KeySource, MIGRATIONS, TestKey};
+    use crate::tests::{migrations_before, old_profile};
+    use crate::{KeySource, TestKey, query_plan};
 
     const MAILBOXES: [MailboxId; 3] = [MailboxId(1), MailboxId(2), MailboxId(3)];
 
@@ -583,18 +583,10 @@ mod tests {
     }
 
     #[test]
-    fn an_upgraded_store_lists_the_threads_it_held() {
+    fn a_store_from_before_the_thread_table_lists_the_threads_it_held() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mail.db");
-        let key = TestKey.key().unwrap();
-        let before = MIGRATIONS.len() - 1;
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))
-            .unwrap();
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
+        let conn = old_profile(&path, migrations_before("CREATE TABLE mailbox_threads"));
         conn.execute_batch(
             "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u');
              INSERT INTO mailboxes (id, account_id, name) VALUES (1, 1, 'INBOX');
@@ -607,7 +599,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let store = Store::open(&path, &key).unwrap();
+        let store = Store::open(&path, &TestKey.key().unwrap()).unwrap();
         assert_eq!(
             store.threads(MailboxId(1)).unwrap(),
             [ThreadId(1), ThreadId(3), ThreadId(4)]

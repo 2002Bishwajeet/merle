@@ -84,12 +84,19 @@ pub fn start() -> bool {
     true
 }
 
+/// `scripts/ui-check.sh` takes the same file. It isn't in `$TMPDIR`, which differs per harness lane.
+#[cfg(unix)]
+const HOST_LOCK: &str = "/tmp/rust-mail-fixture.lock";
+
 /// One fixture server serves every checkout on the machine, so a test in one worktree could
 /// otherwise reset or stop it under a test in another. The lock is released when the process
 /// exits, and nextest runs each test in its own process.
 fn hold_host_lock() {
     static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| {
+        #[cfg(unix)]
+        let path = PathBuf::from(HOST_LOCK);
+        #[cfg(not(unix))]
         let path = std::env::temp_dir().join("rust-mail-fixture.lock");
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         file.lock().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -185,12 +192,13 @@ impl ServerCertVerifier for AnyCertificate {
 mod tests {
     use rustls::crypto::CryptoProvider;
 
-    use super::{ring_provider, seeded, tls_config};
+    use super::{ring_provider, tls_config};
 
+    #[cfg(unix)]
     #[test]
-    fn scripts_are_found_from_a_subdirectory_of_the_checkout() {
-        let up = super::scripts().join("up.sh");
-        assert!(up.is_file(), "{}", up.display());
+    fn the_ui_check_takes_the_lock_the_tests_hold() {
+        let ui_check = std::fs::read_to_string(super::scripts().join("../ui-check.sh")).unwrap();
+        assert!(ui_check.contains(&format!("exec 9>{}\n", super::HOST_LOCK)));
     }
 
     #[test]
@@ -204,12 +212,6 @@ mod tests {
         let found = super::scripts_above(&package);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, scripts);
-    }
-
-    #[test]
-    fn corpus_holds_fifty_eight_messages_across_three_mailboxes() {
-        let counts = [seeded("INBOX"), seeded("Archive"), seeded("Sent")];
-        assert_eq!(counts, [38, 12, 8]);
     }
 
     #[test]

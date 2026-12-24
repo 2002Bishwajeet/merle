@@ -6,30 +6,35 @@ seed 30
 categorise
 wait-idle
 appearance light
+expect-label row:0 Build 29 passed
 screenshot categories-01-primary-light.png
 appearance dark
 screenshot categories-01-primary-dark.png
 click category-updates
 wait-idle
 wait 400
+expect-label row:0 Weekly Digest #42
 screenshot categories-02-updates-dark.png
 appearance light
 screenshot categories-02-updates-light.png
 click category-social
 wait-idle
 wait 400
+expect-label row:0 Grace Hopper wants to connect
 screenshot categories-03-social-light.png
 appearance dark
 screenshot categories-03-social-dark.png
 click category-forums
 wait-idle
 wait 400
+expect-label row:0 Release v0.4.0
 screenshot categories-04-forums-dark.png
 appearance light
 screenshot categories-04-forums-light.png
 click category-promotions
 wait-idle
 wait 400
+expect-label row:0 20% off every teapot
 screenshot categories-05-promotions-light.png
 appearance dark
 screenshot categories-05-promotions-dark.png
@@ -37,17 +42,23 @@ key v
 wait 300
 type Social
 wait 300
+expect dialog
 screenshot categories-06-move-dark.png
 appearance light
 screenshot categories-06-move-light.png
 key enter
 wait-idle
 wait 500
+expect empty-state
+expect undo
+expect always-file
 screenshot categories-07-moved-light.png
 appearance dark
 screenshot categories-07-moved-dark.png
 click always-file
 wait 500
+expect undo
+expect-gone always-file
 screenshot categories-08-always-dark.png
 appearance light
 screenshot categories-08-always-light.png
@@ -55,6 +66,7 @@ screenshot categories-08-always-light.png
 hover category-primary
 wait 6000
 wait 500
+expect-gone undo
 key ctrl-,
 wait-idle
 scroll settings-view/Accounts 900
@@ -70,6 +82,8 @@ screenshot categories-09-settings-dark.png
 key escape
 wait-idle
 wait 400
+expect-gone category-social
+expect category-forums
 screenshot categories-10-renamed-dark.png
 appearance light
 screenshot categories-10-renamed-light.png

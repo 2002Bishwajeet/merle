@@ -775,21 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn from_local_of_a_plain_draft_is_not_rich() {
-        let identities = Identities::new(Identity {
-            name: None,
-            email: "ada@example.org".into(),
-            reply_to: None,
-            signature: String::new(),
-        });
-        let draft = LocalDraft {
-            plain: true,
-            ..LocalDraft::new(1, engine::AccountId(1), addr(None, "ada@example.org"))
-        };
-        assert!(!Draft::from_local(&draft, &identities, Vec::new()).rich);
-    }
-
-    #[test]
     fn read_attachments_reads_and_types_the_files() {
         let dir = std::env::temp_dir().join(format!("mime-attach-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

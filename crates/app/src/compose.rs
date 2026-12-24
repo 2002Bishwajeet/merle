@@ -160,6 +160,10 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// The user asked for Settings, to make or import a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenKeySettings;
+
 /// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
 /// can be taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,31 +223,56 @@ fn encrypt_offered(keys: &KeyStatus) -> bool {
 /// The lines about encryption under the headers, each with whether it stops the draft being sent.
 fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     let mut notes = Vec::new();
-    if draft.encrypt && !keys.own && !keys.encrypts {
-        notes.push((
-            format!(
-                "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
-                draft.from.email
+    if keys.lapsed {
+        let lapsed = format!(
+            "No key that can be used now for {}: it has expired or was revoked.",
+            draft.from.email
+        );
+        let turn_off = match (draft.encrypt, draft.sign) {
+            (true, true) => Some("Encrypt and Sign"),
+            (true, false) => Some("Encrypt"),
+            (false, true) => Some("Sign"),
+            (false, false) => None,
+        };
+        notes.push(match turn_off {
+            Some(toggles) => (
+                format!(
+                    "{lapsed} This message can't be encrypted or signed. Make or import a key in Settings, or turn off {toggles}."
+                ),
+                true,
             ),
-            true,
-        ));
-    } else if draft.encrypt && !keys.encrypts {
-        notes.push((
-            format!(
-                "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
-                draft.from.email
+            None => (
+                format!("{lapsed} This message won't be encrypted or signed. Make or import a key in Settings."),
+                false,
             ),
-            true,
-        ));
-    }
-    if draft.sign && !keys.own {
-        notes.push((
-            format!(
-                "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
-                draft.from.email
-            ),
-            true,
-        ));
+        });
+    } else {
+        if draft.encrypt && !keys.own && !keys.encrypts {
+            notes.push((
+                format!(
+                    "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        } else if draft.encrypt && !keys.encrypts {
+            notes.push((
+                format!(
+                    "Your key for {} can't encrypt. Import one that can in Settings, or turn off Encrypt.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        }
+        if draft.sign && !keys.own {
+            notes.push((
+                format!(
+                    "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
+                    draft.from.email
+                ),
+                true,
+            ));
+        }
     }
     if draft.encrypt && !draft.bcc.is_empty() {
         notes.push((
@@ -399,6 +428,8 @@ pub struct Compose {
     keys: KeyStatus,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     protection_chosen: bool,
+    /// The user turned Sign on or off here, so an unsigned encrypted draft is their choice.
+    sign_toggled: bool,
     /// The recipients not to look up online: those the draft opened with, and those added since
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
@@ -409,6 +440,7 @@ pub struct Compose {
 
 impl EventEmitter<Closed> for Compose {}
 impl EventEmitter<Sent> for Compose {}
+impl EventEmitter<OpenKeySettings> for Compose {}
 
 impl Focusable for Compose {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -523,6 +555,7 @@ impl Compose {
             over_text: false,
             keys: KeyStatus::default(),
             protection_chosen,
+            sign_toggled: false,
             looked_up,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
@@ -655,6 +688,12 @@ impl Compose {
         .detach();
     }
 
+    /// Checks the keys again, after Settings may have changed them.
+    pub fn refresh_keys(&mut self, cx: &mut Context<Self>) {
+        self.check_keys(cx);
+        cx.notify();
+    }
+
     fn toggle_encrypt(&mut self, cx: &mut Context<Self>) {
         if encrypt_offered(&self.keys) || self.draft.encrypt {
             self.protection_chosen = true;
@@ -666,6 +705,7 @@ impl Compose {
     fn toggle_sign(&mut self, cx: &mut Context<Self>) {
         if self.keys.own || self.draft.sign {
             self.protection_chosen = true;
+            self.sign_toggled = true;
             self.draft.sign = !self.draft.sign;
             self.changed(cx);
         }
@@ -1390,13 +1430,34 @@ impl Compose {
         )
     }
 
+    /// [`key_notes`], and a warning when `draft` goes out encrypted and unsigned though a key
+    /// can sign it, unless the user turned Sign off: a reply started while none could.
+    fn notes(&self, draft: &LocalDraft) -> Vec<(String, bool)> {
+        let mut notes = key_notes(draft, &self.keys);
+        if draft.encrypt && !draft.sign && self.keys.own && !self.sign_toggled {
+            notes.push((
+                "Sign is off: this message goes out encrypted but not signed.".into(),
+                false,
+            ));
+        }
+        notes
+    }
+
     fn render_key_notes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let notes = key_notes(&self.headers(cx), &self.keys);
+        let notes = self.notes(&self.headers(cx));
         if notes.is_empty() {
             return None;
         }
         let theme = cx.theme();
         let space = theme.spacing_tokens();
+        let mut open_settings = self.keys.lapsed.then(|| {
+            Button::new("compose-key-settings")
+                .ghost()
+                .small()
+                .flex_none()
+                .label("Open Settings")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenKeySettings)))
+        });
         let rows = notes.into_iter().map(|(note, blocks)| {
             h_flex()
                 .gap(space.xs)
@@ -1409,6 +1470,7 @@ impl Compose {
                         .child(Icon::new(IconName::TriangleAlert).small()),
                 )
                 .child(div().flex_1().min_w_0().child(note))
+                .children(open_settings.take())
         });
         Some(
             v_flex()
@@ -2061,6 +2123,144 @@ mod tests {
                 true
             ))
         );
+    }
+
+    #[test]
+    fn a_draft_from_a_lapsed_key_has_one_note() {
+        let lapsed = KeyStatus {
+            lapsed: true,
+            ..keys(false, &[])
+        };
+        let notes = [(false, false), (true, false), (false, true), (true, true)].map(|(encrypt, sign)| {
+            let draft = LocalDraft {
+                encrypt,
+                sign,
+                ..draft()
+            };
+            key_notes(&draft, &lapsed)
+        });
+        let note = |text: &str, blocks| {
+            vec![(
+                format!(
+                    "No key that can be used now for ada@example.org: it has expired or was revoked. {text}"
+                ),
+                blocks,
+            )]
+        };
+        let off = |toggles: &str| {
+            note(
+                &format!(
+                    "This message can't be encrypted or signed. Make or import a key in Settings, or turn off {toggles}."
+                ),
+                true,
+            )
+        };
+        assert_eq!(
+            notes,
+            [
+                note(
+                    "This message won't be encrypted or signed. Make or import a key in Settings.",
+                    false
+                ),
+                off("Encrypt"),
+                off("Sign"),
+                off("Encrypt and Sign"),
+            ]
+        );
+    }
+
+    /// Gives ada a key that expired long ago, and sets auto-encrypt.
+    fn ada_with_a_lapsed_key(mail: &mut Mail, cx: &mut Context<Mail>) {
+        mail_pgp::testing::TestKey::new(&["ada@example.org"])
+            .certify(1, Some(10))
+            .save(&mut crate::openpgp::Keys(mail.store_mut()));
+        mail.change_settings(|settings| settings.auto_encrypt = true, cx)
+            .unwrap();
+    }
+
+    fn shown_notes(compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<(String, bool)> {
+        cx.update(|cx| {
+            let compose = compose.read(cx);
+            compose.notes(&compose.draft)
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_draft_from_a_lapsed_key_says_so_once_and_leads_to_settings(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_lapsed_key(mail, cx);
+            to_ada(account)
+        })
+        .await;
+        let asked = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let asked = asked.clone();
+            cx.subscribe(&compose, move |_, _: &OpenKeySettings, _| asked.set(true))
+                .detach();
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("compose-key-settings", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let notes = shown_notes(&compose, cx);
+        assert!(notes.len() == 1 && notes[0].0.contains("has expired or was revoked"));
+        assert_eq!((protection(&compose, cx), asked.get()), ((false, false), true));
+    }
+
+    #[gpui_kit::test]
+    async fn a_reopened_draft_with_sign_on_says_its_key_has_lapsed(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_lapsed_key(mail, cx);
+            let kept = LocalDraft {
+                sign: true,
+                ..to_ada(account)
+            };
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        let notes = shown_notes(&compose, cx);
+        assert!(notes.len() == 1 && notes[0].1 && notes[0].0.contains("has expired or was revoked"));
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_started_without_a_usable_key_says_it_goes_out_unsigned(cx: &mut TestAppContext) {
+        let (_directory, mail, _account, _window, compose) = opened(cx, |mail, account, cx| {
+            ada_with_a_lapsed_key(mail, cx);
+            LocalDraft {
+                answers: Some((MessageId(1), Answer::Reply)),
+                encrypt: true,
+                sign: true,
+                ..to_ada(account)
+            }
+        })
+        .await;
+        mail.update(cx, |mail, cx| ada_with_a_key(mail, true, cx));
+        cx.update(|cx| compose.update(cx, Compose::refresh_keys));
+        let unsigned = (
+            "Sign is off: this message goes out encrypted but not signed.".to_owned(),
+            false,
+        );
+        assert_eq!(
+            (protection(&compose, cx), shown_notes(&compose, cx)),
+            ((true, false), vec![unsigned])
+        );
+        cx.update(|cx| {
+            compose.update(cx, |compose, cx| {
+                compose.toggle_sign(cx);
+                compose.toggle_sign(cx);
+            });
+        });
+        assert_eq!(shown_notes(&compose, cx), Vec::new());
+    }
+
+    #[gpui_kit::test]
+    async fn an_address_that_never_had_a_key_shows_nothing_new(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, _window, compose) =
+            opened(cx, |_, account, _| to_ada(account)).await;
+        assert_eq!(shown_notes(&compose, cx), Vec::new());
     }
 
     #[test]
