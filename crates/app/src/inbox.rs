@@ -6422,19 +6422,14 @@ mod tests {
                 })
             });
             let (window, inbox) = opening.await.expect("open the inbox window");
-            // The demo account has no password; most tests want one at rest, without a strip.
-            mail.update(cx, |mail, cx| {
-                let account = mail.accounts()[0].account.id;
-                mail.set_status(account, Status::UpToDate);
-                mail.reload(cx);
-            });
-            cx.run_until_parked();
-            Demo {
+            let demo = Demo {
                 _directory: directory,
                 mail,
                 window,
                 inbox,
-            }
+            };
+            set_status(&demo, cx, Status::UpToDate);
+            demo
         }
 
         /// Runs `step` in the window and answers with the rows listed afterwards.

@@ -653,7 +653,6 @@ impl Driver {
                         let account =
                             demo::seed(mail.store_mut(), count).map_err(|error| error.to_string())?;
                         mail.reload(cx);
-                        // It has no password; scripts that want to see that say `status no-password`.
                         mail.set_status(account, Status::UpToDate);
                         mail.reload(cx);
                         Ok::<_, String>(())
