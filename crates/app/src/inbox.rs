@@ -2729,12 +2729,16 @@ impl Inbox {
 
     /// Takes the selected scheduled message back from being sent and opens it to edit.
     fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((draft, _)) = self.selected_scheduled(cx) else {
-            return;
-        };
-        match self.mail.update(cx, |mail, cx| mail.unsend(draft.id, cx)) {
+        if let Some((draft, _)) = self.selected_scheduled(cx) {
+            self.edit_handed_over(draft.id, window, cx);
+        }
+    }
+
+    /// Takes `draft` back from being sent and opens it to edit, unless it is on its way.
+    fn edit_handed_over(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
             Ok(Some(draft)) => {
-                self.forget_scheduled_undo(draft.id, window, cx);
+                self.forget_send_undo(draft.id, window, cx);
                 self.refresh(window, cx);
                 self.open_compose(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
@@ -2744,9 +2748,10 @@ impl Inbox {
         }
     }
 
-    fn forget_scheduled_undo(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.last_undo, Some(Undoable::Scheduled(id)) if id == draft) {
+    fn forget_send_undo(&mut self, draft: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.last_undo, Some(Undoable::Send(id) | Undoable::Scheduled(id)) if id == draft) {
             self.last_undo = None;
+            self.send_window = None;
             dismiss_undo_toast(window, cx);
         }
     }
@@ -2781,7 +2786,7 @@ impl Inbox {
                             .update(cx, |mail, cx| mail.delete_scheduled(account, id, cx));
                         match deleted {
                             Ok(true) => {
-                                this.forget_scheduled_undo(id, window, cx);
+                                this.forget_send_undo(id, window, cx);
                                 this.refresh(window, cx);
                             }
                             Ok(false) => window.push_notification("It's already on its way.", cx),
@@ -2945,7 +2950,8 @@ impl Inbox {
     }
 
     /// Opens the message shown in Drafts for editing: the draft kept here that it is the save of,
-    /// else a draft made from the message, whose next save replaces it on the server.
+    /// taken back first if it waits to be sent, else a draft made from the message, whose next
+    /// save replaces it on the server.
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, message)) = self.reader.read(cx).shown() else {
             return;
@@ -2954,6 +2960,12 @@ impl Inbox {
             window.push_notification("Only a message in Drafts can be edited.", cx);
             return;
         };
+        if let InDrafts::Kept(draft) = &copy
+            && draft.sending
+        {
+            self.edit_handed_over(draft.id, window, cx);
+            return;
+        }
         self.close_compose(cx);
         let mail = self.mail.read(cx);
         let copy = match copy {
@@ -7092,6 +7104,139 @@ mod tests {
             compose.read(cx).draft(cx).id
         });
         assert_eq!((scheduled, after_edit, editing), (1, 0, draft.id));
+    }
+
+    /// Keeps a draft to Grace whose save on the server is the one message in Drafts.
+    fn saved_draft(demo: &Demo, cx: &mut TestAppContext) -> engine::LocalDraft {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.mail.update(cx, |mail, _| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let mailboxes = store.mailboxes(account).unwrap();
+            let (_, mailbox) = mailboxes.into_iter().find(|(id, _)| *id == drafts).unwrap();
+            let copy = engine::SavedDraft {
+                uid_validity: mailbox.sync.unwrap().uid_validity,
+                uid: Uid::new(1).unwrap(),
+            };
+            let draft = kept_draft(41, account, "Lunch on Friday");
+            store.put_draft(&draft).unwrap();
+            store.draft_saved(account, 0, draft.id, &[copy]).unwrap();
+            let envelope = engine::Envelope {
+                subject: Some(draft.subject.clone()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            };
+            let saved = crate::mail::tests::summary(1, envelope);
+            let ids = store.add_messages(drafts, &[saved]).unwrap();
+            let raw = b"From: demo1@example.org\r\nSubject: Lunch on Friday\r\n\r\nHere they are.\r\n";
+            store.save_body(ids[0], raw).unwrap();
+            draft
+        })
+    }
+
+    /// Opens the first message in Drafts with Return: the draft then in the compose pane.
+    fn open_from_drafts(demo: &Demo, cx: &mut TestAppContext) -> Option<u64> {
+        let drafts = demo.mailbox(cx, MailboxRole::Drafts);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(drafts), window, cx);
+            select_first(inbox, window, cx);
+            inbox.list.update(cx, |list, cx| list.focus(window, cx));
+        });
+        demo.press(cx, "enter");
+        cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            Some(compose.read(cx).draft(cx).id)
+        })
+    }
+
+    fn in_an_hour() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(60 * 60)
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_scheduled_messages_copy_in_drafts_takes_it_off_the_schedule(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        let editing = open_from_drafts(&demo, cx);
+        let scheduled = cx.update(|cx| demo.mail.read(cx).store().scheduled_drafts().unwrap().len());
+        assert_eq!((editing, scheduled), (Some(draft.id), 0));
+    }
+
+    #[gpui_kit::test]
+    async fn a_scheduled_message_edited_from_drafts_and_sent_goes_out_once(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.schedule(draft.clone(), in_an_hour(), cx))
+            .unwrap();
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("ada@example.org", cx);
+            window.dispatch_action(Box::new(compose::Send), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let queued: Vec<(u64, Vec<String>)> = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            let queued = store.drafts_to_send(draft.account).unwrap();
+            queued
+                .into_iter()
+                .map(|draft| (draft.id, draft.to.into_iter().map(|to| to.email).collect()))
+                .collect()
+        });
+        let edited = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!(queued, [(draft.id, edited)]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_message_on_its_way_opened_from_drafts_says_so_and_opens_no_draft(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        demo.mail.update(cx, |mail, _| {
+            let store = mail.store_mut();
+            store.hand_over(draft.id, None).unwrap();
+            store.take_drafts_due(draft.account, SystemTime::now()).unwrap();
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let notices = cx
+            .update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        let (going, written) = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            (
+                store.drafts_to_send(draft.account).unwrap().len(),
+                store.draft_for(draft.account, None).unwrap(),
+            )
+        });
+        assert_eq!((editing, notices, going, written), (None, 1, 1, None));
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_message_from_drafts_in_its_undo_window_ends_the_countdown(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        let window_left = demo
+            .mail
+            .update(cx, |mail, cx| mail.send(draft.clone(), cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| {
+            let sent = Sent {
+                draft: draft.id,
+                window: window_left,
+                scheduled: None,
+            };
+            inbox.on_sent(sent, window, cx);
+        });
+        let editing = open_from_drafts(&demo, cx);
+        let (undo, counting) = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            (inbox.last_undo.is_some(), inbox.send_window.is_some())
+        });
+        assert_eq!((editing, undo, counting), (Some(draft.id), false, false));
     }
 
     #[gpui_kit::test]
