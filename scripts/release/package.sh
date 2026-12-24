@@ -11,7 +11,11 @@ os=$(uname -s)
 case $os in
   Linux) formats=deb,appimage ;;
   Darwin) formats=app,dmg ;;
-  MINGW* | MSYS* | CYGWIN*) formats=nsis ;;
+  MINGW* | MSYS* | CYGWIN*)
+    formats=nsis
+    # openssl-src configures with Git Bash's own perl otherwise, which lacks modules it needs (#271).
+    export OPENSSL_SRC_PERL=${OPENSSL_SRC_PERL:-C:/Strawberry/perl/bin/perl.exe}
+    ;;
   *) echo "package.sh: no installer formats for $os" >&2; exit 2 ;;
 esac
 for tool in cargo-packager jq; do

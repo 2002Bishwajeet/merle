@@ -26,8 +26,8 @@ pub fn profile_directory() -> Option<PathBuf> {
     }
 }
 
-/// `rust-mail` in `~/Library/Application Support` on macOS, in `$XDG_DATA_HOME` (by default
-/// `~/.local/share`) on Linux.
+/// `rust-mail` in `~/Library/Application Support` on macOS, in `%APPDATA%` on Windows, in
+/// `$XDG_DATA_HOME` (by default `~/.local/share`) on Linux.
 fn default_profile_directory() -> Option<PathBuf> {
     dirs::data_dir().map(|data| data.join("rust-mail"))
 }
@@ -170,6 +170,25 @@ impl KeySource for TestKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_profile_directory_on_windows_is_in_appdata() {
+        let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        assert_eq!(default_profile_directory(), Some(appdata.join("rust-mail")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_keyring_on_windows_is_credential_manager() {
+        assert!(keyring::Entry::store_status().is_ok());
+        let store = keyring_core::get_default_store().unwrap();
+        assert!(
+            store.vendor().contains("Windows Credential Manager"),
+            "{}",
+            store.vendor()
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
