@@ -2229,9 +2229,10 @@ impl Inbox {
                     mail_mime::Draft::forward(&original, &identities.for_reply(&original.envelope))
                 }
             };
-            let draft = mail_mime::Draft {
-                rich,
-                ..draft.with_quoted_images(&original, &raw)
+            let draft = if rich {
+                draft.with_quoted_images(&original, &raw)
+            } else {
+                mail_mime::Draft { rich, ..draft }
             };
             Ok::<_, String>((draft, encrypted))
         });
@@ -5869,6 +5870,62 @@ mod tests {
             (draft.account, draft.from.email.as_str()),
             (AccountId(2), "lunch@example.org")
         );
+    }
+
+    /// The images in the draft a reply to a message with a `cid:` banner opens with.
+    async fn images_in_a_reply(cx: &mut TestAppContext, compose_plain: bool) -> Vec<String> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let profile = crate::Profile::scratch(directory.path());
+        let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, 0).unwrap();
+        crate::demo::deliver(&mut store, crate::demo::PHOTOS).unwrap();
+        drop(store);
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        mail.update(cx, |mail, cx| {
+            mail.change_settings(|settings| settings.compose_plain = compose_plain, cx)
+        })
+        .unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Inbox::new(mail, window, cx))
+            })
+        });
+        let (window, view) = opening.await.expect("open the inbox window");
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, cx| {
+                    list.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                });
+                inbox.show_selected(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |inbox, cx| inbox.answer(Answer::Reply, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let compose = view.read(cx).compose().expect("the compose pane is open");
+            let draft = compose.read(cx).draft(cx);
+            assert!(draft.quoted_html.contains("cid:banner@lisbon"));
+            draft.inline.into_iter().map(|image| image.content_id).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_carries_the_images_its_quote_shows(cx: &mut TestAppContext) {
+        assert_eq!(images_in_a_reply(cx, false).await, ["banner@lisbon"]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_reply_carries_none_of_the_quoted_images(cx: &mut TestAppContext) {
+        assert!(images_in_a_reply(cx, true).await.is_empty());
     }
 
     #[gpui_kit::test]

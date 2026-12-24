@@ -556,14 +556,14 @@ impl Compose {
     }
 
     /// The images the draft, with `text` typed, still shows: in the text or an agent's HTML, or
-    /// in the quoted original it answers or forwards.
+    /// in the quoted original it answers or forwards, which a plain draft quotes as text.
     fn shown_images<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a InlineImage> {
-        mail_mime::shown_images(
-            &self.draft.inline,
-            text,
-            self.written_html(text),
-            &self.draft.quoted_html,
-        )
+        let quoted_html = if self.draft.plain {
+            ""
+        } else {
+            &self.draft.quoted_html
+        };
+        mail_mime::shown_images(&self.draft.inline, text, self.written_html(text), quoted_html)
     }
 
     /// The draft without its text, quote and images: cheap enough for every frame.
@@ -2607,12 +2607,12 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn quoted_cid_images_stay_with_a_reply_whose_text_shows_none(cx: &mut TestAppContext) {
+    /// The images kept with a reply whose quote alone shows one, and its size note.
+    async fn quoted_image(cx: &mut TestAppContext, plain: bool) -> (Vec<String>, String) {
         let (_directory, _mail, _account, _window, compose) = opened(cx, |_, account, _| LocalDraft {
             account,
             answers: Some((MessageId(1), Answer::Reply)),
-            plain: false,
+            plain,
             quoted_html: "<blockquote><img src=\"cid:logo@x\"></blockquote>".into(),
             inline: vec![InlineImage {
                 content_id: "logo@x".into(),
@@ -2623,15 +2623,29 @@ mod tests {
             ..draft()
         })
         .await;
-        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        cx.update(|cx| {
+            let compose = compose.read(cx);
+            let inline = compose.draft(cx).inline;
+            (
+                inline.into_iter().map(|image| image.content_id).collect(),
+                compose.size_note(cx).0,
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn quoted_cid_images_stay_with_a_reply_whose_text_shows_none(cx: &mut TestAppContext) {
+        let (images, note) = quoted_image(cx, false).await;
         assert_eq!(
-            draft
-                .inline
-                .iter()
-                .map(|image| image.content_id.as_str())
-                .collect::<Vec<_>>(),
-            ["logo@x"]
+            (images, note.as_str()),
+            (vec!["logo@x".to_owned()], "Images, 3 bytes")
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_plain_draft_leaves_out_the_images_only_its_quote_shows(cx: &mut TestAppContext) {
+        let (images, note) = quoted_image(cx, true).await;
+        assert_eq!((images, note.contains("3 bytes")), (vec![], false));
     }
 
     /// A compose window on a draft an agent wrote as HTML with an inline image, as the owner opens
