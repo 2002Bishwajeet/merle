@@ -117,8 +117,8 @@ fn product_themes(palette: &Palette, accent: Accent) -> (Rc<ThemeConfig>, Rc<The
     )
 }
 
-/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dusk, whose `cta-ink` is
-/// dark. Blue is the table's own.
+/// `palette` with `accent` in `cta` and `unread_dot`, a lighter shade in Dark and Dusk, whose
+/// `cta-ink` is dark. Blue is the table's own.
 fn accented(palette: &Palette, accent: Accent) -> Palette {
     let mut palette = *palette;
     let (colour, light_colour) = match accent {
@@ -128,7 +128,7 @@ fn accented(palette: &Palette, accent: Accent) -> Palette {
     };
     for (roles, colour) in [
         (&mut palette.light, colour),
-        (&mut palette.dark, colour),
+        (&mut palette.dark, light_colour),
         (&mut palette.dusk, light_colour),
     ] {
         roles.cta = colour;
@@ -259,6 +259,16 @@ pub fn traffic_lights_inset() -> Rems {
 /// The height of chrome controls: the top bar's search field and toolbar buttons.
 pub fn control_height() -> Rems {
     rems(32. / REM_SIZE)
+}
+
+/// The avatar in the top bar's account button.
+pub fn account_avatar_size() -> Rems {
+    rems(28. / REM_SIZE)
+}
+
+/// The account menu's least width: room for a name and most addresses.
+pub fn account_menu_width() -> Pixels {
+    px(280.)
 }
 
 /// The height of form controls, onboarding's and the sidebar's Compose button.
@@ -1077,15 +1087,53 @@ mod tests {
         }
     }
 
+    /// The role table shipped as placeholders for days after the palette was picked, so the
+    /// document and the code are compared.
     #[test]
-    fn the_placeholder_table_takes_the_blue_accent() {
-        assert_eq!(Accent::default(), Accent::Blue);
-        for roles in [PALETTE.light, PALETTE.dark, PALETTE.dusk] {
-            for accent in [roles.cta, roles.unread_dot] {
-                let hue = hex(accent).h * 360.;
-                assert!((200.0..=240.0).contains(&hue), "hue {hue}");
-            }
+    fn the_role_table_is_the_one_in_design_md() {
+        let design = include_str!("../../../../docs/DESIGN.md");
+        let hexes = |cell: &str| -> Vec<String> {
+            cell.split('`')
+                .filter(|value| value.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let documented = |role: &str| {
+            let row = design
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{role}`")))
+                .unwrap_or_else(|| panic!("DESIGN.md has no row for {role}"));
+            let cells: Vec<&str> = row.trim_matches('|').split('|').collect();
+            (hexes(cells[2]), hexes(cells[3]))
+        };
+        let coded = |names: &[&str]| {
+            let of = |roles: &Roles| -> Vec<String> {
+                let named = named(roles);
+                let value = |name| named.iter().find(|(role, _)| *role == name).unwrap().1;
+                names.iter().map(|&name| value(name).to_owned()).collect()
+            };
+            (of(&PALETTE.light), of(&PALETTE.dark))
+        };
+        for role in [
+            "frame",
+            "sheet",
+            "field",
+            "line",
+            "ink",
+            "mute",
+            "selected",
+            "active",
+            "kbd",
+            "chip",
+            "unread-dot",
+            "ok",
+            "error",
+        ] {
+            assert_eq!(coded(&[role]), documented(role), "{role}");
         }
+        assert_eq!(coded(&["cta", "cta-ink"]), documented("cta"));
+        let labels = ["label-1", "label-2", "label-3", "label-4"];
+        assert_eq!(coded(&labels), documented("label-1…4"));
     }
 
     /// GPUI Kit has no key of its own for `kbd` (its `Kbd` draws on `muted`) or `unread-dot`
