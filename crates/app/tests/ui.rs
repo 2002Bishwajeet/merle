@@ -2120,6 +2120,8 @@ async fn settings_sections_stack_the_label_over_the_panel_in_a_narrow_window(cx:
     press(cx, *window, "ctrl-,");
     click_area(cx, *window, "Notifications");
     resize(cx, *window, 900., 700.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
     let label = bounds_of(cx, *window, "label/Desktop");
     let panel = bounds_of(cx, *window, "panel/Desktop");
     assert!(panel.top() >= label.bottom(), "{panel:?} under {label:?}");
