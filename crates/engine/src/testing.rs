@@ -133,6 +133,7 @@ impl FakeServer {
         server
     }
 
+    /// Adds a mailbox the server marks with `role`, a spare one when another has that role.
     pub fn add_mailbox(&self, name: &str, role: Option<MailboxRole>) {
         self.lock().mailboxes.push(FakeMailbox {
             name: name.to_owned(),
@@ -548,16 +549,18 @@ impl ImapSession for FakeSession {
     async fn list_mailboxes(&mut self) -> Result<Vec<Mailbox>> {
         self.server.injected_failure("list_mailboxes")?;
         let state = self.authenticated()?;
-        Ok(state
-            .mailboxes
-            .iter()
-            .map(|m| Mailbox {
+        let mut listed: Vec<Mailbox> = Vec::new();
+        for m in &state.mailboxes {
+            let taken = m.role.is_some() && listed.iter().any(|l| l.role == m.role);
+            listed.push(Mailbox {
                 name: m.name.clone(),
                 delimiter: Some(DELIMITER),
-                role: m.role,
+                role: m.role.filter(|_| !taken),
+                spare_role: m.role.filter(|_| taken),
                 sync: None,
-            })
-            .collect())
+            });
+        }
+        Ok(listed)
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<SyncState> {

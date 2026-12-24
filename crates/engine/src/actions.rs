@@ -504,7 +504,7 @@ async fn mark_junk(
         .list_mailboxes()
         .await?
         .iter()
-        .any(|m| m.name == messages.mailbox && holds_junk(&m.name, m.role));
+        .any(|m| m.name == messages.mailbox && holds_junk(&m.name, m.purpose()));
     if junk && !in_junk {
         file_under(imap, messages, MailboxRole::Junk, done).await?;
     } else if in_junk && !junk {
@@ -739,6 +739,15 @@ mod tests {
             ),
             (vec![vec![NOT_JUNK.to_owned()]], vec![])
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn junk_marked_not_junk_in_a_second_junk_mailbox_goes_to_the_inbox() {
+        let junk = Some(MailboxRole::Junk);
+        let server = server(&[("Junk", junk), ("Spam", junk)]);
+        server.deliver("Spam", WON.as_bytes()).unwrap();
+        run(&server, &mark("Spam", false)).await.unwrap();
+        assert_eq!(keywords_in(&server, "INBOX").await, [[NOT_JUNK.to_owned()]]);
     }
 
     #[tokio::test(flavor = "current_thread")]

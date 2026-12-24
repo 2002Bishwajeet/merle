@@ -279,6 +279,7 @@ struct MailboxEntry {
     id: MailboxId,
     name: String,
     role: Option<MailboxRole>,
+    spare_role: Option<MailboxRole>,
     delimiter: Option<char>,
     uid_validity: Option<UidValidity>,
     /// Whether sync has yet to fetch some of its older messages.
@@ -1156,7 +1157,7 @@ impl Inbox {
 
     fn holds_junk(&self, mailbox: MailboxId) -> bool {
         self.account_of(mailbox)
-            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.role))
+            .is_some_and(|mailbox| engine::holds_junk(&mailbox.name, mailbox.role.or(mailbox.spare_role)))
     }
 
     /// Whether the message is in Junk, or was marked junk where it is.
@@ -2062,20 +2063,14 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let filing = |this: &Self, account, messages| {
-            let found = this
-                .mailboxes
-                .iter()
-                .find(|mailbox| mailbox.account == account && mailbox.role == Some(role));
-            match (found, role) {
-                (Some(mailbox), _) => Ok(MailAction::Move {
-                    messages,
-                    to: mailbox.name.clone(),
-                }),
-                (None, MailboxRole::Archive) => Ok(MailAction::Archive { messages }),
-                (None, MailboxRole::Trash) => Ok(MailAction::Trash { messages }),
-                (None, _) => Err(format!("This account has no {} mailbox.", role_name(role))),
-            }
+        let filing = |this: &Self, account, messages| match (this.folder_for(account, role), role) {
+            (Some(mailbox), _) => Ok(MailAction::Move {
+                messages,
+                to: mailbox.name.clone(),
+            }),
+            (None, MailboxRole::Archive) => Ok(MailAction::Archive { messages }),
+            (None, MailboxRole::Trash) => Ok(MailAction::Trash { messages }),
+            (None, _) => Err(format!("This account has no {} mailbox.", role_name(role))),
         };
         let done = match role {
             MailboxRole::Archive => "Archived",
@@ -2544,8 +2539,27 @@ impl Inbox {
     }
 
     fn is_trash(&self, mailbox: MailboxId) -> bool {
-        self.account_of(mailbox)
-            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Trash))
+        self.account_of(mailbox).is_some_and(|mailbox| {
+            mailbox.role == Some(MailboxRole::Trash)
+                || self
+                    .folder_for(mailbox.account, MailboxRole::Trash)
+                    .is_some_and(|trash| trash.id == mailbox.id)
+        })
+    }
+
+    /// The mailbox of `account` for `role`: the one with it, or with none, the one that takes it
+    /// by its name once the folders are listed again, as a store from an older version has.
+    fn folder_for(&self, account: AccountId, role: MailboxRole) -> Option<&MailboxEntry> {
+        let of_account = || self.mailboxes.iter().filter(|m| m.account == account);
+        of_account().find(|m| m.role == Some(role)).or_else(|| {
+            role.usual_names().iter().find_map(|name| {
+                of_account().find(|m| {
+                    m.role.or(m.spare_role).is_none()
+                        && m.uid_validity.is_some()
+                        && m.name.eq_ignore_ascii_case(name)
+                })
+            })
+        })
     }
 
     /// The Trash mailboxes the list shows, or none when it shows anything else.
@@ -5289,6 +5303,7 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
                 account,
                 id,
                 role: mailbox.role,
+                spare_role: mailbox.spare_role,
                 delimiter: mailbox.delimiter,
                 uid_validity: mailbox.sync.map(|sync| sync.uid_validity),
                 history_left: store.history_below(id).is_ok_and(|below| below.is_some()),
@@ -6685,6 +6700,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn delete_in_a_trash_stored_without_its_role_asks_before_deleting(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let trash = demo.mailbox(cx, MailboxRole::Trash);
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let stored = store.mailboxes(account).unwrap();
+            let (_, stored) = stored.into_iter().find(|(id, _)| *id == trash).unwrap();
+            let unlabelled = engine::Mailbox { role: None, ..stored };
+            store.save_mailbox(account, &unlabelled).unwrap();
+            let binned = engine::MessageSummary {
+                uid: Uid::new(1).unwrap(),
+                flags: engine::Flags::default(),
+                envelope: engine::Envelope::default(),
+                modseq: None,
+            };
+            store.add_messages(trash, &[binned]).unwrap();
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+        demo.run(cx, &|inbox, window, cx| {
+            let trash = inbox.mailboxes.iter().find(|mailbox| mailbox.name == "Trash");
+            inbox.select(Place::Mailbox(trash.unwrap().id), window, cx);
+        });
+        let listed = demo.run(cx, &select_first);
+        demo.press(cx, "#");
+        let asked = cx
+            .update_window(demo.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        let queued = cx.update(|cx| {
+            let mail = demo.mail.read(cx);
+            mail.store().next_action(mail.accounts()[0].account.id).unwrap()
+        });
+        assert_eq!((listed, asked, queued.is_none()), (1, true, true));
+    }
+
+    #[gpui_kit::test]
     async fn junk_in_a_rows_context_menu_moves_that_row(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let [all, junk] = demo.held(cx, INBOX_AND_JUNK);
@@ -6876,6 +6928,7 @@ mod tests {
                 name: "Projects".into(),
                 delimiter: Some('/'),
                 role: None,
+                spare_role: None,
                 sync,
             };
             let store = mail.store_mut();
@@ -7457,6 +7510,7 @@ mod tests {
             id: MailboxId(1),
             name: name.into(),
             role,
+            spare_role: None,
             delimiter: Some('/'),
             uid_validity: None,
             history_left: false,

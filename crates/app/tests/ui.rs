@@ -746,6 +746,7 @@ async fn a_folder_never_fetched_does_not_say_it_is_empty(cx: &mut TestAppContext
             name: "Lists".into(),
             delimiter: Some('/'),
             role: None,
+            spare_role: None,
             sync: None,
         };
         store.save_mailbox(account, &lists).unwrap();

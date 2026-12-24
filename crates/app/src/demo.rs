@@ -258,6 +258,7 @@ fn mailbox(name: &str, role: Option<MailboxRole>, messages: usize) -> Mailbox {
         name: name.into(),
         delimiter: Some('/'),
         role,
+        spare_role: None,
         sync: Some(SyncState {
             uid_validity: UidValidity::new(1).expect("1 is a valid UIDVALIDITY"),
             uid_next: uid(messages + 1),

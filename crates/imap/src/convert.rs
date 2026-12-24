@@ -30,29 +30,13 @@ pub(crate) fn mailbox_name(mailbox: &ImapMailbox<'_>) -> String {
 /// A LIST row: name, delimiter and attributes.
 type Row<'a> = (ImapMailbox<'a>, Option<QuotedChar>, Vec<FlagNameAttribute<'a>>);
 
-/// The names servers without special-use attributes give a role's folder, the likeliest first.
-const USUAL_NAMES: [(MailboxRole, &[&str]); 5] = [
-    (MailboxRole::Archive, &["Archive", "Archives"]),
-    (
-        MailboxRole::Trash,
-        &["Trash", "Deleted Items", "Deleted Messages", "Deleted", "Bin"],
-    ),
-    (MailboxRole::Drafts, &["Drafts", "Draft", "Draft Messages"]),
-    (
-        MailboxRole::Sent,
-        &["Sent", "Sent Items", "Sent Messages", "Sent Mail", "Sent-Mail"],
-    ),
-    (
-        MailboxRole::Junk,
-        &[
-            "Junk",
-            "Spam",
-            "Junk Mail",
-            "Junk E-mail",
-            "Junk Email",
-            "Bulk Mail",
-        ],
-    ),
+/// The roles a usual name gives a mailbox.
+const NAMED_ROLES: [MailboxRole; 5] = [
+    MailboxRole::Archive,
+    MailboxRole::Trash,
+    MailboxRole::Drafts,
+    MailboxRole::Sent,
+    MailboxRole::Junk,
 ];
 
 /// The mailboxes of a whole LIST response. A role goes to the first mailbox with its special-use
@@ -62,19 +46,19 @@ pub(crate) fn mailboxes(rows: &[Row<'_>]) -> Vec<Mailbox> {
     for (name, delimiter, attributes) in rows {
         let mut mailbox = mailbox(name, delimiter.as_ref(), attributes);
         if mailboxes.iter().any(|m| m.role == mailbox.role) {
-            mailbox.role = None;
+            mailbox.spare_role = mailbox.role.take();
         }
         mailboxes.push(mailbox);
     }
-    for (role, names) in USUAL_NAMES {
+    for role in NAMED_ROLES {
         if mailboxes.iter().any(|m| m.role == Some(role)) {
             continue;
         }
-        let named = names.iter().find_map(|name| {
+        let named = role.usual_names().iter().find_map(|name| {
             rows.iter()
                 .zip(&mailboxes)
                 .position(|((_, _, attributes), mailbox)| {
-                    mailbox.role.is_none()
+                    mailbox.purpose().is_none()
                         && mailbox.name.eq_ignore_ascii_case(name)
                         && !attributes.contains(&FlagNameAttribute::Noselect)
                 })
@@ -100,6 +84,7 @@ fn mailbox(
         name: mailbox_name(name),
         delimiter: delimiter.map(QuotedChar::inner),
         role,
+        spare_role: None,
         sync: None,
     }
 }
@@ -670,6 +655,16 @@ mod tests {
             roles(&[r#"(\Sent) "/" "Outgoing""#, r#"(\Sent) "/" "Sent""#]),
             [Some(MailboxRole::Sent), None]
         );
+    }
+
+    #[test]
+    fn a_second_folder_with_an_attribute_keeps_its_purpose_and_takes_no_role_by_name() {
+        let rows = [
+            row("* LIST (\\Junk) \"/\" \"Spam\"\r\n"),
+            row("* LIST (\\Junk) \"/\" \"Archive\"\r\n"),
+        ];
+        let second = &mailboxes(&rows)[1];
+        assert_eq!((second.role, second.purpose()), (None, Some(MailboxRole::Junk)));
     }
 
     #[test]

@@ -4994,6 +4994,7 @@ pub(crate) mod tests {
                 name: "INBOX".into(),
                 delimiter: None,
                 role: Some(MailboxRole::Inbox),
+                spare_role: None,
                 sync: Some(engine::SyncState {
                     uid_validity: engine::UidValidity::new(1).unwrap(),
                     uid_next: engine::Uid::new(2).unwrap(),
