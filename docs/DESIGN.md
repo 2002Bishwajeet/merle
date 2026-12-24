@@ -33,23 +33,22 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 │ │ Inbox  5 │ │ tabs        │                                  │ │
 │ │ Snoozed 2│ │ rows…       │ subject / sender / body / reply  │ │
 │ │ …        │ │             │                                  │ │
-│ │ Accounts │ │             │                                  │ │
 │ │ Settings │ │             │                                  │ │
 │ └──────────┘ └─────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────── 8 px inset right and bottom
 ```
 
 - **Frame.** The top bar and sidebar share one `frame` with no rule between them. The sheet butts against both and is inset 8 px from the window's right and bottom edges, with a 1 px `line` edge, 16 px radius and no shadow.
-- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
+- **Top bar (48 px).** On the left, the product mark. In the centre, the search field (32 px, about 560 px wide), with a `/` key hint; `/` focuses it. On the right, the account button: the shown account's avatar (28 px). Its menu lists every account by avatar, name and address, with a line for any trouble; picking one shows its Inbox, and `Add account` follows. Settings is not in it: the sidebar has it. **Mark:** a drawn monogram placeholder (24 px, `cta` fill, 6 px radius, one envelope-flap stroke in `cta-ink`), with no wordmark until the product is named.
 - **Sidebar (232 px).**
   - A `Compose` button (40 px, `C`) in `cta` with `cta-ink` at the top.
-  - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
-  - Then the Accounts group, Labels when they exist, and Settings as one left-aligned row at the bottom.
+  - The folders, in this order: Inbox, Starred (flagged, once that view exists), Snoozed, Scheduled, Sent, Drafts, Archive, then the account's other folders, with a `+` for New folder in the group header.
+  - Then Labels when they exist, and Settings as one left-aligned row at the bottom.
   - Rows are 36 px (generous spacing), with 16 px outline icons in `mute` and 14/400 labels. The active row is a `selected` pill with its label at 600 in `ink`. Group labels are 12/500 `mute`, in sentence case.
   - **Counts.** Inbox and user folders show their unread count, Drafts its total, and Archive, Sent and Trash none. The count is `mute`, tabular and right-aligned.
-  - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a status glyph with a tooltip. There is no footer paragraph.
+  - **Sync state** is one quiet 12 px line under the account's name only while something is happening ("Fetching Inbox · 3,120 of 5,040"), or a glyph beside the name, with a tooltip, only while its mail can't sync. There is no footer paragraph.
 - **List column.**
-  - A 48 px header holds the title (16/600) with its count in `mute` after an en space, and the list actions on the right.
+  - A 48 px header holds the title (16/600) with its count in `mute` after an en space (nothing when there is nothing unread), and the list actions on the right.
   - Tabs over the list (Primary / Updates / Newsletters) follow once local categories exist (#175): 14/500 labels, with the active tab at 600 in `ink` over a 2 px `ink` underline.
   - Width: preferred 392 px, min 308 px, max 504 px (a rem is 16 px), resizable and persisted.
 - **Reader** fills the rest of the sheet (see Reader).
@@ -60,12 +59,12 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 | | Comfortable (default) | Compact |
 |---|---|---|
 | Height | ~84 px, 12 px padding | 36 px |
-| Leading lane | 32 px avatar (initial on its tint) | 8 px unread dot lane |
+| Leading lane | 32 px avatar (initial on its tint, 1 px `line` edge) | 8 px unread dot lane |
 | Lines | ① sender · time ② subject — snippet, label chip at the end | sender (fixed 168 px) · subject — snippet · time |
 
 - **Avatar.** The sender's initial at 13/600 in `ink` on `label-n`. `n` is a stable hash of the address over the four label tints. Saturated discs are not allowed.
 - **Sent and Drafts** name who the message went to in place of the sender, with their avatar. Search results keep the sender.
-- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the avatar lane's corner (comfortable) or in the dot lane (compact).
+- **Unread.** The sender and subject are at 600 in `ink`, and the time is in `ink`. A 6 px `unread-dot` sits in the gutter before the avatar (comfortable) or in the dot lane (compact).
 - **Read.** The sender and subject are at 400 in `mute`, and the time is in `mute`.
 - **The snippet** is 13/400 `mute` on one line with an ellipsis.
 - **The time** is 12 px with tabular figures, right-aligned in a fixed slot; the flag sits in its own slot and never moves it.
@@ -79,7 +78,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 
 ## Reader
 
-- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
+- **Toolbar (48 px)** over the reader, with labelled 32 px ghost buttons in groups split by 1 px rules: `Archive` `Delete` `Junk` | `Snooze` `Move` | `Label` `Mark unread`. Each tooltip shows the key (`Archive  E`). `Junk` is always an icon, so the labels fit at 1200 px, and becomes `Not junk` in the Junk mailbox. In Trash, `Delete` becomes `Delete forever` and the list header has `Empty Trash`; both ask first, since neither can be undone. Below 1200 px the groups collapse to icons, keeping their tooltips. A disabled button says why in its tooltip.
 - **Header.**
   - The subject at 22/600, with its folder as a `chip` after it.
   - Below the subject:
@@ -91,9 +90,9 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
   - Original / Simplified is a two-option segmented control.
 - **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", with an `ok` seal glyph. A failed signature is in `error`, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line.
 - **Body.** 15 px, 1.7 line height, max ~660 px (about 70 characters), centred in the pane. The reader has 36–48 px of padding.
-- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`.
+- **Remote-content bar.** One 28 px line aligned to the body column: "Images blocked · Load · Always for this sender", in `mute` on `field`. It shows only when there is something to see: tracking pixels are dropped, never offered.
 - **Junk banner.** One line above the attachments of mail in Junk or marked junk, in the remote-content bar's shape but in `ink`: "This looks like junk · Not junk". Its images never load.
-- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`).
+- **Reply.** Under the body: `Reply` (outline, `R`), `Reply all` (`A`) and `Forward` (`F`). Mail in Drafts has `Edit draft` (outline, `Shift E`) instead, and opening it with Return or a click goes straight to compose.
 - **Attachments** below the body: one row of equal chips, previews inside, risky files flagged.
 
 ## Compose
@@ -148,7 +147,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 | `mute` | secondary text: read rows, snippets, meta, group labels, icons | `#57616e` | `#9a9ca3` |
 | `selected` | the selected row (the cursor), the active nav pill | `#e3ecf6` | `#1a1e25` |
 | `active` | hover, pressed, checked rows (multi-select) | `#eff2f6` | `#1b1d21` |
-| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding | `#eaeef4` | `#202227` |
+| `kbd` | key-hint chips in tooltips, the palette, the search field and onboarding; equals `field`, whose GPUI Kit key it shares | `#edf1f6` | `#1a1c20` |
 | `chip` | label chips, the folder chip, the thread count | `#eaeef4` | `#202227` |
 | `cta` / `cta-ink` | Compose, the one filled button per screen (Send, Sign in), toggles on, the mark | `#1f5fa6` / `#ffffff` | `#9cc3ee` / `#0b1726` |
 | `unread-dot` | the unread dot, the only accent in the list | `#1f5fa6` | `#9cc3ee` |
@@ -160,7 +159,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 - Every text role reaches 4.5:1 on each role it is drawn on (`ink`, `mute` and `cta-ink`; label text on `label-n` and `chip`), and a theme test enforces it.
 - Never violet or indigo, and no gradients or glows.
 - Dark is near-black with only a hint of blue (owner, 21 Dec 2026), never navy: Aegean appears only as the accent (`cta`, `unread-dot`, `selected`, the mark).
-- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd and chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
+- **Dusk**, an alternative dark set for people who want more separation between surfaces, is offered in Settings → Appearance next to Light, Dark and System. It is the earlier blue-tinted dark: frame `#0f1318`, sheet `#151a21`, field `#1b2129`, line `#29303a`, ink `#eff2f6`, mute `#a0a8b3`, selected `#1e3350`, active `#1f252e`, kbd as `field`, chip `#252b34`, cta `#8db8e8` / `#0e1a2b`; the other roles as in Dark. It passes the same 4.5:1 rule.
 - One accent, Aegean blue, in `cta`, `unread-dot` and `selected`.
 - Body text in the reader is `ink` on `sheet`; HTML mail follows #246.
 
@@ -205,7 +204,7 @@ Code and issues use **role names only**. A palette is one table of values for th
 
 ## States
 
-- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader.
+- **Empty folder.** One sentence centred on the pane ("No drafts"), with no second empty state in the reader, and no toolbar, since there is no mail to act on.
 - **No selection.** The reader is blank apart from a `mute` key hint ("J K to move · Enter to open").
 - **Inbox zero.** "You're all caught up" at 16/500 and one `mute` line ("Archived mail is in Archive"). No illustration, no confetti.
 - **First sync.** The frame, titles and mailboxes appear at once. The list shows loading rows, and under the list header a progress line shows true counts ("Fetching Inbox · 3,120 of 5,040"). It is never "No messages here." while syncing.

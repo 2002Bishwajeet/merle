@@ -544,6 +544,22 @@ async fn a_plain_text_message_shows_its_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn plain_text_lines_up_with_the_subject_in_a_wide_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 1900., 900.);
+    for _ in 0..5 {
+        press(cx, *window, "j");
+    }
+    settle(cx, *window);
+    let left = |cx: &mut TestAppContext, id: ElementId| {
+        let found = find_in(cx, *window, id).expect("a plain-text message is open");
+        f32::from(found.bounds().left()).round()
+    };
+    let text = left(cx, ("text-piece", 0usize).into());
+    assert_eq!(text, left(cx, "reader-subject".into()));
+}
+
+#[gpui_kit::test]
 async fn pressing_e_moves_the_selected_thread_to_the_archive(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     let (inbox_id, archive) = (
@@ -612,6 +628,193 @@ async fn pressing_hash_moves_the_selected_thread_to_the_trash(cx: &mut TestAppCo
     let trash = mailbox(cx, inbox, MailboxRole::Trash);
     press(cx, *window, "#");
     assert_eq!(rows(cx, inbox, trash).len(), 1);
+}
+
+#[gpui_kit::test]
+async fn enter_on_a_draft_opens_it_for_writing(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, |store| {
+        let account = app::demo::seed(store, GENERATED).unwrap();
+        let (drafts, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts))
+            .unwrap();
+        let ids = store
+            .add_messages(drafts, &[summary(1, "Half a letter")])
+            .unwrap();
+        store
+            .save_body(
+                ids[0],
+                b"From: demo1@example.org\r\nSubject: Half a letter\r\n\r\nDear Ada,\r\n",
+            )
+            .unwrap();
+    })
+    .await;
+    ask(cx, *window, "Go to Drafts");
+    let buttons = ["edit-draft", "reply"].map(|id| is_shown(cx, *window, id));
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let subject = cx.update(|cx| {
+        let compose = inbox.read(cx).compose()?;
+        Some(compose.read(cx).draft(cx).subject)
+    });
+    assert_eq!(
+        (buttons, subject.as_deref()),
+        ([true, false], Some("Half a letter"))
+    );
+}
+
+#[gpui_kit::test]
+async fn opening_a_message_while_writing_another_shows_it_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &composing(cx).await;
+    type_in_focus(cx, *window, "grace@example.org");
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let row = rows(cx, inbox, inbox_id)[1].message;
+    cx.update_window(*window, |_, window, cx| window.click(("message", row.0), cx))
+        .unwrap();
+    settle(cx, *window);
+    let (writing, shown, kept) = cx.update(|cx| {
+        let inbox = inbox.read(cx);
+        let account = inbox.mail().read(cx).accounts()[0].account.id;
+        (
+            inbox.compose().is_some(),
+            inbox.reader().read(cx).shown().map(|(_, message)| message),
+            inbox
+                .mail()
+                .read(cx)
+                .draft_for(account, None)
+                .map(|draft| draft.to[0].email.clone()),
+        )
+    });
+    assert_eq!(
+        (writing, shown, kept.as_deref()),
+        (false, Some(row), Some("grace@example.org"))
+    );
+}
+
+#[gpui_kit::test]
+async fn moving_down_the_list_of_a_narrow_window_marks_nothing_read(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    resize(cx, *window, 900., 700.);
+    let listed = rows(cx, inbox, inbox_id);
+    let unread = (1..listed.len())
+        .find(|&at| !seen(cx, inbox, listed[at].message))
+        .unwrap();
+    for _ in 0..unread {
+        press(cx, *window, "j");
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    assert_eq!(
+        (selected_row(cx, inbox), seen(cx, inbox, listed[unread].message)),
+        (Some(unread), false)
+    );
+}
+
+#[gpui_kit::test]
+async fn the_message_shown_after_archiving_one_is_marked_read(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
+    let listed = rows(cx, inbox, inbox_id);
+    let next = (1..listed.len())
+        .find(|&at| !seen(cx, inbox, listed[at].message))
+        .unwrap();
+    for _ in 1..next {
+        press(cx, *window, "j");
+    }
+    press(cx, *window, "e");
+    settle(cx, *window);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    assert_eq!(
+        (selected_row(cx, inbox), seen(cx, inbox, listed[next].message)),
+        (Some(next - 1), true)
+    );
+}
+
+#[gpui_kit::test]
+async fn hash_in_trash_asks_and_then_deletes_the_thread_for_good(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, trash) = &open_trash(cx).await;
+    let label = find_in(cx, *window, "delete").and_then(|button| button.label().map(str::to_owned));
+    press(cx, *window, "#");
+    settle(cx, *window);
+    let asked = rows(cx, inbox, *trash).len();
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let left = rows(cx, inbox, *trash).len();
+    assert_eq!((label.as_deref(), asked, left), (Some("Delete forever"), 2, 1));
+}
+
+#[gpui_kit::test]
+async fn empty_trash_asks_and_then_deletes_everything_in_it(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, trash) = &open_trash(cx).await;
+    click(cx, *window, "empty-trash");
+    settle(cx, *window);
+    let asked = rows(cx, inbox, *trash).len();
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    assert_eq!((asked, rows(cx, inbox, *trash).len()), (2, 0));
+}
+
+#[gpui_kit::test]
+async fn escape_keeps_the_mail_in_trash(cx: &mut TestAppContext) {
+    let (Opened { window, inbox, .. }, trash) = &open_trash(cx).await;
+    click(cx, *window, "empty-trash");
+    settle(cx, *window);
+    press(cx, *window, "escape");
+    settle(cx, *window);
+    assert_eq!(rows(cx, inbox, *trash).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn acting_on_mail_just_moved_says_it_is_still_being_moved(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    let trash = mailbox(cx, inbox, MailboxRole::Trash);
+    press(cx, *window, "#");
+    ask(cx, *window, "Go to Trash");
+    let told = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, cx| window.notifications(cx).len())
+            .unwrap()
+    };
+    let before = told(cx);
+    press(cx, *window, "#");
+    press(cx, *window, "e");
+    assert_eq!((rows(cx, inbox, trash).len(), told(cx)), (1, before + 2));
+}
+
+/// A message that already has a UID, as synced mail does.
+fn summary(uid: u32, subject: &str) -> MessageSummary {
+    MessageSummary {
+        uid: Uid::new(uid).unwrap(),
+        flags: Flags::default(),
+        envelope: Envelope {
+            subject: Some(subject.into()),
+            message_id: Some(format!("{uid}.{}@example.org", subject.len())),
+            ..Envelope::default()
+        },
+        modseq: None,
+    }
+}
+
+/// The demo inbox with two messages in Trash, which is shown.
+async fn open_trash(cx: &mut TestAppContext) -> (Opened, MailboxId) {
+    let opened = open_with(cx, |store| {
+        let account = app::demo::seed(store, GENERATED).unwrap();
+        let (trash, _) = store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Trash))
+            .unwrap();
+        let binned = [1, 2].map(|uid| summary(uid, &format!("Binned {uid}")));
+        store.add_messages(trash, &binned).unwrap();
+    })
+    .await;
+    let trash = mailbox(cx, &opened.inbox, MailboxRole::Trash);
+    ask(cx, opened.window, "Go to Trash");
+    (opened, trash)
 }
 
 #[gpui_kit::test]
@@ -790,7 +993,7 @@ fn sidebar_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Strin
 }
 
 #[gpui_kit::test]
-async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_in_order(
+async fn the_sidebar_lists_compose_the_folders_with_snoozed_and_scheduled_and_settings_in_order(
     cx: &mut TestAppContext,
 ) {
     let Opened { window, .. } = &open_inbox(cx).await;
@@ -800,13 +1003,12 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
         [
             "Inbox, 12 unread",
             "Snoozed",
+            "Scheduled",
             "Sent",
             "Drafts",
             "Archive",
             "Junk",
             "Trash",
-            "demo1@example.org",
-            "Scheduled",
             "Settings",
         ]
     );
@@ -823,6 +1025,56 @@ async fn the_sidebar_lists_compose_the_folders_accounts_scheduled_and_settings_i
     assert!(
         compose.bottom() <= first.top(),
         "Compose {compose:?} above {first:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_account_menu_names_each_account_and_shows_the_inbox_of_the_one_picked(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_two_accounts(cx).await;
+    let second = account_mailbox(cx, inbox, 1, MailboxRole::Inbox);
+    click(cx, *window, "account");
+    let items = menu_items(cx, *window);
+    let trouble = cx.update(|cx| {
+        let accounts = inbox.read(cx).mail().read(cx).accounts();
+        accounts[0].status_line().expect("a demo account can't sync")
+    });
+    press(cx, *window, "down");
+    press(cx, *window, "down");
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let shown = cx.update(|cx| inbox.read(cx).current_mailbox());
+    assert_eq!(
+        items,
+        [
+            format!("Ada Lovelace, demo1@example.org, {trouble}"),
+            format!("Ada Lovelace, demo2@example.org, {trouble}"),
+            "Add account".to_owned(),
+        ]
+    );
+    assert_eq!(shown, Some(second));
+}
+
+#[gpui_kit::test]
+async fn the_unread_dot_sits_before_the_avatar(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let (dot, text) = cx
+        .update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            let first = |id: &'static str| window.find_all(id)[0].bounds();
+            (first("unread-dot"), first("message-text"))
+        })
+        .unwrap();
+    assert!(dot.right() <= text.left() - px(32.), "dot {dot:?}, text {text:?}");
+}
+
+#[gpui_kit::test]
+async fn an_empty_mailbox_shows_no_toolbar_for_mail_it_does_not_hold(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    let with_mail = is_shown(cx, *window, "reader-toolbar");
+    ask(cx, *window, "Go to Archive");
+    assert_eq!(
+        (with_mail, is_shown(cx, *window, "reader-toolbar")),
+        (true, false)
     );
 }
 
