@@ -739,6 +739,10 @@ impl Compose {
         }
     }
 
+    pub fn draft_id(&self) -> u64 {
+        self.draft.id
+    }
+
     /// The original this draft answers or forwards.
     pub fn answers(&self) -> Option<MessageId> {
         self.draft.answers.map(|(message, _)| message)

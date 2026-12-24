@@ -135,7 +135,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0038_account_photo.sql"),
     include_str!("../migrations/0039_categories.sql"),
     include_str!("../migrations/0040_spare_roles.sql"),
-    include_str!("../migrations/0041_agent_log_append_only.sql"),
+    include_str!("../migrations/0041_trashed_drafts.sql"),
+    include_str!("../migrations/0042_agent_log_append_only.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

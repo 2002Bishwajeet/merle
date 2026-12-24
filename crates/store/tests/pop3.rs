@@ -5,8 +5,8 @@ mod common;
 
 use common::{account, key};
 use engine::{
-    Account, AccountId, Action, Delivery, Flags, Listed, LocalSent, MailboxId, MailboxRole, Messages, Outbox,
-    Outgoing, Protocol, Query, StoreMode, Transport, Uid, UidValidity,
+    Account, AccountId, Action, Address, Delivery, Flags, Listed, LocalDraft, LocalSent, MailboxId,
+    MailboxRole, Messages, Outbox, Outgoing, Protocol, Query, StoreMode, Transport, Uid, UidValidity,
 };
 use mail_store::{Order, Store};
 use tempfile::TempDir;
@@ -413,6 +413,43 @@ fn a_draft_of_a_pop3_account_is_saved_locally_in_place_of_its_last_version() {
             store.next_action(ACCOUNT).unwrap()
         ),
         (vec!["second".to_owned()], None)
+    );
+}
+
+#[test]
+fn undoing_a_trashed_draft_on_a_pop3_account_brings_back_it_and_its_copy() {
+    let (_dir, mut store) = open();
+    let alice = Address {
+        name: None,
+        email: "alice1@example.com".into(),
+    };
+    let mut undos = Vec::new();
+    for (draft, subject) in [(7, "lunch"), (8, "dinner")] {
+        store
+            .put_draft(&LocalDraft::new(draft, ACCOUNT, alice.clone()))
+            .unwrap();
+        let save = Action::AppendDraft {
+            draft,
+            message: raw(subject),
+            replaces: Vec::new(),
+        };
+        store.queue(ACCOUNT, &save).unwrap();
+        let copy = store.uids(mailbox(&store, MailboxRole::Drafts)).unwrap()[0].get();
+        let trashed = store.trash_drafts(ACCOUNT, &in_mailbox("Drafts", &[copy]), Some("Trash"), None);
+        undos.push(trashed.unwrap());
+    }
+    store.undo(&undos[1]).unwrap();
+    let copy = store.uids(mailbox(&store, MailboxRole::Drafts)).unwrap()[0];
+    let validity = in_mailbox("Drafts", &[]).uid_validity;
+    let linked = store.draft_saved_as(ACCOUNT, validity, copy).unwrap();
+    assert_eq!(
+        (
+            linked.map(|draft| draft.id),
+            store.draft(7).unwrap(),
+            subjects(&store, MailboxRole::Drafts),
+            subjects(&store, MailboxRole::Trash)
+        ),
+        (Some(8), None, vec!["dinner".to_owned()], vec!["lunch".to_owned()])
     );
 }
 
