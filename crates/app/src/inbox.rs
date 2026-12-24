@@ -2968,7 +2968,8 @@ impl Inbox {
         }
         self.close_compose(cx);
         let mail = self.mail.read(cx);
-        let copy = match copy {
+        // Closing the pane may have just kept newer typing in this very draft.
+        let copy = match mail.in_drafts(key).unwrap_or(copy) {
             InDrafts::Kept(draft) => {
                 self.open_compose(*draft, window, cx);
                 return;
@@ -7147,6 +7148,26 @@ mod tests {
             let compose = demo.inbox.read(cx).compose()?;
             Some(compose.read(cx).draft(cx).id)
         })
+    }
+
+    #[gpui_kit::test]
+    async fn opening_the_draft_being_written_again_keeps_the_latest_typing(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let draft = saved_draft(&demo, cx);
+        open_from_drafts(&demo, cx);
+        cx.update_window(demo.window, |_, window, cx| window.input("ada@example.org", cx))
+            .unwrap();
+        demo.run(cx, &|inbox, window, cx| inbox.edit_draft(&EditDraft, window, cx));
+        let (id, to) = cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose().unwrap();
+            let shown = compose.read(cx).draft(cx);
+            (
+                shown.id,
+                shown.to.into_iter().map(|to| to.email).collect::<Vec<_>>(),
+            )
+        });
+        let typed = vec!["grace@example.org".to_owned(), "ada@example.org".to_owned()];
+        assert_eq!((id, to), (draft.id, typed));
     }
 
     fn in_an_hour() -> SystemTime {
