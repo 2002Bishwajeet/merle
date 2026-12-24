@@ -1909,6 +1909,8 @@ impl Inbox {
         Some((mailbox.account, messages))
     }
 
+    /// Queues `action`. Moving messages from Drafts to Trash takes the drafts they are the saves of
+    /// along, except the one in the compose pane.
     fn queue(
         &mut self,
         account: AccountId,
@@ -1916,7 +1918,26 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Undo> {
-        let queued = self.mail.update(cx, |mail, cx| mail.queue(account, action, cx));
+        let named = |name: &str| {
+            let mut of_account = self.mailboxes.iter().filter(|mailbox| mailbox.account == account);
+            of_account
+                .find(|mailbox| mailbox.name == name)
+                .map(|mailbox| mailbox.id)
+        };
+        let trashed = match action {
+            MailAction::Move { messages, to } if named(to).is_some_and(|to| self.is_trash(to)) => {
+                Some((messages, Some(to.as_str())))
+            }
+            MailAction::Trash { messages } => Some((messages, None)),
+            _ => None,
+        };
+        let from_drafts = trashed
+            .filter(|(messages, _)| named(&messages.mailbox).is_some_and(|mailbox| self.in_drafts(mailbox)));
+        let open = self.compose.as_ref().map(|open| open.read(cx).draft_id());
+        let queued = self.mail.update(cx, |mail, cx| match from_drafts {
+            Some((messages, trash)) => mail.trash_drafts(account, messages, trash, open, cx),
+            None => mail.queue(account, action, cx),
+        });
         queued
             .inspect_err(|error| window.push_notification(format!("That didn't work: {error}"), cx))
             .ok()
@@ -5701,6 +5722,159 @@ mod tests {
             ),
             (Some(41), vec![(41, vec![saved(1)])], true, true)
         );
+    }
+
+    /// Drafts shown and its one draft selected: the draft kept as `id`, answering the first message
+    /// in the Inbox.
+    async fn a_reply_in_drafts(cx: &mut TestAppContext, id: u64) -> (Demo, MailKey, MessageId) {
+        let demo = Demo::open(cx, 1).await;
+        let [inbox, drafts] = [MailboxRole::Inbox, MailboxRole::Drafts].map(|role| demo.mailbox(cx, role));
+        let (original, answered) = demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            let uid = *store.uids(inbox).unwrap().first().unwrap();
+            let answered = store.message_at(inbox, uid).unwrap().unwrap().id;
+            store
+                .save_body(
+                    answered,
+                    b"From: grace@example.org\r\nSubject: Notes\r\n\r\nHello.\r\n",
+                )
+                .unwrap();
+            let kept = engine::LocalDraft {
+                answers: Some((answered, Answer::Reply)),
+                ..kept_draft(id, account, "Re: Notes")
+            };
+            store.put_draft(&kept).unwrap();
+            let envelope = engine::Envelope {
+                subject: Some("Re: Notes".into()),
+                message_id: Some("reply@example.org".into()),
+                date: Some(SystemTime::now()),
+                ..engine::Envelope::default()
+            };
+            let copy = crate::mail::tests::summary(1, envelope);
+            store.add_messages(drafts, &[copy]).unwrap();
+            let mailboxes = store.mailboxes(account).unwrap();
+            let (_, mailbox) = mailboxes.into_iter().find(|(id, _)| *id == drafts).unwrap();
+            let saved = engine::SavedDraft {
+                uid_validity: mailbox.sync.unwrap().uid_validity,
+                uid: Uid::new(1).unwrap(),
+            };
+            store.draft_saved(account, 0, id, &[saved]).unwrap();
+            store.draft_queued_for_server(&kept).unwrap();
+            mail.reload(cx);
+            let original = MailKey {
+                account,
+                mailbox: inbox,
+                uid,
+            };
+            (original, answered)
+        });
+        cx.run_until_parked();
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.select(Place::Mailbox(drafts), window, cx);
+        });
+        demo.run(cx, &select_first);
+        (demo, original, answered)
+    }
+
+    /// The draft in the compose pane once the message at `key` is answered.
+    fn answered_with(demo: &Demo, cx: &mut TestAppContext, key: MailKey) -> Option<u64> {
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.open_message(key, window, cx);
+            inbox.answer(Answer::Reply, window, cx);
+        });
+        cx.update(|cx| {
+            let compose = demo.inbox.read(cx).compose()?;
+            Some(compose.read(cx).draft_id())
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_a_draft_from_drafts_starts_the_next_answer_afresh_until_undone(
+        cx: &mut TestAppContext,
+    ) {
+        let mut answers = Vec::new();
+        for undone in [false, true] {
+            let (demo, original, _) = a_reply_in_drafts(cx, 41).await;
+            demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+            if undone {
+                demo.run(cx, &|inbox, window, cx| inbox.undo_last(&UndoLast, window, cx));
+            }
+            let held = demo.held(cx, [MailboxRole::Drafts, MailboxRole::Trash]);
+            let answer = answered_with(&demo, cx, original);
+            answers.push((held, answer.is_some(), answer == Some(41)));
+        }
+        assert_eq!(answers, [([0, 1], true, false), ([1, 0], true, true)]);
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_a_draft_takes_it_along_whatever_the_folders_are_marked(cx: &mut TestAppContext) {
+        let folders = [
+            ("no Trash", MailboxRole::Trash, None),
+            ("an unmarked Trash", MailboxRole::Trash, Some(None)),
+            (
+                "a second Drafts",
+                MailboxRole::Drafts,
+                Some(Some(MailboxRole::Drafts)),
+            ),
+        ];
+        for (case, role, spare_role) in folders {
+            let (demo, original, _) = a_reply_in_drafts(cx, 41).await;
+            let folder = demo.mailbox(cx, role);
+            demo.mail.update(cx, |mail, cx| {
+                let account = mail.accounts()[0].account.id;
+                let store = mail.store_mut();
+                match spare_role {
+                    None => store.remove_mailbox(folder).unwrap(),
+                    Some(spare_role) => {
+                        let stored = store.mailboxes(account).unwrap();
+                        let (_, stored) = stored.into_iter().find(|(id, _)| *id == folder).unwrap();
+                        let marked = engine::Mailbox {
+                            role: None,
+                            spare_role,
+                            ..stored
+                        };
+                        store.save_mailbox(account, &marked).unwrap();
+                    }
+                }
+                cx.emit(MailEvent::Changed);
+            });
+            cx.run_until_parked();
+            demo.run(cx, &select_first);
+            demo.run(cx, &|inbox, window, cx| inbox.delete(&Delete, window, cx));
+            let queued = cx.update(|cx| {
+                let mail = demo.mail.read(cx);
+                let account = mail.accounts()[0].account.id;
+                mail.store().next_action(account).unwrap().is_some()
+            });
+            let answer = answered_with(&demo, cx, original);
+            assert_eq!(
+                (queued, answer.is_some(), answer == Some(41)),
+                (true, true, false),
+                "{case}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_the_copy_of_the_draft_open_in_compose_keeps_the_draft(cx: &mut TestAppContext) {
+        let (demo, _, answered) = a_reply_in_drafts(cx, 41).await;
+        demo.run(cx, &|inbox, window, cx| {
+            let account = inbox.mail.read(cx).accounts()[0].account.id;
+            let kept = inbox
+                .mail
+                .read(cx)
+                .draft_for(account, Some((answered, Answer::Reply)));
+            inbox.open_compose(kept.unwrap(), window, cx);
+            let row = inbox.selected(cx).unwrap();
+            inbox.on_row_button(RowButton::Delete, row, window, cx);
+        });
+        let held = demo.held(cx, [MailboxRole::Drafts, MailboxRole::Trash]);
+        let kept = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            store.draft(41).unwrap().is_some()
+        });
+        assert_eq!((held, kept), ([0, 1], true));
     }
 
     #[gpui_kit::test]
