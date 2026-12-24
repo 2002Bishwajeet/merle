@@ -7,3 +7,6 @@ time	run	lane	peak	command
 2026-12-22T14:01:37+01:00	2026-12-23T07:20:00+01:00 before-lean-builds	agent/2002Bishwajeet/400-never-load-remote-content-in-a-decrypted	6148M	bash .harness/verify.sh
 2026-12-23T18:10:23+05:30	2026-12-24T01:30:46+05:30	496	5M	scripts/harness/serial.sh cargo clippy -p mail-store --all-targets --features testing -- -D warnings	20261222T181911-3724036	1013488103
 2026-12-23T21:14:54+05:30	2026-12-24T01:30:46+05:30	wt	5672M	bash -c cargo build --workspace --all-targets	20261222T181911-3724036	1013488103
+2026-12-24T14:03:49+05:30	2026-12-24T20:43:34+05:30	base	6144M	bash -c cargo nextest run --workspace --no-fail-fast -E 'test(=mail::tests::a_draft_kept_but_not_queued_for_the_server_is_saved_there_after_a_restart)'	20261224T124334-3385199	1013488103
+2026-12-24T16:47:16+05:30	2026-12-24T20:43:34+05:30	base	6144M	bash -c cargo nextest run --workspace --no-fail-fast -E 'test(=driver::tests::the_pointer_refuses_a_disabled_element_until_it_is_enabled)'	20261224T124334-3385199	1013488103
+2026-12-24T17:41:13+05:30	2026-12-24T20:43:34+05:30	543	6144M	bash -c cargo nextest run --workspace --no-fail-fast -E 'test(=server_search_widens_local_results_with_body_matches)'	20261224T124334-3385199	1013488103
