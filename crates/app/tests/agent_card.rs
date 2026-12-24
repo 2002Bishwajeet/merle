@@ -10,7 +10,8 @@ use app::{ApproveAgentSend, Inbox, Mail, NewMessage, OpenSettings, Profile};
 use engine::{AccountId, Address, LocalDraft};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent,
+    TestAppContext, WindowBounds, WindowOptions, point,
 };
 use mail_store::{AgentSend, AgentSendState, Store};
 
@@ -91,6 +92,13 @@ fn notes(account: AccountId, from: Address, text: String) -> LocalDraft {
 }
 
 async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
+    open_card_with(cx, |account, from| notes(account, from, text)).await
+}
+
+async fn open_card_with(
+    cx: &mut TestAppContext,
+    draft: impl FnOnce(AccountId, Address) -> LocalDraft,
+) -> Card {
     cx.update(|cx| {
         gpui_kit::init(cx);
         app::init(cx);
@@ -106,7 +114,7 @@ async fn open_card(cx: &mut TestAppContext, text: String) -> Card {
         .identities
         .default_identity()
         .address();
-    let mut draft = notes(account, from, text);
+    let mut draft = draft(account, from);
     let send = store
         .ask_to_send(&mut draft, "claude-code", SystemTime::now())
         .unwrap()
@@ -202,6 +210,94 @@ async fn a_long_text_cannot_be_approved_before_its_end_is_shown(cx: &mut TestApp
     let disabled = card.approve_is_disabled(cx);
     card.press_approve(cx);
     assert_eq!((disabled, card.state(cx)), (true, Some(AgentSendState::Pending)));
+}
+
+#[gpui_kit::test]
+async fn a_long_html_can_be_approved_only_once_scrolled_to_its_end(cx: &mut TestAppContext) {
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: "<p>A line of the agent's text.</p>".repeat(200),
+        ..notes(account, from, "A line of the agent's text.\n".repeat(200))
+    })
+    .await;
+    let disabled = card.approve_is_disabled(cx);
+    card.press_approve(cx);
+    let early = card.state(cx);
+    cx.update_window(card.window, |_, window, cx| {
+        let position = window.find(("message-body", card.send)).bounds().center();
+        let scroll = ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -10_000.)),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+    })
+    .unwrap();
+    card.render(cx);
+    let at_end = card.approve_is_disabled(cx);
+    card.press_approve(cx);
+    assert_eq!(
+        (disabled, early, at_end, card.state(cx)),
+        (
+            true,
+            Some(AgentSendState::Pending),
+            false,
+            Some(AgentSendState::Approved)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn html_cut_off_at_the_side_is_approved_only_from_its_plain_text(cx: &mut TestAppContext) {
+    let columns = "<td>x</td>".repeat(400);
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: format!("<table><tr>{columns}</tr></table>"),
+        ..notes(account, from, "x ".repeat(400))
+    })
+    .await;
+    let told = |cx: &mut TestAppContext| {
+        cx.update_window(card.window, |_, window, _| {
+            window.try_find("agent-send-clipped").is_some()
+        })
+        .unwrap()
+    };
+    let html = (told(cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    let early = card.state(cx);
+    cx.update_window(card.window, |_, window, cx| {
+        window.within("agent-send-parts").click(1usize, cx);
+    })
+    .unwrap();
+    card.render(cx);
+    let plain_text = (told(cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    assert_eq!(
+        (html, early, plain_text, card.state(cx)),
+        (
+            (true, true),
+            Some(AgentSendState::Pending),
+            (false, false),
+            Some(AgentSendState::Approved)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn a_long_line_of_code_wraps_on_the_card(cx: &mut TestAppContext) {
+    let line = format!("Totals attached.{}the rest", " ".repeat(300));
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: format!("<pre>{line}</pre>"),
+        ..notes(account, from, line.clone())
+    })
+    .await;
+    let disabled = card.approve_is_disabled(cx);
+    card.press_approve(cx);
+    assert_eq!(
+        (disabled, card.state(cx)),
+        (false, Some(AgentSendState::Approved))
+    );
 }
 
 #[gpui_kit::test]

@@ -353,6 +353,7 @@ mod tests {
             plain: true,
             quoted: String::new(),
             quoted_html: String::new(),
+            written_html: String::new(),
             inline: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),

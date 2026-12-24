@@ -149,6 +149,8 @@ impl Store {
         } else if !owned(&tx, draft.id)? {
             return Ok(false);
         }
+        // An agent names its images itself, so a new version may give an old name new bytes.
+        tx.execute("DELETE FROM draft_images WHERE draft_id = ?1", [draft.id])?;
         write_draft(&tx, draft)?;
         tx.execute(
             "INSERT OR REPLACE INTO agent_drafts (draft, account_id, client, message_id) VALUES (?1, ?2, ?3, ?4)",

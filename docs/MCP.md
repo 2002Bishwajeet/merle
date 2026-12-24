@@ -90,6 +90,31 @@ its name, type, size and a thumbnail of each image, read from the files the mess
 from. The log records each attachment's name and type and the length of its base64, never the
 data.
 
+`create_draft`, `revise_draft` and `send_email` take `format`: `text` (the default) sends `body`
+as plain text, and `markdown` sends it as HTML with a plain-text part made from the same
+Markdown. Instead of `body` they take `html`, a small subset: headings, paragraphs, lists,
+tables, links, bold, italic, code, blockquotes and images by `cid:`, with `style` kept only for
+alignment and emphasis: no colours, sizes or offsets, so no style can hide text from the
+approval card. Both are sanitised with an allowlist (ammonia): scripts, forms, frames, event
+handlers, remote images (so tracking pixels), other styles and links that are not web or mail
+addresses are removed, and a link whose text isn't its address is followed by the address. The
+HTML goes out as multipart/alternative with a plain-text part made from it, and a reply quotes
+the original below in both, cleaned and with its inline images as the app's own replies quote
+it. `revise_draft` reads a new `body` as its `format` says (`text` when left out). An attachment
+with a `content_id` (a PNG, JPEG, GIF or WebP) is shown inline where the HTML or Markdown names
+it as `cid:<content_id>`; it goes through the attachment checks above and counts toward the 10
+files and 20 MB, and one the body doesn't show is refused. The approval card shows the HTML as
+it is sent, laid out by the reader's renderer, with the plain-text part on a second tab. An
+image's `alt` text is listed at the top of the card, and shown in place of an image the message
+doesn't hold. Approve waits until that HTML is laid out and shown to its end. Long lines of code
+wrap there. HTML still wider than the card, such as a table of many columns or a large image, is
+cut off at its side: the card says so, and is approved from the plain-text tab. The log records
+`html` as its length, as it does `body`.
+
+A draft written as Markdown or HTML opens in the compose pane as its plain-text part, and goes
+out with the agent's HTML and inline images as long as that text is unchanged. Changing it drops
+them, and the pane says so.
+
 `create_draft`, `revise_draft` and `send_email` take `sign` and `encrypt` booleans. Merle signs
 with the user's key for the account's address and encrypts to that key and to the keys the user
 kept for every To and Cc recipient (a key found online counts once the user accepted it). The
