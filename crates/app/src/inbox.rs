@@ -680,17 +680,12 @@ impl Inbox {
                 _ => None,
             };
             let collapsing = gone.is_some();
-            // At the very top, new mail shows; anywhere below, the rows drawn stay put.
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
             let drawn = (unchanged && offset.y < px(0.)).then(|| {
-                let first = std::iter::successors(Some(height), |&bottom| Some(bottom + height))
-                    .take_while(|&bottom| bottom <= -offset.y)
-                    .count();
-                let under = std::iter::successors(Some(px(0.)), |&top| Some(top + height))
-                    .take_while(|&top| top <= scroll.bounds().size.height)
-                    .count();
+                let first = whole_rows(height, -offset.y);
+                let under = whole_rows(height, scroll.bounds().size.height) + 1;
                 let rows: Vec<_> = (first..first + under)
                     .map(|row| list.delegate_mut().row(row, cx).cloned())
                     .collect();
@@ -4435,11 +4430,19 @@ fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow,
     };
     let kept = thread_list::found(message);
     let age = |row: &ThreadRow| Reverse((row.date, row.message.0));
-    let at = match rows.is_sorted_by_key(age) {
-        true => rows.partition_point(|row| age(row) < age(&kept)),
-        false => index.min(rows.len()),
+    let at = if rows.is_sorted_by_key(age) {
+        rows.partition_point(|row| age(row) < age(&kept))
+    } else {
+        index.min(rows.len())
     };
     rows.insert(at, kept);
+}
+
+/// How many rows of `height` fit whole in `span`.
+fn whole_rows(height: Pixels, span: Pixels) -> usize {
+    std::iter::successors(Some(height), |&bottom| Some(bottom + height))
+        .take_while(|&bottom| bottom <= span)
+        .count()
 }
 
 /// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
@@ -4477,9 +4480,7 @@ mod tests {
             (
                 gained(&[Some(7), Some(8)]),
                 gained(&[Some(3), Some(4)]),
-                // The top row got a reply and moved up; the rest stayed.
                 gained(&[Some(0), Some(6), Some(7)]),
-                // The top row left the list; the rest slide up into its place.
                 gained(&[None, Some(5), Some(6)]),
                 gained(&[None, None]),
             ),

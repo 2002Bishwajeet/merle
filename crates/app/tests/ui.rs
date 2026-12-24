@@ -1542,7 +1542,6 @@ async fn an_unread_search_left_open_lists_no_more_than_it_finds_as_unread_mail_a
             store.add_messages(inbox, &unread(arriving)).unwrap();
         });
     }
-    // The selected row, no longer among the newest, is kept beyond the cap.
     assert_eq!(row_count(cx, &opened.inbox), SEARCH_RESULTS + 1);
 }
 
