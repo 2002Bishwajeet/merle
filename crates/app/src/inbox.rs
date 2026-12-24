@@ -1991,8 +1991,7 @@ impl Inbox {
         let Some(last) = self.last_undo.take() else {
             return;
         };
-        self.send_window = None;
-        dismiss_undo_toast(window, cx);
+        self.forget_undo(window, cx);
         let undone = match last {
             Undoable::Change(undos) => self.mail.update(cx, |mail, cx| {
                 let undone = undos.iter().map(|undo| mail.undo(undo, cx));
