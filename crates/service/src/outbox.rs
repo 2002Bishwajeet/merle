@@ -1,6 +1,6 @@
 //! The outbox: sends the drafts handed over to be sent, once each.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -68,7 +68,11 @@ pub(crate) async fn send_drafts(
         }
         let answers: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
         let outcomes = match &mut store {
-            Some(store) => sender.round(store, (database, key), login, submission).await,
+            Some(store) => {
+                sender
+                    .round(store, (database, key), login, submission, reports)
+                    .await
+            }
             None => Vec::new(),
         };
         for answer in answers {
@@ -103,7 +107,7 @@ pub async fn wait_for_rounds(rounds: Vec<oneshot::Receiver<()>>, limit: Duration
 
 #[derive(Default)]
 pub(crate) struct Sender {
-    /// Drafts handed over that went out or wait to, whose recipients are counted already.
+    /// Drafts handed over that wait to go out, whose recipients are counted already.
     waiting: HashMap<u64, Waiting>,
     /// Sent mail whose copy in Sent is still due.
     sent_copies: Vec<Outbox>,
@@ -136,35 +140,57 @@ impl Sender {
     pub(crate) async fn round(
         &mut self,
         store: &mut Store,
-        (database, key): (&Path, &Key),
+        opened_from: (&Path, &Key),
         login: &Login,
         submission: &Submission,
+        reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
         let account = submission.account.id;
-        let mut uncertain: Vec<_> = store
+        let mut outcomes: Vec<_> = store
             .uncertain_drafts(account)
             .unwrap_or_default()
             .into_iter()
             .map(|draft| (draft.id, maybe_sent(store, draft)))
             .collect();
-        let drafts = store
-            .take_drafts_due(account, SystemTime::now())
+        let due = store
+            .any_draft_due(account, SystemTime::now())
             .unwrap_or_default();
-        if drafts.is_empty() && self.sent_copies.is_empty() {
-            return uncertain;
+        if due || !self.sent_copies.is_empty() {
+            outcomes.extend(
+                self.send_due(store, opened_from, login, submission, reports)
+                    .await,
+            );
         }
-        let handed_over: HashSet<u64> = drafts.iter().map(|draft| draft.id).collect();
-        let reached = match submission.account.protocol {
+        self.forget_settled(store, account);
+        outcomes
+    }
+
+    /// Takes the drafts due only once the server answered or didn't, so that until then they can
+    /// be taken back, and lets go of those that didn't go out.
+    async fn send_due(
+        &mut self,
+        store: &mut Store,
+        (database, key): (&Path, &Key),
+        login: &Login,
+        submission: &Submission,
+        reports: &UnboundedSender<Report>,
+    ) -> Vec<(u64, Sending)> {
+        let account = submission.account.id;
+        let connected = match submission.account.protocol {
             Protocol::Imap => login.connect().await.map(Some),
             Protocol::Pop3 { .. } => login.reach_pop3().await.map(|()| None),
         };
-        let outcomes = match reached {
+        self.forget_settled(store, account);
+        let drafts = store
+            .take_drafts_due(account, SystemTime::now())
+            .unwrap_or_default();
+        let outcomes = match connected {
             Err(error @ Error::Auth(_)) => failed_all(store, drafts, &error),
             Err(_) => self.wait(store, submission, drafts),
             Ok(imap) => match (submission.connect)(&submission.account.smtp, &login.credential) {
                 Ok(mut smtp) => match imap {
                     Some(mut imap) => {
-                        self.deliver(store, submission, &mut imap, &mut smtp, drafts)
+                        self.deliver(store, submission, &mut imap, &mut smtp, drafts, reports)
                             .await
                     }
                     None => {
@@ -173,21 +199,27 @@ impl Sender {
                             key,
                             account,
                         };
-                        self.deliver(store, submission, &mut here, &mut smtp, drafts)
+                        self.deliver(store, submission, &mut here, &mut smtp, drafts, reports)
                             .await
                     }
                 },
                 Err(error) => failed_all(store, drafts, &error),
             },
         };
-        self.waiting.retain(|draft, _| {
-            handed_over.contains(draft)
-                && !outcomes
-                    .iter()
-                    .any(|(id, outcome)| id == draft && *outcome != Sending::Waiting)
-        });
-        uncertain.extend(outcomes);
-        uncertain
+        if let Err(error) = store.leave_waiting(account) {
+            log::warn!("mail still waiting can't be taken back: {error}");
+        }
+        outcomes
+    }
+
+    /// Forgets the messages built for drafts that are gone or were taken back, so one edited and
+    /// sent again goes out as it is now.
+    fn forget_settled(&mut self, store: &Store, account: AccountId) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let kept = store.drafts_taken_before(account).unwrap_or_default();
+        self.waiting.retain(|draft, _| kept.contains(draft));
     }
 
     /// Keeps `drafts` waiting while the server can't be reached, counting their recipients.
@@ -221,7 +253,11 @@ impl Sender {
         sent_mailbox: &mut impl SentMailbox,
         smtp: &mut impl Transport,
         drafts: Vec<LocalDraft>,
+        reports: &UnboundedSender<Report>,
     ) -> Vec<(u64, Sending)> {
+        if !drafts.is_empty() {
+            drop(reports.send(Report::Delivering));
+        }
         for copies in &mut self.sent_copies {
             drop(copies.flush(sent_mailbox, smtp).await);
         }

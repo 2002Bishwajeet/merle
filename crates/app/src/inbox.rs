@@ -41,7 +41,7 @@ use gpui_kit::{
     canvas, div, list, point, prelude::FluentBuilder as _, svg, uniform_list,
 };
 use jiff::tz::TimeZone;
-use mail_store::{AgentSend, FormerCategory, Order, Store, StoredMessage, ThreadRow};
+use mail_store::{AgentSend, Departure, FormerCategory, Order, Store, StoredMessage, ThreadRow};
 
 use crate::account_menu::account_button;
 use crate::account_page::{AccountPage, AccountPageEvent, Purpose};
@@ -66,7 +66,7 @@ use crate::reader::{
 };
 use crate::settings::{self, Area, CloseSettings, SettingsEvent, SettingsScreen};
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::thread_list::{self, Dragged, Empty, RowButton, Rows, ThreadList};
+use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
 use crate::{dates, keys, labels};
 
@@ -1561,9 +1561,7 @@ impl Inbox {
             }
             MailEvent::Sent => {
                 push_status(window, "Sent", cx);
-                if self.listing == Listing::Scheduled {
-                    self.refresh(window, cx);
-                }
+                self.refresh_scheduled(window, cx);
             }
             MailEvent::Inbox(_) => {}
         }
@@ -2171,6 +2169,7 @@ impl Inbox {
                     this.last_undo = None;
                     let sending = this.mail.read(cx).is_sending(sent.draft);
                     push_status(window, if sending { "Sending" } else { QUEUED }, cx);
+                    this.refresh_scheduled(window, cx);
                 }
             })
             .ok();
@@ -2891,9 +2890,16 @@ impl Inbox {
         }
     }
 
-    /// The draft selected in the list: the scheduled message, with when it goes, or the draft only
-    /// this computer has, with when it was saved.
-    fn selected_draft<'a>(&self, cx: &'a App) -> Option<&'a (LocalDraft, SystemTime)> {
+    /// Lists Scheduled again, if it is shown.
+    fn refresh_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.refresh(window, cx);
+        }
+    }
+
+    /// The draft selected in the list: a message handed over to be sent, or one only this computer
+    /// has.
+    fn selected_draft<'a>(&self, cx: &'a App) -> Option<(&'a LocalDraft, DraftState)> {
         let list = self.list.read(cx).delegate();
         list.draft(list.cursor()?)
     }
@@ -2931,9 +2937,14 @@ impl Inbox {
                 self.open_compose(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
             }
-            Ok(None) => window.push_notification("It's already on its way.", cx),
+            Ok(None) => self.already_on_its_way(window, cx),
             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
         }
+    }
+
+    fn already_on_its_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification("It's already on its way.", cx);
+        self.refresh_scheduled(window, cx);
     }
 
     /// Deletes the selected draft, after asking: a scheduled one is then never sent.
@@ -2978,7 +2989,7 @@ impl Inbox {
                                 this.forget_undo(window, cx);
                                 this.refresh(window, cx);
                             }
-                            Ok(false) => window.push_notification("It's already on its way.", cx),
+                            Ok(false) => this.already_on_its_way(window, cx),
                             Err(error) => window.push_notification(format!("That didn't work: {error}"), cx),
                         }
                     })
@@ -4386,18 +4397,22 @@ impl Inbox {
     }
 
     /// The draft selected in Scheduled, or kept only here in Drafts: who it goes to, when or why
-    /// it is only here, and its text, to edit or delete.
+    /// it is only here, and its text, to edit or delete unless it is on its way.
     fn render_draft(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((draft, at)) = self.selected_draft(cx) else {
+        let Some((draft, state)) = self.selected_draft(cx) else {
             return EmptyState::quiet(reader::KEY_HINT).into_any_element();
         };
-        let ((id, edit_id, delete_id), edit, note) = match self.listing {
-            Listing::Scheduled => (
+        let ((id, edit_id, delete_id), edit, note) = match state {
+            DraftState::Goes(departure) => (
                 ("scheduled", "edit-scheduled", "delete-scheduled"),
                 "Edit",
-                format!("Sends {}", dates::when(*at, SystemTime::now(), &self.zone)),
+                match departure {
+                    Departure::At(at) => format!("Sends {}", dates::when(at, SystemTime::now(), &self.zone)),
+                    Departure::WhenOnline => "Goes out once the server is reachable".to_owned(),
+                    Departure::OnItsWay => "On its way, so it can no longer be edited or deleted".to_owned(),
+                },
             ),
-            _ => (
+            DraftState::KeptHere(_) => (
                 ("kept-here-draft", "edit-kept-here", "delete-kept-here"),
                 "Edit draft",
                 "Only on this computer: a draft to be encrypted isn't saved to the server".to_owned(),
@@ -4428,9 +4443,15 @@ impl Inbox {
                     .text_role(TextRole::Chrome)
                     .text_color(theme.muted_foreground)
                     .child(format!("To {to}"))
-                    .child(note),
+                    .child(
+                        div()
+                            .id("draft-note")
+                            .test_support()
+                            .aria_label(note.clone())
+                            .child(note),
+                    ),
             )
-            .child(
+            .children((state != DraftState::Goes(Departure::OnItsWay)).then(|| {
                 h_flex()
                     .gap(space.sm)
                     .child(
@@ -4454,8 +4475,8 @@ impl Inbox {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_selected_draft(window, cx)),
                             ),
-                    ),
-            )
+                    )
+            }))
             .child(div().text_role(TextRole::Reader).child(draft.text.clone()))
             .test_support()
             .into_any_element()
@@ -6962,7 +6983,7 @@ mod tests {
             .collect()
     }
 
-    fn click(demo: &Demo, cx: &mut TestAppContext, id: &'static str) {
+    fn click(demo: &Demo, cx: &mut TestAppContext, id: impl Into<ElementId>) {
         cx.update_window(demo.window, |_, window, cx| {
             window.render_frame(cx);
             window.click(id, cx);
@@ -7968,6 +7989,151 @@ mod tests {
             compose.read(cx).draft(cx).id
         });
         assert_eq!((scheduled, after_edit, editing), (1, 0, draft.id));
+    }
+
+    /// Leaves draft `id` waiting for the server, as a send round that couldn't reach it does.
+    fn waiting_for_the_server(demo: &Demo, cx: &mut TestAppContext, id: u64) {
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            let store = mail.store_mut();
+            store
+                .put_draft(&kept_draft(id, account, "Lunch on Friday"))
+                .unwrap();
+            store.hand_over(id, None).unwrap();
+            store.take_drafts_due(account, SystemTime::now()).unwrap();
+            store.leave_waiting(account).unwrap();
+            cx.emit(MailEvent::Changed);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The labels of what `ids` name, where they show.
+    fn labels_of<const N: usize>(
+        demo: &Demo,
+        cx: &mut TestAppContext,
+        ids: [ElementId; N],
+    ) -> [Option<String>; N] {
+        cx.update_window(demo.window, |_, window, cx| {
+            window.render_frame(cx);
+            ids.map(|id| Some(window.try_find(id)?.label()?.to_owned()))
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn mail_waiting_for_the_server_is_listed_in_scheduled_until_it_is_sent(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        waiting_for_the_server(&demo, cx, 41);
+        let sidebar_row = ElementId::NamedChild(std::sync::Arc::new("local/Scheduled".into()), "0-0".into());
+        click(&demo, cx, sidebar_row);
+        demo.run(cx, &select_first);
+        let [row, departure] = labels_of(&demo, cx, [("scheduled", 41_u64).into(), "draft-note".into()]);
+        demo.mail.update(cx, |mail, cx| {
+            mail.store_mut().remove_draft(41).unwrap();
+            cx.emit(MailEvent::Sent);
+        });
+        cx.run_until_parked();
+        let left = cx.update(|cx| demo.inbox.read(cx).row_count(cx));
+        assert!(
+            row.as_deref().is_some_and(|row| row.ends_with("When online")),
+            "{row:?}"
+        );
+        assert_eq!(
+            (departure.as_deref(), left),
+            (Some("Goes out once the server is reachable"), 0)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn waiting_mail_is_edited_or_deleted_from_scheduled(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        waiting_for_the_server(&demo, cx, 41);
+        waiting_for_the_server(&demo, cx, 42);
+        open_local(&demo, cx, LocalView::Scheduled);
+        click(&demo, cx, "delete-scheduled");
+        demo.press(cx, "enter");
+        let kept = cx.update(|cx| {
+            let store = demo.mail.read(cx).store();
+            [41, 42].map(|id| store.draft(id).unwrap().is_some())
+        });
+        click(&demo, cx, "edit-scheduled");
+        let (editing, left) = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            let editing = inbox.compose().map(|compose| compose.read(cx).draft(cx).id);
+            (editing, inbox.row_count(cx))
+        });
+        assert_eq!((kept, editing, left), ([false, true], Some(42), 0));
+    }
+
+    #[gpui_kit::test]
+    async fn mail_on_its_way_says_so_in_scheduled_and_stays(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        waiting_for_the_server(&demo, cx, 41);
+        open_local(&demo, cx, LocalView::Scheduled);
+        demo.mail.update(cx, |mail, _| {
+            let account = mail.accounts()[0].account.id;
+            mail.store_mut()
+                .take_drafts_due(account, SystemTime::now())
+                .unwrap();
+        });
+        click(&demo, cx, "edit-scheduled");
+        let notices = toasts(&demo, cx);
+        let [departure, edit] = labels_of(&demo, cx, ["draft-note".into(), "edit-scheduled".into()]);
+        let (composing, listed) = cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            (inbox.compose().is_some(), inbox.row_count(cx))
+        });
+        assert_eq!(
+            (notices, departure.as_deref(), edit, composing, listed),
+            (
+                1,
+                Some("On its way, so it can no longer be edited or deleted"),
+                None,
+                false,
+                1
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn scheduled_says_mail_is_on_its_way_once_the_sender_takes_it(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        waiting_for_the_server(&demo, cx, 41);
+        open_local(&demo, cx, LocalView::Scheduled);
+        demo.mail.update(cx, |mail, cx| {
+            let account = mail.accounts()[0].account.id;
+            mail.store_mut()
+                .take_drafts_due(account, SystemTime::now())
+                .unwrap();
+            mail.receive(vec![mail_service::Report::Delivering], cx);
+        });
+        cx.run_until_parked();
+        let [note, delete] = labels_of(&demo, cx, ["draft-note".into(), "delete-scheduled".into()]);
+        assert_eq!(
+            (note.as_deref(), delete),
+            (Some("On its way, so it can no longer be edited or deleted"), None)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_scheduled_message_selected_stays_selected_when_one_above_it_goes(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        for id in 41..=43 {
+            waiting_for_the_server(&demo, cx, id);
+        }
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_local(Some(LocalView::Scheduled), window, cx);
+            inbox.list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(1)), window, cx);
+            });
+        });
+        demo.mail.update(cx, |mail, cx| {
+            mail.store_mut().remove_draft(41).unwrap();
+            cx.emit(MailEvent::Sent);
+        });
+        cx.run_until_parked();
+        let selected = cx.update(|cx| demo.inbox.read(cx).selected_draft(cx).map(|(draft, _)| draft.id));
+        assert_eq!(selected, Some(42));
     }
 
     /// Keeps a draft to Grace whose save on the server is the one message in Drafts.
