@@ -105,4 +105,4 @@ The first launch shows five etchings by Charles Meryon, one per step, each prepa
 | Seal your letters | *Le Stryge*, 1853 | Rijksmuseum, RP-P-1973-219, via Wikimedia Commons, public domain |
 | Getting your mail | *Saint-Étienne-du-Mont, Paris*, 1852 | Rijksmuseum, RP-P-1985-497, via Wikimedia Commons, public domain |
 
-The welcome credits its print in a line at the bottom left; Settings › About credits them all.
+None of the licences asks for a credit, so the pictures carry no caption; Settings › About names the artist and the museums.

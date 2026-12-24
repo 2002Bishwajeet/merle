@@ -1491,7 +1491,7 @@ async fn a_message_whose_body_is_not_downloaded_says_so_while_offline_until_it_a
 #[gpui_kit::test]
 async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
     let opened = open_with(cx, |_| {}).await;
-    let (page, button, focus, mark, title, note, credit) = cx
+    let (page, button, focus, mark, title, note) = cx
         .update_window(opened.window, |_, window, _| {
             (
                 window.find("welcome").bounds(),
@@ -1500,7 +1500,6 @@ async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
                 window.try_find("welcome-mark").is_some(),
                 window.try_find("welcome-title").is_some(),
                 window.try_find("welcome-note").is_some(),
-                window.try_find("welcome-credit").is_some(),
             )
         })
         .unwrap();
@@ -1515,23 +1514,12 @@ async fn a_profile_without_accounts_opens_the_welcome(cx: &mut TestAppContext) {
         .update_window(opened.window, |_, window, _| window.viewport_size().width)
         .unwrap();
     assert_eq!(
-        (
-            step,
-            setup,
-            button,
-            focus,
-            mark,
-            title,
-            note,
-            credit,
-            page.size.width
-        ),
+        (step, setup, button, focus, mark, title, note, page.size.width),
         (
             Some(app::onboarding::Step::Welcome),
             false,
             true,
             Some(true),
-            true,
             true,
             true,
             true,
