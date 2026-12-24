@@ -833,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recipient_with_a_contact_key_is_not_missing() {
+    fn a_recipient_with_a_contact_key_is_not_missing_and_a_usable_key_is_not_lapsed() {
         let (_dir, mut store, _) = with_key(&ann());
         let (_bob_dir, _, bob_key) = with_key(&bob());
         store
@@ -1207,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_with_only_expired_and_revoked_keys_is_treated_as_without_one() {
+    fn a_sender_with_only_expired_and_revoked_keys_is_reported_lapsed_and_sends_no_key() {
         let (_dir, mut store) = with_unusable_keys();
         let (_bob_dir, _, bob_key) = with_key(&bob());
         import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
