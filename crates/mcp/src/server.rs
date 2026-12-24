@@ -7,10 +7,13 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine::{
-    Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, LocalDraft,
-    MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
+    Acceptance, Account, AccountId, Address, AgentTool, Agents, Answer, AttachedFile, Connect, InlineImage,
+    LocalDraft, MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
 };
-use mail_mime::{AgentText, Draft, MessageReading, TransferDecoder, display_address, parse};
+use mail_mime::{
+    AgentText, Draft, MessageReading, TransferDecoder, display_address, markdown_to_html, markdown_to_text,
+    parse, sanitize_agent_html, written_text,
+};
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -27,7 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total};
+use crate::attach::{ATTACHMENTS_MAX, Attachment, Forwarded, Refused, Total, check_inline};
 use crate::attachment::{Content, FETCH_MAX, IMAGES_MAX, Kind, Refusal, TEXT_MAX_CHARS};
 use crate::fence::{FENCE, fenced, one_line};
 use crate::shared::Shared;
@@ -377,8 +380,19 @@ struct DraftArgs {
     /// The subject line. A reply's starts with "Re:" and a forward's with "Fwd:", added when
     /// missing; left out, it is the original's.
     subject: Option<String>,
-    /// The plain-text body. A reply quotes the original below it, and a forward includes it.
-    body: String,
+    /// The body, read as format says. A reply quotes the original below it, and a forward
+    /// includes it. Give body or html.
+    body: Option<String>,
+    /// How body is read: "text" (the default) goes out as plain text; "markdown" goes out as HTML
+    /// with a plain-text part made from the same Markdown.
+    #[serde(default)]
+    format: Format,
+    /// Or the body as HTML, in place of body: headings, paragraphs, lists, tables, links, bold,
+    /// italic, code, blockquotes and inline images by cid. Everything else is removed: scripts,
+    /// forms, frames, event handlers, remote images and styles beyond alignment and emphasis
+    /// (no colours or lengths). A link whose text isn't its address shows the address. It goes
+    /// out with a plain-text part made from it.
+    html: Option<String>,
     /// Id of the message this replies to, as search returns it, so it threads under it.
     in_reply_to: Option<u64>,
     /// Id of the message this forwards, as search returns it.
@@ -388,7 +402,9 @@ struct DraftArgs {
     account: Option<u64>,
     /// Files to attach, at most 10 and 20 MB in all: each either {filename, content_type,
     /// data_base64} or {from_message, index}, an attachment of a message you may read as
-    /// read_message lists it, from 0. Programs and scripts only when the user allows them.
+    /// read_message lists it, from 0. Programs and scripts only when the user allows them. A
+    /// PNG, JPEG, GIF or WebP with a content_id is shown inline where a markdown body or html
+    /// names it as cid:<content_id>, and counts toward the same limits.
     attachments: Option<Vec<Attachment>>,
     /// Sign it with OpenPGP, with the user's key for the account's address. Refused when they
     /// have none.
@@ -396,6 +412,14 @@ struct DraftArgs {
     /// Encrypt it with OpenPGP to every To and Cc recipient, whose keys the user already has.
     /// Refused, naming them, when one has none; not with Bcc.
     encrypt: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    #[default]
+    Text,
+    Markdown,
 }
 
 /// One of your drafts, by the draft or message_id create_draft or revise_draft returned.
@@ -420,8 +444,14 @@ struct ReviseArgs {
     cc: Option<Vec<String>>,
     bcc: Option<Vec<String>>,
     subject: Option<String>,
-    /// The new plain-text body, in place of the old one; a reply's quote stays below it.
+    /// The new body, read as format says, in place of the old one; a reply's quote stays below
+    /// it.
     body: Option<String>,
+    /// How body is read, as create_draft reads it: "text" when left out.
+    #[serde(default)]
+    format: Format,
+    /// Or the new body as HTML, as create_draft takes it.
+    html: Option<String>,
     /// The files in place of the draft's attachments, as create_draft takes them; [] removes
     /// them all.
     attachments: Option<Vec<Attachment>>,
@@ -903,7 +933,7 @@ impl<C: Connect> MailServer<C> {
             lists.iter().flat_map(|list| list.iter().map(String::as_str)),
         )?;
         check_subject(args.subject.as_deref().unwrap_or_default())?;
-        check_body(&args.body)?;
+        let (text, html) = written(args.body.as_deref(), args.format, args.html.as_deref())?;
         let original = match (args.in_reply_to, args.forward) {
             (Some(_), Some(_)) => return Err("Give in_reply_to or forward, not both.".into()),
             (reply, forward) => reply.or(forward),
@@ -928,17 +958,15 @@ impl<C: Connect> MailServer<C> {
                 if !visible(&store, agents.as_ref(), &message, &places) {
                     return Err(no_message(id));
                 }
-                let mut parsed = store
-                    .body(message.id)
-                    .map_err(store_failed)?
-                    .map_or_default(|raw| parse(&raw));
+                let raw = store.body(message.id).map_err(store_failed)?.unwrap_or_default();
+                let mut parsed = parse(&raw);
                 parsed.envelope = message.envelope.clone();
-                Ok((message, parsed))
+                Ok((message, raw, parsed))
             })
             .transpose()?;
         let wanted = match (&original, args.account) {
             (_, Some(id)) => Some(AccountId(id)),
-            (Some((message, _)), None) => account_of(message, &places),
+            (Some((message, ..)), None) => account_of(message, &places),
             (None, None) => None,
         };
         let account = match wanted {
@@ -948,12 +976,13 @@ impl<C: Connect> MailServer<C> {
         .ok_or("There is no such account. list_mailboxes shows them.")?;
         let forward = args.forward.is_some();
         let (mime, answers) = match &original {
-            Some((message, parsed)) if forward => (
-                Draft::forward(parsed, &account.identities.for_reply(&parsed.envelope)),
+            Some((message, raw, parsed)) if forward => (
+                Draft::forward(parsed, &account.identities.for_reply(&parsed.envelope))
+                    .with_quoted_images(parsed, raw),
                 Some((message.id, Answer::Forward)),
             ),
-            Some((message, parsed)) => (
-                Draft::reply(parsed, &account.identities, false),
+            Some((message, raw, parsed)) => (
+                Draft::reply(parsed, &account.identities, false).with_quoted_images(parsed, raw),
                 Some((message.id, Answer::Reply)),
             ),
             None => (Draft::new(&account.identities.default_identity()), None),
@@ -970,15 +999,19 @@ impl<C: Connect> MailServer<C> {
             cc: plain_addresses(args.cc.as_deref().unwrap_or_default()),
             bcc: plain_addresses(args.bcc.as_deref().unwrap_or_default()),
             subject,
-            text: args.body.clone(),
-            plain: true,
+            text,
+            plain: html.is_none(),
+            written_html: html.unwrap_or_default(),
             quoted: mime.quoted,
+            quoted_html: mime.quoted_html,
+            inline: mime.inline,
             in_reply_to: mime.in_reply_to.as_deref().map(bare),
             references: mime.references.iter().map(|id| bare(id)).collect(),
             sign: args.sign.unwrap_or_default(),
             encrypt: args.encrypt.unwrap_or_default(),
             ..LocalDraft::new(0, account.id, mime.from)
         };
+        check_inline(args.attachments.as_deref().unwrap_or_default(), &draft)?;
         check_protection(&store, &draft)?;
         Ok((account, draft))
     }
@@ -1026,16 +1059,16 @@ impl<C: Connect> MailServer<C> {
 
     async fn create(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, RECIPIENTS_MAX).await?;
-        let kept = self
-            .attach(args.attachments.as_deref().unwrap_or_default())
+        self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
-        draft.attachments.clone_from(&kept);
+        let kept = draft.attachments.clone();
         self.save_version(&mut self.store(), &account, &mut draft, &kept)
     }
 
     /// Keeps the files `given` asks to attach in the store, one at a time, each once it passes
-    /// the checks; none of them when one fails.
-    async fn attach(&self, given: &[Attachment]) -> Result<Vec<AttachedFile>, String> {
+    /// the checks; none of them when one fails. They become `draft`'s files, and those with a
+    /// content_id join its inline images instead.
+    async fn attach(&self, given: &[Attachment], draft: &mut LocalDraft) -> Result<(), String> {
         if given.len() > ATTACHMENTS_MAX {
             return Err(Refused::TooMany.into());
         }
@@ -1046,14 +1079,16 @@ impl<C: Connect> MailServer<C> {
         let mut kept = Vec::new();
         for attachment in given {
             match self.keep(attachment, executables, &mut total).await {
-                Ok(file) => kept.push(file),
+                Ok(Kept::File(file)) => kept.push(file),
+                Ok(Kept::Inline(image)) => draft.inline.push(image),
                 Err(why) => {
                     forget(&mut self.store(), &kept);
                     return Err(why);
                 }
             }
         }
-        Ok(kept)
+        draft.attachments = kept;
+        Ok(())
     }
 
     async fn keep(
@@ -1061,7 +1096,7 @@ impl<C: Connect> MailServer<C> {
         attachment: &Attachment,
         executables: bool,
         total: &mut Total,
-    ) -> Result<AttachedFile, String> {
+    ) -> Result<Kept, String> {
         let (name, content_type, data) = match attachment {
             Attachment::Given(given) => (
                 given.filename.clone(),
@@ -1072,16 +1107,27 @@ impl<C: Connect> MailServer<C> {
         };
         total.add(data.len())?;
         let name = crate::attach::checked(&name, &content_type, &data, executables)?;
+        if let Some(content_id) = attachment.content_id() {
+            if !engine::INLINE_TYPES.contains(&content_type.to_ascii_lowercase().as_str()) {
+                return Err(Refused::NotAnImage(name).into());
+            }
+            return Ok(Kept::Inline(InlineImage {
+                content_id: content_id.to_owned(),
+                name,
+                content_type,
+                data: data.into(),
+            }));
+        }
         let id = self
             .store()
             .keep_file(&content_type, data.as_slice())
             .map_err(store_failed)?;
-        Ok(AttachedFile {
+        Ok(Kept::File(AttachedFile {
             path: String::new(),
             name,
             size: u64::try_from(data.len()).unwrap_or(u64::MAX),
             kept: Some(id),
-        })
+        }))
     }
 
     /// The name, type and bytes of the attachment `forwarded` names, of a message agents may
@@ -1170,9 +1216,15 @@ impl<C: Connect> MailServer<C> {
                 check_subject(subject)?;
                 draft.subject.clone_from(subject);
             }
-            if let Some(body) = &args.body {
-                check_body(body)?;
-                draft.text.clone_from(body);
+            if args.body.is_some() || args.html.is_some() {
+                let (text, html) = written(args.body.as_deref(), args.format, args.html.as_deref())?;
+                draft.text = text;
+                draft.plain = html.is_none();
+                draft.written_html = html.unwrap_or_default();
+            }
+            if let Some(given) = &args.attachments {
+                draft.inline.retain(|image| image.shown_in(&draft.quoted_html));
+                check_inline(given, &draft)?;
             }
             let recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
             self.check_allowed(&store, recipients.map(|address| address.email.as_str()))?;
@@ -1187,8 +1239,8 @@ impl<C: Connect> MailServer<C> {
         };
         let mut kept = Vec::new();
         if let Some(given) = &args.attachments {
-            kept = self.attach(given).await?;
-            draft.attachments.clone_from(&kept);
+            self.attach(given, &mut draft).await?;
+            kept.clone_from(&draft.attachments);
         }
         self.save_version(&mut self.store(), &account, &mut draft, &kept)
     }
@@ -1220,8 +1272,7 @@ impl<C: Connect> MailServer<C> {
     /// Keeps the message for the user to approve in the app and waits for their decision.
     async fn ask_to_send(&self, args: &DraftArgs) -> Reply {
         let (account, mut draft) = self.compose(args, SEND_RECIPIENTS_MAX).await?;
-        draft.attachments = self
-            .attach(args.attachments.as_deref().unwrap_or_default())
+        self.attach(args.attachments.as_deref().unwrap_or_default(), &mut draft)
             .await?;
         let asked = self.store().ask_to_send(&mut draft, &client(), SystemTime::now());
         if !matches!(asked, Ok(Ok(_))) {
@@ -1399,7 +1450,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Saves a plain-text email to the account's Drafts mailbox, with Bcc if given. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. sign and encrypt ask for OpenPGP with the user's own keys, which you never see: encrypt is refused, naming them, when a To or Cc recipient has no key the user kept, and with Bcc. Returns the draft and its message_id, for revise_draft and discard_draft.",
+        description = "Saves an email to the account's Drafts mailbox, with Bcc if given. body is plain text, or Markdown with format \"markdown\"; or give html instead (a small sanitised subset). Either of those goes out as HTML with a plain-text part. It is NOT sent: the owner reviews and sends it from the app. For a reply, pass the original's id as in_reply_to: it threads, its subject gets \"Re:\" and the original is quoted below the body. For a forward, pass the original's id as forward; its attachments are not carried over unless listed in attachments. attachments takes up to 10 files, 20 MB in all: their bytes, or {from_message, index} for an attachment of a message you may read. Every To, Cc and Bcc address must be on the user's recipient allowlist, which only the user edits in the app. An image attachment with a content_id is shown inline where the HTML or Markdown names it as cid:<content_id>. sign and encrypt ask for OpenPGP with the user's own keys, which you never see: encrypt is refused, naming them, when a To or Cc recipient has no key the user kept, and with Bcc. Returns the draft and its message_id, for revise_draft and discard_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1438,7 +1489,7 @@ impl<C: Connect> MailServer<C> {
     }
 
     #[tool(
-        description = "Asks the user to send a plain-text email, with attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. sign and encrypt ask for OpenPGP as in create_draft. Send only what the user asked for in their own message; when unsure, use create_draft.",
+        description = "Asks the user to send an email, with body, format, html and attachments as create_draft takes them: rust-mail shows them the whole message, every attachment too, and they approve or reject it there; this waits for their answer. It comes from the account's own address. At most 20 plain recipient addresses in all (Bcc goes only to the envelope), each on the user's recipient allowlist, 10 sends an hour and 50 a day, one waiting at a time. sign and encrypt ask for OpenPGP as in create_draft. Send only what the user asked for in their own message; when unsure, use create_draft.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1811,16 +1862,16 @@ fn date(date: Option<SystemTime>) -> Option<String> {
     jiff::Timestamp::try_from(date?).ok().map(|t| t.to_string())
 }
 
-/// The call's arguments as the log keeps them: long text cut, a draft's body as its length and
-/// an attachment's data as the length of its base64, copied without the rest.
+/// The call's arguments as the log keeps them: long text cut, a draft's body or HTML as its
+/// length and an attachment's data as the length of its base64, copied without the rest.
 fn logged_arguments(tool: &str, arguments: Option<&JsonObject>) -> String {
     let writes = matches!(tool, "create_draft" | "revise_draft" | "send_email");
     let mut logged = JsonObject::new();
     for (name, value) in arguments.into_iter().flatten() {
         match (name.as_str(), value) {
-            ("body", body) if writes => {
-                let chars = body.as_str().map(|body| body.chars().count());
-                logged.insert("body_chars".into(), json!(chars));
+            ("body" | "html", text) if writes => {
+                let chars = text.as_str().map(|text| text.chars().count());
+                logged.insert(format!("{name}_chars"), json!(chars));
             }
             ("attachments", Value::Array(files)) if writes => {
                 let files = files.iter().take(LOG_LIST_MAX).map(logged_file).collect();
@@ -1905,6 +1956,40 @@ fn check_subject(subject: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A file kept for a draft, or an image shown inline in it.
+enum Kept {
+    File(AttachedFile),
+    Inline(InlineImage),
+}
+
+/// The plain text, and unless it goes out as plain text the sanitised HTML, of `body` read as
+/// `format`, or of `html`.
+fn written(
+    body: Option<&str>,
+    format: Format,
+    html: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    match (body, html) {
+        (Some(_), Some(_)) => Err("Give body or html, not both.".into()),
+        (None, None) => Err("Give body or html.".into()),
+        (Some(body), None) => {
+            check_body(body)?;
+            Ok(match format {
+                Format::Text => (body.to_owned(), None),
+                Format::Markdown => (
+                    markdown_to_text(body),
+                    Some(sanitize_agent_html(&markdown_to_html(body))),
+                ),
+            })
+        }
+        (None, Some(html)) => {
+            check_body(html)?;
+            let html = sanitize_agent_html(html);
+            Ok((written_text(&html).trim_end().to_owned(), Some(html)))
+        }
+    }
 }
 
 fn check_body(body: &str) -> Result<(), String> {

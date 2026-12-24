@@ -34,7 +34,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
-use crate::agents::{ApprovalFile, approval_files};
+use crate::agents::{ApprovalFile, approval_files, carries_files};
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
 use crate::profile::{Passwords, Profile};
 use crate::smime;
@@ -488,7 +488,8 @@ pub struct Mail {
     agent_log_end: u64,
     pending_send: Option<(AgentSend, LocalDraft)>,
     /// The files the waiting send carries, read off the UI thread.
-    pending_files: Vec<ApprovalFile>,
+    /// The files the waiting send carries, once all are read.
+    pending_files: Option<Vec<ApprovalFile>>,
     loading_files: Option<Task<()>>,
     _watching_agents: Task<()>,
 }
@@ -543,7 +544,7 @@ impl Mail {
                 waking: None,
                 agent_log_end: 0,
                 pending_send: None,
-                pending_files: Vec::new(),
+                pending_files: None,
                 loading_files: None,
                 _watching_agents: watching,
             };
@@ -1356,20 +1357,21 @@ impl Mail {
         self.pending_send.as_ref()
     }
 
-    /// Every file the waiting send carries.
-    pub(crate) fn pending_agent_files(&self) -> &[ApprovalFile] {
-        &self.pending_files
+    /// Every file the waiting send carries, or `None` while they are still being read.
+    pub(crate) fn pending_agent_files(&self) -> Option<&[ApprovalFile]> {
+        self.pending_files.as_deref()
     }
 
     /// Lists the files of the waiting send once they are read on a store connection of its own,
     /// off the UI thread.
     fn load_pending_files(&mut self, cx: &mut Context<Self>) {
-        self.show_pending_files(Vec::new(), cx);
+        self.show_pending_files(None, cx);
         self.loading_files = None;
         let Some((send, draft)) = &self.pending_send else {
             return;
         };
-        if draft.attachments.is_empty() {
+        if !carries_files(draft) {
+            self.pending_files = Some(Vec::new());
             return;
         }
         let (send, draft) = (send.id, draft.clone());
@@ -1384,7 +1386,7 @@ impl Mail {
                 if let Ok(files) = read
                     && mail.pending_send.as_ref().map(|(asked, _)| asked.id) == Some(send)
                 {
-                    mail.show_pending_files(files, cx);
+                    mail.show_pending_files(Some(files), cx);
                     cx.notify();
                 }
             })
@@ -1393,9 +1395,9 @@ impl Mail {
     }
 
     /// Shows `files` in place of the files listed before, whose thumbnails it frees.
-    fn show_pending_files(&mut self, files: Vec<ApprovalFile>, cx: &mut Context<Self>) {
+    fn show_pending_files(&mut self, files: Option<Vec<ApprovalFile>>, cx: &mut Context<Self>) {
         let shown = std::mem::replace(&mut self.pending_files, files);
-        for preview in shown.into_iter().filter_map(|file| file.preview) {
+        for preview in shown.into_iter().flatten().filter_map(|file| file.preview) {
             cx.drop_image(preview, None);
         }
     }
@@ -1426,8 +1428,8 @@ impl Mail {
             .pending_send
             .as_ref()
             .is_some_and(|(shown, _)| shown.id == send)
-            && self.pending_files.len() == draft.attachments.len();
-        if !draft.attachments.is_empty() && !listed {
+            && self.pending_files.is_some();
+        if !listed {
             return Err("its attachments are still being read".into());
         }
         if !self
@@ -3475,7 +3477,7 @@ pub(crate) mod tests {
         });
         let listed = |cx: &mut TestAppContext| {
             cx.update(|cx| {
-                let files = mail.read(cx).pending_agent_files();
+                let files = mail.read(cx).pending_agent_files().unwrap_or_default();
                 files.iter().map(|file| file.name.clone()).collect::<Vec<_>>()
             })
         };
@@ -3488,6 +3490,64 @@ pub(crate) mod tests {
             (at_once, approved_early, listed(cx)),
             (Vec::<String>::new(), false, vec!["notes.pdf".to_owned()])
         );
+    }
+
+    /// A demo account with a send an agent asks for whose HTML shows a chart inline, with a PDF
+    /// attached too if `attached`, seen by the app and its files read.
+    fn asked_with_a_chart(cx: &mut TestAppContext, attached: bool) -> (tempfile::TempDir, Entity<Mail>, u64) {
+        let (directory, mail) = open(cx);
+        let send = mail.update(cx, |mail, cx| {
+            crate::demo::seed(mail.store_mut(), 3).unwrap();
+            mail.reload(cx);
+            let send = crate::agents::ask_for_demo_send(mail.store_mut()).unwrap();
+            let store = mail.store_mut();
+            let asked = store.agent_send(send).unwrap().unwrap();
+            let mut draft = store.draft(asked.draft).unwrap().unwrap();
+            draft.written_html = r#"<p>Notes</p><img src="cid:chart@x">"#.into();
+            draft.inline = vec![engine::InlineImage {
+                content_id: "chart@x".into(),
+                name: "chart.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }];
+            if attached {
+                draft.attachments = vec![engine::AttachedFile {
+                    path: String::new(),
+                    name: "notes.pdf".into(),
+                    size: 8,
+                    kept: Some(store.keep_file("application/pdf", &b"%PDF-1.7"[..]).unwrap()),
+                }];
+            }
+            store.put_draft(&draft).unwrap();
+            mail.check_agents(cx);
+            send
+        });
+        cx.run_until_parked();
+        (directory, mail, send)
+    }
+
+    fn listed_files(mail: &Entity<Mail>, cx: &mut TestAppContext) -> Option<Vec<String>> {
+        cx.update(|cx| {
+            let files = mail.read(cx).pending_agent_files()?;
+            Some(files.iter().map(|file| file.name.clone()).collect())
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_send_with_a_file_and_an_inline_image_can_be_approved(cx: &mut TestAppContext) {
+        let (_directory, mail, send) = asked_with_a_chart(cx, true);
+        let listed = listed_files(&mail, cx);
+        let approved = mail.update(cx, |mail, cx| mail.approve_agent_send(send, cx));
+        assert_eq!(
+            (listed, approved.map(|_| ())),
+            (Some(vec!["notes.pdf".into(), "chart.png".into()]), Ok(()))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn an_agent_send_with_only_an_inline_image_lists_it(cx: &mut TestAppContext) {
+        let (_directory, mail, _) = asked_with_a_chart(cx, false);
+        assert_eq!(listed_files(&mail, cx), Some(vec!["chart.png".into()]));
     }
 
     #[gpui_kit::test]
@@ -3528,7 +3588,7 @@ pub(crate) mod tests {
                 .unwrap();
             mail.check_agents(cx);
             assert_ne!(mail.agent_log_end, end);
-            let files = mail.pending_agent_files();
+            let files = mail.pending_agent_files().unwrap_or_default();
             (
                 files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
                 mail.loading_files.is_some(),
