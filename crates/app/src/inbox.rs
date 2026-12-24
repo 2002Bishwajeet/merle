@@ -2,6 +2,7 @@
 //! or the compose pane, all read from the local store and refreshed as the sync workers change it
 //! (SPEC §3.3–3.6).
 
+use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -34,7 +35,8 @@ use gpui_kit::{
     Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder as _, svg,
+    TestSupportExt as _, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
+    svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -343,7 +345,7 @@ pub struct Inbox {
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
     /// The message of the selected thread the reader shows. It stays there when newer mail joins
-    /// the thread, until the user opens another.
+    /// the thread, until the user opens another or asks for the thread again.
     opened: Option<MessageId>,
     marking_read: Option<Task<()>>,
     /// The user moved mail away, so the message the next refresh shows in its place is read.
@@ -635,20 +637,19 @@ impl Inbox {
                     .unwrap_or_default();
                 let any_word_ended = self.any_word && !found.any_word;
                 any_word = found.any_word;
-                let local = found.messages.len();
                 if let Some(server) = &self.server
                     && let Err(error) = store.widen(&query, &mut found, server.hits.clone())
                 {
                     log::warn!("the server's results weren't added: {error}");
                 }
-                let limit = SEARCH_RESULTS + found.messages.len() - local;
                 let mut rows = found.messages.into_iter().map(thread_list::found).collect();
                 if unchanged && !any_word_ended {
                     let list = self.list.read(cx);
-                    let listed = list.delegate().found_rows();
-                    let down_to_selected = list.selected_index().map_or(0, |index| index.row + 1);
-                    let listed = &listed[..down_to_selected.min(listed.len())];
-                    keep_listed(store, &mut rows, listed, limit);
+                    if let Some(index) = list.selected_index()
+                        && let Some(selected) = list.delegate().found_rows().get(index.row)
+                    {
+                        keep_selected(store, &mut rows, selected, index.row);
+                    }
                 }
                 Rows::Found(rows, found.server)
             }
@@ -679,6 +680,22 @@ impl Inbox {
                 _ => None,
             };
             let collapsing = gone.is_some();
+            // At the very top, new mail shows; anywhere below, the rows drawn stay put.
+            let scroll = list.scroll_handle().base_handle().clone();
+            let offset = scroll.offset();
+            let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
+            let drawn = (unchanged && offset.y < px(0.)).then(|| {
+                let first = std::iter::successors(Some(height), |&bottom| Some(bottom + height))
+                    .take_while(|&bottom| bottom <= -offset.y)
+                    .count();
+                let under = std::iter::successors(Some(px(0.)), |&top| Some(top + height))
+                    .take_while(|&top| top <= scroll.bounds().size.height)
+                    .count();
+                let rows: Vec<_> = (first..first + under)
+                    .map(|row| list.delegate_mut().row(row, cx).cloned())
+                    .collect();
+                (first, rows)
+            });
             list.delegate_mut().set_rows(rows);
             list.delegate_mut().empty = empty;
             list.delegate_mut().outgoing = outgoing;
@@ -692,7 +709,15 @@ impl Inbox {
                 .map(|row| row.min(rows.saturating_sub(1)));
             let after = kept.or(in_its_place).or(Some(0)).filter(|_| rows > 0);
             list.set_selected_index(after.map(IndexPath::new), window, cx);
-            if after != before || !unchanged {
+            if let Some((first, drawn)) = drawn {
+                let now: Vec<_> = drawn
+                    .iter()
+                    .map(|row| list.delegate().index_of(row.as_ref()?))
+                    .collect();
+                let gained = rows_gained_above(first, &now);
+                scroll.set_offset(point(offset.x, offset.y - height * gained));
+            }
+            if !unchanged || (kept.is_none() && after != before) {
                 list.scroll_to_selected_item(window, cx);
             }
             cx.notify();
@@ -1286,8 +1311,11 @@ impl Inbox {
                 self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
-                self.show_selected(cx);
                 let marking = self.list.read(cx).delegate().checked_count() > 0;
+                if !marking {
+                    self.opened = None;
+                }
+                self.show_selected(cx);
                 if !marking && self.opens_as_draft(cx) {
                     self.edit_draft(&EditDraft, window, cx);
                     return;
@@ -4394,21 +4422,42 @@ fn mailboxes(mail: &Mail) -> Vec<MailboxEntry> {
     entries
 }
 
-/// Puts the `listed` rows, those a search listed down to the selected one, that it no longer
-/// finds back where they were, as they are now, so acting on one (opening it in an `is:unread`
-/// search marks it read) neither swaps the message on screen for another nor shifts the rows
-/// above it until the search changes. Rows below the selection that it no longer finds leave, and
-/// the list keeps to `limit`, so mail arriving while a search is open doesn't grow it.
-fn keep_listed(store: &Store, rows: &mut Vec<ThreadRow>, listed: &[ThreadRow], limit: usize) {
-    for (index, row) in listed.iter().enumerate() {
-        if rows.iter().any(|found| found.message == row.message) {
-            continue;
-        }
-        if let Some(message) = store.message(row.message).ok().flatten() {
-            rows.insert(index.min(rows.len()), thread_list::found(message));
-        }
+/// Puts the `selected` row, which was at `index` and which the search no longer lists, back as it
+/// is now, so acting on it (opening it in an `is:unread` search marks it read) doesn't swap the
+/// message on screen for another. It goes to its date among `rows` listed by date, or back to
+/// `index` among rows listed by rank. No row the search lists makes way for it.
+fn keep_selected(store: &Store, rows: &mut Vec<ThreadRow>, selected: &ThreadRow, index: usize) {
+    if rows.iter().any(|row| row.message == selected.message) {
+        return;
     }
-    rows.truncate(limit);
+    let Some(message) = store.message(selected.message).ok().flatten() else {
+        return;
+    };
+    let kept = thread_list::found(message);
+    let age = |row: &ThreadRow| Reverse((row.date, row.message.0));
+    let at = match rows.is_sorted_by_key(age) {
+        true => rows.partition_point(|row| age(row) < age(&kept)),
+        false => index.min(rows.len()),
+    };
+    rows.insert(at, kept);
+}
+
+/// How many rows a listing gained above the rows drawn, fewer than none when it lost some.
+/// `first` was the row at the top, and `now` is where it and each row drawn under it are listed.
+/// Two rows still next to each other are trusted over one that moved alone, as a thread does when
+/// a reply arrives.
+fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
+    let together = now
+        .windows(2)
+        .position(|pair| matches!(pair, [Some(a), Some(b)] if a + 1 == *b));
+    let Some((at, listed)) = together
+        .or_else(|| now.iter().position(Option::is_some))
+        .and_then(|at| Some((at, (*now.get(at)?)?)))
+    else {
+        return 0.;
+    };
+    let gone = now[..at].iter().filter(|listed| listed.is_none()).count();
+    (listed + gone) as f32 - (first + at) as f32
 }
 
 #[cfg(test)]
@@ -4420,6 +4469,23 @@ mod tests {
     use super::*;
     use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
     use crate::onboarding::Step as OnboardingStep;
+
+    #[test]
+    fn rows_gained_above_follow_the_rows_drawn_that_stayed_together() {
+        let gained = |now: &[Option<usize>]| rows_gained_above(5, now);
+        assert_eq!(
+            (
+                gained(&[Some(7), Some(8)]),
+                gained(&[Some(3), Some(4)]),
+                // The top row got a reply and moved up; the rest stayed.
+                gained(&[Some(0), Some(6), Some(7)]),
+                // The top row left the list; the rest slide up into its place.
+                gained(&[None, Some(5), Some(6)]),
+                gained(&[None, None]),
+            ),
+            (2., -2., 0., 0., 0.)
+        );
+    }
 
     fn kept_draft(id: u64, account: AccountId, subject: &str) -> engine::LocalDraft {
         engine::LocalDraft {
