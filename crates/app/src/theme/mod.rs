@@ -235,6 +235,11 @@ pub fn one_pane_below() -> Rems {
     rems(1000. / REM_SIZE)
 }
 
+/// Whether the window is narrower than `one_pane_below`.
+pub fn one_pane(window: &gpui_kit::Window) -> bool {
+    window.viewport_size().width < one_pane_below().to_pixels(window.rem_size())
+}
+
 /// Below this window width, 1120 px, the sidebar shrinks to its icons,
 /// leaving the reader room.
 pub fn compact_sidebar_below() -> Rems {
@@ -827,7 +832,8 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Hsla, Rgba};
+    use gpui_kit::component::{Size, StyleSized as _};
+    use gpui_kit::{AppContext as _, Hsla, Rgba, div};
 
     use super::*;
 
@@ -1373,8 +1379,27 @@ mod tests {
         }
     }
 
+    #[test]
+    /// The sizes are Kit's own sizing of a button's and an input's text at its default and small
+    /// sizes, and `text_sm`, which a form field's label uses.
+    fn kit_control_text_is_14_px_under_the_14_px_base_font() {
+        let sizes = [
+            div().button_text_size(Size::Medium),
+            div().button_text_size(Size::Small),
+            div().input_text_size(Size::Medium),
+            div().input_text_size(Size::Small),
+            div().text_sm(),
+        ]
+        .map(|mut element| {
+            let size = element.style().text.font_size.expect("Kit sets a text size");
+            size.to_pixels(px(REM_SIZE))
+        });
+        assert_eq!(sizes, [base_font_size(); 5]);
+        assert_eq!(base_font_size(), px(14.));
+    }
+
     #[gpui_kit::test]
-    async fn a_window_draws_rems_at_16_px_and_text_at_the_base_font_size(cx: &mut gpui_kit::TestAppContext) {
+    async fn a_window_draws_rems_at_16_px(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);
@@ -1386,7 +1411,6 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, _| {
             assert_eq!(window.rem_size(), px(REM_SIZE));
-            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
         })
         .unwrap();
     }

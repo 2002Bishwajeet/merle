@@ -2345,6 +2345,20 @@ async fn settings_sections_set_a_label_column_beside_a_panel(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+async fn settings_sections_stack_the_label_over_the_panel_in_a_narrow_window(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Notifications");
+    resize(cx, *window, 900., 700.);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx, *window);
+    let label = bounds_of(cx, *window, "label/Desktop");
+    let panel = bounds_of(cx, *window, "panel/Desktop");
+    assert!(panel.top() >= label.bottom(), "{panel:?} under {label:?}");
+    assert_eq!((panel.left(), panel.size.width), (label.left(), px(640.)));
+}
+
+#[gpui_kit::test]
 async fn a_setting_saves_itself_and_shows_saved(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");

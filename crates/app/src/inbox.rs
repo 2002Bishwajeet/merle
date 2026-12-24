@@ -1570,7 +1570,7 @@ impl Inbox {
         closing
     }
 
-    /// The list column's width in pixels as saved, as dragged or saved.
+    /// The list column's width in pixels, as dragged or else as saved.
     pub fn list_width(&self, cx: &App) -> u32 {
         self.dragging_list
             .unwrap_or_else(|| self.mail.read(cx).settings().list_width)
@@ -4061,7 +4061,7 @@ impl Render for Inbox {
         }
         let compact =
             window.viewport_size().width < theme::compact_sidebar_below().to_pixels(window.rem_size());
-        let one_pane = window.viewport_size().width < theme::one_pane_below().to_pixels(window.rem_size());
+        let one_pane = theme::one_pane(window);
         self.one_pane = one_pane;
         let covered = self.compose.is_some() || self.mail.read(cx).pending_agent_send().is_some();
         let work_open = self.reading || covered;
