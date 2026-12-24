@@ -53,6 +53,55 @@ impl Store {
         Ok(undo)
     }
 
+    /// Moves `messages` from Drafts to `trash` as [`Store::queue`] does, and with them the drafts
+    /// they are the saves of, except the one being written, `open`. [`Store::undo`] brings both
+    /// back, until [`Store::forget_trashed_drafts`].
+    pub fn trash_drafts(
+        &mut self,
+        account: AccountId,
+        messages: &Messages,
+        trash: &str,
+        open: Option<u64>,
+    ) -> Result<Undo> {
+        let tx = self.write()?;
+        let mailbox = current_mailbox(&tx, account, messages)?;
+        let mut saves = Vec::new();
+        for (uid, message) in messages_at(&tx, mailbox, &messages.uids)? {
+            let drafts = tx
+                .prepare_cached(
+                    "SELECT d.id FROM drafts d JOIN draft_versions v ON v.account_id = d.account_id AND v.draft = d.id
+                     WHERE d.account_id = ?1 AND d.sending = 0 AND d.id IS NOT ?2
+                     AND v.uid_validity = ?3 AND v.uid = ?4",
+                )?
+                .query_map(
+                    params![account.0, open, messages.uid_validity.get(), uid.map(Uid::get)],
+                    |row| row.get::<_, u64>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            saves.extend(drafts.into_iter().map(|draft| (draft, message)));
+        }
+        let action = Action::Move {
+            messages: messages.clone(),
+            to: trash.to_owned(),
+        };
+        let undo = queue_in(&tx, account, &action)?;
+        for (draft, message) in saves {
+            let unsaved = tx.execute(
+                "DELETE FROM outbox WHERE account_id = ?1 AND action = 'draft' AND draft = ?2",
+                params![account.0, draft],
+            )?;
+            if unsaved > 0 {
+                tx.execute("UPDATE drafts SET owed = 1 WHERE id = ?1", [draft])?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO trashed_drafts (draft, message, action) VALUES (?1, ?2, NULLIF(?3, ?4))",
+                params![draft, message, undo.queued, NOT_QUEUED],
+            )?;
+        }
+        tx.commit()?;
+        Ok(undo)
+    }
+
     /// Takes back the change `undo` came with, in one transaction: drops the queued action with
     /// its local change while the replay hasn't claimed it, and else queues its reverse.
     /// [`Error::Irreversible`] when the change can't be taken back: once claimed, as
@@ -241,6 +290,7 @@ impl Store {
                 .filter(|(_, message)| !later.contains(message))
                 .collect();
             revert(&tx, account, &action, target.as_deref(), &newest)?;
+            settle_trashed_drafts(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -265,7 +315,8 @@ impl Store {
 
     /// Dequeues `id`, a save of `draft` that left `versions` in the Drafts mailbox, and records
     /// them as the versions the next save of `draft` replaces. When the draft was cancelled
-    /// meanwhile, `versions` come back for the caller to delete, then [`Store::forget_draft`].
+    /// meanwhile, `versions` come back for the caller to delete, then [`Store::forget_draft`]. When
+    /// its earlier versions were moved to Trash meanwhile, `versions` are queued to follow them.
     pub fn draft_saved(
         &mut self,
         account: AccountId,
@@ -285,6 +336,7 @@ impl Store {
             params![account.0, draft],
         )?;
         add_draft_versions(&tx, account, draft, versions)?;
+        follow_to_trash(&tx, account, draft, versions)?;
         tx.commit()?;
         Ok(if cancelled { versions.to_vec() } else { Vec::new() })
     }
@@ -314,6 +366,7 @@ impl Store {
                 remove_orphan(&tx, message)?;
             }
         }
+        settle_trashed_drafts(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -362,6 +415,52 @@ pub(crate) fn undo_in(tx: &Transaction, undo: &Undo) -> Result<()> {
         (None, Reverse::Nothing) => {}
         (None, Reverse::Impossible) => return Err(Error::Irreversible),
     }
+    tx.execute(
+        "UPDATE trashed_drafts SET restored = 1 WHERE action = ?1",
+        [undo.queued],
+    )?;
+    settle_trashed_drafts(tx)
+}
+
+/// Brings back the drafts whose copy is in Drafts again, as the version their next save replaces,
+/// and stops waiting for a copy that an undo couldn't bring back.
+fn settle_trashed_drafts(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO draft_versions (account_id, draft, uid_validity, uid)
+         SELECT b.account_id, t.draft, b.uid_validity, c.uid FROM trashed_drafts t
+         JOIN mailbox_messages c ON c.message_id = t.message JOIN mailboxes b ON b.id = c.mailbox_id
+         WHERE b.role = 'drafts' AND b.uid_validity IS NOT NULL AND c.uid IS NOT NULL",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM trashed_drafts WHERE coalesce(
+             (SELECT max(c.uid IS NOT NULL) FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
+              WHERE c.message_id = trashed_drafts.message AND b.role = 'drafts'), restored)",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Queues moving `versions`, which a save of `draft` just left in Drafts, to Trash when its
+/// earlier ones went there while the save was on its way.
+fn follow_to_trash(tx: &Transaction, account: AccountId, draft: u64, versions: &[SavedDraft]) -> Result<()> {
+    let drafts: Option<String> = tx
+        .query_row(
+            "SELECT b.name FROM trashed_drafts t JOIN mailboxes b ON b.account_id = ?1 AND b.role = 'drafts'
+             WHERE t.draft = ?2 AND t.restored = 0",
+            params![account.0, draft],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(mailbox), Some(saved)) = (drafts, versions.first()) else {
+        return Ok(());
+    };
+    let messages = Messages {
+        mailbox,
+        uid_validity: saved.uid_validity,
+        uids: versions.iter().map(|version| version.uid).collect(),
+    };
+    insert(tx, account, &Action::Trash { messages }, None, &[])?;
     Ok(())
 }
 

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use common::{key, open, search};
 use engine::testing::{FakeServer, FakeSession, advance_clock};
 use engine::{
-    AccountId, Action, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalStore, MailKey,
-    MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent,
+    AccountId, Action, Address, Check, Error, Flags, ImapSession, InboxChange, InboxChanges, LocalDraft,
+    LocalStore, MailKey, MailboxId, MailboxRole, MessageId, Messages, Pacing, Queued, Replay, SavedDraft, StoreMode, SyncEvent,
     Uid, UidRange, UidValidity, Wake, cancel_draft, fetch_body, fetch_source, replay, save_draft,
     sync_account, sync_mailbox, watch_inbox,
 };
@@ -4296,4 +4296,180 @@ async fn trash_from_trash_undone_before_it_replays_is_refused_and_still_reaches_
         ),
         (true, vec![], 0)
     );
+}
+
+const IN_DRAFTS_AND_TRASH: [&str; 2] = ["Drafts", "Trash"];
+
+/// Draft 1 kept here and saved as message 1 of Drafts, on the server and synced, in an account with
+/// a Trash.
+async fn draft_saved_to_the_server() -> (FakeServer, Store) {
+    let server = server();
+    server.add_mailbox("Trash", Some(MailboxRole::Trash));
+    let mut store = open().store;
+    sync(&server, &mut store).await;
+    keep_and_save(&mut store, 1);
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    (server, store)
+}
+
+fn keep_and_save(store: &mut Store, n: u32) {
+    let ada = Address {
+        name: None,
+        email: "ada@example.org".into(),
+    };
+    let draft = LocalDraft {
+        subject: format!("Message {n}"),
+        ..LocalDraft::new(1, ACCOUNT, ada)
+    };
+    store.put_draft(&draft).unwrap();
+    store.queue(ACCOUNT, &draft_save(n)).unwrap();
+    store.draft_queued_for_server(&draft).unwrap();
+}
+
+fn trash_first_draft(store: &mut Store, open: Option<u64>) -> engine::Undo {
+    let messages = Messages {
+        mailbox: "Drafts".into(),
+        ..inbox_messages(&[1])
+    };
+    store.trash_drafts(ACCOUNT, &messages, "Trash", open).unwrap()
+}
+
+/// The subject of the new message being written that the next one goes on with.
+fn being_written(store: &Store) -> Option<String> {
+    store.draft_for(ACCOUNT, None).unwrap().map(|draft| draft.subject)
+}
+
+fn held(store: &Store) -> [usize; 2] {
+    IN_DRAFTS_AND_TRASH.map(|name| store.threads(mailbox(store, name)).unwrap().len())
+}
+
+async fn held_on_server(server: &FakeServer) -> [usize; 2] {
+    let [drafts, trash] = IN_DRAFTS_AND_TRASH.map(|name| on_server(server, name));
+    [drafts.await.len(), trash.await.len()]
+}
+
+#[tokio::test]
+async fn a_trashed_draft_is_gone_here_until_undone_before_or_after_the_server_moved_its_copy() {
+    for replayed in [false, true] {
+        let (server, mut store) = draft_saved_to_the_server().await;
+        let undo = trash_first_draft(&mut store, None);
+        if replayed {
+            replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+            sync(&server, &mut store).await;
+        }
+        let trashed = (being_written(&store), store.draft(1).unwrap(), held(&store));
+        store.undo(&undo).unwrap();
+        let undone = (being_written(&store), held(&store));
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        sync(&server, &mut store).await;
+        let copy = uids(&store, "Drafts")[0];
+        let linked = store
+            .draft_saved_as(ACCOUNT, UidValidity::new(1).unwrap(), uid(copy))
+            .unwrap()
+            .map(|draft| draft.id);
+        keep_and_save(&mut store, 2);
+        replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+        assert_eq!(
+            (
+                trashed,
+                undone,
+                linked,
+                drafts_on_server(&server).await,
+                held_on_server(&server).await
+            ),
+            (
+                (None, None, [0, 1]),
+                (Some("Message 1".to_owned()), [1, 0]),
+                Some(1),
+                vec![raw(2)],
+                [1, 0]
+            ),
+            "undone after the server moved it: {replayed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_draft_whose_move_to_trash_the_server_refuses_is_back() {
+    let (server, mut store) = draft_saved_to_the_server().await;
+    trash_first_draft(&mut store, None);
+    server.fail_next("move_messages", refusal());
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (being_written(&store), held(&store)),
+        (Some("Message 1".to_owned()), [1, 0])
+    );
+}
+
+#[tokio::test]
+async fn a_save_still_queued_when_its_draft_is_trashed_is_dropped_and_owed_again_once_undone() {
+    let (server, mut store) = draft_saved_to_the_server().await;
+    keep_and_save(&mut store, 2);
+    let undo = trash_first_draft(&mut store, None);
+    let owed = |store: &Store| store.drafts_owed().unwrap().len();
+    let trashed = owed(&store);
+    store.undo(&undo).unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    assert_eq!(
+        (
+            trashed,
+            owed(&store),
+            being_written(&store),
+            drafts_on_server(&server).await
+        ),
+        (0, 1, Some("Message 2".to_owned()), vec![raw(1)])
+    );
+}
+
+#[tokio::test]
+async fn a_save_on_its_way_when_its_draft_is_trashed_follows_it_to_trash() {
+    let (server, mut store) = draft_saved_to_the_server().await;
+    keep_and_save(&mut store, 2);
+    let on_its_way = store.next_action(ACCOUNT).unwrap().unwrap();
+    store.claim(on_its_way.id).unwrap();
+    let undo = trash_first_draft(&mut store, None);
+    let Action::AppendDraft { message, replaces, .. } = on_its_way.action else {
+        panic!("a draft save is queued first");
+    };
+    let saved = save_draft(&mut session(&server).await, &message, &replaces)
+        .await
+        .unwrap();
+    store
+        .draft_saved(ACCOUNT, on_its_way.id, 1, &saved.versions())
+        .unwrap();
+    replay(&mut session(&server).await, &mut store, ACCOUNT).await;
+    sync(&server, &mut store).await;
+    let trashed = (being_written(&store), held_on_server(&server).await);
+    store.undo(&undo).unwrap();
+    assert_eq!(
+        (trashed, being_written(&store), store.drafts_owed().unwrap().len()),
+        ((None, [0, 1]), Some("Message 2".to_owned()), 1)
+    );
+}
+
+#[tokio::test]
+async fn the_draft_being_written_stays_when_its_copy_is_trashed() {
+    let (_server, mut store) = draft_saved_to_the_server().await;
+    trash_first_draft(&mut store, Some(1));
+    assert_eq!(
+        (being_written(&store), held(&store)),
+        (Some("Message 1".to_owned()), [0, 1])
+    );
+}
+
+#[tokio::test]
+async fn trashed_drafts_are_forgotten_and_those_brought_back_are_not() {
+    let mut kept = Vec::new();
+    for undone in [false, true] {
+        let (_server, mut store) = draft_saved_to_the_server().await;
+        let undo = trash_first_draft(&mut store, None);
+        if undone {
+            store.undo(&undo).unwrap();
+        }
+        store.forget_trashed_drafts().unwrap();
+        store.undo(&undo).ok();
+        kept.push(being_written(&store).is_some());
+    }
+    assert_eq!(kept, [false, true]);
 }
