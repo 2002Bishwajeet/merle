@@ -18,9 +18,10 @@ mod search;
 mod settings;
 mod snooze;
 mod thread;
+mod writer;
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,7 @@ pub use parts::KEPT_PARTS_LIMIT;
 pub use places::AttachmentPlace;
 pub use search::{Found, Order};
 pub use settings::KeptKey;
+pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +72,8 @@ pub enum Error {
     StaleUidValidity(String),
     #[error("the server made that change already, and it can't be taken back")]
     Irreversible,
+    #[error("this profile is open in {holder} (pid {pid}). Stop it or use another profile.")]
+    InUse { holder: Holder, pid: u32 },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -165,13 +169,11 @@ impl Store {
     }
 
     /// Opens the database at `path` with the key from `keys`, holding an exclusive lock on
-    /// `<path>.lock` throughout. A key source that creates its key on first use (`KeyringKey`)
+    /// `<path>.open.lock` throughout. A key source that creates its key on first use (`KeyringKey`)
     /// is check-then-act: two processes or threads opening a new profile at once would each
     /// create a key, and the database would end up encrypted with the one that was overwritten.
     pub fn open_with(path: &Path, keys: &dyn KeySource) -> Result<Store> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".lock");
-        let lock = File::create(&lock_path).map_err(lock_error)?;
+        let lock = File::create(beside(path, ".open.lock")).map_err(lock_error)?;
         lock.lock().map_err(lock_error)?;
         Store::open(path, &keys.key()?)
     }
@@ -209,6 +211,13 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
+}
+
+/// The file named as the database at `path` with `suffix` added.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
 #[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over

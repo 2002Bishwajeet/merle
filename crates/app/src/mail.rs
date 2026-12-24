@@ -26,7 +26,7 @@ use imap::Session;
 use mail_mime::{Attachment, Draft, TransferDecoder, TransferEncoding, build_message};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_smtp::{Smtp, SmtpServer, server_saves_sent};
-use mail_store::{AgentSend, Key, Store};
+use mail_store::{AgentSend, Holder, Key, Store, SyncLock};
 use rustls::ClientConfig;
 use tempfile::NamedTempFile;
 use tokio::runtime::Runtime;
@@ -492,13 +492,16 @@ pub struct Mail {
     pending_files: Option<Vec<ApprovalFile>>,
     loading_files: Option<Task<()>>,
     _watching_agents: Task<()>,
+    _syncing: SyncLock,
 }
 
 impl EventEmitter<MailEvent> for Mail {}
 
 impl Mail {
-    /// Opens the profile's store and starts syncing every account that has a password.
+    /// Opens the profile's store and starts syncing every account that has a password. Fails
+    /// while another process syncs the profile.
     pub fn open(profile: Profile, cx: &mut App) -> Result<Entity<Mail>, String> {
+        let syncing = SyncLock::take(&profile.database, Holder::App).map_err(|error| error.to_string())?;
         let store = Store::open(&profile.database, &profile.key).map_err(|error| error.to_string())?;
         let settings = store.settings().map_err(|error| error.to_string())?;
         crate::settings::publish(&settings, cx);
@@ -547,6 +550,7 @@ impl Mail {
                 pending_files: None,
                 loading_files: None,
                 _watching_agents: watching,
+                _syncing: syncing,
             };
             mail.load_accounts();
             mail.fill_owed_snippets(cx);
@@ -3389,6 +3393,20 @@ pub(crate) mod tests {
         let profile = Profile::scratch(directory.path());
         let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
         (directory, mail)
+    }
+
+    #[gpui_kit::test]
+    async fn a_profile_the_server_syncs_is_not_opened_and_says_who_has_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let database = profile.database.clone();
+        let _server = SyncLock::take(&database, Holder::Server).unwrap();
+        let refused = cx.update(|cx| Mail::open(profile, cx)).err();
+        let said = format!(
+            "this profile is open in Merle server (pid {}). Stop it or use another profile.",
+            std::process::id()
+        );
+        assert_eq!((refused, database.exists()), (Some(said), false));
     }
 
     /// [`open`] in a build whose OAuth clients all trade their tokens at `endpoint`.
