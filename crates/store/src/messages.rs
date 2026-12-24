@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, Identities, Identity, Mailbox,
-    MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer, StoreMode,
-    SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
+    Account, AccountId, Action, Address, Envelope, FlagUpdate, Flags, HeaderMarks, Identities, Identity,
+    Mailbox, MailboxId, MailboxRole, MessageId, MessageSummary, ModSeq, Protocol, Provider, SmtpServer,
+    StoreMode, SyncState, ThreadId, TlsMode, Uid, UidValidity, WantedBody, holds_junk,
 };
 use mail_mime::Attachment;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::outbox::queued_on;
+use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
 use crate::settings::AGENTS;
@@ -44,7 +44,7 @@ pub fn bodies_loaded() -> usize {
 
 pub(crate) const MESSAGE_COLUMNS: &str = "m.id, c.mailbox_id, m.thread_id, m.body_fetched, c.uid, c.modseq, \
     c.flags, c.keywords, m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, \
-    m.in_reply_to, m.refs, m.snippet";
+    m.in_reply_to, m.refs, m.snippet, m.header_marks";
 
 pub(crate) const FIRST_COPY: &str = "JOIN mailbox_messages c ON c.rowid = \
     (SELECT min(rowid) FROM mailbox_messages WHERE message_id = m.id)";
@@ -268,9 +268,13 @@ impl Store {
         Ok(MailboxId(id))
     }
 
-    /// Deletes the mailbox with its copies, and every message left with no copy.
+    /// Deletes the mailbox with its copies, and every message left with no copy. One that a queued
+    /// action files messages in stays: the replay may have yet to make it on the server.
     pub fn remove_mailbox(&mut self, mailbox: MailboxId) -> Result<()> {
         let tx = self.write()?;
+        if files_queued(&tx, mailbox)? {
+            return Ok(());
+        }
         empty_mailbox(&tx, mailbox)?;
         tx.execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox.0])?;
         tx.commit()?;
@@ -746,7 +750,7 @@ fn add_messages(
     mailbox: MailboxId,
     messages: &[MessageSummary],
 ) -> Result<(Vec<MessageId>, Vec<Uid>)> {
-    let (account, role) = owner(tx, mailbox)?;
+    let (account, name, role) = owner(tx, mailbox)?;
     let mut ids = Vec::with_capacity(messages.len());
     let mut moved = Vec::new();
     for message in messages {
@@ -772,7 +776,7 @@ fn add_messages(
         } else if role == Some(MailboxRole::Inbox) && !message.flags.seen {
             junk_due(tx, mailbox, message.uid, id)?;
         }
-        contacts::record_envelope(tx, role, envelope)?;
+        contacts::record_envelope(tx, (&name, role), envelope)?;
         insert_copy(tx, id, mailbox, message)?;
         ids.push(MessageId(id));
     }
@@ -781,23 +785,23 @@ fn add_messages(
 
 /// Leaves the message arriving as `uid` in the Inbox `mailbox` for the junk filter, unless it is
 /// history, mail that was there before the account was, or was judged already: by the filter, by
-/// the user, or by whoever filed it in Junk.
+/// the user, or by whoever filed it in Junk. One that the filter or the user put in Junk is junk
+/// again when it arrives again.
 fn junk_due(tx: &Transaction, mailbox: MailboxId, uid: Uid, id: u64) -> Result<()> {
-    if in_junk(tx, id)? {
-        return Ok(());
-    }
     tx.prepare_cached(
-        "UPDATE messages SET junk_due = 1 WHERE id = ?1 AND junk_due IS NULL
-         AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1)
+        "UPDATE messages SET junk_due = iif(junk_due > 0, min(junk_due, ?3), ?3) WHERE id = ?1
+         AND CASE WHEN ?4 THEN coalesce((SELECT marked FROM junk_marks WHERE message_id = ?1), junk_due = 0)
+             ELSE (junk_due IS NULL OR junk_due > 0)
+                 AND NOT EXISTS (SELECT 1 FROM junk_marks WHERE message_id = ?1) END
          AND EXISTS (SELECT 1 FROM mailboxes
              WHERE id = ?2 AND (history_below IS NULL OR history_below <= ?3))",
     )?
-    .execute(params![id, mailbox.0, uid.get()])?;
+    .execute(params![id, mailbox.0, uid.get(), in_junk(tx, id)?])?;
     Ok(())
 }
 
-fn in_junk(tx: &Transaction, id: u64) -> Result<bool> {
-    let mut mailboxes = tx.prepare_cached(
+pub(crate) fn in_junk(conn: &Connection, id: u64) -> Result<bool> {
+    let mut mailboxes = conn.prepare_cached(
         "SELECT b.name, b.role FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
          WHERE c.message_id = ?1",
     )?;
@@ -818,20 +822,25 @@ pub(crate) fn add_own_message(
     mailbox: MailboxId,
     message: &MessageSummary,
 ) -> Result<MessageId> {
-    let (account, role) = owner(tx, mailbox)?;
+    let (account, name, role) = owner(tx, mailbox)?;
     let id = new_message(tx, account, &message.envelope)?;
-    contacts::record_envelope(tx, role, &message.envelope)?;
+    contacts::record_envelope(tx, (&name, role), &message.envelope)?;
     insert_copy(tx, id, mailbox, message)?;
     Ok(MessageId(id))
 }
 
-fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, Option<MailboxRole>)> {
+/// The account `mailbox` is in, its name and its role.
+fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, String, Option<MailboxRole>)> {
     Ok(tx.query_row(
-        "SELECT account_id, role FROM mailboxes WHERE id = ?1",
+        "SELECT account_id, name, role FROM mailboxes WHERE id = ?1",
         [mailbox.0],
         |row| {
-            let role: Option<String> = row.get(1)?;
-            Ok((AccountId(row.get(0)?), role.as_deref().and_then(parse_role)))
+            let role: Option<String> = row.get(2)?;
+            Ok((
+                AccountId(row.get(0)?),
+                row.get(1)?,
+                role.as_deref().and_then(parse_role),
+            ))
         },
     )?)
 }
@@ -996,7 +1005,7 @@ pub(crate) fn remove_orphan(tx: &Transaction, message: u64) -> Result<()> {
 fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result<u64> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO messages (account_id, sender, recipients, cc, subject, date, message_id,
-         in_reply_to, refs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
+         in_reply_to, refs, header_marks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
     )?;
     Ok(stmt.query_row(
         params![
@@ -1012,6 +1021,7 @@ fn insert_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> 
             envelope.message_id,
             envelope.in_reply_to,
             envelope.references.join(" "),
+            mark_bits(envelope.marks),
         ],
         |row| row.get(0),
     )?)
@@ -1076,7 +1086,7 @@ pub(crate) fn stored_message(row: &Row) -> rusqlite::Result<StoredMessage> {
             message_id: row.get(13)?,
             in_reply_to: row.get(14)?,
             references: refs.split_whitespace().map(String::from).collect(),
-            bulk: false,
+            marks: row.get::<_, Option<u8>>(17)?.map_or_default(marks_from),
         },
         snippet: row.get(16)?,
     })
@@ -1157,6 +1167,31 @@ pub(crate) fn flag_bits(flags: &Flags) -> u8 {
     .into_iter()
     .filter(|&(set, _)| set)
     .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// `header_marks` as bits, in the order of the fields.
+pub(crate) fn mark_bits(marks: HeaderMarks) -> u8 {
+    [
+        marks.discussion,
+        marks.unsubscribe,
+        marks.bulk,
+        marks.automatic,
+        marks.campaign,
+    ]
+    .into_iter()
+    .rev()
+    .fold(0, |bits, set| bits << 1 | u8::from(set))
+}
+
+fn marks_from(bits: u8) -> HeaderMarks {
+    let set = |at: u8| bits >> at & 1 == 1;
+    HeaderMarks {
+        discussion: set(0),
+        unsubscribe: set(1),
+        bulk: set(2),
+        automatic: set(3),
+        campaign: set(4),
+    }
 }
 
 pub(crate) const FIELD: char = '\u{1f}';

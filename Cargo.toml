@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -57,6 +57,11 @@ opt-level = 3
 # Listing a 60,000-message inbox steps through 40,000 rows within 10 ms (#426); unoptimised
 # rusqlite spends longer on them than SQLite does.
 [profile.dev.package.rusqlite]
+opt-level = 3
+
+# Filing a message under a category takes under 2 ms (#175); an unoptimised inflate of its body
+# spends a tenth of that.
+[profile.dev.package.miniz_oxide]
 opt-level = 3
 
 # S/MIME tests make RSA keys at test time (#161); unoptimised bignum arithmetic takes seconds a key.

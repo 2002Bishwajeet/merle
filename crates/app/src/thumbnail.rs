@@ -13,16 +13,21 @@ const DECODE_BUDGET: u64 = 8 << 20;
 
 /// The image `source` holds, scaled to fit `max` × `max` pixels, keeping its aspect ratio and
 /// never enlarged; `None` when it can't be read or can't be read within [`DECODE_BUDGET`].
-pub fn thumbnail(mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+pub fn thumbnail(source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
+    thumbnail_within(DECODE_BUDGET, source, max)
+}
+
+/// [`thumbnail`] when decoding may hold `budget` bytes instead.
+pub fn thumbnail_within(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<RgbaImage> {
     let format = ImageReader::new(&mut source)
         .with_guessed_format()
         .ok()?
         .format()?;
     source.seek(SeekFrom::Start(0)).ok()?;
     let (image, orientation) = match format {
-        ImageFormat::Png => png(source, max),
-        ImageFormat::Jpeg => jpeg(source, max),
-        format => small_image(source, format, max),
+        ImageFormat::Png => png(budget, source, max),
+        ImageFormat::Jpeg => jpeg(budget, source, max),
+        format => small_image(budget, source, format, max),
     }?;
     let mut image = DynamicImage::ImageRgba8(image);
     image.apply_orientation(orientation.unwrap_or(Orientation::NoTransforms));
@@ -51,12 +56,12 @@ fn fit(image: RgbaImage, max: u32) -> RgbaImage {
 /// A decoded thumbnail and the EXIF orientation it is still to be turned by.
 type Unturned = (RgbaImage, Option<Orientation>);
 
-fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
+fn small_image(budget: u64, source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Option<Unturned> {
     let mut reader = ImageReader::with_format(source, format);
     reader.no_limits();
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) * 8 > DECODE_BUDGET {
+    if u64::from(width) * u64::from(height) * 8 > budget {
         return None;
     }
     let orientation = decoder.orientation().ok();
@@ -65,7 +70,7 @@ fn small_image(source: impl BufRead + Seek, format: ImageFormat, max: u32) -> Op
 }
 
 /// A PNG averaged down row by row as it inflates, so only one row of it is held at a time.
-fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+fn png(budget: u64, mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = png::Decoder::new(&mut source);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
@@ -78,7 +83,7 @@ fn png(mut source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     if info.interlaced {
         drop(reader);
         source.seek(SeekFrom::Start(0)).ok()?;
-        return small_image(source, ImageFormat::Png, max);
+        return small_image(budget, source, ImageFormat::Png, max);
     }
     let channels = match reader.output_color_type().0 {
         png::ColorType::Grayscale => 1,
@@ -134,23 +139,23 @@ fn flush(out: &mut RgbaImage, row: u32, sums: &mut [u32], counts: &mut [u32]) {
 /// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2) that still covers `max`, its planes, the
 /// decoded pixels and their RGBA copy within the budget. A progressive one holds all its
 /// coefficients while it decodes, so it must fit the budget whole.
-fn jpeg(source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
+fn jpeg(budget: u64, source: impl BufRead + Seek, max: u32) -> Option<Unturned> {
     let mut decoder = jpeg_decoder::Decoder::new(source);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let pixels = u64::from(info.width) * u64::from(info.height);
     let coefficients = pixels * info.pixel_format.pixel_bytes() as u64 * 2;
-    if info.coding_process != CodingProcess::DctSequential && coefficients > DECODE_BUDGET {
+    if info.coding_process != CodingProcess::DctSequential && coefficients > budget {
         return None;
     }
     let side = u16::try_from(max).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
     let scaled = u64::from(width) * u64::from(height);
     let pixel_bytes = info.pixel_format.pixel_bytes() as u64;
-    if scaled * (pixel_bytes * 2 + 4) > DECODE_BUDGET {
+    if scaled * (pixel_bytes * 2 + 4) > budget {
         return None;
     }
-    decoder.set_max_decoding_buffer_size(DECODE_BUDGET as usize);
+    decoder.set_max_decoding_buffer_size(usize::try_from(budget).unwrap_or(usize::MAX));
     let decoded = decoder.decode().ok()?;
     let rgba: Vec<u8> = match info.pixel_format {
         PixelFormat::L8 => decoded.iter().flat_map(|&l| [l, l, l, 255]).collect(),

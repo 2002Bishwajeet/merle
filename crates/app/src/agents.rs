@@ -299,11 +299,14 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     })
 }
 
-/// The demo send's body, as an agent writes it with format `markdown`.
+/// The demo send's body, as an agent writes it with format `markdown`: taller than its approval
+/// card at [`window_size`](crate::theme::window_size), so Approve waits until it is scrolled to its end.
 #[cfg(any(test, feature = "driver"))]
 const DEMO_NOTES: &str = "Hi Grace,\n\nHere are the notes from Tuesday's review:\n\n\
     - The release moves to the **14th**.\n\
-    - The migration guide needs *one more pass*.\n\n\
+    - The migration guide needs *one more pass*.\n\
+    - Ada writes the release notes.\n\
+    - Alan checks the installers.\n\n\
     The full list is on [the wiki](https://wiki.example.org/release).\n\nThanks,";
 
 /// A send an agent asks for, as the driver's `agent-send` command makes one: to grace@ from the
@@ -545,6 +548,48 @@ mod tests {
             .into_iter()
             .filter(|(_, rect)| !rect.is_some_and(&inked))
             .map(|(word, _)| word)
+            .collect();
+        assert_eq!(unpainted, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_approval_card_paints_the_text_of_every_tag_an_agent_may_use() {
+        let unpainted: Vec<&str> = mail_mime::AGENT_HTML_TAGS
+            .iter()
+            .copied()
+            .filter(|tag| !["br", "hr"].contains(tag))
+            .filter(|&tag| {
+                let agent_html = match tag {
+                    "img" => "<img alt=\"Word\">".to_owned(),
+                    "table" | "tr" => "<table><tr><td>Word</td></tr></table>".to_owned(),
+                    "thead" | "tbody" | "tfoot" => {
+                        format!("<table><{tag}><tr><td>Word</td></tr></{tag}></table>")
+                    }
+                    "th" | "td" => format!("<table><tr><{tag}>Word</{tag}></tr></table>"),
+                    "caption" => "<table><caption>Word</caption><tr><td></td></tr></table>".to_owned(),
+                    _ => format!("<{tag}>Word</{tag}>"),
+                };
+                let sent = mail_mime::sanitize_agent_html(&agent_html);
+                assert!(
+                    tag == "img" || sent.contains(&format!("<{tag}>")),
+                    "{tag}: {sent}"
+                );
+                let (_, document) = mail_render::open(
+                    &mail_mime::sanitize_html(&sent, &[]),
+                    &[],
+                    600.,
+                    1.,
+                    mail_render::Remote::Blocked,
+                    &mail_render::Session::default(),
+                )
+                .unwrap()
+                .unwrap();
+                let laid_out = document.find("Word", 0).unwrap().0.is_some();
+                document.find("nowhere in the message", 0).unwrap();
+                let tile = document.paint(0).unwrap().unwrap();
+                let inked = tile.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[1] < 160);
+                !(laid_out && inked)
+            })
             .collect();
         assert_eq!(unpainted, Vec::<&str>::new());
     }

@@ -1,5 +1,6 @@
 use crate::{
     AccountId, Error, ImapSession, Mailbox, MailboxRole, MessageSummary, Query, Result, Uid, UidValidity,
+    holds_junk,
 };
 
 /// How many messages "Search on server" fetches from an account at a time.
@@ -41,7 +42,7 @@ impl ServerSearch {
         let query = query.for_server();
         let mut searched: Vec<&Mailbox> = mailboxes
             .iter()
-            .filter(|m| !matches!(m.role, Some(MailboxRole::Trash | MailboxRole::Junk)))
+            .filter(|m| m.role != Some(MailboxRole::Trash) && !holds_junk(&m.name, m.role))
             .filter(|_| query != Query::Or(Vec::new()))
             .collect();
         searched.sort_by_key(|m| m.role != Some(MailboxRole::Inbox));
@@ -225,6 +226,22 @@ mod tests {
         let (server, mut imap) = session().await;
         server.deliver("Trash", &invoice("binned")).unwrap();
         let hits = search("invoice").next_page(&mut imap).await.unwrap();
+        assert_eq!(hits, []);
+    }
+
+    #[tokio::test]
+    async fn search_leaves_out_a_junk_mailbox_without_a_role() {
+        let (server, mut imap) = session().await;
+        server.add_mailbox("Junk", None);
+        server.deliver("Junk", &invoice("won")).unwrap();
+        let junk = Mailbox {
+            role: None,
+            ..mailbox("Junk", MailboxRole::Junk)
+        };
+        let hits = ServerSearch::new(ACCOUNT, &Query::parse("invoice"), &[junk])
+            .next_page(&mut imap)
+            .await
+            .unwrap();
         assert_eq!(hits, []);
     }
 

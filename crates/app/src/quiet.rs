@@ -39,6 +39,8 @@ pub(crate) enum Quiet {
     /// One of the user's own, whatever it is called: a server's "Outbox" is a folder like any
     /// other, not the mail Merle has yet to send.
     Own(SharedString),
+    /// A category of an Inbox that holds mail under others.
+    Category(SharedString),
     /// Its mail was never fetched, so nobody knows whether it is empty.
     Unfetched,
     /// The account has no folders here yet.
@@ -69,7 +71,7 @@ impl Quiet {
             Self::Archive => "Nothing filed away.".into(),
             Self::Junk => "Nothing caught.".into(),
             Self::Trash => "Nothing thrown out.".into(),
-            Self::Own(name) => format!("Nothing in {name}.").into(),
+            Self::Own(name) | Self::Category(name) => format!("Nothing in {name}.").into(),
             Self::Unfetched => "Not fetched yet.".into(),
             Self::NoFolders => "No folders yet.".into(),
         }
@@ -89,7 +91,7 @@ impl Quiet {
             Self::Archive => Some("Press E on a letter to keep it here."),
             Self::Junk => Some("Mail that looks like junk lands here\nfor you to check."),
             Self::Trash => Some("Deleted mail lands here.\nYou can still move it back."),
-            Self::Own(_) => None,
+            Self::Own(_) | Self::Category(_) => None,
             Self::Unfetched => Some("Merle has to reach the server\nto show what is in here."),
             Self::NoFolders => Some("They appear once Merle reaches the server."),
         }
@@ -104,7 +106,7 @@ impl Quiet {
             Self::Archive => Some(Etching::Towers),
             Self::Junk => Some(Etching::Stryge),
             Self::Trash => Some(Etching::Smoke),
-            Self::Own(_) | Self::Unfetched | Self::NoFolders => None,
+            Self::Own(_) | Self::Category(_) | Self::Unfetched | Self::NoFolders => None,
         }
     }
 }

@@ -9,6 +9,7 @@ mod loading;
 mod mailbox_row;
 mod message_row;
 mod page;
+mod provider_button;
 mod reader_header;
 mod step;
 mod sync_strip;
@@ -27,8 +28,9 @@ pub(crate) use page::{
     choice, choices, error_line, labelled_field, note_card, page_button, page_cancel, page_field,
     page_heading, small_button,
 };
+pub(crate) use provider_button::{BrowserSignIn, provider_button};
 pub use reader_header::{ReaderHeader, Signature, Trust};
 pub(crate) use step::{muted_line, step_button, step_heading};
 pub(crate) use sync_strip::{FetchLine, SyncStrip};
 pub use toolbar_button::ToolbarButton;
-pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast};
+pub use undo_toast::{dismiss_undo_toast, status_toast, toast_text, undo_toast, with_offer};

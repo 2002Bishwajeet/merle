@@ -129,7 +129,7 @@ impl AccountSetup {
                 None => self.password_question(!servers, window, cx),
             })
             .children(self.page_error(AccountField::Form, cx))
-            .child(self.sign_in_buttons(oauth, cx))
+            .child(self.sign_in_buttons(oauth, window, cx))
             .into_any_element()
     }
 
@@ -152,15 +152,32 @@ impl AccountSetup {
             .into_any_element()
     }
 
-    fn sign_in_buttons(&self, oauth: Option<Provider>, cx: &Context<Self>) -> impl IntoElement {
+    /// The page's button: it signs in at `oauth` in the browser, or does what `label` says.
+    fn main_button(
+        &self,
+        oauth: Option<Provider>,
+        label: &'static str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Button {
+        match oauth {
+            Some(provider) => self.browser_button(provider, window, cx),
+            None => self.commit_button("add-account", label, self.checking.is_some(), cx),
+        }
+    }
+
+    fn sign_in_buttons(
+        &self,
+        oauth: Option<Provider>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let (waiting, checking) = (self.signing_in.is_some(), self.checking.is_some());
-        let label = match (oauth, &self.error) {
-            _ if checking && !waiting => "Signing in…".to_owned(),
-            (Some(provider), _) if waiting => format!("Waiting for {}…", provider.name()),
-            (Some(provider), _) => format!("Continue to {}", provider.name()),
-            (None, Some(error)) if self.in_a_card(error.field, cx) => "Try again".to_owned(),
-            _ => "Sign in".to_owned(),
+        let label = match &self.error {
+            _ if checking => "Signing in…",
+            Some(error) if self.in_a_card(error.field, cx) => "Try again",
+            _ => "Sign in",
         };
         let progress = match (waiting, checking) {
             (true, _) => Some("Finish in the browser window that just opened.".to_owned()),
@@ -172,12 +189,7 @@ impl AccountSetup {
             .child(
                 h_flex()
                     .gap(space.sm)
-                    .child(
-                        self.commit_button("add-account", label, checking, cx)
-                            .when(oauth.is_some() && !checking, |button| {
-                                button.child(Icon::new(IconName::ExternalLink))
-                            }),
-                    )
+                    .child(self.main_button(oauth, label, window, cx))
                     .when(waiting || (self.password_only && !checking), |buttons| {
                         buttons.child(self.cancel_button(cx))
                     }),
@@ -195,12 +207,7 @@ impl AccountSetup {
         let password = page_field(&self.password, false, password_error.is_some(), window, cx)
             .disabled(checking)
             .mask_toggle();
-        let label = match oauth {
-            Some(provider) if self.signing_in.is_some() => format!("Waiting for {}…", provider.name()),
-            _ if checking => "Checking…".to_owned(),
-            Some(provider) => format!("Continue to {}", provider.name()),
-            None => "Save".to_owned(),
-        };
+        let label = if checking { "Checking…" } else { "Save" };
         v_flex()
             .id("setup-edit")
             .test_support()
@@ -239,7 +246,7 @@ impl AccountSetup {
             .child(
                 h_flex()
                     .gap(space.sm)
-                    .child(self.commit_button("add-account", label, checking, cx))
+                    .child(self.main_button(oauth, label, window, cx))
                     .when(!checking || self.signing_in.is_some(), |buttons| {
                         buttons.child(self.cancel_button(cx))
                     }),
@@ -271,9 +278,9 @@ impl AccountSetup {
         let saved = self.editing.and_then(|id| {
             let accounts = self.mail.read(cx).accounts();
             let state = accounts.iter().find(|state| state.account.id == id)?;
-            Some((state.email(), state.title()))
+            Some((state.email(), state.title(), state.photo.clone()))
         });
-        let (address, name) = saved.unwrap_or_else(|| (email.clone(), email));
+        let (address, name, photo) = saved.unwrap_or_else(|| (email.clone(), email, None));
         let name = Some(name).filter(|name| *name != address);
         let shown_name = name.clone().unwrap_or_else(|| address.clone());
         let line = |text: String, found: bool| {
@@ -301,6 +308,7 @@ impl AccountSetup {
             .gap(space.md)
             .child(
                 Avatar::new(&shown_name, &address)
+                    .photo(photo)
                     .large(theme::accounts::page_avatars().0, TextRole::PaneTitle),
             )
             .child(

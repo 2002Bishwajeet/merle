@@ -296,6 +296,7 @@ impl AccountPage {
                         .self_start()
                         .child(
                             Avatar::new(&email, &email)
+                                .photo(state.photo.clone())
                                 .large(theme::accounts::page_avatars().1, TextRole::ViewTitle),
                         )
                         .child(tick),

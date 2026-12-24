@@ -5,8 +5,8 @@
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Account, AccountId, Address, Envelope, Flags, Identities, Identity, Mailbox, MailboxRole, MessageId,
-    MessageSummary, SyncState, TlsMode, Uid, UidValidity,
+    Account, AccountId, Address, CategoryStore as _, Envelope, Filed, Flags, Identities, Identity, Lacking,
+    Mailbox, MailboxRole, MessageId, MessageSummary, SyncState, TlsMode, Uid, UidValidity,
 };
 use mail_store::Store;
 
@@ -83,6 +83,21 @@ const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
     Content-Type: text/html; charset=utf-8\r\n\r\n\
     <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
     <img src=\"https://prizes.example/banner.png\" width=\"480\" height=\"120\">\r\n";
+
+const PROMOTION: &[u8] = b"From: Kettle & Co <hello@kettle.example>\r\n\
+    Subject: 20% off every teapot this weekend\r\n\
+    Message-ID: <teapots@kettle.example>\r\n\
+    List-Unsubscribe: <https://kettle.example/unsubscribe>\r\n\
+    Feedback-ID: teapots:kettle:campaign:mailer\r\n\
+    Content-Type: text/plain; charset=utf-8\r\n\r\n\
+    Every teapot is 20% off until Sunday. Shop the sale now.\r\n";
+
+const SOCIAL: &[u8] = b"From: LinkedIn <notifications@linkedin.com>\r\n\
+    Subject: Grace Hopper wants to connect\r\n\
+    Message-ID: <connect@linkedin.com>\r\n\
+    List-Unsubscribe: <https://www.linkedin.com/unsubscribe>\r\n\
+    Content-Type: text/plain; charset=utf-8\r\n\r\n\
+    Grace Hopper sent you an invitation to connect.\r\n";
 
 const MINUTES_BETWEEN_MESSAGES: u64 = 37;
 /// Every tenth generated message answers the one before it, so some threads hold two.
@@ -215,6 +230,27 @@ pub fn announce(store: &mut Store, raw: &[u8]) -> mail_store::Result<Option<Mess
         modseq: None,
     };
     Ok(Some(store.add_messages(inbox, &[message])?[0]))
+}
+
+/// Adds a promotion and a social network's mail to the last demo Inbox, then files all demo mail
+/// under categories by what is stored of it.
+pub fn categorise(store: &mut Store) -> engine::Result<()> {
+    for raw in [PROMOTION, SOCIAL] {
+        deliver(store, raw)?;
+    }
+    for account in store.accounts()? {
+        loop {
+            let batch = store.file_due(account.id, 500)?;
+            if batch == Filed::default() {
+                break;
+            }
+            for lacking in batch.lacking {
+                let (Lacking::Header(message) | Lacking::Body(message)) = lacking;
+                store.file(message, None)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn mailbox(name: &str, role: Option<MailboxRole>, messages: usize) -> Mailbox {

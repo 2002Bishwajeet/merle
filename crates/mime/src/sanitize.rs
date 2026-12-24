@@ -525,16 +525,18 @@ pub(crate) fn tag_len(html: &str) -> usize {
 
 /// Plain text of an HTML body, for previews, search and the fallback reader.
 pub fn html_to_text(html: &str) -> String {
-    let html = &html[..html.floor_char_boundary(MAX_HTML_BYTES)];
-    let shallow = shallow(html);
-    let html = shallow.as_deref().unwrap_or(html);
-    to_text(html)
+    shallow_text(&html[..html.floor_char_boundary(MAX_HTML_BYTES)])
+}
+
+fn shallow_text(html: &str) -> String {
+    to_text(shallow(html).as_deref().unwrap_or(html))
 }
 
 /// Plain text of HTML that [`sanitize_agent_html`](crate::sanitize_agent_html) wrote, captions
 /// included. [`html_to_text`] leaves them out: a sender's `<style>` block may hide their table.
+/// Never cut short, as the owner may approve the HTML from this text: the caller bounds `html`.
 pub fn written_text(html: &str) -> String {
-    html_to_text(&lift_captions(html))
+    shallow_text(&lift_captions(html))
 }
 
 /// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
@@ -750,6 +752,16 @@ mod tests {
         let depth = 10_000;
         let body = format!("{}deep text{}", "<div>".repeat(depth), "</div>".repeat(depth));
         assert_eq!(html_to_text(&body).trim(), "deep text");
+    }
+
+    #[test]
+    fn written_text_reaches_the_end_of_html_that_lifting_its_captions_makes_too_long() {
+        let end = "</caption></table><p>last words</p>";
+        let mut html = "<table style=\"text-align:left\"><caption>".to_owned();
+        html.push_str(&"word ".repeat((MAX_HTML_BYTES - html.len() - end.len()) / 5));
+        html.push_str(end);
+        assert!(lift_captions(&html).len() > MAX_HTML_BYTES);
+        assert_eq!(written_text(&html).lines().last(), Some("last words"));
     }
 
     #[test]

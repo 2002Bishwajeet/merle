@@ -450,6 +450,8 @@ pub struct Reader {
     showing_progress: bool,
     /// Where opened attachments are written, removed on quit.
     staging: Option<tempfile::TempDir>,
+    /// Whether it shows an email that waits to be sent, which can't be answered.
+    preview: bool,
     _quitting: Subscription,
     _theme: Subscription,
 }
@@ -493,11 +495,21 @@ impl Reader {
             downloading: HashMap::new(),
             showing_progress: false,
             staging: None,
+            preview: false,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
                 async {}
             }),
             _theme: cx.observe_global::<Theme>(Self::theme_changed),
+        }
+    }
+
+    /// A reader for the approval card of an email an agent asks to send, without Reply, Reply all
+    /// and Forward: those answer the message open in the window's own reader.
+    pub(crate) fn preview(cx: &mut Context<Self>) -> Self {
+        Self {
+            preview: true,
+            ..Self::new(cx)
         }
     }
 
@@ -869,8 +881,9 @@ impl Reader {
         }
     }
 
-    /// Whether the HTML body of `message`, quoted history included, is on screen down to its end: laid
-    /// out, painted and scrolled there, or without any text.
+    /// Whether the HTML body of `message`, quoted history included, is on screen down to its end, or
+    /// to where a page too long to lay out ends: laid out, painted and scrolled there, or without any
+    /// text.
     pub(crate) fn shows_end(&self, message: MessageId) -> bool {
         let Some(shown) = self.message.as_ref().filter(|shown| shown.message == message) else {
             return false;
@@ -886,7 +899,6 @@ impl Reader {
             Some(page) if self.shows_page() => {
                 let last = page.layout.tiles().saturating_sub(1);
                 self.scroll_covers(page.layout.height)
-                    && !page.layout.truncated
                     && self.target() == Some(page.target)
                     && page
                         .visible
@@ -903,6 +915,11 @@ impl Reader {
     /// brings it into view.
     pub(crate) fn clips(&self) -> bool {
         self.shows_page() && self.page.as_ref().is_some_and(|page| page.layout.clipped)
+    }
+
+    /// Whether the page on screen is too long to lay out, and ends before the message does.
+    pub(crate) fn truncates(&self) -> bool {
+        self.shows_page() && self.page.as_ref().is_some_and(|page| page.layout.truncated)
     }
 
     /// Whether the original layout of an HTML body is still to come.
@@ -2302,7 +2319,7 @@ impl Reader {
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
                         .on_mouse_move(cx.listener(|this, event, _, cx| this.drag(event, cx))),
                 )
-                .when(page.layout.truncated, |body| {
+                .when(page.layout.truncated && !self.preview, |body| {
                     body.child(
                         div()
                             .id(("truncated-notice", id))
@@ -2460,7 +2477,9 @@ impl Render for Reader {
                 self.render_collapsed(&message, false, cx)
                     .map(|newer| column().flex_shrink_0().child(newer)),
             )
-            .child(self.render_reply(message.draft, cx))
+            .when(!self.preview, |reader| {
+                reader.child(self.render_reply(message.draft, cx))
+            })
     }
 }
 

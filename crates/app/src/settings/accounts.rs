@@ -1,9 +1,10 @@
 //! Settings › Accounts (docs/DESIGN.md, "Settings"): a row for each account with what is wrong and
-//! its fix, then what is downloaded and how junk is told from good mail.
+//! its fix, then what is downloaded, the categories of Inbox mail and how junk is told from good mail.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
-use engine::{AccountId, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
+use engine::{AccountId, Category, DEFAULT_MAX_BODY, LEARN_FROM, Protocol};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -11,8 +12,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _,
+    IntoElement, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 
@@ -45,6 +46,7 @@ impl SettingsScreen {
             .gap(space.xxl + space.sm)
             .child(v_flex().w_full().children(rows).child(Self::add_row(cx)))
             .child(self.downloads(cx))
+            .child(self.categories(window, cx))
             .children(self.junk(cx))
             .into_any_element()
     }
@@ -144,7 +146,11 @@ impl SettingsScreen {
             .gap(space.lg)
             .border_b_1()
             .border_color(theme.border)
-            .child(Avatar::new(&title, &email).large(theme::accounts::settings_avatar(), TextRole::PaneTitle))
+            .child(
+                Avatar::new(&title, &email)
+                    .photo(state.photo.clone())
+                    .large(theme::accounts::settings_avatar(), TextRole::PaneTitle),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -163,7 +169,7 @@ impl SettingsScreen {
             .into_any_element()
     }
 
-    /// How the connection test went.
+    /// How the connection test went, or why a file can't be the photo.
     fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
@@ -184,12 +190,13 @@ impl SettingsScreen {
         )
     }
 
-    /// The account's `⋯` menu: test the connection, edit its servers, rename it, and last, apart
-    /// and in `error`, remove it.
+    /// The account's `⋯` menu: test the connection, edit its servers, rename it, choose or
+    /// remove its photo, and last, apart and in `error`, remove it.
     fn account_menu(&self, state: &AccountState, cx: &Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let id = state.account.id;
         let label: SharedString = state.label().into();
+        let has_photo = state.photo.is_some();
         let testing = matches!(self.checks.get(&id), Some(Check::Running));
         Button::new(SharedString::from(format!("account-menu-{}", id.0)))
             .ghost()
@@ -220,6 +227,24 @@ impl SettingsScreen {
                         this.rename(id, window, cx);
                     },
                 )))
+                .item(
+                    item("photo", IconName::Image, "Choose photo\u{2026}").on_click(on_screen(
+                        &this,
+                        move |this, _, cx| {
+                            this.pick_photo(id, cx);
+                        },
+                    )),
+                )
+                .when(has_photo, |menu| {
+                    let remove = item("remove-photo", IconName::ImageOff, "Remove photo");
+                    menu.item(remove.on_click(on_screen(&this, move |this, window, cx| {
+                        this.checks.remove(&id);
+                        let removed = this.mail.update(cx, |mail, cx| mail.remove_photo(id, cx));
+                        if let Err(problem) = removed {
+                            window.push_notification(problem, cx);
+                        }
+                    })))
+                })
                 .separator()
                 .item(
                     self::item(
@@ -233,6 +258,42 @@ impl SettingsScreen {
                     })),
                 )
             })
+    }
+
+    fn pick_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| this.use_photo(account, path, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Shows `account` with the picture at `path`, or says in its row why it can't.
+    pub(crate) fn use_photo(&mut self, account: AccountId, path: PathBuf, cx: &mut Context<Self>) {
+        let choosing = self
+            .mail
+            .update(cx, |mail, cx| mail.choose_photo(account, path, cx));
+        cx.spawn(async move |this, cx| {
+            let chosen = choosing.await;
+            this.update(cx, |this, cx| {
+                match chosen {
+                    Ok(()) => this.checks.remove(&account),
+                    Err(problem) => this.checks.insert(account, Check::Failed(problem.into())),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Turns the account's name into a field, filled in with it.
@@ -320,38 +381,112 @@ impl SettingsScreen {
             ))
     }
 
-    /// How each account tells junk from good mail. A POP3 account has no junk filter.
+    /// The categories of Inbox mail: what each is called and whether it has a tab.
+    fn categories(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let space = cx.theme().spacing_tokens();
+        let categories = &self.mail.read(cx).settings().categories;
+        let rows = self.category_names.iter().map(|&(category, ref name)| {
+            let key = category.key();
+            let label = category.label();
+            let field = page_field(name, false, false, window, cx)
+                .rounded(theme::accounts::small_radius())
+                .px(space.sm)
+                .aria_label(format!("Name of {label}"));
+            let shown = self
+                .toggle(
+                    format!("category-on-{key}"),
+                    categories.is_on(category),
+                    category != Category::Primary,
+                    move |settings, on| settings.categories.turn_on(category, on),
+                    cx,
+                )
+                .accessibility_label(format!("Show {label}"));
+            h_flex()
+                .w_full()
+                .gap(space.md)
+                .child(div().flex_1().min_w_0().text_role(TextRole::List).child(label))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("category-name-{key}")))
+                        .test_support()
+                        .w(theme::category_name_width())
+                        .child(gpui_kit::Styled::h(field, theme::control_height())),
+                )
+                .child(shown)
+        });
+        v_flex()
+            .w_full()
+            .gap(space.md)
+            .child(heading("Inbox categories"))
+            .child(
+                muted_line(
+                    "Merle sorts Inbox mail on this computer and learns from what you move. Mail of a category \
+                     you turn off is listed in Primary.",
+                    cx,
+                )
+                .max_w(theme::accounts::settings_note_width()),
+            )
+            .child(v_flex().w_full().gap(space.sm).children(rows))
+            .child(setting(
+                "Write categories to the server",
+                "Adds a keyword such as $RM-Promotions to mail it sorts from now on, for your other mail apps.",
+                self.toggle(
+                    "categories-on-server",
+                    categories.on_server,
+                    true,
+                    |settings, on| settings.categories.on_server = on,
+                    cx,
+                )
+                .accessibility_label("Write categories to the server"),
+                cx,
+            ))
+    }
+
+    /// How each account tells junk from good mail. A POP3 account has no junk filter, and says so.
     fn junk(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let space = cx.theme().spacing_tokens();
-        let mail = self.mail.read(cx);
-        let filtered: Vec<_> = mail
-            .accounts()
+        let accounts = self.mail.read(cx).accounts();
+        if accounts.is_empty() {
+            return None;
+        }
+        let (filtered, unfiltered): (Vec<_>, Vec<_>) = accounts
             .iter()
-            .filter(|state| matches!(state.account.protocol, Protocol::Imap))
-            .collect();
+            .partition(|state| matches!(state.account.protocol, Protocol::Imap));
         let section = v_flex().w_full().gap(space.md).child(heading("Junk mail"));
         let learns = format!(
             "Merle learns from what you mark, after {LEARN_FROM} messages of each kind. It never moves mail from \
              people you wrote to."
         );
-        match filtered.as_slice() {
-            [] => None,
+        let section = match filtered.as_slice() {
+            [] => section,
             [state] => {
                 let [moves, trusts] = self.junk_switches(state, cx);
-                Some(
-                    section
-                        .child(setting("Move junk out of the Inbox", learns, moves, cx))
-                        .child(setting(
-                            "Trust the server's verdict",
-                            "Leave this off unless your mail server filters junk itself: a sender can fake the \
-                             headers.",
-                            trusts,
-                            cx,
-                        )),
-                )
+                section
+                    .child(setting("Move junk out of the Inbox", learns, moves, cx))
+                    .child(setting(
+                        "Trust the server's verdict",
+                        "Leave this off unless your mail server filters junk itself: a sender can fake the \
+                         headers.",
+                        trusts,
+                        cx,
+                    ))
             }
-            several => Some(self.junk_table(section, &learns, several, cx)),
-        }
+            several => self.junk_table(section, &learns, several, cx),
+        };
+        Some(section.children((!unfiltered.is_empty()).then(|| {
+            let names: Vec<_> = unfiltered.iter().map(|state| state.label()).collect();
+            muted_line(
+                format!(
+                    "No filter for {}: Merle doesn't move new mail of POP3 accounts to Junk. You can still mark it \
+                     yourself.",
+                    names.join(", ")
+                ),
+                cx,
+            )
+            .max_w(theme::accounts::settings_note_width())
+            .id("junk-pop3")
+            .test_support()
+        })))
     }
 
     fn junk_switches(&self, state: &AccountState, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {
@@ -386,10 +521,15 @@ impl SettingsScreen {
             let [moves, trusts] = self.junk_switches(state, cx);
             let label = state.label();
             h_flex()
+                .id(SharedString::from(format!("junk-account-{}", state.account.id.0)))
                 .w_full()
                 .h(theme::accounts::junk_row_height())
                 .gap(space.md)
-                .child(Avatar::new(&state.title(), &state.email()).large(avatar, TextRole::Chip))
+                .child(
+                    Avatar::new(&state.title(), &state.email())
+                        .photo(state.photo.clone())
+                        .large(avatar, TextRole::Chip),
+                )
                 .child(
                     div()
                         .flex_1()

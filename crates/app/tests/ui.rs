@@ -217,6 +217,42 @@ fn saved_list_width(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> u32 {
 }
 
 #[gpui_kit::test]
+async fn an_account_shows_the_photo_picked_in_settings_until_it_is_removed(cx: &mut TestAppContext) {
+    let Opened {
+        window, directory, ..
+    } = &open_inbox(cx).await;
+    let (picture, text) = (directory.path().join("ada.png"), directory.path().join("ada.txt"));
+    image::RgbaImage::new(300, 200).save(&picture).unwrap();
+    std::fs::write(&text, "Not a picture.").unwrap();
+    press(cx, *window, "ctrl-,");
+    let photos = |cx: &mut TestAppContext| {
+        cx.update_window(*window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find_all("avatar-photo").len()
+        })
+        .unwrap()
+    };
+    let choose = |cx: &mut TestAppContext, path: &std::path::Path| {
+        click(cx, *window, "account-menu-1");
+        click(cx, *window, "photo-account-1");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+        settle(cx, *window);
+        (photos(cx), is_shown(cx, *window, "account-check-1"))
+    };
+    let refused = choose(cx, &text);
+    let chosen = choose(cx, &picture);
+    let kept = choose(cx, &text);
+    click(cx, *window, "account-menu-1");
+    click(cx, *window, "remove-photo-account-1");
+    let removed = (photos(cx), is_shown(cx, *window, "account-check-1"));
+    assert_eq!(
+        (refused, chosen, kept, removed),
+        ((0, true), (2, false), (2, true), (0, false)),
+        "photos shown (the row's and the top bar's), and whether the row says why not"
+    );
+}
+
+#[gpui_kit::test]
 async fn replying_keeps_the_original_in_view_above_the_draft(cx: &mut TestAppContext) {
     let opened = replying(cx).await;
     let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
@@ -657,6 +693,17 @@ async fn an_empty_inbox_says_so_beside_the_list(cx: &mut TestAppContext) {
     let (quiet, hint) = shown_with_hint(cx, *window, "No mail waiting.");
     let list = is_shown(cx, *window, "list-column");
     assert_eq!((rows, quiet, hint, list), (0, true, false, true));
+}
+
+#[gpui_kit::test]
+async fn an_empty_category_names_itself_and_keeps_its_tabs(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    click(cx, *window, "category-social");
+    settle(cx, *window);
+    let (named, _) = shown_with_hint(cx, *window, "Nothing in Social.");
+    let (no_mail, _) = shown_with_hint(cx, *window, "No mail waiting.");
+    let tabs = is_shown(cx, *window, "category-primary");
+    assert_eq!((named, no_mail, tabs), (true, false, true));
 }
 
 #[gpui_kit::test]
@@ -2841,6 +2888,7 @@ async fn the_account_menu_ends_with_remove_and_its_confirm_names_the_account(cx:
                 "Test connection",
                 "Edit account\u{2026}",
                 "Rename",
+                "Choose photo\u{2026}",
                 "Remove account\u{2026}"
             ]
             .map(str::to_owned)

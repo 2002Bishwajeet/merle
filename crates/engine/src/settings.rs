@@ -1,6 +1,6 @@
 //! What the user can change in Settings (SPEC §3.1, §3.6, §3.7), kept in the store.
 
-use crate::{AccountId, DEFAULT_MAX_BODY, MailboxRole, holds_junk};
+use crate::{AccountId, Category, DEFAULT_MAX_BODY, MailboxRole, holds_junk};
 
 /// Light, dark or the blue-tinted dusk, or light or dark as the OS has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -68,6 +68,13 @@ keyed!(Accent { Blue => "blue", Green => "green", Orange => "orange" });
 keyed!(UpdateChannel { Stable => "stable", Beta => "beta", Alpha => "alpha" });
 keyed!(Acceptance { Undecided => "undecided", Rejected => "rejected", Accepted => "accepted", Verified => "verified" });
 keyed!(KeyOrigin { Imported => "imported", Autocrypt => "autocrypt", Wkd => "wkd", Keyserver => "keyserver" });
+keyed!(Category {
+    Primary => "primary",
+    Updates => "updates",
+    Promotions => "promotions",
+    Social => "social",
+    Forums => "forums",
+});
 keyed!(AgentTool {
     MarkRead => "mark_read",
     MarkUnread => "mark_unread",
@@ -154,6 +161,7 @@ pub struct Settings {
     /// Between `MIN_LIST_WIDTH` and `MAX_LIST_WIDTH`.
     pub list_width: u32,
     pub junk: Junk,
+    pub categories: Categories,
     pub agents: Agents,
 }
 
@@ -178,6 +186,7 @@ impl Default for Settings {
             update_channel: None,
             list_width: DEFAULT_LIST_WIDTH,
             junk: Junk::default(),
+            categories: Categories::default(),
             agents: Agents::default(),
         }
     }
@@ -213,6 +222,64 @@ impl Junk {
     pub fn forget(&mut self, account: AccountId) {
         self.set_filter(account, true);
         self.trust_server(account, false);
+    }
+}
+
+/// How the user has the categories of Inbox mail (#175). The categories themselves are fixed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Categories {
+    /// Not shown: their mail is listed in Primary, which is never among them.
+    pub off: Vec<Category>,
+    /// What the user calls a category, by category.
+    pub names: Vec<(Category, String)>,
+    /// Write each category to the server too, as [`Category::keyword`].
+    pub on_server: bool,
+}
+
+impl Categories {
+    pub fn is_on(&self, category: Category) -> bool {
+        !self.off.contains(&category)
+    }
+
+    /// Shows `category`, or with `on` false lists its mail in Primary, which is always on.
+    pub fn turn_on(&mut self, category: Category, on: bool) {
+        self.off.retain(|&off| off != category);
+        if !on && category != Category::Primary {
+            self.off.push(category);
+        }
+    }
+
+    /// The name the user gave `category`, or its own.
+    pub fn name(&self, category: Category) -> &str {
+        self.names
+            .iter()
+            .find(|(named, _)| *named == category)
+            .map_or(category.label(), |(_, name)| name)
+    }
+
+    /// Calls `category` `name`; a blank one gives it its own name back.
+    pub fn rename(&mut self, category: Category, name: &str) {
+        self.names.retain(|(named, _)| *named != category);
+        let name = name.trim();
+        if !name.is_empty() && name != category.label() {
+            self.names.push((category, name.to_owned()));
+        }
+    }
+
+    /// The categories shown, in order.
+    pub fn shown(&self) -> Vec<Category> {
+        let all = Category::ALL.iter().copied();
+        all.filter(|&category| self.is_on(category)).collect()
+    }
+
+    /// The categories whose mail the view of `category` lists: its own, and for Primary also those
+    /// turned off.
+    pub fn listed_in(&self, category: Category) -> Vec<Category> {
+        let mut listed = vec![category];
+        if category == Category::Primary {
+            listed.extend(&self.off);
+        }
+        listed
     }
 }
 
@@ -358,6 +425,44 @@ mod tests {
         assert_eq!(
             (before, after, other, junk),
             ((true, false), (false, true), (true, false), Junk::default())
+        );
+    }
+
+    #[test]
+    fn a_category_turned_off_is_listed_in_primary_and_primary_stays_on() {
+        let mut categories = Categories::default();
+        categories.turn_on(Category::Social, false);
+        categories.turn_on(Category::Primary, false);
+        assert_eq!(
+            (
+                categories.shown(),
+                categories.listed_in(Category::Primary),
+                categories.listed_in(Category::Forums)
+            ),
+            (
+                vec![
+                    Category::Primary,
+                    Category::Updates,
+                    Category::Promotions,
+                    Category::Forums
+                ],
+                vec![Category::Primary, Category::Social],
+                vec![Category::Forums]
+            )
+        );
+        categories.turn_on(Category::Social, true);
+        assert_eq!(categories, Categories::default());
+    }
+
+    #[test]
+    fn a_category_goes_by_the_name_given_to_it_until_that_is_blank() {
+        let mut categories = Categories::default();
+        categories.rename(Category::Forums, " Lists ");
+        let renamed = categories.name(Category::Forums).to_owned();
+        categories.rename(Category::Forums, "  ");
+        assert_eq!(
+            (renamed.as_str(), categories.name(Category::Forums)),
+            ("Lists", "Forums")
         );
     }
 

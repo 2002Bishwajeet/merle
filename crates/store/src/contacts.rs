@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use engine::{Address, Envelope, MailboxRole, is_automated};
+use engine::{Address, Envelope, MailboxRole, holds_junk, is_automated};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
@@ -124,7 +124,7 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
         )?;
     }
     let mut stmt = tx.prepare(&format!(
-        "SELECT m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, b.role
+        "SELECT m.sender, m.recipients, m.cc, m.subject, m.date, m.message_id, b.role, b.name
          FROM messages m {FIRST_COPY} JOIN mailboxes b ON b.id = c.mailbox_id"
     ))?;
     let mut rows = stmt.query([])?;
@@ -141,7 +141,8 @@ pub(crate) fn backfill(tx: &Transaction) -> Result<()> {
             ..Envelope::default()
         };
         let role = row.get::<_, Option<String>>(6)?;
-        record_envelope(tx, role.as_deref().and_then(parse_role), &envelope)?;
+        let name: String = row.get(7)?;
+        record_envelope(tx, (&name, role.as_deref().and_then(parse_role)), &envelope)?;
     }
     tx.execute(
         "UPDATE contacts SET bulk = NULL WHERE bulk = 0 AND sent_count = 0",
@@ -166,15 +167,18 @@ fn glob_containing_word_start(prefix: &str) -> String {
     pattern
 }
 
+/// Records whom `envelope` is from, or whom the user sent it to, when it comes from the mailbox
+/// called `name` with `role`.
 pub(crate) fn record_envelope(
     tx: &Transaction,
-    role: Option<MailboxRole>,
+    (name, role): (&str, Option<MailboxRole>),
     envelope: &Envelope,
 ) -> Result<()> {
     let at = envelope.date.unwrap_or(UNIX_EPOCH);
     let message_id = envelope.message_id.as_deref();
     match role {
-        Some(MailboxRole::Drafts | MailboxRole::Trash | MailboxRole::Junk) => {}
+        Some(MailboxRole::Drafts | MailboxRole::Trash) => {}
+        _ if holds_junk(name, role) => {}
         _ if role == Some(MailboxRole::Sent) || sent_by_own_identity(tx, envelope)? => {
             if first_count(tx, Direction::Sent, message_id, envelope)? {
                 for recipient in distinct(envelope.to.iter().chain(&envelope.cc)) {
@@ -185,7 +189,7 @@ pub(crate) fn record_envelope(
         _ => {
             if first_count(tx, Direction::Received, message_id, envelope)? {
                 for sender in &envelope.from {
-                    let bulk = envelope.bulk || is_automated(sender);
+                    let bulk = envelope.marks.sent_in_bulk() || is_automated(sender);
                     record(tx, sender, Direction::Received, at, bulk)?;
                 }
             }
@@ -764,6 +768,17 @@ mod tests {
     }
 
     #[test]
+    fn senders_in_a_junk_mailbox_without_a_role_are_no_contacts() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        let junk = mailbox(&mut store, "Junk", None);
+        let me = person("", "me@example.com");
+        let won = message(1, person("Sam", "sam@example.com"), vec![me], 10);
+        store.add_messages(junk, &[won]).unwrap();
+        assert!(store.suggest("sam", 5).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_forgotten_contact_stays_forgotten_through_a_resync() {
         let dir = TempDir::new().unwrap();
         let mut store = store(&dir);
@@ -795,7 +810,7 @@ mod tests {
         let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
         let me = person("", "me@example.com");
         let mut list = message(1, person("", "x-list@example.com"), vec![me.clone()], 10);
-        list.envelope.bulk = true;
+        list.envelope.marks.unsubscribe = true;
         let no_reply = message(2, person("X Robot", "no-reply@example.com"), vec![me.clone()], 10);
         let person_mail = message(3, person("", "x-person@example.com"), vec![me], 10);
         store.add_messages(inbox, &[list, no_reply, person_mail]).unwrap();
@@ -819,7 +834,7 @@ mod tests {
         let inbox = mailbox(&mut store, "INBOX", Some(MailboxRole::Inbox));
         let me = person("", "me@example.com");
         let mut list = message(1, person("", "ann@example.com"), vec![me.clone()], 10);
-        list.envelope.bulk = true;
+        list.envelope.marks.unsubscribe = true;
         let personal = message(2, person("", "ann@example.com"), vec![me], 20);
         store.add_messages(inbox, &[list, personal]).unwrap();
         assert_eq!(emails(store.suggest("ann", 5).unwrap()), ["ann@example.com"]);

@@ -5,6 +5,7 @@
 
 use base64::Engine as _;
 use engine::{LARGE_ATTACHMENTS, LocalDraft};
+use mail_mime::image_content_ids;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -84,6 +85,11 @@ pub enum Refused {
          in a body with format markdown."
     )]
     NotShown(String),
+    #[error(
+        "The body shows an image cid:{0}, but none of the attachments has that content_id. Attach the \
+         image with it, or leave it out."
+    )]
+    NoSuchImage(String),
     #[error("{0:?} is shown inline, so it must be a PNG, JPEG, GIF or WebP image.")]
     NotAnImage(String),
 }
@@ -91,8 +97,10 @@ pub enum Refused {
 const CONTENT_ID_MAX: usize = 100;
 
 /// Refuses inline images of `given` whose content_id is malformed, repeated, taken by an image
-/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none.
+/// `draft` has already, or not shown in the HTML it sends; a plain-text message shows none. Refuses
+/// HTML that names an image neither has too: the owner who approves it would see no sign of it.
 pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refused> {
+    let shown = image_content_ids(&draft.written_html);
     let mut seen: Vec<&str> = draft
         .inline
         .iter()
@@ -110,12 +118,19 @@ pub fn check_inline(given: &[Attachment], draft: &LocalDraft) -> Result<(), Refu
         if seen.contains(&id) {
             return Err(Refused::ContentIdTwice(id.to_owned()));
         }
-        if !draft.written_html.contains(&format!("cid:{id}")) {
-            return Err(Refused::NotShown(id.to_owned()));
-        }
         seen.push(id);
     }
-    Ok(())
+    if let Some(id) = given
+        .iter()
+        .filter_map(Attachment::content_id)
+        .find(|id| !shown.iter().any(|shown| shown == id))
+    {
+        return Err(Refused::NotShown(id.to_owned()));
+    }
+    match shown.into_iter().find(|id| !seen.contains(&id.as_str())) {
+        Some(id) => Err(Refused::NoSuchImage(id)),
+        None => Ok(()),
+    }
 }
 
 impl From<Refused> for String {
@@ -279,6 +294,22 @@ mod tests {
         assert_eq!(
             check_inline(&[inline("a"), inline("a")], &draft("cid:a")),
             Err(Refused::ContentIdTwice("a".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_of_an_inline_image_catch_one_only_the_text_names() {
+        assert_eq!(
+            check_inline(&[inline("chart@x")], &draft("<p>See cid:chart@x</p>")),
+            Err(Refused::NotShown("chart@x".into()))
+        );
+    }
+
+    #[test]
+    fn refusals_catch_an_image_nothing_attached_is() {
+        assert_eq!(
+            check_inline(&[inline("a")], &draft("<img src=\"cid:a\"><img src=\"cid:ab\">")),
+            Err(Refused::NoSuchImage("ab".into()))
         );
     }
 

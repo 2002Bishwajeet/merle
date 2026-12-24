@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use engine::MailboxId;
+use engine::{Category, MailboxId};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{WindowExt as _, h_flex};
@@ -21,6 +21,10 @@ pub(crate) enum Run {
     Go(Place),
     /// Moves the selected threads there.
     Move(MailboxId),
+    /// Shows the Inbox's mail of that category.
+    Show(Category),
+    /// Files the selected threads under that category.
+    File(Category),
     /// Sets the undo-send window to this many seconds.
     UndoSend(u32),
 }
@@ -82,6 +86,22 @@ pub(crate) fn open(
                                     .ok();
                             });
                         }
+                        Some(Run::Show(category)) => {
+                            let (category, inbox) = (*category, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.show_category(category, window, cx))
+                                    .ok();
+                            });
+                        }
+                        Some(Run::File(category)) => {
+                            let (category, inbox) = (*category, inbox.clone());
+                            window.defer(cx, move |window, cx| {
+                                inbox
+                                    .update(cx, |inbox, cx| inbox.file_selection(category, window, cx))
+                                    .ok();
+                            });
+                        }
                         Some(Run::UndoSend(seconds)) => {
                             let (seconds, inbox) = (*seconds, inbox.clone());
                             window.defer(cx, move |window, cx| {
@@ -104,7 +124,7 @@ fn item(entry: &Entry) -> CommandItem {
     let label = entry.label.clone();
     let action = match &entry.run {
         Run::Action(action) => Some(action.boxed_clone()),
-        Run::Go(_) | Run::Move(_) | Run::UndoSend(_) => None,
+        Run::Go(_) | Run::Move(_) | Run::Show(_) | Run::File(_) | Run::UndoSend(_) => None,
     };
     CommandItem::new().label(label.clone()).child(move |window, _| {
         let key = action
