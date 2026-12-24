@@ -164,11 +164,17 @@ fn show_link_addresses(html: &str) -> String {
 }
 
 /// The escaped value of attribute `name` of an opening tag as ammonia writes it, wherever it
-/// stands: values escape `"`, so ` name="` is only ever the attribute itself.
+/// stands: values escape `"`, but one can end in ` name=`, so each is skipped whole.
 pub(crate) fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
-    let opening = format!(" {name}=\"");
-    let value = &tag[tag.find(&opening)? + opening.len()..];
-    value.find('"').map(|end| &value[..end])
+    let mut rest = tag;
+    while let Some((before, after)) = rest.split_once("=\"") {
+        let (value, next) = after.split_once('"')?;
+        if before.rsplit(' ').next() == Some(name) {
+            return Some(value);
+        }
+        rest = next;
+    }
+    None
 }
 
 /// Text or an attribute value as html5ever escapes them, back as it reads.

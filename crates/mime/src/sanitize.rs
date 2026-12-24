@@ -500,6 +500,12 @@ pub fn html_to_text(html: &str) -> String {
     to_text(html)
 }
 
+/// Plain text of HTML that [`sanitize_agent_html`](crate::sanitize_agent_html) wrote, captions
+/// included. [`html_to_text`] leaves them out: a sender's `<style>` block may hide their table.
+pub fn written_text(html: &str) -> String {
+    html_to_text(&lift_captions(html))
+}
+
 /// Plain text of `html`, hiding what CSS hides. On the sanitised path there are no `<style>`
 /// blocks, so only `style` attributes apply; on the `html_to_text` path raw `<style>` blocks apply too.
 fn to_text(html: &str) -> String {
@@ -507,7 +513,7 @@ fn to_text(html: &str) -> String {
         .use_doc_css()
         .raw_mode(true)
         .allow_width_overflow()
-        .string_from_read(lift_captions(html).as_bytes(), 80)
+        .string_from_read(html.as_bytes(), 80)
         .unwrap_or_default();
     text.lines()
         .map(|line| format!("{}\n", line.trim_end()))
@@ -995,7 +1001,7 @@ mod tests {
             "color:red;;font-size:0",
         ] {
             let html = format!(
-                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div><img style="{style}" alt="secret image" src="cid:none"><img alt="missing image" src="cid:none">"#
+                r#"<p>shown</p><p style="{style}">secret</p><div style="{style}"><b>deep secret</b></div><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none"><img alt="missing image" src="cid:none">"#
             );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
@@ -1015,12 +1021,21 @@ mod tests {
             "visibility/**/:hidden",
         ] {
             let html = format!(
-                r#"<p>shown</p><p style="{style}">secret</p><img style="{style}" alt="secret image" src="cid:none">"#
+                r#"<p>shown</p><p style="{style}">secret</p><img style="{style}" alt="secret image" src="cid:none"><table style="{style}"><caption>secret caption</caption><tr><td>secret cell</td></tr></table><table title=" style=" style="{style}"><caption>secret caption</caption></table><img title=" style=" style="{style}" alt="secret image" src="cid:none">"#
             );
             let text = visible_text(&html, &[]);
             assert!(text.contains("shown"), "{style}: {text:?}");
             assert!(!text.contains("secret"), "{style}: {text:?}");
         }
+    }
+
+    #[test]
+    fn a_caption_its_table_hides_reaches_no_text() {
+        let clipped = r#"<table style="max-height:0;overflow:hidden"><caption>secret</caption></table>"#;
+        let shown = r#"<table style="color:red"><caption>shown</caption></table>"#;
+        assert_eq!(visible_text(&format!("{clipped}{shown}"), &[]).trim(), "shown");
+        let styled = r#"<style>.h{display:none}</style><p>shown</p><table class="h"><caption>secret</caption></table>"#;
+        assert_eq!(html_to_text(styled).trim(), "shown");
     }
 
     #[test]

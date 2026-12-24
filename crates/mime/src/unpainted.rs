@@ -8,6 +8,10 @@ use crate::written::{attribute, unescape};
 
 const CAPTION: &str = "<caption";
 
+/// Ends the style a table's captions take from it: what hides the table hides them, but its box is
+/// not drawn a second time.
+const NO_BOX: &str = ";border:0;background:none;box-shadow:none;margin:0;padding:0;width:auto";
+
 /// An element [`lift_captions`] is inside of: a table, one of its captions, or the body itself.
 #[derive(Default)]
 struct Open {
@@ -16,7 +20,8 @@ struct Open {
     is_caption: bool,
 }
 
-/// `html` with each caption as a block above its table, where a browser draws it.
+/// `html` as ammonia writes it, with each caption as a block above its table, where a browser draws
+/// it, in the table's own `style`, so what hid the table hides the caption.
 pub(crate) fn lift_captions(html: &str) -> Cow<'_, str> {
     if !html
         .as_bytes()
@@ -80,7 +85,15 @@ fn close(open: &mut Vec<Open>, body: &mut Open) {
         parent.captions.push_str(&closed.content);
         parent.captions.push_str("</div>");
     } else {
-        parent.content.push_str(&closed.captions);
+        let table = &closed.content[..tag_len(&closed.content)];
+        match attribute(table, "style").filter(|_| !closed.captions.is_empty()) {
+            Some(style) => {
+                parent
+                    .content
+                    .extend(["<div style=\"", style, NO_BOX, "\">", &closed.captions, "</div>"]);
+            }
+            None => parent.content.push_str(&closed.captions),
+        }
         parent.content.push_str(&closed.content);
     }
 }
@@ -119,7 +132,7 @@ pub fn image_texts(html: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{html_to_text, sanitize_agent_html, sanitize_html};
+    use crate::{sanitize_agent_html, sanitize_html, written_text};
 
     #[test]
     fn a_caption_is_shown_above_its_table() {
@@ -129,6 +142,18 @@ mod tests {
             sanitize_html(html, &[]).html,
             "<p>Hi</p><div style=\"text-align:right\">Q3 <b>totals</b></div>\
              <table><tbody><tr><td>42</td></tr></tbody></table><p>Bye</p>"
+        );
+    }
+
+    #[test]
+    fn a_caption_keeps_the_style_of_its_table_but_not_its_box() {
+        let html = "<table style=\"visibility:hidden;border:1px solid\"><caption>a</caption><caption>b</caption></table>";
+        assert_eq!(
+            sanitize_html(html, &[]).html,
+            format!(
+                "<div style=\"visibility:hidden;border:1px solid{NO_BOX}\"><div>a</div><div>b</div></div>\
+                 <table style=\"visibility:hidden;border:1px solid\"></table>"
+            )
         );
     }
 
@@ -177,7 +202,7 @@ mod tests {
             "<table><caption>Q3 totals</caption><tr><td>42</td></tr></table><img src=\"cid:x\" alt=\"chart\">",
         );
         assert_eq!(
-            html_to_text(&html).split_whitespace().collect::<Vec<_>>(),
+            written_text(&html).split_whitespace().collect::<Vec<_>>(),
             ["Q3", "totals", "42", "[chart]"]
         );
     }

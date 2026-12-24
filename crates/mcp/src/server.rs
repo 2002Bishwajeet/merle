@@ -11,8 +11,8 @@ use engine::{
     LocalDraft, MailboxId, MailboxRole, MessageId, PartBytes, Query, is_format_char,
 };
 use mail_mime::{
-    AgentText, Draft, MessageReading, TransferDecoder, display_address, html_to_text, markdown_to_html,
-    markdown_to_text, parse, sanitize_agent_html,
+    AgentText, Draft, MessageReading, TransferDecoder, display_address, markdown_to_html, markdown_to_text,
+    parse, sanitize_agent_html, written_text,
 };
 use mail_pgp::{Opened, PublicKey, ReadOnlyKeys, SignatureStatus};
 use mail_store::{AgentCall, AgentSendState, AttachmentPlace, Order, SendRefused, Store, StoredMessage};
@@ -1977,7 +1977,7 @@ fn written(
         (None, Some(html)) => {
             check_body(html)?;
             let html = sanitize_agent_html(html);
-            Ok((html_to_text(&html).trim_end().to_owned(), Some(html)))
+            Ok((written_text(&html).trim_end().to_owned(), Some(html)))
         }
     }
 }
