@@ -3,6 +3,10 @@
 use mail_mime::sanitize_html;
 use proptest::prelude::*;
 
+mod safety;
+
+use safety::violation;
+
 const TAGS: &[&str] = &[
     "a",
     "b",
@@ -125,34 +129,6 @@ fn html() -> impl Strategy<Value = String> {
 /// out of it, and tables, which foster-parent misplaced content (#230).
 const UNSTABLE: &[&str] = &["form", "object", "svg", "math", "template", "table"];
 
-/// Attributes whose value is fetched or followed as a URL.
-const URL_ATTRIBUTES: &[&str] = &[
-    "href",
-    "src",
-    "background",
-    "action",
-    "formaction",
-    "xlink:href",
-    "srcset",
-    "cite",
-    "poster",
-];
-
-/// Whether a tag of ammonia's output, lower-cased and without its `<` and `>`, is a script, has an
-/// event handler or a `javascript:` URL.
-fn unsafe_tag(tag: &str) -> bool {
-    let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
-    let pieces: Vec<&str> = attributes.split('"').collect();
-    name == "script"
-        || pieces.chunks(2).any(|pair| {
-            let attribute = pair[0].trim().trim_end_matches('=');
-            let value = pair.get(1).copied().unwrap_or_default();
-            attribute.starts_with("on")
-                || (URL_ATTRIBUTES.contains(&attribute) && value.trim().starts_with("javascript:"))
-                || (attribute == "style" && value.contains("url(javascript:"))
-        })
-}
-
 /// `html` with each tag's attributes in sorted order: ammonia moves the last attribute into the
 /// place of one it drops, so a second pass may order the same attributes differently.
 fn sorted_attributes(html: &str) -> String {
@@ -176,11 +152,7 @@ proptest! {
     #[test]
     fn prop_sanitize_safe_and_idempotent(html in html()) {
         let clean = sanitize_html(&html, &[]);
-        let lower = clean.html.to_ascii_lowercase();
-        // Text is escaped, so every `<` opens a tag; `<noscript>` keeps its markup as such text.
-        for tag in lower.split('<').skip(1).map(|rest| rest.split('>').next().unwrap_or(rest)) {
-            prop_assert!(!unsafe_tag(tag), "{}", clean.html);
-        }
+        prop_assert_eq!(violation(&clean.html), None, "{}", clean.html);
         // A resource URL becomes a `remote:` or `attachment:` placeholder that only the first pass
         // can resolve, so cleaning the output again drops it.
         let input = html.to_ascii_lowercase();
@@ -192,49 +164,18 @@ proptest! {
     }
 }
 
-/// Whether a tag of ammonia's output, lower-cased and without its `<` and `>`, would fetch a
-/// URL that is neither a `remote:N` or `attachment:N` placeholder nor empty: an `img` `src`, a
-/// `link` `href`, a `background` or `srcset` attribute, or a CSS `url()` or `image-set()`.
-fn fetchable_url(tag: &str) -> bool {
-    let placeholder = |url: &str| {
-        let url = url.trim();
-        url.is_empty()
-            || ["remote:", "attachment:"].iter().any(|prefix| {
-                url.strip_prefix(prefix)
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            })
-    };
-    let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
-    let pieces: Vec<&str> = attributes.split('"').collect();
-    pieces.chunks(2).any(|pair| {
-        let attribute = pair[0].trim().trim_end_matches('=');
-        let value = pair.get(1).copied().unwrap_or_default();
-        match attribute {
-            "src" => name == "img" && !placeholder(value),
-            "href" => name == "link" && !placeholder(value),
-            "background" | "srcset" => !placeholder(value),
-            "style" => {
-                value.contains("image-set")
-                    || value.split("url(").skip(1).any(|rest| {
-                        let url = rest.split(')').next().unwrap_or(rest);
-                        !placeholder(url.trim_matches(['"', '\'']))
-                    })
-            }
-            _ => false,
-        }
-    })
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
     fn prop_sanitize_no_fetchable_url(html in html()) {
         let clean = sanitize_html(&html, &[]);
-        for tag in clean.html.to_ascii_lowercase().split('<').skip(1).map(|rest| rest.split('>').next().unwrap_or(rest)) {
-            prop_assert!(!fetchable_url(tag), "{}", clean.html);
-        }
+        prop_assert_eq!(violation(&clean.html), None, "{}", clean.html);
     }
+}
+
+fn unsafe_tag(tag: &str) -> bool {
+    violation(&format!("<{tag}>")).is_some()
 }
 
 #[test]
@@ -247,8 +188,10 @@ fn fetchable_url_spots_unrewritten_urls() {
         "img srcset=\"https://a.example/x 1x\"",
         "div style=\"background:url(//a.example/x)\"",
         "div style=\"background-image:image-set('x' 1x)\"",
+        "IMG alt='>' SRC=http://a.example/x",
+        "td style='background:URL(&quot;//a.example/x&quot;)'",
     ] {
-        assert!(fetchable_url(tag), "{tag}");
+        assert!(unsafe_tag(tag), "{tag}");
     }
     for tag in [
         "img src=\"remote:0\"",
@@ -259,7 +202,7 @@ fn fetchable_url_spots_unrewritten_urls() {
         "div style=\"background:url(remote:0), url()\"",
         "div style=\"color:red\"",
     ] {
-        assert!(!fetchable_url(tag), "{tag}");
+        assert!(!unsafe_tag(tag), "{tag}");
     }
 }
 
@@ -270,6 +213,9 @@ fn unsafe_tag_spots_scripts_handlers_and_javascript_urls() {
         "img src=\"x\" onerror=\"alert(1)\"",
         "a href=\" javascript:alert(1)\"",
         "div style=\"background:url(javascript:alert(1))\"",
+        "a href=\"java&Tab;script:alert(1)\"",
+        "b/onclick=alert(1)",
+        "style",
     ] {
         assert!(unsafe_tag(tag), "{tag}");
     }

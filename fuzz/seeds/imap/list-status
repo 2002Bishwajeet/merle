@@ -1,0 +1,12 @@
+mt 7
+* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE UIDPLUS MOVE BINARY] ready
+%%
+* LIST (\HasNoChildren) "/" INBOX
+* LIST (\HasChildren \Noselect) "/" "[Gmail]"
+* LIST (\Sent) "." {4}
+Sent
+* LIST (\Trash) NIL "Entw&APw-rfe"
+TAG OK done
+%%
+* STATUS INBOX (UIDVALIDITY 7 UIDNEXT 31 MESSAGES 30 HIGHESTMODSEQ 53)
+TAG OK done
