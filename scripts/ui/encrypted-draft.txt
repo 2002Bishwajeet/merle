@@ -1,7 +1,8 @@
 # A draft to be encrypted, which only this computer has (#578), on a demo account, which never
 # syncs. Make a key, write to oneself so Encrypt turns on by itself, and close the pane: Drafts
 # lists it, marked. Beside the list it says why it is only here; # asks before deleting it, Return
-# opens it again, and Delete removes it. Comfortable and compact rows, light and dark.
+# opens it again, and Delete removes it. Comfortable and compact rows, light and
+# dark, and the list alone at 900x700, where one pane shows.
 seed 5
 resize 1280x800
 wait-idle
@@ -39,6 +40,21 @@ expect kept-here-glyph
 screenshot encrypted-draft-02-compact-dark.png
 appearance light
 screenshot encrypted-draft-02-compact-light.png
+resize 900x700
+wait-idle
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-glyph
+expect-gone kept-here-draft
+screenshot encrypted-draft-02-compact-900x700-light.png
+appearance dark
+screenshot encrypted-draft-02-compact-900x700-dark.png
+appearance light
+resize 1280x800
+wait-idle
+click demo1@example.org/Drafts
+wait-idle
+expect kept-here-draft
 click delete-kept-here
 wait 500
 expect dialog
