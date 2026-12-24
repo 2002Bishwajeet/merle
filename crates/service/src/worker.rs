@@ -1,8 +1,9 @@
 //! One background worker for each account: it keeps the account in step with its server and runs
 //! the junk filter, the categories, the downloads and the outbox beside that.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -58,6 +59,8 @@ pub enum Status {
 #[derive(Debug)]
 pub enum Report {
     Sync(AccountId, SyncEvent),
+    /// Sync got to a check for new mail, asked for with [`Wake::Everything`].
+    Checking(AccountId),
     /// Sync stopped and won't try again by itself.
     Stopped(AccountId, Status),
     /// The body asked for with [`Worker::fetch_body`] is stored, or why it isn't.
@@ -119,11 +122,66 @@ pub async fn next_page<S: ImapSession>(
     (search, page)
 }
 
+/// What a sync is asked to do while it is busy or waits, kept until it gets to it.
+#[derive(Default)]
+pub(crate) struct Wakes {
+    notify: Notify,
+    asked: Mutex<Asked>,
+}
+
+#[derive(Default)]
+struct Asked {
+    everything: bool,
+    /// Each at most once, the first opened first: the engine fetches the history of the last next.
+    mailboxes: VecDeque<String>,
+}
+
+impl Wakes {
+    pub(crate) fn ask(&self, wake: Wake) {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        match wake {
+            Wake::Replay => {}
+            Wake::Everything => asked.everything = true,
+            Wake::Mailbox(name) if asked.mailboxes.contains(&name) => {}
+            Wake::Mailbox(name) => asked.mailboxes.push_back(name),
+        }
+        drop(asked);
+        self.notify.notify_one();
+    }
+
+    /// The next thing asked for. Nothing is lost when this is dropped before it is ready.
+    async fn next(&self) -> Wake {
+        self.notify.notified().await;
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let wake = match std::mem::take(&mut asked.everything) {
+            true => Wake::Everything,
+            false => asked.mailboxes.pop_front().map_or(Wake::Replay, Wake::Mailbox),
+        };
+        if !asked.mailboxes.is_empty() {
+            self.notify.notify_one();
+        }
+        wake
+    }
+
+    /// Everything asked for so far, in the order a sync gets to it.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn taken(&self) -> Vec<Wake> {
+        use std::task::{Context, Poll, Waker};
+        std::iter::from_fn(|| {
+            match std::pin::pin!(self.next()).poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(wake) => Some(wake),
+                Poll::Pending => None,
+            }
+        })
+        .collect()
+    }
+}
+
 /// An account's worker, stopped when dropped. What becomes of the work asked for here comes back
 /// as [`Report`]s.
 pub struct Worker {
     login: Login,
-    wake: Arc<Notify>,
+    wake: Arc<Wakes>,
     send: Arc<Notify>,
     rounds: UnboundedSender<RoundAsked>,
     bodies: UnboundedSender<BodyRequest>,
@@ -145,7 +203,7 @@ impl Worker {
             account: login.account.clone(),
             connect: smtp,
         };
-        let wake = Arc::new(Notify::new());
+        let wake = Arc::new(Wakes::default());
         let send = Arc::new(Notify::new());
         let (rounds, asked) = unbounded_channel();
         let (bodies, requests) = unbounded_channel();
@@ -177,7 +235,12 @@ impl Worker {
 
     /// Has sync replay the queued changes now, or connect again now rather than after its pause.
     pub fn wake(&self) {
-        self.wake.notify_one();
+        self.ask(Wake::Replay);
+    }
+
+    /// As [`Worker::wake`], and has sync do what `wake` says once it gets to it.
+    pub fn ask(&self, wake: Wake) {
+        self.wake.ask(wake);
     }
 
     /// Has the outbox look now for drafts handed over to be sent.
@@ -213,9 +276,15 @@ impl Worker {
     /// doesn't answer.
     #[cfg(any(test, feature = "testing"))]
     pub fn woken(&self) -> bool {
-        let notified = std::pin::pin!(self.wake.notified());
+        let notified = std::pin::pin!(self.wake.notify.notified());
         let mut waker = std::task::Context::from_waker(std::task::Waker::noop());
         notified.poll(&mut waker).is_ready()
+    }
+
+    /// Takes what sync was asked to do and hasn't got to yet, as while its server doesn't answer.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn asked(&self) -> Vec<Wake> {
+        self.wake.taken()
     }
 }
 
@@ -240,7 +309,7 @@ async fn run(
     submission: Submission,
     database: PathBuf,
     key: Key,
-    (wake, send): (Arc<Notify>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
+    (wake, send): (Arc<Wakes>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
     (requests, (files, inline)): (
         UnboundedReceiver<BodyRequest>,
         (UnboundedReceiver<FileWanted>, UnboundedReceiver<InlineWanted>),
@@ -263,13 +332,7 @@ async fn run(
         let error = watch_inbox(
             || login.connect(),
             tokio::time::sleep,
-            || {
-                let wake = wake.clone();
-                async move {
-                    wake.notified().await;
-                    Wake::Replay
-                }
-            },
+            || next_wake(&wake, account, &reports),
             &mut pacing,
             &mut store,
             account,
@@ -288,15 +351,25 @@ async fn run(
             || login.connect(),
             (&database, &key),
             changed,
-            &wake,
+            &wake.notify,
             &reports
         ),
-        file_inbox(account, &login, (&database, &key), &due, &wake, &reports),
+        file_inbox(account, &login, (&database, &key), &due, &wake.notify, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
         send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)
     );
+}
+
+/// What `account`'s sync is asked to do next, reported when that is a check for new mail: the pass
+/// it waited for has just said the account is up to date.
+pub(crate) async fn next_wake(wakes: &Wakes, account: AccountId, reports: &UnboundedSender<Report>) -> Wake {
+    let wake = wakes.next().await;
+    if wake == Wake::Everything {
+        drop(reports.send(Report::Checking(account)));
+    }
+    wake
 }
 
 pub(crate) fn opened<'a>(

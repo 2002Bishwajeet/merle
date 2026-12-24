@@ -166,6 +166,13 @@ pub(crate) fn compose_message(cx: &mut App) {
     bring_up(Some(Show::Compose), cx);
 }
 
+/// Has every account look for new mail now, window or no window.
+pub(crate) fn check_for_mail(cx: &mut App) {
+    if let Some(mail) = cx.try_global::<KeptMail>().map(|kept| kept.0.clone()) {
+        mail.update(cx, Mail::check_mail);
+    }
+}
+
 fn bring_up(show: Option<Show>, cx: &mut App) {
     let open = match cx.try_global::<MainWindow>() {
         Some(MainWindow::Opening(_)) => {

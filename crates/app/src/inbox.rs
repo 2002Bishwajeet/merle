@@ -54,7 +54,7 @@ use crate::components::{
     status_toast, toast_text, undo_toast, with_offer,
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
-use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
+use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status};
 use crate::onboarding::{Onboarding, OnboardingEvent};
 use crate::palette::{self, Entry, Run};
 use crate::quiet::{NoMatch, Quiet, QuietPage};
@@ -100,6 +100,8 @@ actions!(
         RenameFolder,
         DeleteFolder,
         FocusSearch,
+        /// Looks for new mail in every mailbox of every account now.
+        CheckForMail,
         /// Asks each account's server for more messages matching the search, 25 at a time.
         SearchOnServer,
         OpenPalette,
@@ -178,6 +180,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
         KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
+        KeyBinding::new(keys::CHECK_MAIL, CheckForMail, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new(keys::SERVER_SEARCH, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
         KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
@@ -1373,6 +1376,9 @@ impl Inbox {
         self.leave_settings(cx);
         self.awaited_inbox = None;
         self.local = view;
+        if view.is_none() {
+            self.sync_shown(cx);
+        }
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.list.update(cx, |list, cx| {
@@ -1380,6 +1386,18 @@ impl Inbox {
             list.focus(window, cx);
         });
         self.refresh(window, cx);
+    }
+
+    /// Has the mailboxes of the folder shown synced now.
+    fn sync_shown(&self, cx: &mut Context<Self>) {
+        let Some(place) = self.current else {
+            return;
+        };
+        self.mail.update(cx, |mail, cx| {
+            for mailbox in self.mailboxes.iter().filter(|mailbox| place.lists(mailbox)) {
+                mail.sync_opened(mailbox.account, &mailbox.name, cx);
+            }
+        });
     }
 
     fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3440,6 +3458,7 @@ impl Inbox {
             true => self.mail_entries(),
         };
         entries.push(Entry::action("Search", FocusSearch));
+        entries.push(Entry::action("Check for new mail", CheckForMail));
         entries.push(Entry::action("Add an account", AddAccount));
         if self.settings.is_none() {
             entries.push(Entry::action("Settings", OpenSettings));
@@ -3603,12 +3622,13 @@ impl Inbox {
             .accounts()
             .iter()
             .map(|state| {
-                let sync = match state.status {
-                    Status::Syncing => state.progress.as_ref().map(SyncProgress::line),
-                    _ => None,
-                };
                 let trouble = trouble_glyph(&state.status).zip(state.status_line());
-                (state.account.id, state.email(), state.label(), (trouble, sync))
+                (
+                    state.account.id,
+                    state.email(),
+                    state.label(),
+                    (trouble, state.sync_line()),
+                )
             })
             .collect();
         let mut groups = Vec::new();
@@ -3944,15 +3964,10 @@ impl Inbox {
                             }),
                     )
                 });
-                let inbox = inbox.clone();
                 menu.separator()
                     .item(PopupMenuItem::new("Select all").action(Box::new(SelectAll)))
                     .item(PopupMenuItem::new("Mark all as read").action(Box::new(MarkAllRead)))
-                    .item(
-                        PopupMenuItem::new("Check for new mail").on_click(move |_, _, cx| {
-                            inbox.update(cx, |inbox, cx| inbox.check_mail(cx)).ok();
-                        }),
-                    )
+                    .item(PopupMenuItem::new("Check for new mail").action(Box::new(CheckForMail)))
             })
     }
 
@@ -3962,17 +3977,6 @@ impl Inbox {
         });
         if let Err(error) = saved {
             window.push_notification(format!("That didn't work: {error}"), cx);
-        }
-    }
-
-    /// Syncs every account listed now.
-    fn check_mail(&self, cx: &mut Context<Self>) {
-        let mail = self.mail.read(cx);
-        let accounts: Vec<AccountId> = mail.accounts().iter().map(|state| state.account.id).collect();
-        for account in accounts {
-            if self.lists_account(&self.listing, account) {
-                self.mail.update(cx, |mail, cx| mail.retry_sync(account, cx));
-            }
         }
     }
 
@@ -5051,6 +5055,9 @@ impl Render for Inbox {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|this, _: &CheckForMail, _, cx| {
+                this.mail.update(cx, Mail::check_mail);
+            }))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
                 if let Some(page) = this.setup().cloned() {
                     return page.update(cx, |page, cx| page.leave(window, cx));
@@ -5495,7 +5502,7 @@ fn rows_gained_above(first: usize, now: &[Option<usize>]) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use engine::{SyncEvent, SyncState};
+    use engine::{SyncEvent, SyncState, Wake};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
 
@@ -6760,6 +6767,15 @@ mod tests {
             demo
         }
 
+        /// Has the account up to date with a server that never answers.
+        fn sync_with_a_silent_server(&self, cx: &mut TestAppContext) -> (AccountId, std::net::TcpListener) {
+            cx.executor().allow_parking();
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let account = self.mail.update(cx, |mail, _| mail.sync_with(&server));
+            set_status(self, cx, Status::UpToDate);
+            (account, server)
+        }
+
         /// Runs `step` in the window and answers with the rows listed afterwards.
         fn run(&self, cx: &mut TestAppContext, step: Step) -> usize {
             cx.update_window(self.window, |_, window, cx| {
@@ -7212,6 +7228,70 @@ mod tests {
         );
         let (line, glyph, ..) = report(cx, SyncEvent::Watching);
         assert_eq!((line.is_none(), glyph), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn a_check_for_mail_shows_on_the_sync_line_until_it_is_done(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        let (account, server) = demo.sync_with_a_silent_server(cx);
+        let line = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let line = window.try_find("sync-line/demo1@example.org")?;
+                line.label().map(str::to_owned)
+            })
+            .unwrap()
+        };
+        let before = line(cx);
+        demo.press(cx, keys::CHECK_MAIL);
+        let checking = line(cx);
+        demo.mail
+            .update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
+        cx.run_until_parked();
+        let after = line(cx);
+        drop(server);
+        assert_eq!(
+            [before, checking, after],
+            [None, Some("Checking for new mail…".to_owned()), None]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_check_for_mail_key_and_the_palette_ask_for_everything(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        let (account, server) = demo.sync_with_a_silent_server(cx);
+        demo.press(cx, keys::CHECK_MAIL);
+        let by_key = demo.mail.update(cx, |mail, _| mail.asked(account));
+        demo.press(cx, keys::PALETTE);
+        cx.update_window(demo.window, |_, window, cx| window.input("check for new", cx))
+            .unwrap();
+        cx.run_until_parked();
+        demo.press(cx, "enter");
+        let by_palette = demo.mail.update(cx, |mail, _| mail.asked(account));
+        drop(server);
+        assert_eq!([by_key, by_palette], [[Wake::Everything], [Wake::Everything]]);
+    }
+
+    #[gpui_kit::test]
+    async fn opening_a_folder_syncs_it_and_opening_the_inbox_does_not(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        let (account, server) = demo.sync_with_a_silent_server(cx);
+        let mut open = |role| {
+            demo.run(cx, &move |inbox, window, cx| {
+                inbox.select(role_place(inbox, role), window, cx);
+            });
+            demo.mail.update(cx, |mail, _| mail.asked(account))
+        };
+        let asked = [MailboxRole::Sent, MailboxRole::Inbox, MailboxRole::Junk].map(&mut open);
+        drop(server);
+        assert_eq!(
+            asked,
+            [
+                vec![Wake::Mailbox("Sent".into())],
+                Vec::new(),
+                vec![Wake::Mailbox("Junk".into())]
+            ]
+        );
     }
 
     fn role_place(inbox: &Inbox, role: MailboxRole) -> Place {

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 use engine::ImapSession as _;
@@ -15,7 +15,7 @@ use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Category, Credential, Error, Identities, Identity,
     InboxChange, LocalDraft, MailboxId, MailboxRole, MessageId, Messages, Provider, ServerHit, ServerSearch,
-    Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo,
+    Settings, StoreMode, SyncEvent, ThreadId, TlsMode, Undo, Wake,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use mail_mime::{Attachment, build_message};
@@ -37,6 +37,8 @@ use crate::profile::{Passwords, Profile};
 use crate::smime;
 
 const SUGGESTIONS: usize = 8;
+/// How long an opened mailbox counts as just synced, so opening it again asks for nothing.
+const OPENED_AGAIN: Duration = Duration::from_secs(5);
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
 /// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
@@ -131,12 +133,16 @@ pub struct AccountState {
     pub status: Status,
     /// Kept while the account syncs, from its last progress report.
     pub progress: Option<SyncProgress>,
+    /// Looking for new mail because the user asked, until the sync catches up or fails.
+    checking: bool,
     /// When its sync last caught up with the server, since the app started.
     pub synced_at: Option<SystemTime>,
     /// When its sync first failed after it last worked, in this run or an earlier one.
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
     worker: Option<Worker>,
+    /// The mailboxes the worker was asked for in the last [`OPENED_AGAIN`], and when.
+    opened: HashMap<String, Instant>,
 }
 
 impl AccountState {
@@ -159,14 +165,23 @@ impl AccountState {
             .unwrap_or_else(|| self.email())
     }
 
+    /// How far a fetch is, or that a check the user asked for is under way.
+    pub fn sync_line(&self) -> Option<String> {
+        if self.status != Status::Syncing {
+            return None;
+        }
+        let checking = || self.checking.then(|| "Checking for new mail…".to_owned());
+        self.progress.as_ref().map(SyncProgress::line).or_else(checking)
+    }
+
     /// A short sentence on the sync, or `None` when it is up to date.
     pub fn status_line(&self) -> Option<String> {
         match &self.status {
             Status::UpToDate => None,
-            Status::Syncing => Some(self.progress.as_ref().map_or_else(
-                || format!("Connecting to {}…", self.account.host),
-                SyncProgress::line,
-            )),
+            Status::Syncing => Some(
+                self.sync_line()
+                    .unwrap_or_else(|| format!("Connecting to {}…", self.account.host)),
+            ),
             Status::NoPassword => Some(match self.account.oauth {
                 Some(provider) => format!("Not signed in at {}, so nothing syncs.", provider.name()),
                 None => "No password saved, so nothing syncs.".into(),
@@ -838,10 +853,12 @@ impl Mail {
                 account,
                 status: Status::NoPassword,
                 progress: None,
+                checking: false,
                 synced_at: None,
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo: photo.and_then(|png| Photo::decode(&png)),
                 worker: None,
+                opened: HashMap::new(),
             });
             match password {
                 Ok(Some(password)) => self.start(self.accounts.len() - 1, password),
@@ -864,6 +881,8 @@ impl Mail {
             }
         };
         state.progress = None;
+        state.checking = false;
+        state.opened.clear();
         state.status = Status::Syncing;
         state.worker = Some(Worker::start(
             self.runtime.get_or_insert_with(runtime),
@@ -1612,26 +1631,66 @@ impl Mail {
     /// connecting. After a network failure the worker skips the rest of the pause. A sync that
     /// stopped starts afresh with the saved password.
     pub fn retry_sync(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let stopped = self
-            .accounts
-            .iter()
-            .position(|state| state.account.id == account && matches!(state.status, Status::Stopped(_)));
-        if let Some(index) = stopped {
-            let Account { host, username, .. } = &self.accounts[index].account;
-            match self.profile.passwords.get(host, username) {
-                Ok(Some(password)) => self.start(index, password),
-                Ok(None) => self.set_status(account, Status::NoPassword),
-                Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
-            }
-            cx.emit(MailEvent::Changed);
-            cx.notify();
-            return;
+        self.sync_now(account, Wake::Replay, cx);
+    }
+
+    /// Has every account look for new mail in all its mailboxes now, and says so in
+    /// [`AccountState::sync_line`]. Connects again as [`Mail::retry_sync`] does.
+    pub fn check_mail(&mut self, cx: &mut Context<Self>) {
+        let accounts: Vec<_> = self.accounts.iter().map(|state| state.account.id).collect();
+        for account in accounts {
+            self.sync_now(account, Wake::Everything, cx);
+            self.show_checking(account);
         }
-        let Some(worker) = self.worker(account) else {
+    }
+
+    fn show_checking(&mut self, account: AccountId) {
+        if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+            state.checking = state.status == Status::Syncing;
+        }
+    }
+
+    /// Has `account`'s sync bring `mailbox` up to date now that the user opened it, unless it was
+    /// opened in the last [`OPENED_AGAIN`]. The Inbox is always live.
+    pub fn sync_opened(&mut self, account: AccountId, mailbox: &str, cx: &App) {
+        let state = self.accounts.iter_mut().find(|state| state.account.id == account);
+        let Some(state) = state.filter(|_| !mailbox.eq_ignore_ascii_case("INBOX")) else {
             return;
         };
-        worker.wake();
-        self.set_status(account, Status::Syncing);
+        let Some(worker) = &state.worker else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        state
+            .opened
+            .retain(|_, at| now.duration_since(*at) < OPENED_AGAIN);
+        if !state.opened.contains_key(mailbox) {
+            state.opened.insert(mailbox.to_owned(), now);
+            worker.ask(Wake::Mailbox(mailbox.to_owned()));
+        }
+    }
+
+    fn sync_now(&mut self, account: AccountId, wake: Wake, cx: &mut Context<Self>) {
+        let Some(index) = self.accounts.iter().position(|state| state.account.id == account) else {
+            return;
+        };
+        let state = &self.accounts[index];
+        match (&state.status, &state.worker) {
+            (Status::Stopped(_), _) => {
+                let Account { host, username, .. } = &state.account;
+                match self.profile.passwords.get(host, username) {
+                    Ok(Some(password)) => self.start(index, password),
+                    Ok(None) => self.set_status(account, Status::NoPassword),
+                    Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
+                }
+            }
+            // Its sync ended, and only a new sign-in starts another.
+            (Status::LoginRefused, _) | (_, None) => return,
+            (_, Some(worker)) => {
+                worker.ask(wake);
+                self.set_status(account, Status::Syncing);
+            }
+        }
         cx.emit(MailEvent::Changed);
         cx.notify();
     }
@@ -2085,10 +2144,12 @@ impl Mail {
                     account,
                     status: Status::NoPassword,
                     progress: None,
+                    checking: false,
                     synced_at: None,
                     failing_since: None,
                     photo: None,
                     worker: None,
+                    opened: HashMap::new(),
                 });
                 self.accounts.len() - 1
             }
@@ -2148,6 +2209,11 @@ impl Mail {
                             state.synced_at = Some(SystemTime::now());
                         }
                     }
+                }
+                Report::Checking(account) => {
+                    changed = true;
+                    self.set_status(account, Status::Syncing);
+                    self.show_checking(account);
                 }
                 Report::Stopped(account, status) => {
                     changed = true;
@@ -2216,6 +2282,7 @@ impl Mail {
         if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
             if status != Status::Syncing {
                 state.progress = None;
+                state.checking = false;
             }
             let since = match status {
                 Status::UpToDate => None,
@@ -2244,6 +2311,23 @@ impl Mail {
     #[cfg(any(test, feature = "driver"))]
     pub(crate) fn report_sync(&mut self, account: AccountId, event: SyncEvent, cx: &mut Context<Self>) {
         self.receive(vec![Report::Sync(account, event)], cx);
+    }
+
+    /// Syncs the first account with `server`, which never answers, so what is asked of the sync
+    /// stays there for [`Mail::asked`].
+    #[cfg(test)]
+    pub(crate) fn sync_with(&mut self, server: &std::net::TcpListener) -> AccountId {
+        let account = &mut self.accounts[0].account;
+        account.host = "127.0.0.1".into();
+        account.port = server.local_addr().unwrap().port();
+        self.start(0, "secret".into());
+        self.accounts[0].account.id
+    }
+
+    /// Takes what `account`'s sync was asked to do.
+    #[cfg(test)]
+    pub(crate) fn asked(&self, account: AccountId) -> Vec<Wake> {
+        self.worker(account).unwrap().asked()
     }
 
     #[cfg(test)]
@@ -3132,6 +3216,83 @@ pub(crate) mod tests {
         assert_eq!((status, woken), (Status::Syncing, true));
         mail.update(cx, |mail, _| mail.runtime = None);
         drop(server);
+    }
+
+    #[gpui_kit::test]
+    async fn an_opened_mailbox_is_synced_once_in_a_few_seconds_and_the_inbox_never(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+        });
+        let opened = |cx: &mut TestAppContext, names: &[&str]| {
+            mail.update(cx, |mail, cx| {
+                for name in names {
+                    mail.sync_opened(account.id, name, cx);
+                }
+                mail.asked(account.id)
+            })
+        };
+        let first = opened(cx, &["Sent", "INBOX"]);
+        let soon = opened(cx, &["Sent", "Junk"]);
+        cx.executor().advance_clock(OPENED_AGAIN);
+        let later = opened(cx, &["Sent"]);
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+        assert_eq!(
+            [first, soon, later],
+            ["Sent", "Junk", "Sent"].map(|name| vec![Wake::Mailbox(name.into())])
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn checking_for_mail_asks_every_account_for_everything(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let accounts = [(7, "ada"), (8, "bob"), (9, "eve")].map(|(id, username)| Account {
+            id: AccountId(id),
+            username: username.into(),
+            ..silent_account(&server)
+        });
+        let checked = mail.update(cx, |mail, cx| {
+            for account in &accounts {
+                mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            }
+            mail.set_status(AccountId(7), Status::UpToDate);
+            mail.set_status(AccountId(8), Status::Offline);
+            mail.set_status(AccountId(9), Status::LoginRefused);
+            mail.check_mail(cx);
+            let checked = mail.accounts().iter();
+            checked
+                .map(|state| (state.sync_line(), mail.asked(state.account.id)))
+                .collect::<Vec<_>>()
+        });
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+        let checking = (Some("Checking for new mail…".to_owned()), vec![Wake::Everything]);
+        assert_eq!(checked, [checking.clone(), checking, (None, Vec::new())]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_check_shows_again_once_the_sync_gets_to_it(cx: &mut TestAppContext) {
+        let (_directory, mail) = open(cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let lines = mail.update(cx, |mail, cx| {
+            mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+            mail.check_mail(cx);
+            mail.report_sync(account.id, SyncEvent::Watching, cx);
+            let earlier_pass = mail.accounts()[0].sync_line();
+            mail.receive(vec![Report::Checking(account.id)], cx);
+            let its_own = mail.accounts()[0].sync_line();
+            mail.report_sync(account.id, SyncEvent::Watching, cx);
+            [earlier_pass, its_own, mail.accounts()[0].sync_line()]
+        });
+        mail.update(cx, |mail, _| mail.runtime = None);
+        drop(server);
+        assert_eq!(lines, [None, Some("Checking for new mail…".to_owned()), None]);
     }
 
     #[gpui_kit::test]

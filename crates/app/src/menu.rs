@@ -3,7 +3,7 @@
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::inbox::{NewMessage, OpenSettings};
+use crate::inbox::{CheckForMail, NewMessage, OpenSettings};
 use crate::keys;
 
 actions!(
@@ -35,6 +35,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     // The Inbox window takes this first, unless it is closed or shows Settings or a dialog.
     cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
+    // As above, but for a closed window: sync goes on without one.
+    cx.on_action(|_: &CheckForMail, cx| crate::check_for_mail(cx));
     cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
     cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
@@ -105,6 +107,7 @@ fn app_menu() -> Menu {
 fn file_menu() -> Menu {
     Menu::new("File").items([
         MenuItem::action("New Message", NewMessage),
+        MenuItem::action("Check for New Mail", CheckForMail),
         MenuItem::action("Close Window", CloseWindow),
     ])
 }
@@ -248,6 +251,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn check_for_new_mail_works_from_the_menu_bar_with_the_window_closed(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, false);
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mail = cx.update(|cx| cx.global::<crate::KeptMail>().0.clone());
+        let account = mail.update(cx, |mail, _| mail.sync_with(&server));
+        pick(&CheckForMail, cx);
+        let asked = mail.update(cx, |mail, _| mail.asked(account));
+        drop(server);
+        assert_eq!((asked, cx.windows().len()), (vec![engine::Wake::Everything], 0));
+    }
+
+    #[gpui_kit::test]
     fn new_message_leaves_settings_to_compose(cx: &mut TestAppContext) {
         let _directory = start_with_account(cx, true);
         pick(&OpenSettings, cx);
@@ -322,7 +338,7 @@ mod tests {
                     "Merle",
                     "About Merle, Check for Updates…, Settings…, Hide Merle, Quit Merle".to_owned()
                 ),
-                ("File", "New Message, Close Window".to_owned()),
+                ("File", "New Message, Check for New Mail, Close Window".to_owned()),
                 ("Window", "Minimize, Zoom".to_owned()),
             ]
         );
@@ -361,6 +377,7 @@ mod tests {
                 key("cmd-h"),
                 key("cmd-q"),
                 key("cmd-n"),
+                key(keys::CHECK_MAIL),
                 key("cmd-w"),
                 key("cmd-m"),
                 None,

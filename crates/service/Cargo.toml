@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# `Worker::woken` and `next_page`, for the app's tests.
+# `Worker::woken`, `Worker::asked` and `next_page`, for the app's tests.
 testing = []
 
 [dependencies]

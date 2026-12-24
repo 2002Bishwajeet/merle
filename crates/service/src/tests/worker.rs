@@ -1,10 +1,10 @@
 use std::time::SystemTime;
 
-use engine::{Error, Pacing, Query, ServerSearch};
+use engine::{Error, Pacing, Query, ServerSearch, Wake};
 
 use super::*;
-use crate::worker::{WAKE_CHECK, stopped};
-use crate::{Download, Status, Worker, wait_for};
+use crate::worker::{WAKE_CHECK, Wakes, next_wake, stopped};
+use crate::{Download, Report, Status, Worker, wait_for};
 
 #[test]
 fn a_far_off_time_is_waited_for_a_little_at_a_time() {
@@ -25,6 +25,51 @@ fn sync_stopped_by_a_refused_password_asks_for_the_password_again() {
     assert_eq!(
         [stopped(&refused, &pacing), stopped(&other, &Pacing::default())],
         [Status::LoginRefused, Status::Stopped("store: disk full".into())]
+    );
+}
+
+#[test]
+fn a_sync_is_asked_for_everything_first_then_each_mailbox_once() {
+    let mailbox = |name: &str| Wake::Mailbox(name.into());
+    let wakes = Wakes::default();
+    for wake in [
+        Wake::Replay,
+        mailbox("Sent"),
+        mailbox("Junk"),
+        Wake::Everything,
+        mailbox("Sent"),
+        Wake::Replay,
+    ] {
+        wakes.ask(wake);
+    }
+    let busy = wakes.taken();
+    wakes.ask(mailbox("Sent"));
+    assert_eq!(
+        (busy, wakes.taken()),
+        (
+            vec![Wake::Everything, mailbox("Sent"), mailbox("Junk")],
+            vec![mailbox("Sent")]
+        )
+    );
+}
+
+#[test]
+fn only_a_check_for_new_mail_is_reported_when_the_sync_gets_to_it() {
+    let wakes = Wakes::default();
+    let runtime = runtime();
+    let (reports, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let mut next = |wake: Wake| {
+        wakes.ask(wake);
+        let next = runtime.block_on(next_wake(&wakes, AccountId(1), &reports));
+        (
+            next,
+            matches!(reported.try_recv(), Ok(Report::Checking(AccountId(1)))),
+        )
+    };
+    let sent = Wake::Mailbox("Sent".into());
+    assert_eq!(
+        [next(Wake::Replay), next(sent.clone()), next(Wake::Everything)],
+        [(Wake::Replay, false), (sent, false), (Wake::Everything, true)]
     );
 }
 
