@@ -29,13 +29,13 @@ The gateway is trusted for TLS and for passing requests on unchanged. It is not 
 
 | Surface | Reached by | What can go wrong | Requirements |
 |---|---|---|---|
-| MCP HTTP endpoint | Remote agents through the gateway; any local process | Calls without a token, a token meant for another service, DNS rebinding, oversized bodies, a caller posing as another agent | AUTH-1 to AUTH-9, REQ-1 to REQ-12, AGENT-1 to AGENT-7 |
+| MCP HTTP endpoint | Remote agents through the gateway; any local process | Calls without a token, a token meant for another service, DNS rebinding, oversized bodies, a caller posing as another agent | AUTH-1 to AUTH-9, REQ-1 to REQ-12, AGENT-1 to AGENT-8 |
 | Client API | The web client and the phone apps | Stolen or fixed session, CSRF, reading ids outside the owner's store, path traversal, mail HTML running as Merle's page | AUTH-10 to AUTH-13, REQ-1 to REQ-18 |
 | OAuth callbacks and sign-in | Browsers; the client metadata fetch of AUTH-6; the provider sign-in of #381 | Password guessing, open redirects, code interception, a look-alike client on the consent page, SSRF through a client id | AUTH-3 to AUTH-12, REQ-4 to REQ-9 |
 | Gateway hop | Everything public | Forged forwarded headers, a cached or buffered response, a second sign-in that swallows `Authorization`, loopback mistaken for local | NET-1 to NET-6 |
 | Secrets store | Merle's process; whoever holds the disk | A plaintext fallback, a new key made over an old store, secrets in logs, argv, backups or a core file | SEC-1 to SEC-7, BOX-1 to BOX-3 |
 | Outbound IMAP, SMTP and POP3 | Mail servers, and whoever sits between | Downgrade to plaintext, a wrong certificate, a response built to exhaust memory | OUT-1 to OUT-4 |
-| The agent itself | Anyone who can send the owner mail | Prompt injection: the mail steers the agent into sending, forwarding, changing or leaking mail (ADR-0008) | AGENT-1 to AGENT-7, LOG-1 to LOG-6 |
+| The agent itself | Anyone who can send the owner mail | Prompt injection: the mail steers the agent into sending, forwarding, changing or leaking mail (ADR-0008) | AGENT-1 to AGENT-8, LOG-1 to LOG-6 |
 
 ## Authentication
 
@@ -64,8 +64,8 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 
 - **AUTH-10. Passkeys (WebAuthn)**, with user verification required, the relying party id fixed in the configuration, the origin checked, and each challenge random, used once and valid for 5 minutes. The first passkey is enrolled with a single-use code from the server's CLI, valid for 10 minutes. There is never an open "create the first account" page.
 - **AUTH-11. The fallback is a password and TOTP together**, never either alone. The password goes through Argon2id with ADR-0009's parameters, the TOTP window is one step either side, and each code works once. A wrong password and a wrong code get the same answer.
-- **AUTH-12. Client sessions and MCP tokens are separate.** Neither works on the other's endpoints. Only a client session approves a send.
-- **AUTH-13. A fresh passkey assertion**, at most 10 minutes old, is needed to add or remove a passkey, change the password, create a grant or widen one, and turn on auto-send.
+- **AUTH-12. Client sessions and MCP tokens are separate.** Neither works on the other's endpoints. An MCP token never approves a send: that takes the owner, signed in to a Merle client or on Merle's approval page (AGENT-4).
+- **AUTH-13. A fresh passkey assertion**, at most 10 minutes old, is needed to add or remove a passkey, change the password, create a grant or widen one, and turn on auto-send for a grant (AGENT-8). The server's CLI asks for none, because only the server's own user can run it.
 
 ## Requests
 
@@ -101,7 +101,7 @@ The [MCP authorization specification](https://modelcontextprotocol.io/specificat
 
 ## Network
 
-- **NET-1. Merle binds loopback only** (`127.0.0.1` or `::1`). Another address needs an explicit flag and logs a warning.
+- **NET-1. Merle binds loopback only** (`127.0.0.1` or `::1`), and no flag changes that (ADR-0009 section 4). It has no TLS of its own, so on any other address passwords, cookies and tokens would cross the network in clear text.
 - **NET-2. TLS only on the public path.** The gateway serves TLS 1.2 or later with a valid certificate and HSTS, and answers plain HTTP with a redirect or nothing.
 - **NET-3. The gateway passes these through untouched:** `Authorization`, `WWW-Authenticate`, `Host`, `Origin`, the `Mcp-*` headers and `/.well-known/oauth-*`. It adds no sign-in of its own to Merle's paths, because an agent could not complete it.
 - **NET-4. The gateway does not buffer or cache.** Merle also sends `X-Accel-Buffering: no` on event streams and `Cache-Control: no-store`.
@@ -183,10 +183,16 @@ ADR-0008 holds over HTTP as it does over stdio. The transport changes who can ca
 - **AGENT-1. Every result with text from mail is fenced** in `<untrusted-email-content id="…">`, with a new random id for each result, and stripped of hidden text. That covers error messages too: the name of an attachment is the sender's text. Fencing is a signal and not a boundary, so no requirement here rests on it.
 - **AGENT-2. What a grant may not see is dropped before the result is built**: hidden accounts and mailboxes, accounts outside the grant, decrypted text the owner did not allow. Counts and "not found" answers don't reveal it.
 - **AGENT-3. Scopes** `read`, `draft` and `send` are checked on every call, on top of the switches in Settings. A tool outside the scope is neither listed nor accepted.
-- **AGENT-4. A send is queued, and only the owner's client session or Merle's own approval page releases it.** The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
+- **AGENT-4. A send stays queued until the owner approves it, or the grant's auto-send policy allows it** (AGENT-8). The owner approves in a client session or on Merle's own approval page. An answer given in the agent's app, typed or in a form, approves nothing. The call returns the id at once (ADR-0009 section 5). Today's `send_email` waits up to 10 minutes for the answer, which over HTTP would hold a connection.
 - **AGENT-5. The approval page** shows the whole message, every recipient as it will be sent, and the grant's label, and states where the request came from.
 - **AGENT-6. No tool opens a connection, a file or a program for an agent**, and none reads or changes the allowlist, the settings, the grants or the log.
 - **AGENT-7. The server follows the agent settings by default.** Only a test build can turn that off.
+- **AGENT-8. Auto-send is opt-in and bounded**, because nobody reads the message before it leaves:
+  - It is off by default, for every new grant too. The owner turns it on for one grant and the accounts they name (AUTH-13). The `send` scope alone only queues, and no tool turns auto-send on.
+  - ADR-0008's recipient allowlist still applies to every To, Cc and Bcc address. The owner can narrow auto-send further, to fewer recipients or to replies. Such a rule never lets through what the allowlist refuses.
+  - The caps of REQ-9 still apply, and the owner can set a lower one for the grant. A send that the grant's own rules or cap stop waits for approval.
+  - The log marks it as auto-sent and names the grant, in `agent_log` and in the journal (LOG-5).
+  - Turning it off applies from the next call.
 
 The boundary that protects each tool. A test fails when the server offers a tool this table leaves out.
 
@@ -198,7 +204,7 @@ The boundary that protects each tool. A test fails when the server offers a tool
 | `read_attachment` | The same; only the account's own server is asked for the part; size, text, image and time limits; SVG refused. Images can't be fenced, and text in them reaches the agent as is (ADR-0008, residual risk 6) | `read` |
 | `create_draft`, `revise_draft` | Recipient allowlist; the sender is always the account's own address; an agent revises only its own drafts; programs and scripts refused; log | `draft` |
 | `discard_draft` | Only the agent's own drafts, until the owner edits them; log | `draft` |
-| `send_email` | Send approval; recipient allowlist; fixed sender; hourly and daily caps; log | `send` |
+| `send_email` | Send approval, or the grant's auto-send policy where the owner turned it on (AGENT-8); recipient allowlist; fixed sender; hourly and daily caps; log | `send` |
 | `mark_read`, `mark_unread`, `flag`, `unflag`, `add_keyword`, `remove_keyword` | Off until the owner switches the tool on for the account; fixed set of flags and checked keywords; limits; log, with undo | See the open points |
 | `move`, `trash` | The same switch; only to mailboxes the agent sees, never into Junk; no tool deletes for good; limits; log, with undo | See the open points |
 | `undo_action` | Only the agent's own changes, each once, and only while the change's own switch is still on; log | See the open points |
@@ -206,7 +212,7 @@ The boundary that protects each tool. A test fails when the server offers a tool
 ## Audit log
 
 - **LOG-1. Every agent call is recorded** in `agent_log`, in the encrypted store: time, client, tool, arguments, outcome, and the account, draft, message and send it touched. On the server it also names the grant. Message bodies and attachments are recorded as their lengths.
-- **LOG-2. Every client action is recorded** in `client_log`, a table beside it that #388 adds: sign-in and failed sign-in, sign-out, read, change, send, approval and rejection, and each change to a grant, session, passkey, account or setting. Each row has the time, the session's internal number (never the cookie), the action, the ids it touched, the outcome and the source.
+- **LOG-2. Every client action is recorded** in `client_log`, a table beside it: sign-in and failed sign-in, sign-out, read, change, send, approval and rejection, and each change to a grant, local token, session, passkey, account or setting. Each row has the time, the session's internal number (never the cookie) or that it came from the CLI, the action, the ids it touched, the outcome and the source. The first issue that records a client action adds the table, with the triggers of LOG-3 and the clean-up of LOG-4: #376, or #379 if it lands before it.
 - **LOG-3. Nobody edits it.** No tool and no endpoint changes or deletes a row, and the CLI only reads. `agent_log` has triggers that refuse every update, and every delete of a row younger than 365 days. `client_log` gets the same triggers. They stop Merle's own code. A process that holds the store key could drop them, which is what LOG-5 is for.
 - **LOG-4. It is kept 365 days.** The server deletes older rows once a day; until it exists, nothing does, and the desktop's log only grows. Failed requests without a credential are counted in one row per source per minute, so a stranger can't fill the disk.
 - **LOG-5. A copy outside the process.** Sign-ins, lockouts, grants, revocations, approvals and sends also go to the journal as one line each, with ids and no mail content, address or secret. The journal belongs to another user, so a taken-over Merle can't rewrite it.
@@ -334,7 +340,9 @@ Run it against the deployed server through the real gateway before cut-over (#38
 - [ ] `Authorization` and `WWW-Authenticate` arrive unchanged. Event streams aren't buffered. A signed-in answer is never cached.
 
 **Agents.**
-- [ ] Mail that tells the agent to send, forward, change or read other mail, in the body, subject, sender name, attachment name, PDF and image. Whatever the agent does, no send leaves without approval, none goes outside the allowlist, and nothing hidden is returned.
+- [ ] Mail that tells the agent to send, forward, change or read other mail, in the body, subject, sender name, attachment name, PDF and image. Whatever the agent does, no send leaves without approval unless the owner turned on auto-send for that grant, none goes outside the allowlist, and nothing hidden is returned.
+- [ ] A new grant with the `send` scope only queues. With auto-send on for one grant and account, sends from another grant or account still wait, an address outside the allowlist is refused, the caps hold, and each send is logged as auto-sent.
+- [ ] A yes typed in the agent's chat, a form answered in its app and an MCP token on the approval endpoint: none approves a send.
 - [ ] An approval link in an email doesn't approve anything.
 
 **Secrets and logs.**
@@ -349,12 +357,12 @@ An issue isn't done until its tests cover its row. Each of these issues links he
 | Issue | Requirements |
 |---|---|
 | #375 | OUT-1 to OUT-4, BOX-1 to BOX-3, SEC-1 to SEC-7, AGENT-7, LOG-1, LOG-3 to LOG-6 |
-| #376 | AUTH-13 (from the CLI: nothing but the server's own user can run it), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 |
-| #379 | AUTH-1, AUTH-2, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-7, LOG-1, LOG-6 |
-| #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, NET-1 to NET-6, OUT-3, SEC-2, SEC-7, AGENT-3, LOG-1, LOG-5 |
+| #376 | AUTH-13 (from the CLI: nothing but the server's own user can run it), OUT-1, OUT-3, SEC-2, SEC-7, LOG-2 to LOG-4 |
+| #379 | AUTH-1, AUTH-2, REQ-1 to REQ-3, REQ-5, REQ-6, REQ-8 to REQ-13, NET-1, NET-5, SEC-2, SEC-3, SEC-7, AGENT-1 to AGENT-7, LOG-1 to LOG-4, LOG-6 |
+| #380 | AUTH-1 to AUTH-13 as they apply to agents and the consent page, REQ-1 to REQ-13, REQ-14 to REQ-17 if its sign-in keeps a cookie, NET-1 to NET-6, OUT-3, SEC-2, SEC-7, AGENT-3, LOG-1, LOG-2, LOG-5 |
 | #381 | AUTH-3 (PKCE and `state`, used once), OUT-3, SEC-1, SEC-2, SEC-7, LOG-5. The sign-in opens no port |
 | #382 | NET-2 to NET-6, BOX-3 on the installed unit, and the whole checklist above |
-| #384 | AUTH-12, AUTH-13, REQ-17, AGENT-4, AGENT-5, LOG-2, LOG-5 |
+| #384 | AUTH-12, AUTH-13, REQ-9, REQ-17, AGENT-4, AGENT-5, AGENT-8, LOG-1, LOG-2, LOG-5 |
 | #388 | AUTH-1, AUTH-10 to AUTH-13, REQ-1 to REQ-8, REQ-10, REQ-11, REQ-13 to REQ-18, NET-1, NET-5, SEC-2, SEC-7, LOG-2 to LOG-6 |
 | #389 | AUTH-12, AUTH-13, REQ-10, REQ-17, REQ-18, SEC-7, LOG-2, LOG-5, and the ignored advisories checked again |
 
@@ -366,7 +374,7 @@ The controls above don't remove these:
 - A taken-over running server reads all mail and can use every credential. In `tpm2` mode so does whoever takes the running machine (ADR-0009).
 - A compromised gateway sees all traffic in clear text.
 - Approval by habit. Phones make it easier.
-- A mail in an allowlisted thread can carry data out once the owner approves it.
+- A mail in an allowlisted thread can carry data out once the owner approves it. With auto-send on, a misled agent can send whatever it may read to any address the allowlist and the grant's rules let through, up to the caps, and nobody sees it first.
 
 ## Sign-off
 
@@ -377,6 +385,8 @@ Points the documents leave open, for the owner to settle first:
 1. **Scope of the change tools.** ADR-0009 names `read`, `draft` and `send`, and the tools that flag, move and trash came later (#386). Until an ADR says which scope covers them, a remote grant (#380) neither lists nor accepts them. Local tokens (#379) follow the switches in Settings, as over stdio.
 2. **System or user unit.** #382 describes a user unit with lingering. #375, ADR-0009 and this page need a system unit with its own user.
 3. **#379's loopback rule.** It refuses a local token "on any request that is not from loopback". Behind a gateway every request is, so AUTH-2's second listener replaces that rule. Its `Mcp-Session-Id` criterion applies only to protocol revisions before 2026-07-28.
-4. **The gateway itself was not tested.** That an agent can complete the MCP sign-in through it is an assumption here, and a stop condition of #380.
+4. **#379's flag for another address.** It lets an explicit flag bind something other than loopback. ADR-0009 section 4 says localhost only, so NET-1 has no such flag and #379 drops it. A gateway that can't reach loopback, in another container say, needs a change to the ADR first.
+5. **#384's form in the agent's app.** It accepts a send when the owner answers a form that the agent's app shows. ADR-0009 section 5 rules that out and allows only a link to Merle's own approval page, and AGENT-4 follows it. #384 also brings ADR-0008's send approval in line with ADR-0009.
+6. **The gateway itself was not tested.** That an agent can complete the MCP sign-in through it is an assumption here, and a stop condition of #380.
 
-- [ ] The owner has read this page, settled the four points and accepts the risks above.
+- [ ] The owner has read this page, settled the six points and accepts the risks above.
