@@ -2140,9 +2140,37 @@ async fn new_mail_leaves_the_viewport_of_a_scrolled_list_where_it_is(cx: &mut Te
 #[gpui_kit::test]
 async fn new_mail_appears_at_the_top_of_a_list_scrolled_to_the_top(cx: &mut TestAppContext) {
     let opened = &open_inbox(cx).await;
-    let inbox = &opened.inbox;
+    let Opened { window, inbox, .. } = opened;
+    let listed = listed_messages(cx, inbox);
+    let below = listed.len() - 3;
+    for _ in 0..below {
+        press(cx, *window, "j");
+        settle(cx, *window);
+    }
+    cx.update_window(*window, |_, window, cx| {
+        window.scroll(
+            "list-column",
+            ScrollDelta::Pixels(point(px(0.), px(100_000.))),
+            cx,
+        );
+    })
+    .unwrap();
+    settle(cx, *window);
+    assert_eq!(
+        (
+            list_offset(cx, inbox),
+            selected_row(cx, inbox),
+            row_top(cx, *window, listed[below])
+        ),
+        (0., Some(below), None)
+    );
     new_mail_arrives(cx, opened);
-    assert_eq!((list_offset(cx, inbox), selected_row(cx, inbox)), (0., Some(2)));
+    let newest = listed_messages(cx, inbox)[0];
+    assert!(row_top(cx, *window, newest).is_some());
+    assert_eq!(
+        (list_offset(cx, inbox), selected_row(cx, inbox)),
+        (0., Some(below + 2))
+    );
 }
 
 #[gpui_kit::test]
