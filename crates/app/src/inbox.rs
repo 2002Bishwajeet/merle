@@ -2899,18 +2899,25 @@ impl Inbox {
 
     /// Opens the selected draft to edit, taking a scheduled one back from being sent.
     fn edit_selected_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing == Listing::Scheduled {
+            self.edit_scheduled(window, cx);
+            return;
+        }
         let Some(id) = self.selected_draft(cx).map(|(draft, _)| draft.id) else {
             return;
         };
-        if self.listing == Listing::Scheduled {
-            self.edit_handed_over(id, window, cx);
-            return;
-        }
         self.close_compose(cx);
         let latest = self.mail.read(cx).store().draft(id).ok().flatten();
         match latest.filter(|draft| !draft.sending) {
             Some(draft) => self.open_compose(draft, window, cx),
             None => self.refresh(window, cx),
+        }
+    }
+
+    /// Takes the selected scheduled message back from being sent and opens it to edit.
+    fn edit_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((draft, _)) = self.selected_draft(cx) {
+            self.edit_handed_over(draft.id, window, cx);
         }
     }
 
@@ -7878,7 +7885,7 @@ mod tests {
             inbox.show_local(Some(LocalView::Scheduled), window, cx);
             select_first(inbox, window, cx);
         });
-        let after_edit = demo.run(cx, &|inbox, window, cx| inbox.edit_selected_draft(window, cx));
+        let after_edit = demo.run(cx, &|inbox, window, cx| inbox.edit_scheduled(window, cx));
         let editing = cx.update(|cx| {
             let compose = demo.inbox.read(cx).compose().expect("the compose pane is open");
             compose.read(cx).draft(cx).id
@@ -8109,6 +8116,22 @@ mod tests {
             after.push((asks, held(cx)));
         }
         assert_eq!(after, [(true, (vec![Some(41)], true)), (true, (vec![], false))]);
+    }
+
+    #[gpui_kit::test]
+    async fn deleting_an_encrypted_draft_leaves_nothing_to_undo(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        encrypted_draft(&demo, cx, 41, "Lunch on Friday");
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| inbox.archive(&Archive, window, cx));
+        open_drafts(&demo, cx);
+        demo.press(cx, "#");
+        demo.press(cx, "enter");
+        let left = listed_kept_here(&demo, cx).0;
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        undo(&demo, cx);
+        assert_eq!((left, demo.held(cx, [MailboxRole::Archive])), (vec![], [1]));
     }
 
     #[gpui_kit::test]
@@ -8693,7 +8716,7 @@ mod tests {
     #[gpui_kit::test]
     async fn a_gesture_that_cant_be_undone_leaves_nothing_to_undo(cx: &mut TestAppContext) {
         type Gesture = fn(&Demo, &mut TestAppContext);
-        let gestures: [(&str, Gesture); 12] = [
+        let gestures: [(&str, Gesture); 11] = [
             ("delete forever", |demo, cx| {
                 let trash = demo.mailbox(cx, MailboxRole::Trash);
                 demo.run(cx, &|inbox, window, cx| {
@@ -8749,15 +8772,8 @@ mod tests {
             ("edit a scheduled message", |demo, cx| {
                 schedule_a_message(demo, cx);
                 open_local(demo, cx, LocalView::Scheduled);
-                let left = demo.run(cx, &|inbox, window, cx| inbox.edit_selected_draft(window, cx));
+                let left = demo.run(cx, &|inbox, window, cx| inbox.edit_scheduled(window, cx));
                 assert_eq!(left, 0);
-            }),
-            ("delete a draft kept only here", |demo, cx| {
-                encrypted_draft(demo, cx, 41, "Lunch on Friday");
-                open_drafts(demo, cx);
-                demo.press(cx, "#");
-                demo.press(cx, "enter");
-                assert_eq!(cx.update(|cx| demo.inbox.read(cx).row_count(cx)), 0);
             }),
             ("discard a draft", |demo, cx| {
                 demo.run(cx, &|inbox, window, cx| {
