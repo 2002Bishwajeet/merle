@@ -186,6 +186,13 @@ impl Store {
         Ok(())
     }
 
+    /// What `read` returns, with everything it reads as of one moment: a write another
+    /// connection commits meanwhile shows in none of it.
+    pub fn snapshot<T>(&self, read: impl FnOnce(&Self) -> T) -> Result<T> {
+        let _reading = self.conn.unchecked_transaction()?;
+        Ok(read(self))
+    }
+
     /// Takes the write lock up front: a deferred transaction that reads first fails with
     /// SQLITE_BUSY, without waiting, when another connection commits before its first write.
     fn write(&mut self) -> Result<rusqlite::Transaction<'_>> {

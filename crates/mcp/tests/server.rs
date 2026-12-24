@@ -1028,33 +1028,19 @@ async fn hidden_accounts_are_not_listed_found_read_or_drafted_into() {
     );
 }
 
-/// Adds an account with a message after another, on a connection of its own, until `stop` is set,
-/// sending each message's id.
-fn keep_adding_accounts(
+/// Runs `step` with 0, 1, 2 and so on over a connection of its own, until `stop` is set.
+fn meanwhile(
     setup: &Setup,
     stop: Arc<AtomicBool>,
-) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<MessageId>) {
+    mut step: impl FnMut(&mut Store, u64) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     let mut store = setup.store();
-    let (added, ids) = std::sync::mpsc::channel();
-    let adding = std::thread::spawn(move || {
-        for id in (2..).map(AccountId) {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            store.save_account(&Account { id, ..account() }).unwrap();
-            let inbox = Mailbox {
-                name: "INBOX".into(),
-                delimiter: Some('/'),
-                role: Some(MailboxRole::Inbox),
-                sync: None,
-            };
-            let inbox = store.save_mailbox(id, &inbox).unwrap();
-            let new = message(1, "Just added", "new@example.com", None);
-            added.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+    std::thread::spawn(move || {
+        for n in (0..).take_while(|_| !stop.load(Ordering::Relaxed)) {
+            step(&mut store, n);
             std::thread::sleep(Duration::from_millis(1));
         }
-    });
-    (adding, ids)
+    })
 }
 
 /// The long allowlist makes reading the settings slow, so accounts land between the reads.
@@ -1068,11 +1054,24 @@ async fn an_account_added_while_a_tool_runs_is_not_listed_found_read_or_drafted_
     }))
     .await;
     let stop = Arc::new(AtomicBool::new(false));
-    let (adding, added) = keep_adding_accounts(&setup, stop.clone());
-    added.recv().unwrap();
+    let (sender, added) = std::sync::mpsc::channel();
+    let adding = meanwhile(&setup, stop.clone(), move |store, n| {
+        let id = AccountId(n + 2);
+        store.save_account(&Account { id, ..account() }).unwrap();
+        let inbox = Mailbox {
+            name: "INBOX".into(),
+            delimiter: Some('/'),
+            role: Some(MailboxRole::Inbox),
+            sync: None,
+        };
+        let inbox = store.save_mailbox(id, &inbox).unwrap();
+        let new = message(1, "Just added", "new@example.com", None);
+        sender.send(store.add_messages(inbox, &[new]).unwrap()[0]).ok();
+    });
+    let first = added.recv().unwrap();
     let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
     let found = found_ids(&call(&client, "search", json!({"query": "added"})).await);
-    let next = added.try_iter().last().unwrap().0 + 5;
+    let next = added.try_iter().last().unwrap_or(first).0 + 5;
     let read = call(&client, "read_message", json!({"id": next})).await;
     let drafted = call(
         &client,
@@ -1091,6 +1090,51 @@ async fn an_account_added_while_a_tool_runs_is_not_listed_found_read_or_drafted_
         ),
         (0, 0, true, true),
         "accounts listed, messages found, the read refused, the draft refused"
+    );
+}
+
+/// The many accounts make reading them slow, so some are gone before the settings are read. Each
+/// id removed comes back later as another account, as the store may give an id again.
+#[tokio::test]
+async fn a_hidden_account_removed_while_a_tool_runs_is_not_named() {
+    const ACCOUNTS: u64 = 800;
+    let setup = setup();
+    let client = connect(follow_settings(&setup, |agents| {
+        agents.enabled = true;
+        agents.show_account(AccountId(1), false);
+        agents.recipients = vec!["bob@example.com".into()];
+    }))
+    .await;
+    let hidden = |n: u64| Account {
+        id: AccountId(n % ACCOUNTS + 2),
+        ..account()
+    };
+    let mut store = setup.store();
+    for n in 0..ACCOUNTS {
+        store.save_account(&hidden(n)).unwrap();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sender, removed) = std::sync::mpsc::channel();
+    let removing = meanwhile(&setup, stop.clone(), move |store, n| {
+        store.remove_account(hidden(n).id).unwrap();
+        if let Some(back) = n.checked_sub(20) {
+            store.save_account(&hidden(back)).unwrap();
+        }
+        sender.send(()).ok();
+    });
+    removed.recv().unwrap();
+    let listed = unfenced(&call(&client, "list_mailboxes", json!({})).await);
+    let drafted = call(
+        &client,
+        "create_draft",
+        json!({"to": ["bob@example.com"], "subject": "s", "body": "b", "sign": true}),
+    )
+    .await;
+    stop.store(true, Ordering::Relaxed);
+    removing.join().unwrap();
+    assert_eq!(
+        (listed["accounts"].as_array().unwrap().len(), text(&drafted)),
+        (0, "There is no such account. list_mailboxes shows them.")
     );
 }
 

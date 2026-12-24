@@ -474,9 +474,10 @@ impl<C: Connect> MailServer<C> {
         }
     }
 
-    /// What agents may see, or `None` when the settings are not followed. Read the accounts and
-    /// mailboxes before it: an account is saved together with its hidden mark, so these settings
-    /// then cover every account already read.
+    /// What agents may see, or `None` when the settings are not followed. Read the mailboxes
+    /// before it: these settings then cover an account added meanwhile, which is saved together
+    /// with its hidden mark. A hidden account removed meanwhile takes its mark along, so what
+    /// names an account reads both in one [`Store::snapshot`].
     fn access(&self, store: &Store) -> Result<Option<Agents>, String> {
         if !self.follow_settings {
             return Ok(None);
@@ -913,9 +914,13 @@ impl<C: Connect> MailServer<C> {
             drop(self.fetch_missing(&[id]).await);
         }
         let store = self.store();
-        let places = places(&store).map_err(store_failed)?;
-        let mut accounts = store.accounts().map_err(store_failed)?;
-        let agents = self.access(&store)?;
+        let (agents, places, mut accounts) = store
+            .snapshot(|store| {
+                let places = places(store).map_err(store_failed)?;
+                let accounts = store.accounts().map_err(store_failed)?;
+                Ok::<_, String>((self.access(store)?, places, accounts))
+            })
+            .map_err(store_failed)??;
         accounts.retain(|a| agents.as_ref().is_none_or(|agents| agents.sees_account(a.id)));
         let original = original
             .map(|id| {
@@ -1346,11 +1351,14 @@ impl<C: Connect> MailServer<C> {
     )]
     async fn list_mailboxes(&self) -> Reply {
         let store = self.store();
-        let accounts = store.accounts().map_err(store_failed)?;
-        let agents = self.access(&store)?;
-        list_mailboxes(&store, accounts, agents.as_ref())
-            .map(|listed| fenced(&listed))
-            .map_err(store_failed)
+        store
+            .snapshot(|store| {
+                let agents = self.access(store)?;
+                list_mailboxes(store, agents.as_ref())
+                    .map(|listed| fenced(&listed))
+                    .map_err(store_failed)
+            })
+            .map_err(store_failed)?
     }
 
     #[tool(
@@ -1668,13 +1676,9 @@ fn visible_thread(
     Ok((thread.split_off(shown), shown > 0))
 }
 
-fn list_mailboxes(
-    store: &Store,
-    accounts: Vec<Account>,
-    agents: Option<&Agents>,
-) -> mail_store::Result<Value> {
-    let mut listed = Vec::new();
-    for account in accounts {
+fn list_mailboxes(store: &Store, agents: Option<&Agents>) -> mail_store::Result<Value> {
+    let mut accounts = Vec::new();
+    for account in store.accounts()? {
         if agents.is_some_and(|agents| !agents.sees_account(account.id)) {
             continue;
         }
@@ -1691,13 +1695,13 @@ fn list_mailboxes(
                 }))
             })
             .collect::<mail_store::Result<_>>()?;
-        listed.push(json!({
+        accounts.push(json!({
             "account": account.id.0,
             "email": account.identities.default_identity().email,
             "mailboxes": mailboxes,
         }));
     }
-    Ok(json!({ "accounts": listed }))
+    Ok(json!({ "accounts": accounts }))
 }
 
 /// An attachment `index` refused for `refusal`, with `why` in place of its usual reason.
