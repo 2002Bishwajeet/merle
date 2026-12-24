@@ -374,3 +374,20 @@ fn a_message_without_a_body_has_no_snippet() {
     add(&mut fixture, &[at(1, "Lunch", 100)]);
     assert_eq!(rows(&fixture)[0].snippet, "");
 }
+
+#[test]
+fn a_row_names_who_its_newest_message_went_to_and_was_copied_to() {
+    let mut fixture = open();
+    let mut answer = reply(2, 200, 1);
+    answer.envelope.to = vec![common::address("carol@example.com")];
+    answer.envelope.cc = vec![common::address("dave@example.com")];
+    add(&mut fixture, &[at(1, "Lunch", 100), answer]);
+    let to: Vec<_> = rows(&fixture).into_iter().map(|row| row.to).collect();
+    assert_eq!(
+        to,
+        [[
+            common::address("carol@example.com"),
+            common::address("dave@example.com")
+        ]]
+    );
+}

@@ -82,7 +82,7 @@ const JUNK_MAIL: &[u8] = b"From: Prize Desk <winner@prizes.example>\r\n\
     Message-ID: <gift-card@prizes.example>\r\n\
     Content-Type: text/html; charset=utf-8\r\n\r\n\
     <p>Dear winner,</p><p>Claim your gift card before midnight.</p>\
-    <img src=\"https://prizes.example/seen.png\" width=\"1\" height=\"1\">\r\n";
+    <img src=\"https://prizes.example/banner.png\" width=\"480\" height=\"120\">\r\n";
 
 const PROMOTION: &[u8] = b"From: Kettle & Co <hello@kettle.example>\r\n\
     Subject: 20% off every teapot this weekend\r\n\

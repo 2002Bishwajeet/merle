@@ -44,7 +44,8 @@ use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
 use crate::components::{
-    Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text, undo_toast,
+    Avatar, Count, EmptyState, MailboxRow, ToolbarButton, dismiss_undo_toast, status_toast, toast_text,
+    undo_toast,
 };
 use crate::compose::{self, Closed, Compose, Sent};
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
@@ -70,8 +71,10 @@ actions!(
     [
         /// Moves the selected thread to the account's Archive mailbox.
         Archive,
-        /// Moves the selected thread to the account's Trash mailbox.
+        /// Moves the selected thread to the account's Trash mailbox, or deletes it for good there.
         Delete,
+        /// Deletes everything in Trash for good.
+        EmptyTrash,
         /// Marks the selected thread as junk and moves it to the Junk mailbox.
         Junk,
         /// Marks the selected thread as not junk, and moves it from Junk to the Inbox.
@@ -358,6 +361,8 @@ pub struct Inbox {
     /// the thread, until the user opens another.
     opened: Option<MessageId>,
     marking_read: Option<Task<()>>,
+    /// The user moved mail away, so the message the next refresh shows in its place is read.
+    moved_on: bool,
     /// Shown over the reader while a message is written.
     compose: Option<Entity<Compose>>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
@@ -461,6 +466,7 @@ impl Inbox {
             parsing: None,
             opened: None,
             marking_read: None,
+            moved_on: false,
             compose: None,
             agent_scroll: ScrollHandle::new(),
             agent_scroll_for: None,
@@ -703,6 +709,10 @@ impl Inbox {
             Listing::Nothing => Rows::Nothing,
         };
         let empty = self.empty(&listing, cx);
+        let outgoing = matches!(
+            self.role_of(&listing),
+            Some(MailboxRole::Sent | MailboxRole::Drafts)
+        );
         crate::desktop::set_viewing(viewing, cx);
         self.any_word = any_word;
         self.listing = listing;
@@ -722,6 +732,7 @@ impl Inbox {
             let collapsing = gone.is_some();
             list.delegate_mut().set_rows(rows);
             list.delegate_mut().empty = empty;
+            list.delegate_mut().outgoing = outgoing;
             list.delegate_mut().set_leaving(gone);
             let rows = list.delegate().len();
             let kept = selected
@@ -750,7 +761,11 @@ impl Inbox {
                 .ok();
             }));
         }
+        let before = self.reader.read(cx).shown();
         self.show_selected(cx);
+        if std::mem::take(&mut self.moved_on) && self.reader.read(cx).shown() != before {
+            self.mark_shown_read_soon(window, cx);
+        }
         cx.notify();
     }
 
@@ -784,6 +799,15 @@ impl Inbox {
                     || mailbox.history_left
                     || fetching == Some(mailbox.name.as_str()))
         })
+    }
+
+    /// The role of the one mailbox, or of every mailbox, `listing` shows.
+    fn role_of(&self, listing: &Listing) -> Option<MailboxRole> {
+        match listing {
+            Listing::Place(Place::Unified(role), _) => Some(*role),
+            Listing::Place(Place::Mailbox(id), _) => self.account_of(*id)?.role,
+            _ => None,
+        }
     }
 
     /// What `listing` shows while it has no rows: loading rows while sync fetches a mailbox it
@@ -909,6 +933,7 @@ impl Inbox {
             sender_email: sender_email.map(Into::into),
             loads_remote_content,
             junk,
+            draft: self.in_drafts(shown.mailbox),
             unsubscribe: None,
             attachments: Attachments::default(),
             thread: self.thread_entries(&messages),
@@ -1100,6 +1125,8 @@ impl Inbox {
             list.scroll_to_selected_item(window, cx);
         });
         self.show_selected(cx);
+        self.uncover_reader(window, cx);
+        self.open_reader(window, cx);
         self.mark_shown_read(window, cx);
     }
 
@@ -1317,8 +1344,16 @@ impl Inbox {
                 self.edit_scheduled(window, cx);
             }
             ListEvent::Confirm(_) => {
-                self.open_reader(window, cx);
                 self.show_selected(cx);
+                let marking = self.list.read(cx).delegate().checked_count() > 0;
+                if !marking && self.opens_as_draft(cx) {
+                    self.edit_draft(&EditDraft, window, cx);
+                    return;
+                }
+                if !marking {
+                    self.uncover_reader(window, cx);
+                }
+                self.open_reader(window, cx);
                 self.mark_shown_read(window, cx);
             }
             ListEvent::Cancel => self.show_selected(cx),
@@ -1544,15 +1579,21 @@ impl Inbox {
         self.list.update(cx, |list, cx| list.focus(window, cx));
     }
 
-    /// The marked threads, or the selected one, with the messages of each in its mailbox.
-    fn targets(&mut self, cx: &mut Context<Self>) -> Vec<Target> {
+    /// The marked threads, or the selected one, with the messages of each in its mailbox. Says so
+    /// when none of them can be acted on yet.
+    fn targets(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Target> {
         let mut rows = self
             .list
             .update(cx, |list, cx| list.delegate_mut().checked_rows(cx));
         if rows.is_empty() {
             rows.extend(self.selected(cx));
         }
-        self.targets_of(rows, cx)
+        let picked = !rows.is_empty();
+        let targets = self.targets_of(rows, cx);
+        if picked && targets.is_empty() {
+            window.push_notification(STILL_MOVING, cx);
+        }
+        targets
     }
 
     fn targets_of(&self, rows: Vec<ThreadRow>, cx: &App) -> Vec<Target> {
@@ -1632,16 +1673,21 @@ impl Inbox {
         );
         let mut problems: Vec<String> = Vec::new();
         let mut moves = Vec::new();
+        let mut already = None;
         for (account, messages) in batches {
             match destination(self, account) {
-                Ok(to) if to == messages.mailbox => {}
+                Ok(to) if to == messages.mailbox => already = Some(to),
                 Ok(to) => moves.push((account, MailAction::Move { messages, to })),
                 Err(problem) if problems.contains(&problem) => {}
                 Err(problem) => problems.push(problem),
             }
         }
         let moving = !moves.is_empty();
+        self.moved_on = moving;
         self.queue_all(moves, &done, window, cx);
+        if let (Some(mailbox), false) = (already, moving) {
+            problems.push(format!("Already in {mailbox}."));
+        }
         for problem in problems {
             window.push_notification(problem, cx);
         }
@@ -1791,7 +1837,7 @@ impl Inbox {
 
     /// Moves the marked threads, or the selected one, to `to`.
     pub(crate) fn move_selection_to(&mut self, to: MailboxId, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         self.move_to_mailbox(targets, to, window, cx);
     }
 
@@ -1827,7 +1873,7 @@ impl Inbox {
         if window.has_active_dialog(cx) {
             return;
         }
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         let Some((first, account, _)) = targets.first() else {
             return;
         };
@@ -1877,7 +1923,7 @@ impl Inbox {
 
     /// Moves the marked threads, or the selected one, to `category`.
     pub(crate) fn file_selection(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         self.file_under(&targets, category, window, cx);
     }
 
@@ -2043,7 +2089,7 @@ impl Inbox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         let mode = mode(&targets);
         let subject = subject_of(&targets);
         let read: Vec<MailKey> = targets
@@ -2075,7 +2121,7 @@ impl Inbox {
     }
 
     fn archive(&mut self, _: &Archive, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.targets(cx);
+        let targets = self.targets(window, cx);
         self.move_to(targets, MailboxRole::Archive, window, cx);
     }
 
@@ -2084,8 +2130,107 @@ impl Inbox {
             self.delete_scheduled(window, cx);
             return;
         }
-        let targets = self.targets(cx);
-        self.move_to(targets, MailboxRole::Trash, window, cx);
+        let targets = self.targets(window, cx);
+        self.delete_targets(targets, window, cx);
+    }
+
+    /// Moves `targets` to Trash, or deletes them for good, after asking, when they are all there.
+    fn delete_targets(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        if targets.is_empty() || !targets.iter().all(|(row, ..)| self.is_trash(row.mailbox)) {
+            self.move_to(targets, MailboxRole::Trash, window, cx);
+            return;
+        }
+        let doomed = bulk::grouped(
+            targets
+                .into_iter()
+                .map(|(_, account, messages)| (account, messages)),
+        );
+        self.delete_for_good(doomed, "Delete forever", window, cx);
+    }
+
+    fn empty_trash(&mut self, _: &EmptyTrash, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = self
+            .trash_listed()
+            .into_iter()
+            .filter_map(|mailbox| {
+                let uids = self.mail.read(cx).store().uids(mailbox).unwrap_or_default();
+                self.messages(mailbox, uids)
+            })
+            .collect();
+        self.delete_for_good(doomed, "Empty Trash", window, cx);
+    }
+
+    /// Deletes `doomed` from the server and here, once the user agrees to `verb`.
+    fn delete_for_good(
+        &mut self,
+        doomed: Vec<(AccountId, Messages)>,
+        verb: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let count: usize = doomed.iter().map(|(_, messages)| messages.uids.len()).sum();
+        if count == 0 {
+            window.push_notification(STILL_MOVING, cx);
+            return;
+        }
+        let messages = match count {
+            1 => "1 message".to_owned(),
+            count => format!("{count} messages"),
+        };
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
+            alert
+                .title(format!("{verb}?"))
+                .description(format!(
+                    "{messages} will be deleted from the server and from this computer. This can't be undone."
+                ))
+                .ok_text(verb)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let (this, doomed, messages) = (this.clone(), doomed.clone(), messages.clone());
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| {
+                            let mut queued = false;
+                            for (account, messages) in doomed {
+                                let delete = MailAction::Delete { messages };
+                                queued |= this.queue(account, &delete, window, cx).is_some();
+                            }
+                            if queued {
+                                push_status(window, format!("Deleted {messages}"), cx);
+                                this.close_reader(window, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                    true
+                })
+        });
+    }
+
+    fn in_drafts(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Drafts))
+    }
+
+    fn is_trash(&self, mailbox: MailboxId) -> bool {
+        self.account_of(mailbox)
+            .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::Trash))
+    }
+
+    /// The Trash mailboxes the list shows, or none when it shows anything else.
+    fn trash_listed(&self) -> Vec<MailboxId> {
+        let Listing::Place(place, _) = self.listing else {
+            return Vec::new();
+        };
+        let mut listed: Vec<_> = self.listed_mailboxes(place).into_iter().collect();
+        listed.retain(|&mailbox| self.is_trash(mailbox));
+        listed
     }
 
     /// Marks `targets` as junk and moves them to Junk, or as not junk and moves those in Junk to
@@ -2170,17 +2315,20 @@ impl Inbox {
                 |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Archive, window, cx),
             ))
             .item(item(
-                "Delete",
+                match rows.iter().all(|row| inbox.read(cx).is_trash(row.mailbox)) {
+                    true => "Delete forever",
+                    false => "Delete",
+                },
                 IconName::Trash,
                 Box::new(Delete),
-                |inbox, targets, window, cx| inbox.move_to(targets, MailboxRole::Trash, window, cx),
+                Inbox::delete_targets,
             ));
         categories.fold(menu, PopupMenu::item).item(junk)
     }
 
     /// Asks when to bring the marked threads, or the selected one, back, then snoozes them.
     fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.targets(cx);
+        let selected = self.targets(window, cx);
         let subject = subject_of(&selected);
         let targets: Vec<_> = selected
             .into_iter()
@@ -2246,7 +2394,7 @@ impl Inbox {
         if self.listing != Listing::Snoozed {
             return;
         }
-        for (row, account, _) in self.targets(cx) {
+        for (row, account, _) in self.targets(window, cx) {
             let unsnoozed = self
                 .mail
                 .update(cx, |mail, cx| mail.unsnooze(account, row.mailbox, row.thread, cx));
@@ -2365,7 +2513,7 @@ impl Inbox {
 
     fn mark_shown_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marking_read = None;
-        let Some(key) = self.reader.read(cx).key() else {
+        let Some(key) = self.reader.read(cx).key().filter(|_| !self.reader_hidden(cx)) else {
             return;
         };
         crate::desktop::read(&[key], cx);
@@ -2529,11 +2677,46 @@ impl Inbox {
                             Err(problem) => window.push_notification(problem, cx),
                         }
                     }
-                    Err(problem) => window.push_notification(problem, cx),
+                    Err(problem) => {
+                        this.open_reader(window, cx);
+                        window.push_notification(problem, cx);
+                    }
                 }
             })
             .ok();
         }));
+    }
+
+    /// Whether the message shown is in Drafts and is here to be written on.
+    fn opens_as_draft(&self, cx: &mut Context<Self>) -> bool {
+        let Some((key, message)) = self.reader.read(cx).shown() else {
+            return false;
+        };
+        self.in_drafts(key.mailbox)
+            && self.mail.update(cx, |mail, _| {
+                matches!(mail.in_drafts(key), Some(InDrafts::Kept(_)))
+                    || matches!(mail.body(key.account, message), BodyState::Downloaded)
+            })
+    }
+
+    /// Whether something else is on screen in the reader's place: a message being written, unless
+    /// it answers the one shown, an agent's send to approve, or the list of a one-pane window.
+    fn reader_hidden(&self, cx: &App) -> bool {
+        if let Some(compose) = &self.compose {
+            let shown = self.reader.read(cx).shown().map(|(_, message)| message);
+            return shown.is_none() || compose.read(cx).answers() != shown;
+        }
+        self.mail.read(cx).pending_agent_send().is_some() || self.one_pane && !self.reading
+    }
+
+    /// Closes a compose pane that hides the message shown, keeping its draft.
+    fn uncover_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compose.is_some() && self.reader_hidden(cx) {
+            self.compose_events.clear();
+            self.close_compose(cx);
+            self.list.update(cx, |list, cx| list.focus(window, cx));
+            cx.notify();
+        }
     }
 
     /// Keeps the draft in the compose pane, typing of the last few seconds included, and closes
@@ -2896,6 +3079,9 @@ impl Inbox {
             entries.push(Entry::action("Rename this folder", RenameFolder));
             entries.push(Entry::action("Delete this folder", DeleteFolder));
         }
+        if !self.trash_listed().is_empty() {
+            entries.push(Entry::action("Empty Trash", EmptyTrash));
+        }
         entries
     }
 
@@ -2934,16 +3120,18 @@ impl Inbox {
             .on_click(cx.listener(move |this, _, window, cx| this.show_local(Some(view), window, cx)))
     }
 
-    /// The Compose button, the folders (Snoozed after the first Inbox), the Accounts with their
-    /// sync state, Scheduled, and Settings at the bottom (docs/DESIGN.md, "Shell").
+    /// The Compose button, the folders (Snoozed and Scheduled after the first Inbox) under their
+    /// account's name and sync state, and Settings at the bottom (docs/DESIGN.md, "Shell").
     fn render_sidebar(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.list.read(cx).delegate().searching();
         let shown = |place| !searching && self.local.is_none() && self.current == Some(place);
-        let mut snoozed = Some(self.local_row(LocalView::Snoozed, searching, cx));
-        let mut with_snoozed = |mut rows: Vec<SidebarMenuItem>, inbox: Option<usize>| {
-            if let Some(row) = snoozed.take() {
-                rows.insert(inbox.map_or(0, |inbox| inbox + 1).min(rows.len()), row);
-            }
+        let mut local = vec![
+            self.local_row(LocalView::Snoozed, searching, cx),
+            self.local_row(LocalView::Scheduled, searching, cx),
+        ];
+        let mut with_local = |mut rows: Vec<SidebarMenuItem>, inbox: Option<usize>| {
+            let after_inbox = inbox.map_or(0, |inbox| inbox + 1).min(rows.len());
+            rows.splice(after_inbox..after_inbox, local.drain(..));
             rows
         };
         let accounts: Vec<_> = self
@@ -2956,14 +3144,8 @@ impl Inbox {
                     Status::Syncing => state.progress.as_ref().map(SyncProgress::line),
                     _ => None,
                 };
-                let glyph = status_glyph(&state.status);
-                let status = state.status_line().unwrap_or_else(|| "Up to date".to_owned());
-                (
-                    state.account.id,
-                    state.email(),
-                    state.label(),
-                    (glyph, status, sync),
-                )
+                let trouble = trouble_glyph(&state.status).zip(state.status_line());
+                (state.account.id, state.email(), state.label(), (trouble, sync))
             })
             .collect();
         let mut groups = Vec::new();
@@ -2983,11 +3165,10 @@ impl Inbox {
                 })
                 .collect();
             let inbox = roles.iter().position(|&role| role == MailboxRole::Inbox);
-            let menu = SidebarMenu::new().children(with_snoozed(rows, inbox));
+            let menu = SidebarMenu::new().children(with_local(rows, inbox));
             groups.push(SidebarGroup::new("All accounts").child(SidebarBlock::Menu(Box::new(menu))));
         }
-        for (account, email, label, _) in &accounts {
-            let (account, email) = (*account, email.clone());
+        for (account, email, label, (trouble, sync)) in accounts {
             let folders: Vec<_> = self
                 .mailboxes
                 .iter()
@@ -3019,14 +3200,30 @@ impl Inbox {
             let inbox = folders
                 .iter()
                 .position(|mailbox| mailbox.role == Some(MailboxRole::Inbox));
-            let menu = SidebarMenu::new().children(with_snoozed(rows, inbox));
+            let menu = SidebarMenu::new().children(with_local(rows, inbox));
             let this = cx.entity().downgrade();
             let new_folder = SharedString::from(format!("new-folder/{email}"));
+            let status_id = SharedString::from(format!("account-status/{email}"));
+            let line = sync.map(|line| SidebarBlock::Line {
+                id: format!("sync-line/{email}").into(),
+                text: line.into(),
+                collapsed: false,
+            });
             groups.push(
-                SidebarGroup::new(label.clone())
-                    .suffix(move |_, _| {
+                SidebarGroup::new(label)
+                    .suffix(move |_, cx| {
                         let this = this.clone();
-                        Button::new(new_folder.clone())
+                        let trouble = trouble.clone().map(|(glyph, status)| {
+                            let status = SharedString::from(status);
+                            div()
+                                .id(status_id.clone())
+                                .test_support()
+                                .aria_label(status.clone())
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Icon::new(glyph).small())
+                                .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+                        });
+                        let new_folder = Button::new(new_folder.clone())
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Plus))
@@ -3035,46 +3232,20 @@ impl Inbox {
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |inbox, cx| inbox.new_folder_in(account, window, cx))
                                     .ok();
-                            })
+                            });
+                        h_flex()
+                            .gap(cx.theme().spacing_tokens().xs)
+                            .children(trouble)
+                            .child(new_folder)
                     })
+                    .children(line)
                     .child(SidebarBlock::Menu(Box::new(menu))),
             );
         }
-        let mut account_rows = Vec::new();
-        for (account, email, label, (glyph, status, sync)) in accounts {
-            let inbox = self
-                .mailboxes
-                .iter()
-                .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
-                .map(|mailbox| Place::Mailbox(mailbox.id));
-            let status_id = SharedString::from(format!("account-status/{email}"));
-            let row = MailboxRow::new(label, IconName::CircleUser)
-                .id(SharedString::from(format!("accounts/{email}")))
-                .item(cx)
-                .suffix(move |_, cx| {
-                    let status = SharedString::from(status.clone());
-                    div()
-                        .id(status_id.clone())
-                        .test_support()
-                        .aria_label(status.clone())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Icon::new(glyph).small())
-                        .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
-                })
-                .when_some(inbox, |row, place| {
-                    row.on_click(cx.listener(move |this, _, window, cx| this.select(place, window, cx)))
-                });
-            account_rows.push(SidebarBlock::Menu(Box::new(SidebarMenu::new().child(row))));
-            account_rows.extend(sync.map(|line| SidebarBlock::Line {
-                id: format!("sync-line/{email}").into(),
-                text: line.into(),
-                collapsed: false,
-            }));
+        if !local.is_empty() {
+            let menu = SidebarMenu::new().children(local);
+            groups.push(SidebarGroup::new("Later").child(SidebarBlock::Menu(Box::new(menu))));
         }
-        groups.push(SidebarGroup::new("Accounts").children(account_rows));
-        let scheduled = self.local_row(LocalView::Scheduled, searching, cx);
-        let later = SidebarMenu::new().child(scheduled);
-        groups.push(SidebarGroup::new("Later").child(SidebarBlock::Menu(Box::new(later))));
         let settings = MailboxRow::new("Settings", IconName::Settings)
             .id("open-settings")
             .item(cx)
@@ -3199,6 +3370,7 @@ impl Inbox {
             _ if checked > 0 => format!("{checked} selected"),
             (false, 1, _) => "1 message".to_owned(),
             (false, rows, _) => format!("{rows} messages"),
+            (true, _, 0) => String::new(),
             (true, _, unread) => format!("{unread} unread"),
         };
         let width = self.list_width(cx);
@@ -3242,6 +3414,18 @@ impl Inbox {
                                     .child(count),
                             )
                             .child(div().flex_1())
+                            .when(!self.trash_listed().is_empty(), |header| {
+                                header.child(
+                                    ToolbarButton::new(
+                                        "empty-trash",
+                                        IconName::Trash,
+                                        "Empty Trash",
+                                        &EmptyTrash,
+                                        WINDOW_KEY_CONTEXT,
+                                    )
+                                    .disabled_because((rows == 0).then_some("Trash is empty")),
+                                )
+                            })
                             .when(in_mailbox, |header| {
                                 header.child(
                                     ToolbarButton::new(
@@ -3831,15 +4015,7 @@ impl Inbox {
                     .cleanable(true)
                     .aria_label("Search mail"),
             );
-        let account = Button::new("account")
-            .ghost()
-            .icon(Icon::new(IconName::CircleUser))
-            .accessibility_label("Accounts")
-            .tooltip("Accounts")
-            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
-                menu.menu("Add account", Box::new(AddAccount))
-                    .menu("Settings", Box::new(OpenSettings))
-            });
+        let account = self.render_account_menu(cx);
         let bar = h_flex()
             .id("top-bar")
             .flex_shrink_0()
@@ -3855,6 +4031,82 @@ impl Inbox {
         crate::desktop::drag_area(bar, window, cx).test_support()
     }
 
+    /// The account button: the shown account's avatar, over a menu of the accounts, each by its
+    /// name, address and any trouble, and Add account. Picking one shows its Inbox.
+    fn render_account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = match self.current {
+            Some(Place::Mailbox(id)) => self.account_of(id).map(|mailbox| mailbox.account),
+            _ => None,
+        };
+        let accounts: Vec<AccountCard> = self
+            .mail
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|state| AccountCard {
+                id: state.account.id,
+                name: state
+                    .account
+                    .identities
+                    .default_identity()
+                    .name
+                    .unwrap_or_default()
+                    .into(),
+                label: state.label().into(),
+                email: state.email().into(),
+                trouble: trouble_glyph(&state.status)
+                    .and(state.status_line())
+                    .map(SharedString::from),
+            })
+            .collect();
+        let face = accounts
+            .iter()
+            .find(|account| Some(account.id) == shown)
+            .or(accounts.first());
+        let button = Button::new("account").ghost().accessibility_label("Accounts");
+        let button = match face {
+            Some(account) => button
+                .size(theme::control_height())
+                .p_0()
+                .rounded(cx.theme().radius_full())
+                .tooltip(account.email.clone())
+                .child(account.avatar().diameter(theme::account_avatar_size())),
+            None => button.icon(Icon::new(IconName::CircleUser)).tooltip("Accounts"),
+        };
+        let inbox = cx.weak_entity();
+        button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let menu = menu.min_w(theme::account_menu_width());
+            let menu = accounts.iter().fold(menu, |menu, account| {
+                let (inbox, id, card) = (inbox.clone(), account.id, account.clone());
+                menu.item(
+                    PopupMenuItem::element(move |_, cx| card.render(cx))
+                        .accessibility_label(account.spoken())
+                        .on_click(move |_, window, cx| {
+                            inbox
+                                .update(cx, |inbox, cx| inbox.show_inbox_of(id, window, cx))
+                                .ok();
+                        }),
+                )
+            });
+            menu.when(!accounts.is_empty(), PopupMenu::separator).item(
+                PopupMenuItem::new("Add account")
+                    .icon(Icon::new(IconName::Plus))
+                    .action(Box::new(AddAccount)),
+            )
+        })
+    }
+
+    fn show_inbox_of(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let inbox = self
+            .mailboxes
+            .iter()
+            .find(|mailbox| mailbox.account == account && mailbox.role == Some(MailboxRole::Inbox))
+            .map(|mailbox| Place::Mailbox(mailbox.id));
+        if let Some(inbox) = inbox {
+            self.select(inbox, window, cx);
+        }
+    }
+
     /// The toolbar over the reader (docs/DESIGN.md, "Reader"): labelled buttons in groups split by
     /// rules, down to their icons in a window narrower than [`theme::toolbar_labels_from`].
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3862,6 +4114,7 @@ impl Inbox {
         let row = self.selected(cx);
         let selected = row.is_some() || self.list.read(cx).delegate().any_checked();
         let in_junk = row.as_ref().is_some_and(|row| self.holds_junk(row.mailbox));
+        let in_trash = row.as_ref().is_some_and(|row| self.is_trash(row.mailbox));
         let unread = row.is_some_and(|row| row.unread);
         let icon_only =
             window.viewport_size().width < theme::toolbar_labels_from().to_pixels(window.rem_size());
@@ -3880,6 +4133,10 @@ impl Inbox {
         let junk = match in_junk {
             true => button("not-junk", IconName::Inbox, "Not junk", &NotJunk),
             false => button("junk", IconName::OctagonAlert, "Junk", &Junk),
+        };
+        let delete = match in_trash {
+            true => "Delete forever",
+            false => "Delete",
         };
         let read = match unread {
             true => button("read", IconName::MailOpen, "Mark read", &ToggleRead),
@@ -3909,7 +4166,7 @@ impl Inbox {
             .when(on_threads, |toolbar| {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
-                    .child(button("delete", IconName::Trash, "Delete", &Delete))
+                    .child(button("delete", IconName::Trash, delete, &Delete))
                     .child(junk.icon_only(true))
                     .child(rule())
                     .child(snooze)
@@ -4007,12 +4264,13 @@ impl Render for Inbox {
                     }))
                     .on_action(cx.listener(Self::archive))
                     .on_action(cx.listener(Self::delete))
+                    .on_action(cx.listener(Self::empty_trash))
                     .on_action(cx.listener(|this, _: &Junk, window, cx| {
-                        let targets = this.targets(cx);
+                        let targets = this.targets(window, cx);
                         this.mark_junk(targets, true, window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &NotJunk, window, cx| {
-                        let targets = this.targets(cx);
+                        let targets = this.targets(window, cx);
                         this.mark_junk(targets, false, window, cx);
                     }))
                     .on_action(cx.listener(Self::snooze))
@@ -4131,7 +4389,9 @@ impl Inbox {
             (None, None) => v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_toolbar(window, cx))
+                .when(self.reading || self.row_count(cx) > 0, |work| {
+                    work.child(self.render_toolbar(window, cx))
+                })
                 .child(self.reader.clone()),
         }
     }
@@ -4163,6 +4423,9 @@ fn subject_of(targets: &[Target]) -> Option<String> {
         _ => None,
     }
 }
+
+/// Mail moved here a moment ago has no UID until the mailbox syncs, so nothing can act on it yet.
+const STILL_MOVING: &str = "This mail is still being moved. Try again in a moment.";
 
 const QUEUED: &str = "Queued, will send when online";
 
@@ -4247,14 +4510,78 @@ fn unified_label(role: MailboxRole) -> &'static str {
     }
 }
 
-/// The glyph the Accounts group shows for an account's sync; its tooltip says the rest.
-fn status_glyph(status: &Status) -> IconName {
+/// The glyph beside an account's name while its mail isn't syncing; its tooltip says why.
+fn trouble_glyph(status: &Status) -> Option<IconName> {
     match status {
-        Status::UpToDate => IconName::CircleCheck,
-        Status::Syncing => IconName::RefreshCw,
-        Status::Offline => IconName::CircleAlert,
-        Status::NoPassword | Status::LoginRefused => IconName::TriangleAlert,
-        Status::Stopped(_) => IconName::CircleX,
+        Status::UpToDate | Status::Syncing => None,
+        Status::Offline => Some(IconName::CircleAlert),
+        Status::NoPassword | Status::LoginRefused => Some(IconName::TriangleAlert),
+        Status::Stopped(_) => Some(IconName::CircleX),
+    }
+}
+
+/// An account in the account menu.
+#[derive(Clone)]
+struct AccountCard {
+    id: AccountId,
+    /// The name mail goes out with, or empty.
+    name: SharedString,
+    /// What the sidebar calls it.
+    label: SharedString,
+    email: SharedString,
+    trouble: Option<SharedString>,
+}
+
+impl AccountCard {
+    fn title(&self) -> &SharedString {
+        match self.label == self.email && !self.name.is_empty() {
+            true => &self.name,
+            false => &self.label,
+        }
+    }
+
+    fn avatar(&self) -> Avatar {
+        Avatar::new(self.title(), &self.email)
+    }
+
+    /// The address under the title, unless it is the title.
+    fn address(&self) -> Option<SharedString> {
+        (*self.title() != self.email).then(|| self.email.clone())
+    }
+
+    fn spoken(&self) -> SharedString {
+        [Some(self.title().clone()), self.address(), self.trouble.clone()]
+            .into_iter()
+            .flatten()
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into()
+    }
+
+    fn render(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let line = |text: SharedString| {
+            div()
+                .truncate()
+                .text_role(TextRole::Chrome)
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        h_flex().gap(space.md).py(space.sm).child(self.avatar()).child(
+            v_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_role(TextRole::List)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.title().clone()),
+                )
+                .children(self.address().map(line))
+                .children(self.trouble.clone().map(line)),
+        )
     }
 }
 
@@ -5655,11 +5982,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_syncing_account_shows_its_progress_under_its_name_and_no_footer_paragraph(
+    async fn a_syncing_account_shows_its_progress_over_its_folders_and_a_glyph_only_in_trouble(
         cx: &mut TestAppContext,
     ) {
-        use gpui_kit::test::TestQueryExt as _;
-
         let demo = Demo::open(cx, 20).await;
         let account = cx.update(|cx| demo.mail.read(cx).accounts()[0].account.id);
         let report = |cx: &mut TestAppContext, event| {
@@ -5669,17 +5994,10 @@ mod tests {
             cx.update_window(demo.window, |_, window, cx| {
                 window.render_frame(cx);
                 let line = window.try_find("sync-line/demo1@example.org");
-                let glyph = window.find("account-status/demo1@example.org");
-                let row = window
-                    .find_all("sidebar-item")
-                    .into_iter()
-                    .find(|item| item.label() == Some("demo1@example.org"))
-                    .expect("the account's row")
-                    .bounds();
-                let progress = "Fetching Inbox · 3,120 of 5,040";
-                let shown = window.find_all_by_label(progress).len();
+                let glyph = window.try_find("account-status/demo1@example.org");
+                let first = window.find_all("sidebar-item")[0].bounds();
                 let meta = TextRole::Meta.line_height().to_pixels(window.rem_size());
-                (line, glyph.label().map(str::to_owned), row, shown, meta)
+                (line, glyph.is_some(), first, meta)
             })
             .unwrap()
         };
@@ -5688,24 +6006,20 @@ mod tests {
             done: 3120,
             total: 5040,
         };
-        let (line, glyph, row, shown, meta) = report(cx, progress);
-        let line = line.expect("a line under the syncing account");
+        let (line, glyph, first, meta) = report(cx, progress);
+        let line = line.expect("a line under the syncing account's name");
         assert_eq!(
-            (line.label(), glyph.as_deref(), shown),
-            (
-                Some("Fetching Inbox · 3,120 of 5,040"),
-                Some("Fetching Inbox · 3,120 of 5,040"),
-                2
-            )
+            (line.label(), glyph),
+            (Some("Fetching Inbox · 3,120 of 5,040"), false)
         );
         assert_eq!(line.bounds().size.height, meta);
         assert!(
-            line.bounds().top() >= row.bottom(),
-            "{:?} under {row:?}",
+            line.bounds().bottom() <= first.top(),
+            "{:?} over {first:?}",
             line.bounds()
         );
         let (line, glyph, ..) = report(cx, SyncEvent::Watching);
-        assert_eq!((line.is_none(), glyph.as_deref()), (true, Some("Up to date")));
+        assert_eq!((line.is_none(), glyph), (true, false));
     }
 
     fn role_place(inbox: &Inbox, role: MailboxRole) -> Place {
@@ -6019,12 +6333,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_until_undone(cx: &mut TestAppContext) {
+    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_and_undo_brings_it_back(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let listed = demo.run(cx, &select_first);
         let in_inbox = demo.run(cx, &|inbox, window, cx| {
             let targets = inbox
-                .targets(cx)
+                .targets(window, cx)
                 .into_iter()
                 .map(|(row, account, _)| (account, row.mailbox, row.thread))
                 .collect();

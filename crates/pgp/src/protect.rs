@@ -1,15 +1,12 @@
 use std::time::SystemTime;
 
 use mail_mime::{Draft, build_body, build_encrypted, build_signed};
-use pgp::composed::{ArmorOptions, DetachedSignature, MessageBuilder, SignedPublicKey};
+use pgp::composed::{ArmorOptions, DetachedSignature, MessageBuilder};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{KeyDetails, Password};
 
-use crate::keys::{
-    encryption_subkeys, live_encryption_subkeys, own_encryption_key, own_signing_key, secret_keys,
-    signing_key,
-};
+use crate::keys::{live_encryption_subkeys, own_encryption_key, own_signing_key, secret_keys, signing_key};
 use crate::{Error, PublicKey, Result, SecretKeyStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,8 +18,8 @@ pub enum Protection {
 
 /// Serialises `draft` as RFC 3156 PGP/MIME. Signing uses the secret key in `store` that
 /// [`own_signing_key`] picks for the sender's address now. Encryption is to the sender's
-/// [`own_encryption_key`] and to every To and Cc recipient, with the key `keys` holds for that
-/// recipient's address unless the sender's is for it too.
+/// [`own_encryption_key`] and to every To and Cc recipient, with the first key `keys` holds for
+/// that recipient's address that [`PublicKey::encrypts_for`] it now, unless the sender's does too.
 /// Combined signing and encryption signs inside the OpenPGP message (§6.2).
 pub fn protect(
     draft: &Draft,
@@ -64,26 +61,18 @@ pub fn protect(
         if sender.encrypts_for(&address.email, now) {
             continue;
         }
-        let (_, PublicKey(key)) = keys
-            .iter()
-            .find(|(email, _)| email.eq_ignore_ascii_case(&address.email))
-            .ok_or_else(|| Error::NoPublicKey(address.email.clone()))?;
+        let PublicKey(key) = recipient_key(keys, &address.email, now)?;
         if !recipients
             .iter()
             .any(|(known, _)| known.fingerprint() == key.fingerprint())
         {
-            recipients.push((key, encryption_subkeys(key)));
+            recipients.push((key, live_encryption_subkeys(key, now)));
         }
     }
     let mut builder =
         MessageBuilder::from_bytes("", entity).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
-    for (key, subkeys) in recipients {
-        if subkeys.is_empty() {
-            return Err(Error::NoEncryptionSubkey(fingerprint(key)));
-        }
-        for subkey in subkeys {
-            builder.encrypt_to_key(&mut rng, subkey)?;
-        }
+    for subkey in recipients.into_iter().flat_map(|(_, subkeys)| subkeys) {
+        builder.encrypt_to_key(&mut rng, subkey)?;
     }
     if protection == Protection::SignAndEncrypt {
         builder.sign(signer()?, Password::empty(), HashAlgorithm::Sha256);
@@ -92,6 +81,17 @@ pub fn protect(
     Ok(build_encrypted(draft, &armored))
 }
 
-fn fingerprint(key: &SignedPublicKey) -> String {
-    crate::Fingerprint::from(key.fingerprint()).0
+/// The first of `keys` for `email` that can be encrypted to at `at`, or why the first can't be.
+fn recipient_key<'k>(keys: &'k [(String, PublicKey)], email: &str, at: SystemTime) -> Result<&'k PublicKey> {
+    let mut refused = None;
+    for (_, key) in keys.iter().filter(|(kept, _)| kept.eq_ignore_ascii_case(email)) {
+        match key.check_encrypts_for(email, at) {
+            Ok(()) => return Ok(key),
+            Err(why) => refused = refused.or(Some(why)),
+        }
+    }
+    Err(match refused {
+        Some(why) => Error::UnusableKey(email.to_owned(), why),
+        None => Error::NoPublicKey(email.to_owned()),
+    })
 }

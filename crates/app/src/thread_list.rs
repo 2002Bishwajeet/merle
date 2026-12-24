@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::{LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
+use engine::{Address, LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, IndexPath};
@@ -162,6 +162,8 @@ pub(crate) struct ThreadList {
     rows: Rows,
     /// What the mailbox listed shows while it has no rows.
     pub(crate) empty: Empty,
+    /// Whether the mailbox listed holds the user's own mail, whose rows name who it went to.
+    pub(crate) outgoing: bool,
     pages: Vec<(usize, Vec<Option<ThreadRow>>)>,
     /// Rows marked for an action on several at once.
     checked: HashSet<Mark>,
@@ -187,6 +189,7 @@ impl ThreadList {
             row_menu: Rc::new(row_menu),
             rows: Rows::Nothing,
             empty: Empty::Loading,
+            outgoing: false,
             pages: Vec::new(),
             checked: HashSet::new(),
             anchor: None,
@@ -292,6 +295,13 @@ impl ThreadList {
                 .detach();
                 fill(rows.unwrap_or_default(), menu, cx)
             })
+    }
+
+    fn listed_row(&self, row: &ThreadRow, date: String) -> MessageRow {
+        match self.outgoing {
+            true => outgoing_row(row, date),
+            false => message_row(row, date),
+        }
     }
 
     fn is_checked(&self, row: &ThreadRow) -> bool {
@@ -418,6 +428,7 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
         message: message.id,
         uid: message.uid,
         from: message.envelope.from,
+        to: [message.envelope.to, message.envelope.cc].concat(),
         subject: message.envelope.subject,
         date: message.envelope.date,
         count: 1,
@@ -427,18 +438,25 @@ pub(crate) fn found(message: StoredMessage) -> ThreadRow {
     }
 }
 
-/// The row of a thread or message, dated `date`.
+/// The row of a thread or message, dated `date`, under its sender's name.
 fn message_row(row: &ThreadRow, date: String) -> MessageRow {
-    MessageRow::new(
-        labels::sender(row.from.first()),
-        labels::subject(row.subject.as_deref()),
-        date,
-    )
-    .address(row.from.first().map_or_default(|from| from.email.clone()))
-    .count(row.count)
-    .snippet(row.snippet.clone())
-    .unread(row.unread)
-    .flagged(row.flagged)
+    row_under(labels::sender(row.from.first()), row.from.first(), row, date)
+}
+
+/// The row of a thread or message the user wrote, dated `date`, under the names of who it went to.
+fn outgoing_row(row: &ThreadRow, date: String) -> MessageRow {
+    let to = labels::recipients(&row.to, "(no recipients)");
+    row_under(to, row.to.first(), row, date)
+}
+
+/// The row of a thread or message under `name`, with `person`'s avatar.
+fn row_under(name: String, person: Option<&Address>, row: &ThreadRow, date: String) -> MessageRow {
+    MessageRow::new(name, labels::subject(row.subject.as_deref()), date)
+        .address(person.map_or_default(|person| person.email.clone()))
+        .count(row.count)
+        .snippet(row.snippet.clone())
+        .unread(row.unread)
+        .flagged(row.flagged)
 }
 
 impl ListDelegate for ThreadList {
@@ -518,7 +536,8 @@ impl ListDelegate for ThreadList {
             _ => row.date.map_or_default(|date| dates::short(date, now, &zone)),
         };
         let id = row.message.0;
-        let message = message_row(row, date)
+        let message = self
+            .listed_row(row, date)
             .density(crate::settings::density(cx))
             .cursor(self.cursor == Some(at))
             .focused(focused(at))
@@ -572,7 +591,7 @@ impl ListDelegate for ThreadList {
                 div()
                     .h(height)
                     .flex_shrink_0()
-                    .child(message_row(&leaving.row, date).density(density)),
+                    .child(self.listed_row(&leaving.row, date).density(density)),
             );
         Some(item.child(ghost))
     }
@@ -628,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_row_is_found_by_comparing_the_lists() {
+    fn a_removed_row_is_found_by_comparing_two_lists() {
         let thread = |n| (MailboxId(1), ThreadId(n));
         let old = [thread(1), thread(2), thread(3)];
         assert_eq!(removed_index(&old, &[thread(2), thread(3)]), Some(0));
@@ -645,6 +664,7 @@ mod tests {
             message: MessageId(1),
             uid: None,
             from,
+            to: Vec::new(),
             subject: Some("  ".into()),
             date: None,
             count,
@@ -684,6 +704,25 @@ mod tests {
                 .count(3)
                 .snippet("Noon works.")
                 .unread(true)
+        );
+    }
+
+    #[test]
+    fn a_row_of_the_users_own_mail_names_who_it_went_to() {
+        let mut sent = row(1, ada(Some("Ada Lovelace")));
+        let unaddressed = outgoing_row(&sent, "18:00".into());
+        let grace = Address {
+            name: Some("Grace Hopper".into()),
+            email: "grace@example.org".into(),
+        };
+        sent.to = [vec![grace], ada(None)].concat();
+        assert_eq!(
+            [outgoing_row(&sent, "18:00".into()), unaddressed],
+            [
+                MessageRow::new("Grace Hopper, ada@example.org", "(no subject)", "18:00")
+                    .address("grace@example.org"),
+                MessageRow::new("(no recipients)", "(no subject)", "18:00"),
+            ]
         );
     }
 
