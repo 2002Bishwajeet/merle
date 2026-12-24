@@ -12,7 +12,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::url::Url;
-use cargo_packager_updater::{Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder};
+use cargo_packager_updater::{
+    Config, Error, RemoteRelease, RemoteReleaseData, Update, UpdaterBuilder, target,
+};
 use engine::{Settings, UpdateChannel};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -238,13 +240,8 @@ fn signed_release(config: &Config) -> Result<RemoteRelease, Error> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// The key of this platform in the manifest's `platforms`, as `scripts/release/manifest.sh` writes it.
-fn platform_key() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-}
-
 fn is_signed(signed: &RemoteRelease, update: &Update) -> bool {
-    is_signed_for(signed, update, &platform_key())
+    target().is_some_and(|platform| is_signed_for(signed, update, &platform))
 }
 
 /// Whether `update` is the release `signed` offers: its version, and the package and format `signed`
@@ -811,7 +808,7 @@ mod tests {
     ) -> Server {
         let served = served.to_vec();
         Server::start(move |url| {
-            let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            let platform = target().unwrap();
             let manifest = serde_json::json!({
                 "version": version,
                 "platforms": {
@@ -867,7 +864,7 @@ mod tests {
                 let manifest = serde_json::json!({
                     "version": version,
                     "platforms": {
-                        platform_key(): {
+                        target().unwrap(): {
                             "url": format!("{url}/merle.AppImage"),
                             "signature": signer.sign(PACKAGE),
                             "format": "appimage",
@@ -1120,26 +1117,23 @@ mod tests {
         let config = server.config(&signer.public_key());
         let signed = signed_release(&config).unwrap();
         let update = find(&version("0.1.0"), config).unwrap().expect("an update");
+        let platform = target().unwrap();
         let with = |key: &str| {
             let mut signed = signed.clone();
             let RemoteReleaseData::Static { platforms } = &mut signed.data else {
                 panic!("a static manifest");
             };
-            let mine = platforms.remove(&platform_key()).unwrap();
+            let mine = platforms.remove(&platform).unwrap();
             platforms.insert(key.to_owned(), mine);
             signed
         };
-        assert!(is_signed_for(&with(&platform_key()), &update, &platform_key()));
-        assert!(!is_signed_for(
-            &with("elsewhere-x86_64"),
-            &update,
-            &platform_key()
-        ));
+        assert!(is_signed_for(&with(&platform), &update, &platform));
+        assert!(!is_signed_for(&with("elsewhere-x86_64"), &update, &platform));
         let other_format = Update {
             format: cargo_packager_updater::UpdateFormat::Nsis,
             ..update
         };
-        assert!(!is_signed_for(&signed, &other_format, &platform_key()));
+        assert!(!is_signed_for(&signed, &other_format, &platform));
     }
 
     #[test]
