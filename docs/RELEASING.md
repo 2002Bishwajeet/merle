@@ -117,7 +117,7 @@ Upload `dist/Merle_*.dmg`.
 
 ### Windows
 
-On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git Bash). cargo-packager fetches NSIS itself. Upload `dist/merle_*-setup.exe`. The job stays `continue-on-error` until Windows builds (#271).
+On `windows-2025`, run `scripts/release/package.sh dist` with `shell: bash` (Git Bash). The script builds OpenSSL with Strawberry Perl from `C:\Strawberry`, since Git Bash's own perl lacks modules it needs; set `OPENSSL_SRC_PERL` when yours is elsewhere. cargo-packager fetches NSIS itself. Upload `dist/merle_*-setup.exe`. The job stays `continue-on-error` until Windows builds (#271).
 
 ## Signing and notarising on macOS
 

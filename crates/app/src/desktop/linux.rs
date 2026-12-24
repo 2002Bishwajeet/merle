@@ -8,7 +8,7 @@ use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Category, ToolTip, TrayMethods as _};
 use notify_rust::{Hint, Notification};
 
-use super::{Desktop, Request, target, text, update_tray};
+use super::{Desktop, Request, TrayState, target, text, unread_label, update_tray};
 
 const APP_NAME: &str = "Merle";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -74,13 +74,6 @@ pub(super) async fn close(ids: Vec<u32>) {
             log::warn!("can't close notification {id}: {error}");
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TrayState {
-    pub(super) unread: usize,
-    pub(super) quiet: bool,
-    pub(super) keep_running: bool,
 }
 
 /// The tray icon: the unread count, and a menu to open the app, mute it, or quit.
@@ -183,14 +176,6 @@ impl ksni::Tray for Tray {
             }
             .into(),
         ]
-    }
-}
-
-fn unread_label(unread: usize) -> String {
-    match unread {
-        0 => "No unread mail".into(),
-        1 => "1 unread message".into(),
-        unread => format!("{unread} unread messages"),
     }
 }
 

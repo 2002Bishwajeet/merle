@@ -670,3 +670,99 @@ fn list_width_is_kept_and_held_between_22_and_36_rem() {
         assert_eq!(fixture.store.settings().unwrap().list_width, kept);
     }
 }
+
+fn sees(store: &Store, ids: [u64; 3]) -> [bool; 3] {
+    let agents = store.settings().unwrap().agents;
+    ids.map(|id| agents.sees_account(AccountId(id)))
+}
+
+#[test]
+fn an_account_added_while_agent_access_is_on_starts_hidden_and_the_others_stay_as_they_were() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_account(&account(2)).unwrap();
+    store
+        .change_settings(|settings| {
+            settings.agents.enabled = true;
+            settings.agents.show_account(AccountId(2), false);
+        })
+        .unwrap();
+    let before = sees(store, [1, 2, 3]);
+    store.save_account(&account(3)).unwrap();
+    assert_eq!(
+        (before, sees(store, [1, 2, 3])),
+        ([true, false, true], [true, false, false])
+    );
+}
+
+#[test]
+fn saving_an_account_again_keeps_what_agents_see_of_it() {
+    let mut fixture = open();
+    fixture
+        .store
+        .change_settings(|settings| settings.agents.enabled = true)
+        .unwrap();
+    fixture.store.save_account(&account(2)).unwrap();
+    fixture.store.save_account(&account(3)).unwrap();
+    fixture
+        .store
+        .change_settings(|settings| settings.agents.show_account(AccountId(2), true))
+        .unwrap();
+    drop(fixture.store);
+    let mut store = Store::open(&fixture.path, &common::key()).unwrap();
+    let reopened = sees(&store, [1, 2, 3]);
+    for id in 1..=3 {
+        store.save_account(&account(id)).unwrap();
+    }
+    assert_eq!(
+        (reopened, sees(&store, [1, 2, 3])),
+        ([true, true, false], reopened)
+    );
+}
+
+#[test]
+fn turning_agent_access_on_shows_the_accounts_added_while_it_was_off() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    store.save_account(&account(2)).unwrap();
+    store
+        .change_settings(|settings| settings.agents.enabled = true)
+        .unwrap();
+    let first = sees(store, [1, 2, 3]);
+    store
+        .change_settings(|settings| settings.agents.enabled = false)
+        .unwrap();
+    store.save_account(&account(3)).unwrap();
+    store
+        .change_settings(|settings| settings.agents.enabled = true)
+        .unwrap();
+    assert_eq!(
+        (first[..2].to_vec(), sees(store, [1, 2, 3])),
+        (vec![true; 2], [true; 3])
+    );
+}
+
+#[test]
+fn an_account_another_process_adds_during_a_settings_change_stays_hidden() {
+    let mut fixture = open();
+    fixture
+        .store
+        .change_settings(|settings| settings.agents.enabled = true)
+        .unwrap();
+    let mut other = Store::open(&fixture.path, &common::key()).unwrap();
+    let (added, wait) = std::sync::mpsc::channel();
+    let mut adding = None;
+    fixture
+        .store
+        .change_settings(|settings| {
+            adding = Some(std::thread::spawn(move || {
+                other.save_account(&account(2)).unwrap();
+                added.send(()).ok();
+            }));
+            wait.recv_timeout(std::time::Duration::from_millis(300)).ok();
+            settings.density = Density::Compact;
+        })
+        .unwrap();
+    adding.unwrap().join().unwrap();
+    assert_eq!(sees(&fixture.store, [1, 2, 1]), [true, false, true]);
+}
