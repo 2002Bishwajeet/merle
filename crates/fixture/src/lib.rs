@@ -84,12 +84,19 @@ pub fn start() -> bool {
     true
 }
 
+/// `scripts/ui-check.sh` takes the same file. It isn't in `$TMPDIR`, which differs per harness lane.
+#[cfg(unix)]
+const HOST_LOCK: &str = "/tmp/rust-mail-fixture.lock";
+
 /// One fixture server serves every checkout on the machine, so a test in one worktree could
 /// otherwise reset or stop it under a test in another. The lock is released when the process
 /// exits, and nextest runs each test in its own process.
 fn hold_host_lock() {
     static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| {
+        #[cfg(unix)]
+        let path = PathBuf::from(HOST_LOCK);
+        #[cfg(not(unix))]
         let path = std::env::temp_dir().join("rust-mail-fixture.lock");
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         file.lock().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -186,6 +193,13 @@ mod tests {
     use rustls::crypto::CryptoProvider;
 
     use super::{ring_provider, tls_config};
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ui_check_takes_the_lock_the_tests_hold() {
+        let ui_check = std::fs::read_to_string(super::scripts().join("../ui-check.sh")).unwrap();
+        assert!(ui_check.contains(&format!("exec 9>{}\n", super::HOST_LOCK)));
+    }
 
     #[test]
     fn scripts_resolve_to_the_checkout_of_the_working_directory_not_the_build_path() {

@@ -28,7 +28,7 @@ xvfb=(xvfb-run -a -s '-screen 0 1280x800x24')
 cargo_profile=${UI_CHECK_PROFILE:-$([ -n "${CI:-}" ] && echo release || echo ui)}
 fixture=0
 if command -v podman >/dev/null; then
-  exec 9>"${TMPDIR:-/tmp}/rust-mail-fixture.lock"
+  exec 9>/tmp/rust-mail-fixture.lock
   flock 9
   # podman's conmon outlives the container start and keeps every fd it inherits: with the lock's,
   # it would hold the lock until the fixture stops.
