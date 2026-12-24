@@ -322,14 +322,9 @@ async fn written(
 }
 
 #[tokio::test]
-async fn part_fetch_stops_at_the_part_size() {
+async fn part_fetch_of_a_whole_chunk_ends_with_it() {
     let chunk = 1024 * 1024;
     let (server, mut store) = synced(&[attached_of(chunk)]).await;
-    let mut probe = session(&server).await;
-    probe.select("INBOX").await.unwrap();
-    let structure = probe.fetch_structures(&[uid(1)]).await.unwrap().pop().unwrap();
-    assert_eq!(structure.body.parts[1].size, chunk as u64);
-    server.keep_sending_parts();
     let message = id(&store, 1);
     let (out, result) = written(&server, &mut store, message, &[2]).await;
     assert_eq!((out, result), ("a".repeat(chunk).into_bytes(), Ok(())));
@@ -345,18 +340,37 @@ async fn part_fetch_from_a_server_that_keeps_sending_is_a_protocol_error() {
     assert!(out.len() <= 100, "{}", out.len());
 }
 
-#[tokio::test]
-async fn part_fetch_accepts_a_part_longer_than_its_size_by_its_line_ends() {
-    let lines = "A line of the notes.\r\n".repeat(100);
-    let raw = format!(
+/// A message whose part 2 is the text file `lines`.
+fn notes_of(lines: &str) -> Vec<u8> {
+    format!(
         "From: Bob <bob@example.org>\r\nTo: ada@example.org\r\nSubject: Notes\r\n\
          Message-ID: <notes@example.org>\r\nMIME-Version: 1.0\r\n\
          Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
          --b\r\nContent-Type: text/plain\r\n\r\nThe notes.\r\n\
          --b\r\nContent-Type: text/plain; name=\"notes.txt\"\r\n\
          Content-Disposition: attachment; filename=\"notes.txt\"\r\n\r\n{lines}\r\n--b--\r\n"
-    );
-    let (server, mut store) = synced(&[raw.into_bytes()]).await;
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn part_fetch_reads_on_when_a_size_in_bare_line_ends_is_a_whole_chunk() {
+    let lines = "sixteen letters\r\n".repeat(1024 * 1024 / 16);
+    let (server, mut store) = synced(&[notes_of(&lines)]).await;
+    server.count_bare_line_ends();
+    let mut probe = session(&server).await;
+    probe.select("INBOX").await.unwrap();
+    let structure = probe.fetch_structures(&[uid(1)]).await.unwrap().pop().unwrap();
+    assert_eq!(structure.body.parts[1].size, 1024 * 1024);
+    let message = id(&store, 1);
+    let (out, result) = written(&server, &mut store, message, &[2]).await;
+    assert_eq!((out.len(), result), (lines.len(), Ok(())));
+}
+
+#[tokio::test]
+async fn part_fetch_accepts_a_part_longer_than_its_size_by_its_line_ends() {
+    let lines = "A line of the notes.\r\n".repeat(100);
+    let (server, mut store) = synced(&[notes_of(&lines)]).await;
     server.count_bare_line_ends();
     let message = id(&store, 1);
     let (out, result) = written(&server, &mut store, message, &[2]).await;
