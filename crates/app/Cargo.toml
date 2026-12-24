@@ -79,6 +79,7 @@ gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 # The end-to-end test of an agent's send (tests/fixture_agent_send.rs) runs the MCP server and a
 # client in-process; the app itself never depends on it (ADR-0006).
 mail-mcp = { path = "../mcp" }
+mail-pgp = { path = "../pgp", features = ["testing"] }
 mail-render = { path = "../render", features = ["testing"] }
 mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }

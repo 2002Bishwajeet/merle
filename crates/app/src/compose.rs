@@ -215,13 +215,13 @@ fn protected_by_default(keys: &KeyStatus, draft: &LocalDraft, auto_encrypt: bool
 /// Whether Encrypt can be turned on: the sender has a key, and with S/MIME, which encrypts to
 /// certificates only, every recipient has a certificate.
 fn encrypt_offered(keys: &KeyStatus) -> bool {
-    keys.own && !(keys.smime && !keys.missing.is_empty())
+    (keys.own || keys.encrypts) && !(keys.smime && !keys.missing.is_empty())
 }
 
 /// The lines about encryption under the headers, each with whether it stops the draft being sent.
 fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
     let mut notes = Vec::new();
-    if draft.encrypt && !keys.own {
+    if draft.encrypt && !keys.own && !keys.encrypts {
         notes.push((
             format!(
                 "No key of yours for {}. Generate or import one in Settings, or turn off Encrypt.",
@@ -2703,6 +2703,21 @@ mod tests {
                 ),
                 ("1 file and images, 1 KB".to_owned(), false),
             ]
+        );
+    }
+    #[test]
+    fn a_sender_whose_key_encrypts_but_no_longer_signs_can_still_encrypt() {
+        let encrypted = LocalDraft {
+            encrypt: true,
+            ..draft()
+        };
+        let status = KeyStatus {
+            encrypts: true,
+            ..keys(false, &[])
+        };
+        assert_eq!(
+            (encrypt_offered(&status), key_note(&encrypted, &status)),
+            (true, None)
         );
     }
 }

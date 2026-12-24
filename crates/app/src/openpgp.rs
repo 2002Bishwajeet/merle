@@ -9,7 +9,7 @@ use gpui_kit::SharedString;
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus,
+    SignatureStatus, own_encryption_key, own_key,
 };
 use mail_store::Store;
 
@@ -340,12 +340,14 @@ pub struct KeyStatus {
 }
 
 /// The keys there are for a draft from `from` to `recipients`: S/MIME certificates when the
-/// sender has one and no OpenPGP key.
+/// sender has one and no OpenPGP key that can be used now.
 pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyStatus {
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
-    if !own.iter().any(|key| key.has_email(from))
+    let now = SystemTime::now();
+    let sender = own_key(&own, from, now);
+    if sender.is_none()
         && let Some(status) = smime::key_status(store, from, recipients)
     {
         return status;
@@ -374,25 +376,26 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
             None => status.unknown.push(email.clone()),
         }
     }
-    let sender = own.iter().find(|key| key.has_email(from));
-    status.own = sender.is_some();
-    status.encrypts = sender.is_some_and(PublicKey::can_encrypt);
+    status.own = sender.is_some_and(|key| key.signs_for(from, now));
+    status.encrypts = sender.is_some_and(|key| key.encrypts_for(from, now));
     status
 }
 
-/// The key mail to `email` is encrypted to: the user's own when it is one of their addresses,
-/// otherwise the one kept for it, if the user lets it be used.
+/// The key mail to `email` is encrypted to: the user's own when it is one of their
+/// addresses and they have a usable one, otherwise the one kept for it, if the user lets it be used.
 fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<PublicKey> {
-    own.iter().find(|key| key.has_email(email)).cloned().or_else(|| {
-        contact_key(store, email)
-            .filter(Contact::encrypts)
-            .map(|contact| contact.key)
-    })
+    own_encryption_key(own, email, SystemTime::now())
+        .cloned()
+        .or_else(|| {
+            contact_key(store, email)
+                .filter(Contact::encrypts)
+                .map(|contact| contact.key)
+        })
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
-/// Autocrypt header offering the sender's key when they have one. A sender with an S/MIME
-/// certificate and no OpenPGP key protects it with S/MIME.
+/// Autocrypt header offering the sender's key when they have a usable one. A sender with an S/MIME
+/// certificate and no usable OpenPGP key protects it with S/MIME.
 pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
     let protection = match (draft.encrypt, draft.sign) {
         (true, true) => Some(Protection::SignAndEncrypt),
@@ -406,7 +409,8 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
             .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
             .unwrap_or_default(),
     };
-    if !own.iter().any(|key| key.has_email(&built.from.email))
+    let sender = own_key(&own, &built.from.email, SystemTime::now());
+    if sender.is_none()
         && let Some(message) = smime::outgoing(store, built, draft)
     {
         return message;
@@ -425,7 +429,7 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
         }
         None => build_message(built),
     };
-    let Some(key) = own.iter().find(|key| key.has_email(&built.from.email)) else {
+    let Some(key) = sender else {
         return Ok(message);
     };
     let header = mail_pgp::autocrypt_header(&built.from.email, key).map_err(|error| error.to_string())?;
@@ -446,15 +450,14 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
         .unwrap_or_default();
     let fingerprint =
         |key: Option<&PublicKey>| key.map_or_else(|| "no key".to_owned(), |key| key.fingerprint().0);
+    let now = SystemTime::now();
     let mut lines = Vec::new();
     if draft.sign {
-        let key = own.iter().find(|key| key.has_email(&draft.from.email));
+        let key = own_key(&own, &draft.from.email, now).filter(|key| key.signs_for(&draft.from.email, now));
         lines.push(("Signed with", fingerprint(key)));
     }
     if draft.encrypt {
-        let to = own
-            .iter()
-            .find(|key| key.has_email(&draft.from.email))
+        let to = own_encryption_key(&own, &draft.from.email, now)
             .map(|key| (draft.from.email.clone(), key.clone()))
             .into_iter()
             .chain(draft.to.iter().chain(&draft.cc).filter_map(|address| {
@@ -478,7 +481,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
 fn unprotected(error: &Error) -> String {
     match error {
         Error::NoPublicKey(email) => format!("there's no key to encrypt to {email}"),
-        Error::NoSecretKey(email) => format!("there's no key of yours for {email}"),
+        Error::NoSecretKey(email) => format!("there's no key of yours for {email} that can be used now"),
         Error::NoEncryptionSubkey(_) => "one of the keys can't encrypt".into(),
         other => other.to_string(),
     }
@@ -573,6 +576,16 @@ mod tests {
         let (built, local) = draft(ann(), bob(), encrypt, sign);
         let raw = outgoing(&mut ann_store, &built, &local).unwrap();
         (raw, bob_store, ann_key, [ann_dir, bob_dir])
+    }
+
+    /// A store with a key of Ann's that expired long ago and one she revoked.
+    fn with_unusable_keys() -> (TempDir, Store) {
+        let (dir, mut store) = store();
+        let key = || mail_pgp::testing::TestKey::new(&["ann@example.org"]);
+        for key in [key().certify(1, Some(10)), key().revoke(1)] {
+            key.save(&mut Keys(&mut store));
+        }
+        (dir, store)
     }
 
     #[test]
@@ -1175,6 +1188,69 @@ mod tests {
                 store.public_keys().unwrap()
             ),
             (Ok("No key found for bob@example.org.".to_owned()), Vec::new())
+        );
+    }
+    #[test]
+    fn a_sender_with_only_expired_and_revoked_keys_is_treated_as_without_one() {
+        let (_dir, mut store) = with_unusable_keys();
+        let (_bob_dir, _, bob_key) = with_key(&bob());
+        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
+        let refused = [(true, true), (true, false), (false, true)].map(|(encrypt, sign)| {
+            let (built, local) = draft(ann(), bob(), encrypt, sign);
+            outgoing(&mut store, &built, &local)
+        });
+        let (built, local) = draft(ann(), bob(), false, false);
+        let plain = outgoing(&mut store, &built, &local).unwrap();
+        let no_key = "there's no key of yours for ann@example.org that can be used now";
+        assert_eq!(refused, [(); 3].map(|()| Err(no_key.to_owned())));
+        assert_eq!(
+            (
+                key_status(&mut store, "ann@example.org", &[bob()]),
+                String::from_utf8_lossy(&plain).contains("Autocrypt:")
+            ),
+            (KeyStatus::default(), false)
+        );
+    }
+
+    #[test]
+    fn a_new_key_is_used_over_expired_and_revoked_ones() {
+        let (_dir, mut store) = with_unusable_keys();
+        let new = mail_pgp::generate_key(&ann(), &mut Keys(&mut store)).unwrap();
+        let (built, local) = draft(ann(), ann(), true, true);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        let status = key_status(&mut store, "ann@example.org", &[ann()]);
+        assert_eq!(
+            (
+                (status.own, status.encrypts, status.missing),
+                mail_pgp::autocrypt_key(&raw, "ann@example.org").map(|key| key.fingerprint()),
+                protection_lines(&store, &local)
+            ),
+            (
+                (true, true, Vec::new()),
+                Some(new.fingerprint()),
+                vec![
+                    ("Signed with", new.fingerprint().0),
+                    (
+                        "Encrypted to",
+                        format!("ann@example.org: {}", new.fingerprint().0)
+                    ),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_sender_with_a_certificate_and_only_expired_and_revoked_keys_uses_smime() {
+        let (_dir, mut store) = with_unusable_keys();
+        with_certificate(&mut store, &Ca::new("Test CA"), &ann());
+        let (built, local) = draft(ann(), ann(), true, true);
+        let raw = outgoing(&mut store, &built, &local).unwrap();
+        assert_eq!(
+            (
+                key_status(&mut store, "ann@example.org", &[ann()]).smime,
+                mail_mime::smime_payload(&raw).is_some()
+            ),
+            (true, true)
         );
     }
 }

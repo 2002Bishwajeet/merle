@@ -5,12 +5,14 @@ mod autocrypt;
 mod keys;
 mod open;
 mod protect;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod wkd;
 
 pub use autocrypt::{autocrypt_header, autocrypt_key};
 pub use keys::{
     Fingerprint, PublicKey, ReadOnlyKeys, SecretKeyStore, export_secret_key, generate_key, import_secret_key,
-    public_keys,
+    own_encryption_key, own_key, public_keys,
 };
 pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
 pub use protect::{Protection, protect};

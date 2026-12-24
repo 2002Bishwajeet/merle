@@ -1,4 +1,5 @@
 use std::fmt;
+use std::time::{Duration, SystemTime};
 
 use engine::Address;
 use pgp::composed::{
@@ -6,9 +7,9 @@ use pgp::composed::{
     SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
-use pgp::packet::{Signature, SignatureType};
+use pgp::packet::{KeyFlags, Signature, SignatureType};
 use pgp::ser::Serialize;
-use pgp::types::{KeyDetails, Password, SigningKey};
+use pgp::types::{ExpirationDuration, KeyDetails, Password, SigningKey, Timestamp};
 
 use crate::{Error, Result};
 
@@ -68,10 +69,47 @@ impl PublicKey {
         self.emails().contains(&email.to_lowercase())
     }
 
-    /// Whether the key has an unrevoked subkey that mail can be encrypted to.
+    /// Whether the key has an unrevoked subkey that mail can be encrypted to. It doesn't look at
+    /// expiry or the key's own revocation, as [`PublicKey::encrypts_for`] does.
     pub fn can_encrypt(&self) -> bool {
         !encryption_subkeys(&self.0).is_empty()
     }
+
+    /// Whether the key can sign mail from `email` at `at`: the key, its user ID for `email` and
+    /// what it signs with are neither expired nor revoked.
+    pub fn signs_for(&self, email: &str, at: SystemTime) -> bool {
+        let PublicKey(key) = self;
+        stands_for(&key.primary_key, &key.details, email, at)
+            && (primary_signs(&key.details, at)
+                || key
+                    .public_subkeys
+                    .iter()
+                    .any(|subkey| subkey_signs(&subkey.key, &subkey.signatures, at)))
+    }
+
+    /// Whether mail to `email` can be encrypted to the key at `at`: the key, its user ID for
+    /// `email` and an encryption subkey are neither expired nor revoked.
+    pub fn encrypts_for(&self, email: &str, at: SystemTime) -> bool {
+        let PublicKey(key) = self;
+        stands_for(&key.primary_key, &key.details, email, at) && !live_encryption_subkeys(key, at).is_empty()
+    }
+}
+
+/// The key among the user's `own` that mail from `email` goes out with at `at`: the first that can
+/// both sign and encrypt, or else the first that can sign, or else that can encrypt. Expired and
+/// revoked keys only open and check old mail.
+pub fn own_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
+    let signs = |key: &&PublicKey| key.signs_for(email, at);
+    let encrypts = |key: &&PublicKey| key.encrypts_for(email, at);
+    own.iter()
+        .find(|key| signs(key) && encrypts(key))
+        .or_else(|| own.iter().find(signs))
+        .or_else(|| own.iter().find(encrypts))
+}
+
+/// [`own_key`], when mail to `email` can be encrypted to it.
+pub fn own_encryption_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
+    own_key(own, email, at).filter(|key| key.encrypts_for(email, at))
 }
 
 /// Where secret keys are kept: the encrypted store (ADR-0003). This crate hands secret keys to
@@ -210,19 +248,108 @@ pub(crate) fn encryption_subkeys(key: &SignedPublicKey) -> Vec<&SignedPublicSubK
         .collect()
 }
 
-/// The first unrevoked signing subkey, or else the primary key.
-pub(crate) fn signing_key(key: &SignedSecretKey) -> &dyn SigningKey {
+/// The encryption subkeys neither expired nor revoked at `at`.
+pub(crate) fn live_encryption_subkeys(key: &SignedPublicKey, at: SystemTime) -> Vec<&SignedPublicSubKey> {
+    key.public_subkeys
+        .iter()
+        .filter(|subkey| {
+            subkey_live(&subkey.key, &subkey.signatures, at, |flags| {
+                flags.encrypt_comms() || flags.encrypt_storage()
+            })
+        })
+        .collect()
+}
+
+/// What `key` signs with at `at`: its first signing subkey neither expired nor revoked, or else
+/// the primary key if it may sign.
+pub(crate) fn signing_key(key: &SignedSecretKey, at: SystemTime) -> Option<&dyn SigningKey> {
     key.secret_subkeys
         .iter()
-        .find(|subkey| usable_for(&subkey.signatures, |sig| sig.key_flags().sign()))
-        .map_or(&key.primary_key as &dyn SigningKey, |subkey| &subkey.key)
+        .find(|subkey| subkey_signs(&subkey.key, &subkey.signatures, at))
+        .map(|subkey| &subkey.key as &dyn SigningKey)
+        .or_else(|| primary_signs(&key.details, at).then_some(&key.primary_key as &dyn SigningKey))
+}
+
+/// Whether the primary key is neither expired nor revoked at `at`, and vouches for `email`.
+fn stands_for(primary: &impl KeyDetails, details: &SignedKeyDetails, email: &str, at: SystemTime) -> bool {
+    let lifetime = self_signatures(details, at)
+        .into_iter()
+        .find_map(Signature::key_expiration_time);
+    let email = email.to_lowercase();
+    details.revocation_signatures.is_empty()
+        && !expired(primary.created_at(), lifetime, at)
+        && details.users.iter().any(|user| {
+            user.id.as_str().and_then(email_of).as_ref() == Some(&email)
+                && newest(&user.signatures, at)
+                    .is_some_and(|sig| sig.typ() != Some(SignatureType::CertRevocation))
+        })
+}
+
+/// Whether the primary key may sign mail. One whose self-signatures name no uses may.
+fn primary_signs(details: &SignedKeyDetails, at: SystemTime) -> bool {
+    self_signatures(details, at)
+        .into_iter()
+        .map(Signature::key_flags)
+        .find(|flags| *flags != KeyFlags::default())
+        .is_none_or(|flags| flags.sign())
+}
+
+/// Where the primary key's lifetime and uses are read, in order, as GnuPG does: its newest direct
+/// key signature, then its newest user ID certification.
+fn self_signatures(details: &SignedKeyDetails, at: SystemTime) -> Vec<&Signature> {
+    let certifications = details
+        .users
+        .iter()
+        .flat_map(|user| &user.signatures)
+        .filter(|sig| sig.typ() != Some(SignatureType::CertRevocation));
+    newest(&details.direct_signatures, at)
+        .into_iter()
+        .chain(newest(certifications, at))
+        .collect()
+}
+
+fn subkey_signs(subkey: &impl KeyDetails, signatures: &[Signature], at: SystemTime) -> bool {
+    subkey_live(subkey, signatures, at, KeyFlags::sign)
+}
+
+fn subkey_live(
+    subkey: &impl KeyDetails,
+    signatures: &[Signature],
+    at: SystemTime,
+    capable: impl Fn(&KeyFlags) -> bool,
+) -> bool {
+    !revoked(signatures)
+        && newest(signatures, at).is_some_and(|binding| {
+            capable(&binding.key_flags()) && !expired(subkey.created_at(), binding.key_expiration_time(), at)
+        })
+}
+
+/// The newest of `signatures` that hasn't itself expired at `at`: a revocation over a
+/// certification made in the same second.
+fn newest<'s>(signatures: impl IntoIterator<Item = &'s Signature>, at: SystemTime) -> Option<&'s Signature> {
+    signatures
+        .into_iter()
+        .filter(|sig| {
+            sig.created()
+                .is_some_and(|created| !expired(created, sig.signature_expiration_time(), at))
+        })
+        .max_by_key(|sig| (sig.created(), sig.typ() == Some(SignatureType::CertRevocation)))
+}
+
+fn expired(created: Timestamp, lifetime: Option<ExpirationDuration>, at: SystemTime) -> bool {
+    lifetime
+        .and_then(ExpirationDuration::as_secs)
+        .is_some_and(|seconds| SystemTime::from(created) + Duration::from_secs(seconds.into()) <= at)
+}
+
+fn revoked(binding: &[Signature]) -> bool {
+    binding
+        .iter()
+        .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation))
 }
 
 fn usable_for(binding: &[Signature], capable: impl Fn(&Signature) -> bool) -> bool {
-    binding.iter().any(capable)
-        && !binding
-            .iter()
-            .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation))
+    binding.iter().any(capable) && !revoked(binding)
 }
 
 #[cfg(test)]

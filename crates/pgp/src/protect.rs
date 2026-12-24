@@ -1,10 +1,12 @@
+use std::time::SystemTime;
+
 use mail_mime::{Draft, build_body, build_encrypted, build_signed};
 use pgp::composed::{ArmorOptions, DetachedSignature, MessageBuilder, SignedPublicKey};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{KeyDetails, Password};
 
-use crate::keys::{emails, encryption_subkeys, secret_keys, signing_key};
+use crate::keys::{encryption_subkeys, live_encryption_subkeys, own_key, secret_keys, signing_key};
 use crate::{Error, PublicKey, Result, SecretKeyStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,9 +16,10 @@ pub enum Protection {
     SignAndEncrypt,
 }
 
-/// Serialises `draft` as RFC 3156 PGP/MIME. Signing uses the secret key in `store` whose user
-/// ID carries the sender's address. Encryption is to the sender and to every To and Cc recipient,
-/// with the key `keys` holds for that recipient's address unless the recipient is the sender.
+/// Serialises `draft` as RFC 3156 PGP/MIME. Signing uses the secret key in `store` that
+/// [`own_key`] picks for the sender's address now. Encryption is to the sender and to every To and
+/// Cc recipient, with the key `keys` holds for that recipient's address unless the sender's key is
+/// for it too.
 /// Combined signing and encryption signs inside the OpenPGP message (§6.2).
 pub fn protect(
     draft: &Draft,
@@ -24,18 +27,22 @@ pub fn protect(
     keys: &[(String, PublicKey)],
     store: &dyn SecretKeyStore,
 ) -> Result<Vec<u8>> {
-    let sender = draft.from.email.to_lowercase();
-    let secret = secret_keys(store)?
-        .into_iter()
-        .find(|key| emails(&key.details).contains(&sender))
-        .ok_or_else(|| Error::NoSecretKey(draft.from.email.clone()))?;
+    let now = SystemTime::now();
+    let secrets = secret_keys(store)?;
+    let own: Vec<PublicKey> = secrets.iter().map(|key| PublicKey(key.to_public_key())).collect();
+    let no_key = || Error::NoSecretKey(draft.from.email.clone());
+    let sender = own_key(&own, &draft.from.email, now).ok_or_else(no_key)?;
+    let secret = secrets
+        .iter()
+        .find(|key| key.fingerprint() == sender.0.fingerprint())
+        .ok_or_else(no_key)?;
+    let signer = || signing_key(secret, now).ok_or_else(no_key);
     let entity = build_body(draft);
     let mut rng = rand::thread_rng();
-    let signer = signing_key(&secret);
     if protection == Protection::Sign {
         let signature = DetachedSignature::sign_binary_data(
             &mut rng,
-            &Box::new(signer),
+            &Box::new(signer()?),
             &Password::empty(),
             HashAlgorithm::Sha256,
             entity.as_slice(),
@@ -44,10 +51,9 @@ pub fn protect(
         return Ok(build_signed(draft, &entity, &armored));
     }
 
-    let own_emails = emails(&secret.details);
-    let mut recipients = vec![secret.to_public_key()];
+    let mut recipients = vec![(&sender.0, live_encryption_subkeys(&sender.0, now))];
     for address in draft.to.iter().chain(&draft.cc) {
-        if own_emails.contains(&address.email.to_lowercase()) {
+        if sender.encrypts_for(&address.email, now) {
             continue;
         }
         let (_, PublicKey(key)) = keys
@@ -56,15 +62,14 @@ pub fn protect(
             .ok_or_else(|| Error::NoPublicKey(address.email.clone()))?;
         if !recipients
             .iter()
-            .any(|known| known.fingerprint() == key.fingerprint())
+            .any(|(known, _)| known.fingerprint() == key.fingerprint())
         {
-            recipients.push(key.clone());
+            recipients.push((key, encryption_subkeys(key)));
         }
     }
     let mut builder =
         MessageBuilder::from_bytes("", entity).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
-    for key in &recipients {
-        let subkeys = encryption_subkeys(key);
+    for (key, subkeys) in recipients {
         if subkeys.is_empty() {
             return Err(Error::NoEncryptionSubkey(fingerprint(key)));
         }
@@ -73,7 +78,7 @@ pub fn protect(
         }
     }
     if protection == Protection::SignAndEncrypt {
-        builder.sign(signer, Password::empty(), HashAlgorithm::Sha256);
+        builder.sign(signer()?, Password::empty(), HashAlgorithm::Sha256);
     }
     let armored = builder.to_armored_string(&mut rng, ArmorOptions::default())?;
     Ok(build_encrypted(draft, &armored))
