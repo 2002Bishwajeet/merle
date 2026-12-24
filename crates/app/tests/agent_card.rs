@@ -10,8 +10,8 @@ use app::{ApproveAgentSend, Inbox, Mail, NewMessage, OpenSettings, Profile};
 use engine::{AccountId, Address, LocalDraft};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Bounds, Entity, InputEvent as _, ScrollDelta, ScrollEvent,
-    TestAppContext, WindowBounds, WindowOptions, point,
+    Action, AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, InputEvent as _, ScrollDelta,
+    ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point,
 };
 use mail_store::{AgentSend, AgentSendState, Store};
 
@@ -178,6 +178,33 @@ impl Card {
         cx.run_until_parked();
     }
 
+    fn shows(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+        cx.update_window(self.window, |_, window, _| window.try_find(id).is_some())
+            .unwrap()
+    }
+
+    fn scroll_html_to_its_end(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            let position = window.find(("message-body", self.send)).bounds().center();
+            let scroll = ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -100_000.)),
+                ..Default::default()
+            };
+            window.dispatch_event(scroll.to_platform_input(), cx);
+        })
+        .unwrap();
+        self.render(cx);
+    }
+
+    fn show_plain_text(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.within("agent-send-parts").click(1usize, cx);
+        })
+        .unwrap();
+        self.render(cx);
+    }
+
     fn approve_is_disabled(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, _| {
             window
@@ -223,17 +250,7 @@ async fn a_long_html_can_be_approved_only_once_scrolled_to_its_end(cx: &mut Test
     let disabled = card.approve_is_disabled(cx);
     card.press_approve(cx);
     let early = card.state(cx);
-    cx.update_window(card.window, |_, window, cx| {
-        let position = window.find(("message-body", card.send)).bounds().center();
-        let scroll = ScrollEvent {
-            position,
-            delta: ScrollDelta::Lines(point(0., -10_000.)),
-            ..Default::default()
-        };
-        window.dispatch_event(scroll.to_platform_input(), cx);
-    })
-    .unwrap();
-    card.render(cx);
+    card.scroll_html_to_its_end(cx);
     let at_end = card.approve_is_disabled(cx);
     card.press_approve(cx);
     assert_eq!(
@@ -256,21 +273,11 @@ async fn html_cut_off_at_the_side_is_approved_only_from_its_plain_text(cx: &mut 
         ..notes(account, from, "x ".repeat(400))
     })
     .await;
-    let told = |cx: &mut TestAppContext| {
-        cx.update_window(card.window, |_, window, _| {
-            window.try_find("agent-send-clipped").is_some()
-        })
-        .unwrap()
-    };
-    let html = (told(cx), card.approve_is_disabled(cx));
+    let html = (card.shows("agent-send-cut-off", cx), card.approve_is_disabled(cx));
     card.press_approve(cx);
     let early = card.state(cx);
-    cx.update_window(card.window, |_, window, cx| {
-        window.within("agent-send-parts").click(1usize, cx);
-    })
-    .unwrap();
-    card.render(cx);
-    let plain_text = (told(cx), card.approve_is_disabled(cx));
+    card.show_plain_text(cx);
+    let plain_text = (card.shows("agent-send-cut-off", cx), card.approve_is_disabled(cx));
     card.press_approve(cx);
     assert_eq!(
         (html, early, plain_text, card.state(cx)),
@@ -280,6 +287,81 @@ async fn html_cut_off_at_the_side_is_approved_only_from_its_plain_text(cx: &mut 
             (false, false),
             Some(AgentSendState::Approved)
         )
+    );
+}
+
+#[gpui_kit::test]
+async fn html_too_long_to_draw_is_approved_only_from_its_plain_text(cx: &mut TestAppContext) {
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: "<p>Hi</p><div style=\"height:300000px\"></div><p>Bye</p>".into(),
+        ..notes(account, from, "Hi\n\nBye".into())
+    })
+    .await;
+    card.show_plain_text(cx);
+    let unread = card.approve_is_disabled(cx);
+    cx.update_window(card.window, |_, window, cx| {
+        window.within("agent-send-parts").click(0usize, cx);
+    })
+    .unwrap();
+    card.render(cx);
+    card.scroll_html_to_its_end(cx);
+    let html = (card.shows("agent-send-cut-off", cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    let early = card.state(cx);
+    card.show_plain_text(cx);
+    let plain_text = (card.shows("agent-send-cut-off", cx), card.approve_is_disabled(cx));
+    card.press_approve(cx);
+    assert_eq!(
+        (unread, html, early, plain_text, card.state(cx)),
+        (
+            true,
+            (true, true),
+            Some(AgentSendState::Pending),
+            (false, false),
+            Some(AgentSendState::Approved)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn the_card_has_no_reply_buttons(cx: &mut TestAppContext) {
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: "<p>Here are the notes.</p>".into(),
+        ..notes(account, from, "Here are the notes.".into())
+    })
+    .await;
+    assert_eq!(
+        (
+            card.shows(("message-body", card.send), cx),
+            card.shows("reply-actions", cx)
+        ),
+        (true, false)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_long_image_text_wraps_inside_the_card(cx: &mut TestAppContext) {
+    let text = "the wifi password is hunter-two ".repeat(40);
+    let card = open_card_with(cx, |account, from| LocalDraft {
+        plain: false,
+        written_html: format!("<p>Hi</p><img src=\"cid:x\" alt=\"{text}\">"),
+        ..notes(account, from, "Hi".into())
+    })
+    .await;
+    let (card_right, subject, image_text) = cx
+        .update_window(card.window, |_, window, _| {
+            (
+                window.find("agent-send").bounds().right(),
+                window.find(("agent-send-field", 2usize)).bounds(),
+                window.find(("agent-send-field", 3usize)).bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        image_text.right() <= card_right && image_text.size.height >= subject.size.height * 3.,
+        "{image_text:?} in a card that ends at {card_right:?}"
     );
 }
 

@@ -505,6 +505,13 @@ mod tests {
             "Quoted",
             "Missing",
         ];
+        let untested: Vec<&&str> = mail_mime::AGENT_HTML_TAGS
+            .iter()
+            .filter(|tag| {
+                !agent_html.contains(&format!("<{tag}>")) && !agent_html.contains(&format!("<{tag} "))
+            })
+            .collect();
+        assert_eq!(untested, Vec::<&&str>::new());
         let (_directory, store, account) = store();
         let draft = LocalDraft {
             written_html: mail_mime::sanitize_agent_html(agent_html),
