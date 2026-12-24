@@ -2693,7 +2693,8 @@ fn still_in_inbox(change: InboxChange, store: Option<&Store>) -> Option<InboxCha
 }
 
 /// Files the mail in the Inbox under categories whenever sync says some may be `due`, the mail
-/// stored before there were any too. Mail that can't be filed now, as when offline, stays due.
+/// stored before there were any too. Mail that can't be filed now, as when offline, stays due, and
+/// what was filed before that is reported all the same.
 async fn file_inbox(
     account: AccountId,
     login: &Login,
@@ -2726,6 +2727,7 @@ async fn file_due(
         if batch == Filed::default() {
             return Ok(());
         }
+        let mut fetched = Ok(());
         if !batch.lacking.is_empty() {
             let fetching = async {
                 let imap = match &mut session {
@@ -2734,12 +2736,13 @@ async fn file_due(
                 };
                 file_lacking(imap, store, batch.lacking).await
             };
-            answer_within(FILTER_TIMEOUT, fetching).await?;
+            fetched = answer_within(FILTER_TIMEOUT, fetching).await;
         }
         if store.next_action(account)?.is_some() {
             wake.notify_one();
         }
         drop(reports.send(Report::Filtered));
+        fetched?;
         tokio::time::sleep(SNIPPETS_PAUSE).await;
     }
 }
@@ -4289,6 +4292,43 @@ pub(crate) mod tests {
                 matches!(reported.try_recv(), Ok(Report::Filtered))
             ),
             (Some(Category::Forums), true)
+        );
+    }
+
+    #[test]
+    fn mail_filed_before_the_connection_failed_is_reported_and_its_keyword_sent() {
+        let list = b"List-Id: <users.lists.example>\r\nFrom: <ann@lists.example>\r\nSubject: Hi\r\n\r\nHi";
+        let (_directory, profile, mut store, server, _) = synced_with(list);
+        let mut settings = store.settings().unwrap();
+        settings.categories.on_server = true;
+        store.save_settings(&settings).unwrap();
+        let mut account = store.accounts().unwrap().remove(0);
+        server.change_uid_validity("INBOX").unwrap();
+        let message = first_synced(&server, &mut store, account.id);
+        server
+            .deliver("INBOX", b"From: <bob@example.org>\r\nSubject: Lunch\r\n\r\nLunch?")
+            .unwrap();
+        first_synced(&server, &mut store, account.id);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        account.host = "127.0.0.1".into();
+        account.port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let login = Login::new(&account, Credential::Password("secret".into()), profile.tls);
+        let (reports, mut reported) = unbounded_channel();
+        let wake = Notify::new();
+        let (filing, woken) = runtime().block_on(async {
+            let filing = file_due(account.id, &login, &mut store, &wake, &reports).await;
+            let woken = tokio::time::timeout(Duration::ZERO, wake.notified()).await;
+            (filing, woken.is_ok())
+        });
+        assert_eq!(
+            (
+                filing.is_err(),
+                store.category(message).unwrap(),
+                matches!(reported.try_recv(), Ok(Report::Filtered)),
+                woken
+            ),
+            (true, Some(Category::Forums), true, true)
         );
     }
 

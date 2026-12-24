@@ -39,6 +39,8 @@ pub struct FormerCategory {
     pub category: Category,
     /// The category an earlier move by the user put it in.
     pub moved_to: Option<Category>,
+    /// Whether it had yet to be filed; `None` if it never was in an Inbox.
+    pub due: Option<bool>,
 }
 
 /// What a message is to be filed under, or what it lacks for that.
@@ -78,8 +80,9 @@ impl Store {
                     message,
                     category: was,
                     moved_to,
+                    due: due(&tx, message)?,
                 });
-                put(&tx, message, category, Some(category))?;
+                put(&tx, message, category, Some(category), Some(false))?;
             }
         }
         let moved: Vec<_> = former.iter().map(|former| (former.message, category)).collect();
@@ -88,13 +91,14 @@ impl Store {
         Ok(former)
     }
 
-    /// Takes back the move that returned `former`, and what the model learned from it.
+    /// Takes back the move that returned `former`, and what the model learned from it. Mail that had
+    /// yet to be filed is due again.
     pub fn undo_category_move(&mut self, former: &[FormerCategory]) -> Result<()> {
         let tx = self.write()?;
         let mut moved = Vec::with_capacity(former.len());
         for former in former {
             if category_of(&tx, former.message)?.is_some() {
-                put(&tx, former.message, former.category, former.moved_to)?;
+                put(&tx, former.message, former.category, former.moved_to, former.due)?;
                 moved.push((former.message, former.category));
             }
         }
@@ -145,10 +149,25 @@ fn moved_to(conn: &Connection, message: MessageId) -> Result<Option<Category>> {
     Ok(marked.as_deref().and_then(Category::from_key))
 }
 
+/// As [`FormerCategory::due`].
+fn due(conn: &Connection, message: MessageId) -> Result<Option<bool>> {
+    let due = conn
+        .prepare_cached("SELECT category_due FROM messages WHERE id = ?1")?
+        .query_row([message.0], |row| row.get(0))
+        .optional()?;
+    Ok(due.flatten())
+}
+
 /// Puts `message` in `category`, as moved there by the user or, with `moved_to` `None`, not.
-fn put(tx: &Transaction, message: MessageId, category: Category, moved_to: Option<Category>) -> Result<()> {
-    tx.prepare_cached("UPDATE messages SET category = ?2, category_due = 0 WHERE id = ?1")?
-        .execute(params![message.0, category.key()])?;
+fn put(
+    tx: &Transaction,
+    message: MessageId,
+    category: Category,
+    moved_to: Option<Category>,
+    due: Option<bool>,
+) -> Result<()> {
+    tx.prepare_cached("UPDATE messages SET category = ?2, category_due = ?3 WHERE id = ?1")?
+        .execute(params![message.0, category.key(), due])?;
     LESSONS.note(tx, message.0, moved_to.map(Category::key))
 }
 

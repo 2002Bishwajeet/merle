@@ -420,6 +420,29 @@ async fn a_category_move_can_be_undone() {
 }
 
 #[tokio::test]
+async fn a_move_undone_before_the_mail_was_filed_leaves_it_to_be_filed() {
+    let (server, mut fixture) = synced().await;
+    let store = &mut fixture.store;
+    server
+        .deliver("INBOX", &raw("a", "news@shop.example", CAMPAIGN, "Sale"))
+        .unwrap();
+    sync(&server, store).await;
+    let former = store
+        .move_to_category(&[newest(store)], Category::Social)
+        .unwrap();
+    store.undo_category_move(&former).unwrap();
+    let undone = categories(store);
+    file(&server, store).await;
+    assert_eq!(
+        (undone, categories(store)),
+        (
+            vec![Category::Primary; 2],
+            vec![Category::Primary, Category::Promotions]
+        )
+    );
+}
+
+#[tokio::test]
 async fn mail_that_names_a_category_is_filed_as_if_it_did_not() {
     let (server, mut fixture, _) = trained().await;
     let store = &mut fixture.store;
