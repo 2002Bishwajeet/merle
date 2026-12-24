@@ -31,10 +31,10 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyboardButton, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point,
-    Render, RenderImage, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div,
-    img, list, point, prelude::FluentBuilder as _, px, relative,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _,
+    Pixels, Point, Render, RenderImage, Rgba, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Window, actions, canvas, div, img, list, point, prelude::FluentBuilder as _, px, relative,
 };
 use image::RgbaImage;
 use mail_mime::SanitizedHtml;
@@ -69,7 +69,14 @@ actions!(
         LineUp,
         LineDown,
         PageUp,
-        PageDown
+        /// Scrolls a page down, or at the end of the message opens the next one.
+        PageDown,
+        ScrollTop,
+        ScrollBottom,
+        /// Opens the next message of the list from the reader.
+        NextMessage,
+        /// Opens the previous message of the list from the reader.
+        PreviousMessage
     ]
 );
 
@@ -303,6 +310,8 @@ pub enum ReaderEvent {
     DownloadAnyway { account: AccountId, message: MessageId },
     /// The user picked another message of the thread to read.
     Open(MessageId),
+    /// The user asked for the next message of the list, or with `next` false the one before it.
+    Step { next: bool },
     /// The user asked for mail from `sender` to load its remote content without asking, or with
     /// `load` false to ask again.
     LoadRemoteContentFrom { sender: SharedString, load: bool },
@@ -1044,6 +1053,60 @@ impl Reader {
                 let offset = self.scroll.offset();
                 self.scroll.set_offset(point(offset.x, offset.y - delta));
             }
+        }
+        cx.notify();
+    }
+
+    /// Whether the body is scrolled to its last line, or has nothing to scroll. Not while it loads.
+    fn at_end(&self) -> bool {
+        if self.message.is_none() {
+            return true;
+        }
+        if self.loading() {
+            return false;
+        }
+        if let Some(plain_text) = &self.plain_text {
+            let list = &plain_text.list;
+            let last = list.item_count().saturating_sub(1);
+            let bottom = list.viewport_bounds().bottom() + px(0.5);
+            return list
+                .bounds_for_item(last)
+                .is_some_and(|item| item.bottom() <= bottom);
+        }
+        let range = self.scroll.max_offset().y;
+        if let Some(page) = self.page.as_ref().filter(|_| self.shows_page()) {
+            // The scroll range is stale until the page's first frame.
+            if f32::from(range + self.scroll.bounds().size.height) + 1. < page.layout.height {
+                return false;
+            }
+        }
+        seen_whole_body(f32::from(self.scroll.offset().y), f32::from(range))
+    }
+
+    fn page_down(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.at_end() {
+            cx.emit(ReaderEvent::Step { next: true });
+        } else {
+            self.scroll_by(self.page_height(window), cx);
+        }
+    }
+
+    fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        match &self.plain_text {
+            Some(plain_text) => plain_text.list.scroll_to(ListOffset::default()),
+            None => self
+                .scroll
+                .set_offset(point(self.scroll.offset().x, Pixels::ZERO)),
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        match &self.plain_text {
+            Some(plain_text) => plain_text.list.scroll_to_end(),
+            None => self
+                .scroll
+                .set_offset(point(self.scroll.offset().x, -self.scroll.max_offset().y)),
         }
         cx.notify();
     }
@@ -2160,6 +2223,14 @@ impl Render for Reader {
                 .flex_1()
                 .min_w_0()
                 .track_focus(&self.focus_handle)
+                .key_context(KEY_CONTEXT)
+                .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
+                    cx.emit(ReaderEvent::Step { next: true });
+                }))
+                .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
+                    cx.emit(ReaderEvent::Step { next: false });
+                }))
+                .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
                 .children(match &self.placeholder {
                     Placeholder::Blank => None,
                     Placeholder::Hint => Some(EmptyState::quiet(KEY_HINT)),
@@ -2211,8 +2282,14 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &PageUp, window, cx| {
                 this.scroll_by(-this.page_height(window), cx);
             }))
-            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
-                this.scroll_by(this.page_height(window), cx);
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| this.page_down(window, cx)))
+            .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_to_top(cx)))
+            .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| this.scroll_to_bottom(cx)))
+            .on_action(cx.listener(|_, _: &NextMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: true });
+            }))
+            .on_action(cx.listener(|_, _: &PreviousMessage, _, cx| {
+                cx.emit(ReaderEvent::Step { next: false });
             }))
             .size_full();
         let body = match (&message.body, &self.plain_text) {

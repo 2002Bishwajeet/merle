@@ -1867,17 +1867,144 @@ fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: (&'static str, 
 }
 
 #[gpui_kit::test]
-async fn enter_moves_the_focus_to_the_reader_and_escape_back_to_the_list(cx: &mut TestAppContext) {
+async fn enter_moves_the_focus_to_the_reader_and_j_and_k_read_on_from_there(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "enter");
     let reader_focused = focused(cx, *window, ("message-body", NEWEST_NEWSLETTER));
+    let first = shown_uid(cx, inbox);
+    press(cx, *window, "k");
+    let above_the_first = selected_row(cx, inbox);
     press(cx, *window, "j");
-    let row_in_reader = selected_row(cx, inbox);
+    settle(cx, *window);
+    let next = (selected_row(cx, inbox), shown_uid(cx, inbox) != first);
+    let message = shown_message(cx, inbox).unwrap().0;
+    let next_focused = focused(cx, *window, ("message-body", message));
+    press(cx, *window, "k");
+    let back = (selected_row(cx, inbox), shown_uid(cx, inbox) == first);
     press(cx, *window, "escape");
     press(cx, *window, "j");
     assert_eq!(
-        (reader_focused, row_in_reader, selected_row(cx, inbox)),
-        (Some(true), Some(0), Some(1))
+        (
+            reader_focused,
+            above_the_first,
+            next,
+            next_focused,
+            back,
+            selected_row(cx, inbox)
+        ),
+        (
+            Some(true),
+            Some(0),
+            (Some(1), true),
+            Some(true),
+            (Some(0), true),
+            Some(1)
+        )
+    );
+}
+
+#[gpui_kit::test]
+async fn j_and_k_typed_into_find_in_message_do_not_leave_the_message(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_inbox(cx).await;
+    press(cx, *window, "enter");
+    press(cx, *window, "secondary-f");
+    press(cx, *window, "j");
+    press(cx, *window, "k");
+    press(cx, *window, "j");
+    settle(cx, *window);
+    let typed = cx
+        .update_window(*window, |_, window, _| window.find("find-result").visible())
+        .unwrap();
+    assert_eq!((typed, selected_row(cx, inbox)), (true, Some(0)));
+}
+
+/// A plain-text message of 400 lines, newest in the Inbox, above another.
+fn seed_long(store: &mut Store) {
+    let now = SystemTime::now();
+    let added = seed_with(
+        store,
+        vec![
+            (100, envelope("Long", now + Duration::from_secs(120))),
+            (99, envelope("Next", now + Duration::from_secs(60))),
+        ],
+    );
+    let long = "A line of the message\r\n".repeat(400);
+    let raw = format!("Content-Type: text/plain\r\n\r\n{long}");
+    store.save_body(added[0], raw.as_bytes()).unwrap();
+    store
+        .save_body(added[1], b"Content-Type: text/plain\r\n\r\nShort\r\n")
+        .unwrap();
+}
+
+fn piece_top(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<f32> {
+    cx.update_window(window, |_, window, _| {
+        let piece = window.try_find(("text-piece", 0usize))?;
+        Some(f32::from(piece.bounds().top()))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+async fn home_and_end_scroll_a_plain_text_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    let top = piece_top(cx, *window);
+    press(cx, *window, "end");
+    settle(cx, *window);
+    let at_end = piece_top(cx, *window);
+    press(cx, *window, "space");
+    settle(cx, *window);
+    let after_space = selected_row(cx, inbox);
+    press(cx, *window, "k");
+    settle(cx, *window);
+    press(cx, *window, "home");
+    settle(cx, *window);
+    assert_eq!(
+        (at_end != top, after_space, piece_top(cx, *window)),
+        (true, Some(1), top)
+    );
+}
+
+#[gpui_kit::test]
+async fn home_and_end_scroll_an_html_body_to_its_top_and_bottom(cx: &mut TestAppContext) {
+    let window = open_inbox(cx).await.window;
+    press(cx, window, "j");
+    settle(cx, window);
+    press(cx, window, "enter");
+    settle(cx, window);
+    let top = first_link_top(cx, window);
+    let moved = scrolled_by_each(cx, window, &["end", "end", "home"]);
+    assert_eq!(
+        (moved[0] > 0., moved[1], first_link_top(cx, window)),
+        (true, 0., top)
+    );
+}
+
+#[gpui_kit::test]
+async fn space_at_the_bottom_of_a_message_opens_the_next_one(cx: &mut TestAppContext) {
+    let Opened { window, inbox, .. } = &open_with(cx, seed_long).await;
+    press(cx, *window, "enter");
+    settle(cx, *window);
+    press(cx, *window, "space");
+    settle(cx, *window);
+    let after_one = selected_row(cx, inbox);
+    for _ in 0..100 {
+        if selected_row(cx, inbox) != Some(0) {
+            break;
+        }
+        press(cx, *window, "space");
+        settle(cx, *window);
+    }
+    let message = shown_message(cx, inbox).unwrap().0;
+    assert_eq!(
+        (
+            after_one,
+            selected_row(cx, inbox),
+            shown_uid(cx, inbox),
+            focused(cx, *window, ("message-body", message))
+        ),
+        (Some(0), Some(1), Some(99), Some(true))
     );
 }
 
