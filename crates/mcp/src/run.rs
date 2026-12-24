@@ -52,6 +52,8 @@ fn serve(backend: Backend) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+type ReadCredential = dyn Fn(&Account) -> mail_store::Result<Credential> + Send + Sync;
+
 /// Signs in with the account's password, or OAuth refresh token, read from the OS keyring on
 /// every connection, so a password the owner changed is the one sent. Only an OAuth grant is
 /// kept, by host and username, so its access token serves every connection until it nears
@@ -60,7 +62,7 @@ fn serve(backend: Backend) -> Result<(), String> {
 #[derive(Clone)]
 struct KeyringConnect {
     tls: Arc<ClientConfig>,
-    credential: Arc<dyn Fn(&Account) -> mail_store::Result<Credential> + Send + Sync>,
+    credential: Arc<ReadCredential>,
     grants: Arc<Mutex<HashMap<(String, String), Grant>>>,
     refused: Arc<Mutex<HashMap<AccountId, String>>>,
 }

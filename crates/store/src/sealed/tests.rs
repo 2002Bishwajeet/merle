@@ -392,7 +392,7 @@ fn the_files_on_disk_hold_no_secret_in_the_clear() {
     written.extend(
         files(&server.profile())
             .into_iter()
-            .map(|(name, file)| (name + " closed", file)),
+            .map(|(name, file)| (format!("{name} closed"), file)),
     );
     let (key, root) = (opened.key, server.root_key().0);
     for (name, file) in &written {
