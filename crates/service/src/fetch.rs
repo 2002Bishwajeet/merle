@@ -108,7 +108,7 @@ pub async fn stream_part(
 
 /// `work`, or a network error once `limit` has passed without it finishing: a connection cut
 /// without either end noticing stays silent forever.
-pub(crate) async fn answer_within<T>(
+pub async fn answer_within<T>(
     limit: Duration,
     work: impl Future<Output = engine::Result<T>>,
 ) -> engine::Result<T> {
