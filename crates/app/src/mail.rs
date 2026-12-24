@@ -36,6 +36,7 @@ use tokio::time::Instant;
 
 use crate::agents::{ApprovalFile, approval_files, carries_files};
 use crate::openpgp::{self, ContactKey, KeyStatus, Keys, Readable};
+use crate::photo::{self, Photo};
 use crate::profile::{Passwords, Profile};
 use crate::smime;
 
@@ -186,6 +187,9 @@ pub struct AccountState {
     pub progress: Option<SyncProgress>,
     /// When its sync last caught up with the server, since the app started.
     pub synced_at: Option<SystemTime>,
+    /// When its sync first failed after it last worked, in this run or an earlier one.
+    pub failing_since: Option<SystemTime>,
+    pub photo: Option<Photo>,
     worker: Option<Worker>,
 }
 
@@ -976,19 +980,22 @@ impl Mail {
             if self.accounts.iter().any(|state| state.account.id == account.id) {
                 continue;
             }
-            let (status, password) = match self.profile.passwords.get(&account.host, &account.username) {
-                Ok(password) => (Status::NoPassword, password),
-                Err(error) => (Status::Stopped(error.to_string()), None),
-            };
+            let id = account.id;
+            let password = self.profile.passwords.get(&account.host, &account.username);
+            let photo = self.store.account_photo(id).ok().flatten();
             self.accounts.push(AccountState {
                 account,
-                status,
+                status: Status::NoPassword,
                 progress: None,
                 synced_at: None,
+                failing_since: self.store.failing_since(id).ok().flatten(),
+                photo: photo.and_then(|png| Photo::decode(&png)),
                 worker: None,
             });
-            if let Some(password) = password {
-                self.start(self.accounts.len() - 1, password);
+            match password {
+                Ok(Some(password)) => self.start(self.accounts.len() - 1, password),
+                Ok(None) => {}
+                Err(error) => self.set_status(id, Status::Stopped(error.to_string())),
             }
         }
     }
@@ -1000,7 +1007,8 @@ impl Mail {
         let credential = match credential {
             Ok(credential) => credential,
             Err(error) => {
-                state.status = Status::Stopped(error);
+                let id = state.account.id;
+                self.set_status(id, Status::Stopped(error));
                 return;
             }
         };
@@ -1760,11 +1768,11 @@ impl Mail {
             .iter()
             .position(|state| state.account.id == account && matches!(state.status, Status::Stopped(_)));
         if let Some(index) = stopped {
-            let account = &self.accounts[index].account;
-            match self.profile.passwords.get(&account.host, &account.username) {
+            let Account { host, username, .. } = &self.accounts[index].account;
+            match self.profile.passwords.get(host, username) {
                 Ok(Some(password)) => self.start(index, password),
-                Ok(None) => self.accounts[index].status = Status::NoPassword,
-                Err(error) => self.accounts[index].status = Status::Stopped(error.to_string()),
+                Ok(None) => self.set_status(account, Status::NoPassword),
+                Err(error) => self.set_status(account, Status::Stopped(error.to_string())),
             }
             cx.emit(MailEvent::Changed);
             cx.notify();
@@ -1976,6 +1984,50 @@ impl Mail {
         Ok(())
     }
 
+    /// Shows `account` with the picture at `path`, read and scaled down off the UI thread.
+    pub fn choose_photo(
+        &self,
+        account: AccountId,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let store = self.bodies();
+        let reading = cx.background_spawn(async move {
+            let png = photo::read(&path)?;
+            store.with_store(|store| {
+                store
+                    .set_account_photo(account, Some(&png))
+                    .map_err(|error| error.to_string())
+            })?;
+            Ok::<_, String>(Photo::decode(&png))
+        });
+        cx.spawn(async move |this, cx| {
+            let photo = reading.await?;
+            this.update(cx, |mail, cx| mail.show_photo(account, photo, cx))
+                .ok();
+            Ok(())
+        })
+    }
+
+    pub fn remove_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
+        self.store
+            .set_account_photo(account, None)
+            .map_err(|error| error.to_string())?;
+        self.show_photo(account, None, cx);
+        Ok(())
+    }
+
+    fn show_photo(&mut self, account: AccountId, photo: Option<Photo>, cx: &mut Context<Self>) {
+        let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) else {
+            return;
+        };
+        if let Some(old) = std::mem::replace(&mut state.photo, photo) {
+            old.drop_images(cx);
+        }
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+    }
+
     /// Takes `account`'s worker away, for its caller to wait until it stops.
     fn stop(&mut self, account: AccountId) -> Option<Worker> {
         self.accounts
@@ -2019,7 +2071,14 @@ impl Mail {
         let Some(index) = self.accounts.iter().position(|state| state.account.id == account) else {
             return Task::ready(());
         };
-        let removed = self.accounts.remove(index).account;
+        let AccountState {
+            account: removed,
+            photo,
+            ..
+        } = self.accounts.remove(index);
+        if let Some(photo) = photo {
+            photo.drop_images(cx);
+        }
         self.removing.insert(account);
         self.settings.agents.forget(account);
         self.settings.junk.forget(account);
@@ -2128,6 +2187,7 @@ impl Mail {
             .map_err(|error| error.to_string())?;
         let index = match existing {
             Some(index) => {
+                self.set_failing_since(account.id, None);
                 self.accounts[index].account = account;
                 self.accounts[index].worker = None;
                 self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Pending));
@@ -2146,6 +2206,8 @@ impl Mail {
                     status: Status::NoPassword,
                     progress: None,
                     synced_at: None,
+                    failing_since: None,
+                    photo: None,
                     worker: None,
                 });
                 self.accounts.len() - 1
@@ -2194,6 +2256,9 @@ impl Mail {
                         self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Offline));
                     }
                     self.set_status(account, status);
+                    if progress.is_some() {
+                        self.set_failing_since(account, None);
+                    }
                     if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
                         if let Some(progress) = progress {
                             state.progress = Some(progress);
@@ -2271,7 +2336,27 @@ impl Mail {
             if status != Status::Syncing {
                 state.progress = None;
             }
+            let since = match status {
+                Status::UpToDate => None,
+                Status::Syncing | Status::NoPassword => state.failing_since,
+                Status::Offline | Status::Untrusted | Status::LoginRefused | Status::Stopped(_) => {
+                    state.failing_since.or_else(|| Some(SystemTime::now()))
+                }
+            };
             state.status = status;
+            self.set_failing_since(account, since);
+        }
+    }
+
+    /// Keeps when `account`'s trouble started, for the next run too.
+    pub(crate) fn set_failing_since(&mut self, account: AccountId, since: Option<SystemTime>) {
+        if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account)
+            && state.failing_since != since
+        {
+            state.failing_since = since;
+            if let Err(error) = self.store.set_failing_since(account, since) {
+                log::warn!("can't save since when an account fails: {error}");
+            }
         }
     }
 

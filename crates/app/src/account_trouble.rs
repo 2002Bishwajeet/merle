@@ -1,10 +1,14 @@
 //! What is wrong with an account, in words, and the one thing that fixes it. The account menu, the
 //! account button's tooltip and Settings › Accounts all say it from here.
 
+use std::time::SystemTime;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{App, IntoElement, ParentElement as _, SharedString, Styled as _, div};
+use jiff::tz::TimeZone;
 
+use crate::dates;
 use crate::mail::{AccountState, Status};
 use crate::theme::{StyledText as _, TextRole};
 
@@ -30,8 +34,9 @@ impl Fix {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trouble {
+    /// What is wrong, and since when.
     pub text: SharedString,
-    /// The same in a word or two, for the menu.
+    /// What is wrong in a word or two, for the menu.
     brief: SharedString,
     pub fix: Fix,
     /// It lasts until someone acts, unlike a server that is out of reach for a while.
@@ -41,7 +46,18 @@ pub struct Trouble {
 impl Trouble {
     /// What stops `state`'s mail, or `None` while it syncs or is up to date.
     pub fn of(state: &AccountState) -> Option<Self> {
+        Self::at(state, SystemTime::now(), &TimeZone::system())
+    }
+
+    /// [`Trouble::of`] as it reads at `now` in `zone`.
+    fn at(state: &AccountState, now: SystemTime, zone: &TimeZone) -> Option<Self> {
         let host = &state.account.host;
+        let started = |tell: fn(SystemTime, SystemTime, &TimeZone) -> String, lead: &str| {
+            let started = state.failing_since.map(|since| tell(since, now, zone));
+            started.map_or_default(|started| format!(" {lead}{started}"))
+        };
+        let since = || started(dates::began, "since ");
+        let when = || started(dates::happened, "");
         let sign_in = match state.account.oauth {
             Some(_) => Fix::SignInAgain,
             None => Fix::UpdatePassword,
@@ -50,6 +66,7 @@ impl Trouble {
             Status::LoginRefused if state.account.oauth.is_some() => Some("Sign-in refused"),
             Status::LoginRefused => Some("Password refused"),
             Status::Untrusted => Some("Certificate refused"),
+            Status::Offline => Some("Can't reach the server"),
             Status::Stopped(_) => Some("Sync stopped"),
             _ => None,
         };
@@ -59,13 +76,14 @@ impl Trouble {
             (Status::NoPassword, Some(provider)) => {
                 (format!("Not signed in at {}", provider.name()), sign_in)
             }
-            (Status::LoginRefused, None) => ("The server refused the password".to_owned(), sign_in),
-            (Status::LoginRefused, Some(provider)) => {
-                (format!("{} refused the sign-in", provider.name()), sign_in)
-            }
-            (Status::Offline, _) => (format!("Can't reach {host}"), Fix::TryAgain),
-            (Status::Untrusted, _) => (format!("{host} can't prove who it is"), Fix::TryAgain),
-            (Status::Stopped(error), _) => (format!("Sync stopped: {error}"), Fix::TryAgain),
+            (Status::LoginRefused, None) => (format!("The server refused the password{}", when()), sign_in),
+            (Status::LoginRefused, Some(provider)) => (
+                format!("{} refused the sign-in{}", provider.name(), when()),
+                sign_in,
+            ),
+            (Status::Offline, _) => (format!("Can't reach {host}{}", since()), Fix::TryAgain),
+            (Status::Untrusted, _) => (format!("{host} can't prove who it is{}", since()), Fix::TryAgain),
+            (Status::Stopped(error), _) => (format!("Sync stopped{}: {error}", when()), Fix::TryAgain),
         };
         let text = SharedString::from(text);
         Some(Self {
@@ -108,41 +126,65 @@ impl Trouble {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    use engine::{Error, SyncEvent};
-    use gpui_kit::TestAppContext;
+    use engine::{AccountId, Error, SyncEvent};
+    use gpui_kit::{Entity, TestAppContext};
 
     use super::*;
+    use crate::Profile;
     use crate::mail::Mail;
 
-    #[gpui_kit::test]
-    fn each_trouble_offers_the_fix_that_ends_it(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = crate::Profile::scratch(directory.path());
+    const MINUTE: Duration = Duration::from_secs(60);
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// 10 December 2026, 18:00 UTC, a Thursday.
+    fn now() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_796_925_600)
+    }
+
+    /// The mail of one demo account, which has no password.
+    fn demo_mail(directory: &tempfile::TempDir, cx: &mut TestAppContext) -> (Entity<Mail>, AccountId) {
+        let profile = Profile::scratch(directory.path());
         let mut store = mail_store::Store::open(&profile.database, &profile.key).unwrap();
         let id = crate::demo::seed(&mut store, 0).unwrap();
-        let host = store.accounts().unwrap().remove(0).host;
         drop(store);
-        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
-        let retrying = |error| SyncEvent::Retrying {
-            after: Duration::from_secs(60),
-            error,
-        };
+        (cx.update(|cx| Mail::open(profile, cx)).unwrap(), id)
+    }
+
+    fn retrying(error: Error) -> SyncEvent {
+        SyncEvent::Retrying { after: MINUTE, error }
+    }
+
+    fn down() -> SyncEvent {
+        retrying(Error::Network("down".into()))
+    }
+
+    #[gpui_kit::test]
+    fn each_trouble_says_since_when_and_offers_the_fix_that_ends_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (mail, id) = demo_mail(&directory, cx);
+        let host = cx.update(|cx| mail.read(cx).accounts()[0].account.host.clone());
         let mut said = Vec::new();
         mail.update(cx, |mail, cx| {
-            let now = |mail: &Mail| Trouble::of(&mail.accounts()[0]);
-            said.push(now(mail));
-            for status in [Status::LoginRefused, Status::UpToDate] {
+            let at_now = |mail: &Mail| Trouble::at(&mail.accounts()[0], now(), &TimeZone::UTC);
+            said.push(at_now(mail));
+            for (status, ago) in [
+                (Status::LoginRefused, DAY),
+                (Status::UpToDate, MINUTE),
+                (Status::Stopped("disk full".into()), 9 * DAY),
+            ] {
+                mail.set_failing_since(id, Some(now() - ago));
                 mail.set_status(id, status);
-                said.push(now(mail));
+                said.push(at_now(mail));
             }
             for error in [
                 Error::Network("down".into()),
                 Error::Certificate("expired".into()),
             ] {
+                mail.set_failing_since(id, Some(now() - 37 * MINUTE));
                 mail.report_sync(id, retrying(error), cx);
-                said.push(now(mail));
+                said.push(at_now(mail));
             }
         });
         let trouble = |text: &str, brief: &str, fix, urgent| {
@@ -163,25 +205,82 @@ mod tests {
                     true
                 ),
                 trouble(
-                    "The server refused the password",
+                    "The server refused the password on Wednesday",
                     "Password refused",
                     Fix::UpdatePassword,
                     true
                 ),
                 None,
                 trouble(
-                    &format!("Can't reach {host}"),
-                    &format!("Can't reach {host}"),
+                    "Sync stopped on Dec 1: disk full",
+                    "Sync stopped",
+                    Fix::TryAgain,
+                    true
+                ),
+                trouble(
+                    &format!("Can't reach {host} since 17:23"),
+                    "Can't reach the server",
                     Fix::TryAgain,
                     false
                 ),
                 trouble(
-                    &format!("{host} can't prove who it is"),
+                    &format!("{host} can't prove who it is since 17:23"),
                     "Certificate refused",
                     Fix::TryAgain,
                     true
                 ),
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn trouble_starts_at_the_first_failure_after_the_last_success(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (mail, id) = demo_mail(&directory, cx);
+        let since = |mail: &Mail| mail.accounts()[0].failing_since;
+        let (first, retried, fetching, watching) = mail.update(cx, |mail, cx| {
+            let started = SystemTime::now();
+            mail.report_sync(id, down(), cx);
+            let first = since(mail).is_some_and(|since| since >= started);
+            mail.set_failing_since(id, Some(now()));
+            mail.set_status(id, Status::Syncing);
+            mail.report_sync(id, down(), cx);
+            mail.set_status(id, Status::LoginRefused);
+            let retried = since(mail);
+            let progress = SyncEvent::Progress {
+                mailbox: "INBOX".into(),
+                done: 1,
+                total: 2,
+            };
+            mail.report_sync(id, progress, cx);
+            let fetching = since(mail);
+            mail.report_sync(id, down(), cx);
+            mail.report_sync(id, SyncEvent::Watching, cx);
+            (first, retried, fetching, since(mail))
+        });
+        assert_eq!(
+            (first, retried, fetching, watching),
+            (true, Some(now()), None, None)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_start_of_trouble_outlives_the_app(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (mail, id) = demo_mail(&directory, cx);
+        mail.update(cx, |mail, _| {
+            mail.set_failing_since(id, Some(now()));
+            mail.set_status(id, Status::LoginRefused);
+        });
+        let profile = Profile::scratch(directory.path());
+        // The profile unlocks once the update that lets go of the old one ends.
+        cx.update(|_| drop(mail));
+        cx.run_until_parked();
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let since = mail.update(cx, |mail, cx| {
+            mail.report_sync(id, down(), cx);
+            mail.accounts()[0].failing_since
+        });
+        assert_eq!(since, Some(now()));
     }
 }

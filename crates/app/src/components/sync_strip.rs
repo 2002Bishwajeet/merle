@@ -51,7 +51,7 @@ impl RenderOnce for SyncStrip {
         let (height, radius, button_height) = theme::sync_strip_size();
         let (glyph, colour) = match self.refused {
             true => (IconName::KeyRound, theme.danger),
-            false => (IconName::CloudOff, theme.muted_foreground),
+            false => (IconName::WifiOff, theme.muted_foreground),
         };
         let detail = self.detail.unwrap_or_else(|| self.sentence.clone());
         h_flex()

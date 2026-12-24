@@ -1561,7 +1561,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_gmail_address_signs_in_on_googles_own_page(cx: &mut TestAppContext) {
+    async fn a_gmail_address_signs_in_with_googles_own_button(cx: &mut TestAppContext) {
         let endpoint = TokenEndpoint::start(Vec::new());
         let opened = open(cx, Some(test_client(&endpoint))).await;
         opened.enter_address(cx, "ada@gmail.com");
@@ -1569,14 +1569,17 @@ mod tests {
             (
                 opened.step(cx),
                 opened.label(cx, "add-account"),
+                opened.shows(cx, "provider-logo"),
                 opened.shows(cx, "setup-password")
             ),
-            (Step::SignIn, Some("Continue to Google".to_owned()), false)
+            (Step::SignIn, Some("Sign in with Google".to_owned()), true, false)
         );
     }
 
     #[gpui_kit::test]
-    async fn a_google_server_guessed_from_dns_is_trusted_before_the_browser_opens(cx: &mut TestAppContext) {
+    async fn a_google_server_guessed_from_dns_is_trusted_before_its_button_opens_the_browser(
+        cx: &mut TestAppContext,
+    ) {
         let endpoint = TokenEndpoint::start(Vec::new());
         let opened = open(cx, Some(test_client(&endpoint))).await;
         opened.enter_address(cx, "ada@example.net");
@@ -1590,7 +1593,7 @@ mod tests {
         );
         assert_eq!(
             (label, shown, refused),
-            (Some("Continue to Google".to_owned()), [true; 3], (true, false))
+            (Some("Sign in with Google".to_owned()), [true; 3], (true, false))
         );
     }
 

@@ -1,5 +1,6 @@
 //! The local mail database: SQLCipher-encrypted SQLite with an FTS5 search index (ADR-0003).
 
+mod accounts;
 mod agent_changes;
 mod agent_log;
 mod categories;
@@ -131,7 +132,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0035_junk.sql"),
     include_str!("../migrations/0036_named_text_charsets.sql"),
     include_str!("../migrations/0037_junk_undo.sql"),
-    include_str!("../migrations/0038_categories.sql"),
+    include_str!("../migrations/0038_account_photo.sql"),
+    include_str!("../migrations/0039_categories.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

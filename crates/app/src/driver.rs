@@ -31,6 +31,8 @@
 //! wait-idle 60000     wait, in real time, until sync, downloads and rendering are done
 //! appearance dark     switch the theme to light or dark
 //! status offline      show the last account offline (or syncing, refused, no-password)
+//! failing-for 4320    move the start of the last account's trouble that many minutes back
+//! photo etching       choose a picture (or `text`, which is none) as the last account's photo, in Settings
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
 //! screenshot out.png  save the window as a PNG
 //! notification-click 1  open UID 1 of the first account's Inbox, as a click on its notification does
@@ -45,7 +47,7 @@
 use std::io::BufRead as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::autoconfig::{self, Net};
 use engine::oauth::Client;
@@ -60,6 +62,7 @@ use gpui_kit::{
 };
 use tempfile::TempDir;
 
+use crate::assets::Print;
 use crate::gallery::Gallery;
 use crate::mail::Status;
 use crate::profile::{HOME_VARIABLE, Profile};
@@ -254,6 +257,8 @@ enum Command {
     WaitIdle(Duration),
     Appearance(ThemeMode),
     Status(Status),
+    FailingFor(Duration),
+    Photo(&'static [u8]),
     Body(Waiting),
     Screenshot(PathBuf),
     NotificationClick(u32),
@@ -389,6 +394,15 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 ));
             }
         }),
+        "failing-for" => match argument.parse::<u32>() {
+            Ok(minutes) => Command::FailingFor(Duration::from_secs(60) * minutes),
+            Err(_) => return Err(format!("failing-for: expected minutes, got {argument:?}")),
+        },
+        "photo" => Command::Photo(match argument {
+            "etching" => Print::PontAuChange.jpeg(false),
+            "text" => b"Not a picture.",
+            _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
+        }),
         "body" => Command::Body(match argument {
             "fetching" => Waiting::Fetching,
             "failed" => Waiting::Failed,
@@ -460,7 +474,7 @@ fn demo_client() -> Client {
 }
 
 /// Autoconfig for scripted runs, which must not reach the network: Thunderbird's provider
-/// database knows example.com and gmail.com, and example.net's mail goes to example.com's server.
+/// database knows example.com, gmail.com and outlook.com, and example.net's mail goes to example.com's server.
 struct DemoNet;
 
 const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="example.com">
@@ -474,6 +488,7 @@ impl Net for DemoNet {
         match url.strip_prefix(autoconfig::ISPDB)? {
             "example.com" => Some(DEMO_CONFIG.to_owned()),
             "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            "outlook.com" => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
             _ => None,
         }
     }
@@ -701,6 +716,37 @@ impl Driver {
                 })?;
                 self.cx.run_until_parked();
                 Ok(format!(",\"status\":\"{status:?}\""))
+            }
+            Command::FailingFor(time) => {
+                let mail = self.mail.clone();
+                self.cx.update(|cx| {
+                    mail.update(cx, |mail, cx| {
+                        let account = mail.accounts().last().map(|state| state.account.id);
+                        let account = account.ok_or("failing-for: seed a demo account first")?;
+                        mail.set_failing_since(account, Some(SystemTime::now() - time));
+                        mail.reload(cx);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                self.cx.run_until_parked();
+                Ok(format!(",\"minutes\":{}", time.as_secs() / 60))
+            }
+            Command::Photo(bytes) => {
+                let file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+                std::fs::write(file.path(), bytes).map_err(|error| error.to_string())?;
+                let (inbox, mail) = (self.inbox.clone(), self.mail.clone());
+                self.cx.update(|cx| {
+                    let account = mail.read(cx).accounts().last().map(|state| state.account.id);
+                    let account = account.ok_or("photo: seed a demo account first")?;
+                    let settings = inbox.and_then(|inbox| inbox.read(cx).settings().cloned());
+                    let settings = settings.ok_or("photo: open Settings first")?;
+                    settings.update(cx, |settings, cx| {
+                        settings.use_photo(account, file.path().to_owned(), cx);
+                    });
+                    Ok::<_, String>(())
+                })?;
+                self.cx.run_until_parked();
+                Ok(String::new())
             }
             Command::Body(waiting) => {
                 let inbox = self.inbox.clone().ok_or("body: the window shows no Inbox")?;
@@ -1035,6 +1081,21 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failing_for_takes_minutes_and_photo_a_built_in_file() {
+        assert_eq!(
+            parse("failing-for 90"),
+            Ok(Some(Command::FailingFor(Duration::from_secs(90 * 60))))
+        );
+        assert_eq!(
+            parse("photo etching"),
+            Ok(Some(Command::Photo(Print::PontAuChange.jpeg(false))))
+        );
+        for refused in ["failing-for yesterday", "photo", "photo /home/ada.png"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn blank_lines_and_comments_are_skipped() {

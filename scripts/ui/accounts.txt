@@ -1,8 +1,9 @@
 # Accounts on demo accounts, which never sync: the account button of one whose password was refused,
 # its tooltip and menu; then five accounts, in the menu and in Settings, each in another state; the
 # page for a new password, whose server no lookup finds; editing an account; and adding one, which
-# asks for the address, then signs in with a password, at Google, at servers that have to be
-# checked first or at ones typed in. The mail of an account that is in shows in fixture/alice.txt.
+# asks for the address, then signs in with a password, at Google (its button under the pointer, and
+# while the browser is open), at Microsoft, at servers that have to be checked first or at ones typed
+# in. The mail of an account that is in shows in fixture/alice.txt.
 # At 1280x800, then at 900x700 without the etching. Light and dark.
 resize 1280x800
 seed 30
@@ -130,6 +131,32 @@ screenshot accounts-14-google-dark.png
 appearance light
 wait 500
 screenshot accounts-14-google-light.png
+hover add-account
+wait 300
+screenshot accounts-14-google-hover-light.png
+appearance dark
+wait 500
+screenshot accounts-14-google-hover-dark.png
+click add-account
+expect-label add-account Waiting for Google
+screenshot accounts-14-google-waiting-dark.png
+appearance light
+wait 500
+screenshot accounts-14-google-waiting-light.png
+click setup-cancel
+expect-label add-account Sign in with Google
+key escape
+key ctrl-a
+type ada@outlook.com
+key enter
+wait-idle
+expect-label add-account Sign in with Microsoft
+wait 500
+screenshot accounts-14-microsoft-light.png
+appearance dark
+wait 500
+screenshot accounts-14-microsoft-dark.png
+appearance light
 key escape
 key ctrl-a
 type ada@example.org
