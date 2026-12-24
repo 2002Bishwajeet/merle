@@ -30,4 +30,4 @@ pub use rich::{markdown_to_html, markdown_to_text};
 pub use sanitize::{MAX_HTML_BYTES, SanitizedHtml, html_to_text, sanitize_html, written_text};
 pub use unpainted::{image_content_ids, image_texts};
 pub use unsubscribe::Unsubscribe;
-pub use written::{TAGS as AGENT_HTML_TAGS, sanitize_agent_html};
+pub use written::{MAX_AGENT_HTML_BYTES, TAGS as AGENT_HTML_TAGS, sanitize_agent_html};
