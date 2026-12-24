@@ -25,6 +25,7 @@ It writes its result to `.harness/gate.json`.
 - `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.
+- On a PR or a harness run, CI's `test` job also runs the branch's acceptance contract after the suite, as the check `verify`: `verify.sh` from the branch's trail ref, `refs/ergane/trail/<branch>`.
 - Run heavy commands (cargo build, test, clippy) only through `scripts/harness/serial.sh <cmd>`. It's a machine-wide lock: the G14 has 16 GB, and parallel builds run out of memory. A second slot takes clippy and non-GUI test runs when 9 GB or more is free, so iterate with those (`cargo nextest run -p <crate> -E 'test(<name>)'`) and run the full gate once, at the end.
 
 ## UI verification
