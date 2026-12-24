@@ -3,6 +3,7 @@
 //! pages are ever in memory.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -316,6 +317,24 @@ impl ThreadList {
     /// The place in the whole list of the row at `path`.
     pub(crate) fn index(&self, path: IndexPath) -> usize {
         self.days.get(path.section).map_or(0, |day| day.first) + path.row
+    }
+
+    /// How many day headings stand above the row at `index`.
+    pub(crate) fn headings_above(&self, index: usize) -> usize {
+        self.days.partition_point(|day| day.first <= index)
+    }
+
+    /// The rows at least partly in `view`, a stretch of the whole list, when each is `row` tall and
+    /// each day's heading `heading`.
+    pub(crate) fn rows_within(&self, view: &Range<Pixels>, row: Pixels, heading: Pixels) -> Range<usize> {
+        let top = |index: usize| row * index as f32 + heading * self.headings_above(index) as f32;
+        let start = (0..self.len())
+            .find(|&index| top(index) + row > view.start)
+            .unwrap_or(self.len());
+        let end = (start..self.len())
+            .find(|&index| top(index) >= view.end)
+            .unwrap_or(self.len());
+        start..end
     }
 
     /// Lists `rows`, under the headings of `days`.
