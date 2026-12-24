@@ -5808,12 +5808,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_until_undone(cx: &mut TestAppContext) {
+    async fn a_snoozed_thread_leaves_the_inbox_for_snoozed_and_undo_brings_it_back(cx: &mut TestAppContext) {
         let demo = Demo::open(cx, 3).await;
         let listed = demo.run(cx, &select_first);
         let in_inbox = demo.run(cx, &|inbox, window, cx| {
             let targets = inbox
-                .targets(cx)
+                .targets(window, cx)
                 .into_iter()
                 .map(|(row, account, _)| (account, row.mailbox, row.thread))
                 .collect();
