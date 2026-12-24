@@ -2028,6 +2028,7 @@ async fn a_reply_to_the_selected_thread_opens_with_enter_and_is_marked_read(cx: 
     let (opened, _, _) = &open_thread(cx).await;
     let Opened { window, inbox, .. } = opened;
     press(cx, *window, "enter");
+    press(cx, *window, "escape");
     let mut reply = envelope("Re: Lunch?", SystemTime::now() + Duration::from_secs(120));
     reply.in_reply_to = Some("lunch@example.org".into());
     let mut added = Vec::new();

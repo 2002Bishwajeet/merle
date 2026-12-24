@@ -35,8 +35,7 @@ use gpui_kit::{
     Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
-    svg,
+    TestSupportExt as _, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -683,7 +682,7 @@ impl Inbox {
             let scroll = list.scroll_handle().base_handle().clone();
             let offset = scroll.offset();
             let height = theme::message_row_height(crate::settings::density(cx)).to_pixels(window.rem_size());
-            let drawn = (unchanged && offset.y < px(0.)).then(|| {
+            let drawn = (unchanged && offset.y < Pixels::ZERO).then(|| {
                 let first = whole_rows(height, -offset.y);
                 let under = whole_rows(height, scroll.bounds().size.height) + 1;
                 let rows: Vec<_> = (first..first + under)
