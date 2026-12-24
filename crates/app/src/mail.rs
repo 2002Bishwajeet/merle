@@ -1824,7 +1824,7 @@ impl Mail {
             tokio::task::spawn_blocking(keep)
                 .await
                 .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string().into())
+                .map_err(|error| AccountError::from(error.to_string()))
         });
         cx.spawn(async move |this, cx| {
             let password = check.await.map_err(|error| error.to_string())??;
