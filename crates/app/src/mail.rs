@@ -59,6 +59,11 @@ const SEND_TRIES: u32 = 5;
 const SUGGESTIONS: usize = 8;
 /// How long quitting waits for mail sent in its undo window to go.
 const QUIT_SEND: Duration = Duration::from_secs(30);
+/// How many older bodies [`Mail::fill_owed_snippets`] parses between its writes to the store.
+const SNIPPETS_PER_BATCH: usize = 50;
+/// How long [`Mail::fill_owed_snippets`] leaves the store alone after each batch: longer than
+/// the 100 ms SQLite's busy handler sleeps at most, so a write waiting for the lock gets it.
+const SNIPPETS_PAUSE: Duration = Duration::from_millis(250);
 /// The longest snoozed or scheduled mail waits before the clock is read again.
 const WAKE_CHECK: Duration = Duration::from_secs(60);
 /// How often the store is checked for what agents did over MCP, which runs in its own process.
@@ -543,6 +548,7 @@ impl Mail {
                 _watching_agents: watching,
             };
             mail.load_accounts();
+            mail.fill_owed_snippets(cx);
             mail.save_owed_drafts(cx);
             mail.wake_snoozed(cx);
             mail.check_agents(cx);
@@ -1146,6 +1152,48 @@ impl Mail {
             .and_then(Result::err)
             .inspect(|error| log::warn!("draft {} wasn't saved to the server: {error}", draft.id));
         })
+    }
+
+    /// Fills, off the UI thread and on a connection of its own so the reader never waits for it,
+    /// the snippets of bodies stored before messages had one; then lists them. It pauses after
+    /// each batch to let the UI thread's writes in.
+    fn fill_owed_snippets(&self, cx: &mut Context<Self>) {
+        if !self.store.owes_snippets().unwrap_or(false) {
+            return;
+        }
+        let bodies = self.bodies.clone();
+        let timers = cx.background_executor().clone();
+        let filling = cx.background_spawn(async move {
+            let mut filled = false;
+            let mut store = match bodies.own_store() {
+                Ok(store) => store,
+                Err(error) => {
+                    log::warn!("snippets of older mail weren't filled: {error}");
+                    return filled;
+                }
+            };
+            loop {
+                match store.fill_owed_snippets(SNIPPETS_PER_BATCH) {
+                    Ok(count) => {
+                        filled |= count > 0;
+                        if count < SNIPPETS_PER_BATCH {
+                            return filled;
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("snippets of older mail weren't filled: {error}");
+                        return filled;
+                    }
+                }
+                timers.timer(SNIPPETS_PAUSE).await;
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if filling.await {
+                this.update(cx, |_, cx| cx.emit(MailEvent::Changed)).ok();
+            }
+        })
+        .detach();
     }
 
     /// Saves to the server the drafts kept since their last save there was queued, as when the
@@ -3586,6 +3634,49 @@ pub(crate) mod tests {
         assert_eq!(
             (state, text.as_deref().map(str::trim)),
             (BodyState::Downloaded, Some(crate::demo::BODIES[0]))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn owed_snippets_fill_in_the_background_after_the_mail_opens(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::scratch(directory.path());
+        let mut store = Store::open(&profile.database, &profile.key).unwrap();
+        crate::demo::seed(&mut store, SNIPPETS_PER_BATCH + 10).unwrap();
+        store.forget_snippets().unwrap();
+        drop(store);
+        let snippets = |mail: &Mail| {
+            let store = mail.store();
+            let mailboxes = store.mailboxes(mail.accounts()[0].account.id).unwrap();
+            let (inbox, _) = mailboxes
+                .into_iter()
+                .find(|(_, mailbox)| mailbox.role == Some(engine::MailboxRole::Inbox))
+                .unwrap();
+            let threads = store.threads(inbox).unwrap();
+            let rows = store.thread_rows(inbox, &threads).unwrap();
+            rows.iter().filter(|row| !row.snippet.is_empty()).count()
+        };
+        let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+        let at_open = cx.update(|cx| snippets(mail.read(cx)));
+        cx.run_until_parked();
+        let (one_batch, owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        cx.executor().advance_clock(SNIPPETS_PAUSE);
+        cx.run_until_parked();
+        let (after, still_owing) = cx.update(|cx| {
+            (
+                snippets(mail.read(cx)),
+                mail.read(cx).store().owes_snippets().unwrap(),
+            )
+        });
+        assert_eq!((at_open, owing, still_owing), (0, true, false));
+        assert!(
+            0 < one_batch && one_batch < after,
+            "{one_batch} rows after a batch, {after} after the last"
         );
     }
 

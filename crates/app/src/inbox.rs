@@ -31,9 +31,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, svg,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, svg,
 };
 use jiff::tz::TimeZone;
 use mail_store::{AgentSend, Order, Store, StoredMessage, ThreadRow};
@@ -1032,13 +1032,14 @@ impl Inbox {
         self.show_local(None, window, cx);
     }
 
-    /// Shows `view`, or with `None` the current mailbox.
+    /// Shows `view`, or with `None` the current mailbox, in place of Settings if they are open.
     pub(crate) fn show_local(
         &mut self,
         view: Option<LocalView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settings = None;
         self.local = view;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -1251,7 +1252,11 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Change => self.refresh(window, cx),
+            InputEvent::Change => {
+                self.settings = None;
+                self.refresh(window, cx);
+            }
+            InputEvent::PressEnter { .. } if self.settings.is_some() => {}
             InputEvent::PressEnter { secondary: true, .. } => self.search_on_server(window, cx),
             InputEvent::PressEnter { .. } => self.open_first_result(window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
@@ -1417,7 +1422,8 @@ impl Inbox {
         }
     }
 
-    /// Esc in the reader of a one-pane window: back to the list, at the row and scroll it had.
+    /// Esc or Back in the reader of a one-pane window: back to the list, at the row and scroll it
+    /// had.
     fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let closing = self.one_pane && self.reading;
         if closing {
@@ -1447,6 +1453,10 @@ impl Inbox {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.refresh(window, cx);
@@ -1549,9 +1559,13 @@ impl Inbox {
                 Err(problem) => problems.push(problem),
             }
         }
+        let moving = !moves.is_empty();
         self.queue_all(moves, &done, window, cx);
         for problem in problems {
             window.push_notification(problem, cx);
+        }
+        if moving {
+            self.close_reader(window, cx);
         }
     }
 
@@ -1853,11 +1867,15 @@ impl Inbox {
                 .filter(|(row, ..)| !(junk && self.holds_junk(row.mailbox)))
                 .map(|(_, account, messages)| (account, messages)),
         );
-        let actions = batches
+        let actions: Vec<_> = batches
             .into_iter()
             .map(|(account, messages)| (account, MailAction::Junk { messages, junk }))
             .collect();
+        let moving = (junk || from_junk) && !actions.is_empty();
         self.queue_all(actions, &done, window, cx);
+        if moving {
+            self.close_reader(window, cx);
+        }
     }
 
     /// The context menu of `rows` in the list.
@@ -2524,46 +2542,14 @@ impl Inbox {
             return;
         }
         let several_accounts = self.mail.read(cx).accounts().len() > 1;
-        let mut entries = vec![
-            Entry::action("Archive", Archive),
-            Entry::action("Delete", Delete),
-            Entry::action("Mark as junk", Junk),
-            Entry::action("Mark as not junk", NotJunk),
-            Entry::action("Move to a mailbox", MoveTo),
-            Entry::action("Select or unselect", ToggleCheck),
-            Entry::action("Mark all as read", MarkAllRead),
-            Entry::action("New folder", NewFolder),
-            Entry::action("Flag or unflag", ToggleFlag),
-            Entry::action("Mark as read or unread", ToggleRead),
-            Entry::action("Snooze", Snooze),
-            Entry::action("Unsnooze", Unsnooze),
-            Entry::action("Go to Snoozed", ShowSnoozed),
-            Entry::action("Go to Scheduled", ShowScheduled),
-            Entry::action("Search", FocusSearch),
-            Entry::action("Search on server", SearchOnServer),
-            Entry::action("New message", NewMessage),
-            Entry::action("Reply", Reply),
-            Entry::action("Reply all", ReplyAll),
-            Entry::action("Forward", Forward),
-            Entry::action("Edit draft", EditDraft),
-            Entry::action("Next message in the thread", NextInThread),
-            Entry::action("Previous message in the thread", PreviousInThread),
-            Entry::action("Simplified view", ToggleSimplified),
-            Entry::action("Load or block remote content", ToggleRemoteContent),
-            Entry::action(
-                "Always load remote content from this sender",
-                AlwaysLoadRemoteContent,
-            ),
-            Entry::action("Show or hide quoted text", ToggleQuoted),
-            Entry::action("Find in message", FindInMessage),
-            Entry::action("Unsubscribe", Unsubscribe),
-            Entry::action("Undo", UndoLast),
-            Entry::action("Add an account", AddAccount),
-            Entry::action("Settings", OpenSettings),
-        ];
-        if self.current_folder().is_some() {
-            entries.push(Entry::action("Rename this folder", RenameFolder));
-            entries.push(Entry::action("Delete this folder", DeleteFolder));
+        let mut entries = match self.settings {
+            Some(_) => Vec::new(),
+            None => self.mail_entries(),
+        };
+        entries.push(Entry::action("Search", FocusSearch));
+        entries.push(Entry::action("Add an account", AddAccount));
+        if self.settings.is_none() {
+            entries.push(Entry::action("Settings", OpenSettings));
         }
         let undo_send = self.mail.read(cx).store().undo_send_seconds().ok();
         entries.extend(UNDO_SEND_CHOICES.into_iter().map(|seconds| {
@@ -2594,15 +2580,62 @@ impl Inbox {
                 run: Run::Go(Place::Mailbox(mailbox.id)),
             }
         }));
-        let list = self.list.read(cx).focus_handle(cx);
+        let target = match &self.settings {
+            Some(settings) => settings.read(cx).focus_handle(cx),
+            None => self.list.read(cx).focus_handle(cx),
+        };
         palette::open(
             "Type a command or a mailbox",
             entries,
             cx.entity().downgrade(),
-            list,
+            target,
             window,
             cx,
         );
+    }
+
+    /// The palette's entries that act on the list's selection or the message shown, which
+    /// Settings hides.
+    fn mail_entries(&self) -> Vec<Entry> {
+        let mut entries = vec![
+            Entry::action("Archive", Archive),
+            Entry::action("Delete", Delete),
+            Entry::action("Mark as junk", Junk),
+            Entry::action("Mark as not junk", NotJunk),
+            Entry::action("Move to a mailbox", MoveTo),
+            Entry::action("Select or unselect", ToggleCheck),
+            Entry::action("Mark all as read", MarkAllRead),
+            Entry::action("New folder", NewFolder),
+            Entry::action("Flag or unflag", ToggleFlag),
+            Entry::action("Mark as read or unread", ToggleRead),
+            Entry::action("Snooze", Snooze),
+            Entry::action("Unsnooze", Unsnooze),
+            Entry::action("Go to Snoozed", ShowSnoozed),
+            Entry::action("Go to Scheduled", ShowScheduled),
+            Entry::action("Search on server", SearchOnServer),
+            Entry::action("New message", NewMessage),
+            Entry::action("Reply", Reply),
+            Entry::action("Reply all", ReplyAll),
+            Entry::action("Forward", Forward),
+            Entry::action("Edit draft", EditDraft),
+            Entry::action("Next message in the thread", NextInThread),
+            Entry::action("Previous message in the thread", PreviousInThread),
+            Entry::action("Simplified view", ToggleSimplified),
+            Entry::action("Load or block remote content", ToggleRemoteContent),
+            Entry::action(
+                "Always load remote content from this sender",
+                AlwaysLoadRemoteContent,
+            ),
+            Entry::action("Show or hide quoted text", ToggleQuoted),
+            Entry::action("Find in message", FindInMessage),
+            Entry::action("Unsubscribe", Unsubscribe),
+            Entry::action("Undo", UndoLast),
+        ];
+        if self.current_folder().is_some() {
+            entries.push(Entry::action("Rename this folder", RenameFolder));
+            entries.push(Entry::action("Delete this folder", DeleteFolder));
+        }
+        entries
     }
 
     /// The roles listed together across accounts that some account has a mailbox for.
@@ -3409,6 +3442,20 @@ impl Inbox {
             .h(theme::header_height())
             .px(theme::reader_inset())
             .gap(space.xs)
+            .when(self.one_pane && self.reading, |toolbar| {
+                toolbar
+                    .child(
+                        ToolbarButton::new(
+                            "back",
+                            IconName::ArrowLeft,
+                            "Back",
+                            &FocusMessageList,
+                            WINDOW_KEY_CONTEXT,
+                        )
+                        .icon_only(icon_only),
+                    )
+                    .when(on_threads, |toolbar| toolbar.child(rule()))
+            })
             .when(on_threads, |toolbar| {
                 toolbar
                     .child(button("archive", IconName::Archive, "Archive", &Archive))
@@ -3456,80 +3503,15 @@ impl Render for Inbox {
         let (frame, border, inset) = (theme.sidebar, theme.border, theme.spacing_tokens().sm);
         v_flex()
             .key_context(WINDOW_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
-                this.reader
-                    .update(cx, super::reader::Reader::toggle_remote_content);
-            }))
-            .on_action(cx.listener(|this, _: &RetryRemoteContent, _, cx| {
-                this.reader
-                    .update(cx, super::reader::Reader::retry_remote_content);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
-                this.reader.update(cx, super::reader::Reader::toggle_simplified);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleQuoted, _, cx| {
-                this.reader.update(cx, super::reader::Reader::toggle_quoted);
-            }))
-            .on_action(cx.listener(|this, _: &AlwaysLoadRemoteContent, _, cx| {
-                this.reader
-                    .update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
-            }))
-            .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
-                this.reader.update(cx, super::reader::Reader::unsubscribe);
-            }))
-            .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
-                this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &NextInThread, _, cx| {
-                this.reader
-                    .update(cx, |reader, cx| reader.open_in_thread(true, cx));
-            }))
-            .on_action(cx.listener(|this, _: &PreviousInThread, _, cx| {
-                this.reader
-                    .update(cx, |reader, cx| reader.open_in_thread(false, cx));
-            }))
-            .on_action(cx.listener(Self::archive))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(|this, _: &Junk, window, cx| {
-                let targets = this.targets(cx);
-                this.mark_junk(targets, true, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NotJunk, window, cx| {
-                let targets = this.targets(cx);
-                this.mark_junk(targets, false, window, cx);
-            }))
-            .on_action(cx.listener(Self::snooze))
-            .on_action(cx.listener(Self::unsnooze))
-            .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
-                this.show_local(Some(LocalView::Snoozed), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowScheduled, window, cx| {
-                this.show_local(Some(LocalView::Scheduled), window, cx);
-            }))
-            .on_action(cx.listener(Self::toggle_flag))
-            .on_action(cx.listener(Self::toggle_read))
-            .on_action(cx.listener(Self::toggle_check))
-            .on_action(cx.listener(Self::open_move_picker))
-            .on_action(cx.listener(Self::mark_all_read))
-            .on_action(cx.listener(Self::new_folder))
-            .on_action(cx.listener(Self::rename_folder))
-            .on_action(cx.listener(Self::delete_folder))
-            .on_action(cx.listener(Self::undo_last))
-            .on_action(cx.listener(Self::approve_agent_send))
-            .on_action(cx.listener(Self::reject_agent_send))
             .on_action(cx.listener(Self::focus_search))
-            .on_action(cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::add_account))
             .on_action(cx.listener(Self::open_settings))
-            .on_action(cx.listener(Self::new_message))
-            .on_action(cx.listener(|this, _: &Reply, window, cx| this.answer(Answer::Reply, window, cx)))
-            .on_action(
-                cx.listener(|this, _: &ReplyAll, window, cx| this.answer(Answer::ReplyAll, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)))
-            .on_action(cx.listener(Self::edit_draft))
             .on_action(cx.listener(|this, _: &FocusMessageList, window, cx| {
+                if this.settings.is_some() {
+                    this.close_settings(window, cx);
+                    return;
+                }
                 if this.close_reader(window, cx) {
                     return;
                 }
@@ -3538,6 +3520,85 @@ impl Render for Inbox {
                     list.focus(window, cx);
                 });
             }))
+            // Settings hides the list and the reader, so nothing may act on their selection.
+            .when(self.settings.is_none(), |shell| {
+                shell
+                    .on_action(cx.listener(|this, _: &ToggleRemoteContent, _, cx| {
+                        this.reader
+                            .update(cx, super::reader::Reader::toggle_remote_content);
+                    }))
+                    .on_action(cx.listener(|this, _: &RetryRemoteContent, _, cx| {
+                        this.reader
+                            .update(cx, super::reader::Reader::retry_remote_content);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleSimplified, _, cx| {
+                        this.reader.update(cx, super::reader::Reader::toggle_simplified);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleQuoted, _, cx| {
+                        this.reader.update(cx, super::reader::Reader::toggle_quoted);
+                    }))
+                    .on_action(cx.listener(|this, _: &AlwaysLoadRemoteContent, _, cx| {
+                        this.reader
+                            .update(cx, |reader, cx| reader.load_remote_content_from_sender(true, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
+                        this.reader.update(cx, super::reader::Reader::unsubscribe);
+                    }))
+                    .on_action(cx.listener(|this, _: &FindInMessage, window, cx| {
+                        this.reader.update(cx, |reader, cx| reader.open_find(window, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &NextInThread, _, cx| {
+                        this.reader
+                            .update(cx, |reader, cx| reader.open_in_thread(true, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousInThread, _, cx| {
+                        this.reader
+                            .update(cx, |reader, cx| reader.open_in_thread(false, cx));
+                    }))
+                    .on_action(cx.listener(Self::archive))
+                    .on_action(cx.listener(Self::delete))
+                    .on_action(cx.listener(|this, _: &Junk, window, cx| {
+                        let targets = this.targets(cx);
+                        this.mark_junk(targets, true, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &NotJunk, window, cx| {
+                        let targets = this.targets(cx);
+                        this.mark_junk(targets, false, window, cx);
+                    }))
+                    .on_action(cx.listener(Self::snooze))
+                    .on_action(cx.listener(Self::unsnooze))
+                    .on_action(cx.listener(|this, _: &ShowSnoozed, window, cx| {
+                        this.show_local(Some(LocalView::Snoozed), window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ShowScheduled, window, cx| {
+                        this.show_local(Some(LocalView::Scheduled), window, cx);
+                    }))
+                    .on_action(cx.listener(Self::toggle_flag))
+                    .on_action(cx.listener(Self::toggle_read))
+                    .on_action(cx.listener(Self::toggle_check))
+                    .on_action(cx.listener(Self::open_move_picker))
+                    .on_action(cx.listener(Self::mark_all_read))
+                    .on_action(cx.listener(Self::new_folder))
+                    .on_action(cx.listener(Self::rename_folder))
+                    .on_action(cx.listener(Self::delete_folder))
+                    .on_action(cx.listener(Self::undo_last))
+                    .on_action(cx.listener(Self::approve_agent_send))
+                    .on_action(cx.listener(Self::reject_agent_send))
+                    .on_action(
+                        cx.listener(|this, _: &SearchOnServer, window, cx| this.search_on_server(window, cx)),
+                    )
+                    .on_action(cx.listener(Self::new_message))
+                    .on_action(
+                        cx.listener(|this, _: &Reply, window, cx| this.answer(Answer::Reply, window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ReplyAll, window, cx| {
+                        this.answer(Answer::ReplyAll, window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &Forward, window, cx| this.answer(Answer::Forward, window, cx)),
+                    )
+                    .on_action(cx.listener(Self::edit_draft))
+            })
             .size_full()
             .bg(frame)
             .text_color(foreground)
@@ -3578,6 +3639,14 @@ impl Render for Inbox {
                                     this.save_list_width(width, cx);
                                 }
                             }))
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(width) = this.dragging_list {
+                                        this.save_list_width(width, cx);
+                                    }
+                                }),
+                            )
                             .map(|sheet| match &self.settings {
                                 Some(settings) => sheet.child(settings.clone()),
                                 None => sheet
@@ -3851,6 +3920,26 @@ mod tests {
             subject: subject.into(),
             ..crate::mail::tests::local_draft(account, "demo1@example.org", Vec::new())
         }
+    }
+
+    /// The listed threads as the store has them, and whether the compose pane is open.
+    fn mail_state(demo: &Demo, cx: &mut TestAppContext) -> (Vec<ThreadRow>, bool) {
+        cx.update(|cx| {
+            let inbox = demo.inbox.read(cx);
+            let store = inbox.mail.read(cx).store();
+            let mailbox = inbox.current_mailbox().expect("a mailbox is shown");
+            let threads = store.threads(mailbox).unwrap();
+            (
+                store.thread_rows(mailbox, &threads).unwrap(),
+                inbox.compose.is_some(),
+            )
+        })
+    }
+
+    fn press(demo: &Demo, cx: &mut TestAppContext, key: &str) {
+        cx.update_window(demo.window, |_, window, cx| window.press(key, cx))
+            .unwrap();
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]
@@ -5136,6 +5225,56 @@ mod tests {
         inbox.list.update(cx, |list, cx| {
             list.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });
+    }
+
+    #[gpui_kit::test]
+    async fn mail_actions_change_nothing_while_settings_is_open(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &select_first);
+        demo.run(cx, &|inbox, window, cx| inbox.show_settings(window, cx));
+        let before = mail_state(&demo, cx);
+        for key in ["e", "#", "c", "s", "u", "x", "r", "f"] {
+            press(&demo, cx, key);
+        }
+        let actions: [Box<dyn gpui_kit::Action>; 6] = [
+            Box::new(Archive),
+            Box::new(Delete),
+            Box::new(NewMessage),
+            Box::new(ToggleFlag),
+            Box::new(ToggleRead),
+            Box::new(Reply),
+        ];
+        for action in actions {
+            cx.update_window(demo.window, |_, window, cx| window.dispatch_action(action, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        let open = cx.update(|cx| demo.inbox.read(cx).settings.is_some());
+        assert_eq!((mail_state(&demo, cx), open), (before, true));
+    }
+
+    #[gpui_kit::test]
+    async fn the_top_bar_search_leaves_the_hidden_list_alone_while_settings_is_open(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.show_settings(window, cx);
+            inbox.search.update(cx, |search, cx| search.focus(window, cx));
+        });
+        let before = mail_state(&demo, cx);
+        press(&demo, cx, "enter");
+        let (list_focused, open) = cx
+            .update_window(demo.window, |_, window, cx| {
+                let inbox = demo.inbox.read(cx);
+                (
+                    inbox.list.read(cx).focus_handle(cx).is_focused(window),
+                    inbox.settings.is_some(),
+                )
+            })
+            .unwrap();
+        let after = mail_state(&demo, cx);
+        press(&demo, cx, "escape");
+        let closed = cx.update(|cx| demo.inbox.read(cx).settings.is_none());
+        assert_eq!((list_focused, open, after, closed), (false, true, before, true));
     }
 
     #[gpui_kit::test]
