@@ -12,3 +12,4 @@ ts	phase	decision	why	evidence	result
 2026-12-24T22:31:11+05:30	unit	Trace logging of the HTTP client leaks tokens split over rows	shapes the log-grep test pattern	throwaway test in crates/engine, not committed	a plain grep missed the seeded token
 2026-12-24T22:31:11+05:30	unit	Unlogged-read and settings-default tests proven red	both fixes undone for one run, then restored	crates/mcp/tests/server.rs	2 failed without the fixes, pass with them
 2026-12-24T22:31:11+05:30	fork	Change tools have no scope in ADR-0009; listed as an open point for the owner	a gap, not a conflict, so no STOP	docs/SECURITY-SERVER.md Sign-off	remote grants refuse them until decided
+2026-12-24T22:33:15+05:30	unit	Requirements linked from the nine exposing issues, one comment each	criterion 11	#375 #376 #379 #380 #381 #382 #384 #388 #389	links resolve once the PR merges; #378 left open for the owner
