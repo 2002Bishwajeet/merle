@@ -56,14 +56,11 @@ pub fn markdown_to_text(markdown: &str) -> String {
 /// it (lazy continuation): a line neither indented under the item nor marked `>` itself starts a
 /// block of its own, as the user typed it. Fenced code is never cut.
 fn strict_blocks(markdown: &str) -> Vec<&str> {
-    #[derive(Clone, Copy)]
-    enum Open {
-        Quote,
-        /// A list item whose content starts at this column.
-        Item(usize),
-    }
     let mut cuts = vec![0];
-    let mut open = None;
+    // The columns the contents of the open list items start at, outermost first.
+    let mut items: Vec<usize> = Vec::new();
+    let mut quoted = false;
+    let mut after_blank = false;
     let mut fence = None;
     let mut start = 0;
     for line in markdown.split_inclusive('\n') {
@@ -75,26 +72,27 @@ fn strict_blocks(markdown: &str) -> Vec<&str> {
                 fence = None;
             }
         } else if rest.is_empty() {
-            open = None;
+            quoted = false;
+            after_blank = true;
         } else {
-            let block = if let Some(quoted) = rest.strip_prefix('>') {
-                open = Some(Open::Quote);
-                quoted.trim_start()
+            let left_item = items.last().is_some_and(|&column| indent < column);
+            items.retain(|&column| column <= indent);
+            let block = if let Some(content) = rest.strip_prefix('>') {
+                quoted = true;
+                content.trim_start()
             } else if let Some(content) = list_item(rest) {
-                open = Some(Open::Item(indent + rest.len() - content.len()));
+                quoted = false;
+                items.push(indent + rest.len() - content.len());
                 content
             } else {
-                let lazy = match open {
-                    Some(Open::Quote) => true,
-                    Some(Open::Item(column)) => indent < column,
-                    None => false,
-                };
-                if lazy {
+                if quoted || (left_item && !after_blank) {
                     cuts.push(start);
-                    open = None;
+                    items.clear();
+                    quoted = false;
                 }
                 rest
             };
+            after_blank = false;
             fence = opening_fence(block);
         }
         start += line.len();
@@ -432,17 +430,38 @@ mod tests {
     }
 
     #[test]
+    fn lazy_continuation_after_a_blank_line_in_a_list_item_starts_a_new_line() {
+        assert_eq!(
+            [
+                markdown_to_html("- one\n\n  two\nthree"),
+                markdown_to_text("- one\n\n  two\nthree"),
+                markdown_to_html("- one\n  - deep\n\n  two\nthree"),
+            ],
+            [
+                "<ul>\n<li><p>one</p>\n<p>two</p>\n</li>\n</ul>\n<p>three</p>\n",
+                "- one\n\n  two\nthree",
+                "<ul>\n<li><p>one</p>\n<ul>\n<li>deep</li>\n</ul>\n<p>two</p>\n</li>\n</ul>\n\
+                 <p>three</p>\n",
+            ]
+        );
+    }
+
+    #[test]
     fn lazy_continuation_is_not_cut_from_indented_or_quoted_lines_or_code() {
         assert_eq!(
             [
                 markdown_to_html("- one\n  more"),
                 markdown_to_html("> quoted\n> more"),
                 markdown_to_html("```\n- one\ntwo\n```"),
+                markdown_to_html("- one\n\n  two\n  more"),
+                markdown_to_html("- one\n\ntwo\nmore"),
             ],
             [
                 "<ul>\n<li>one<br>\nmore</li>\n</ul>\n",
                 "<blockquote>\n<p>quoted<br>\nmore</p>\n</blockquote>\n",
                 "<pre><code>- one\ntwo</code></pre>\n",
+                "<ul>\n<li><p>one</p>\n<p>two<br>\nmore</p>\n</li>\n</ul>\n",
+                "<ul>\n<li>one</li>\n</ul>\n<p>two<br>\nmore</p>\n",
             ]
         );
     }
