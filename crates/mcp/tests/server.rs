@@ -2050,6 +2050,30 @@ async fn an_agent_can_sign_and_encrypt_only_once_an_expired_key_has_a_successor(
 }
 
 #[tokio::test]
+async fn an_agent_can_sign_with_one_key_and_encrypt_to_another() {
+    use mail_pgp::testing::Subkey;
+    let setup = setup();
+    let mut own = Keys::default();
+    TestKey::new(&["ada@example.com"])
+        .bind(Subkey::Encryption, 1, Some(10))
+        .save(&mut own);
+    TestKey::with_signing_subkey(&["ada@example.com"])
+        .revoke_subkey(Subkey::Signing, 1)
+        .save(&mut own);
+    for (name, key) in ["SIGNS", "ENCRYPTS"].iter().zip(&own.0) {
+        setup.store().save_secret_key(name, key).unwrap();
+    }
+    let bob = generate_key(&address("bob@example.com"), &mut Keys::default()).unwrap();
+    keep_key(&setup, "bob@example.com", &bob);
+    let client = connect(encrypting(&setup)).await;
+    let mut args = lunch();
+    args["sign"] = json!(true);
+    args["encrypt"] = json!(true);
+    let drafted = call(&client, "create_draft", args).await;
+    assert!(!failed(&drafted), "{}", text(&drafted));
+}
+
+#[tokio::test]
 async fn sign_is_refused_without_a_key_for_the_account() {
     let setup = setup();
     let client = connect(encrypting(&setup)).await;

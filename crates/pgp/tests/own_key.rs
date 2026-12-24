@@ -7,7 +7,8 @@ use std::slice;
 use common::{MemoryStore, address, draft};
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_pgp::{
-    Error, Fingerprint, Protection, PublicKey, SignatureStatus, open, own_key, protect, public_keys,
+    Error, Fingerprint, Protection, PublicKey, SignatureStatus, open, own_encryption_key, own_signing_key,
+    protect, public_keys,
 };
 
 const ANN: &str = "ann@example.org";
@@ -114,16 +115,67 @@ fn a_revoked_user_id_counts_again_once_certified_anew() {
 }
 
 #[test]
-fn a_key_that_encrypts_is_picked_over_an_older_one_whose_encryption_subkey_expired() {
-    let signs = ann().bind(Subkey::Encryption, 1, Some(10)).public_key();
+fn a_key_with_an_expired_lifetime_is_expired_though_a_user_id_added_later_names_none() {
+    let key = TestKey::new(&[ANN, WORK])
+        .certify_user(0, 1, Some(10))
+        .certify_user(1, 5, None);
+    let renewed = key.clone().certify_user(0, 6, None);
+    assert_eq!(
+        (uses(&key, 20), uses(&renewed, 20)),
+        ((false, false), (true, true))
+    );
+}
+
+#[test]
+fn a_primary_key_whose_self_signatures_name_no_uses_signs() {
+    let certifies = TestKey::with_signing_subkey(&[ANN]).revoke_subkey(Subkey::Signing, 1);
+    let unsaid = certifies.clone().certify_plainly(2);
+    assert_eq!(
+        (uses(&certifies, 3), uses(&unsaid, 3)),
+        ((false, true), (true, true))
+    );
+}
+
+/// Ann's key that signs, its encryption subkey expired, and one that encrypts and no longer signs.
+fn split() -> [TestKey; 2] {
+    [
+        ann().bind(Subkey::Encryption, 1, Some(10)),
+        TestKey::with_signing_subkey(&[ANN]).revoke_subkey(Subkey::Signing, 1),
+    ]
+}
+
+#[test]
+fn a_key_that_signs_and_encrypts_is_picked_over_older_ones_that_do_one_of_them() {
+    let [signs, encrypts] = split().map(|key| key.public_key());
     let both = ann().public_key();
-    let picked = |own: &[PublicKey]| own_key(own, ANN, day(20)).map(PublicKey::fingerprint);
+    let picked = |own: &[PublicKey]| {
+        [own_signing_key, own_encryption_key].map(|pick| pick(own, ANN, day(20)).map(PublicKey::fingerprint))
+    };
     assert_eq!(
         (
-            picked(&[signs.clone(), both.clone()]),
-            picked(slice::from_ref(&signs))
+            picked(&[signs.clone(), encrypts.clone()]),
+            picked(&[signs.clone(), encrypts.clone(), both.clone()])
         ),
-        (Some(both.fingerprint()), Some(signs.fingerprint()))
+        (
+            [Some(signs.fingerprint()), Some(encrypts.fingerprint())],
+            [Some(both.fingerprint()), Some(both.fingerprint())]
+        )
+    );
+}
+
+#[test]
+fn mail_is_signed_with_one_key_and_encrypted_to_another_when_none_does_both() {
+    let mut store = MemoryStore::default();
+    let [signs, _] = split().map(|key| key.save(&mut store));
+    let raw = ann_to_bob(Protection::SignAndEncrypt, &store).0.unwrap();
+    let encrypts = MemoryStore(vec![store.0[1].clone()]);
+    let signature = open(&raw, slice::from_ref(&signs), &encrypts)
+        .unwrap()
+        .signature
+        .unwrap();
+    assert_eq!(
+        (signature.status, signature.signer),
+        (SignatureStatus::Valid, Some(signs.fingerprint()))
     );
 }
 

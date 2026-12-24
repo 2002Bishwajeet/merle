@@ -9,7 +9,7 @@ use gpui_kit::SharedString;
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus, own_encryption_key, own_key,
+    SignatureStatus, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 
@@ -175,6 +175,13 @@ pub fn holds_secret_key(armored: &str) -> bool {
 /// The public keys of the user's own secret keys.
 pub fn own_keys(store: &mut Store) -> Result<Vec<PublicKey>, String> {
     mail_pgp::public_keys(&Keys(store)).map_err(|error| error.to_string())
+}
+
+/// Whether `key` can do now what `does` asks, [`PublicKey::signs_for`] or
+/// [`PublicKey::encrypts_for`], for any of its addresses.
+pub(crate) fn usable(key: &PublicKey, does: fn(&PublicKey, &str, SystemTime) -> bool) -> bool {
+    let now = SystemTime::now();
+    key.emails().iter().any(|email| does(key, email, now))
 }
 
 /// A contact's key, where it came from and what the user decided about it.
@@ -346,8 +353,10 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
     let now = SystemTime::now();
-    let sender = own_key(&own, from, now);
-    if sender.is_none()
+    let signs = own_signing_key(&own, from, now).is_some();
+    let encrypts = own_encryption_key(&own, from, now).is_some();
+    if !signs
+        && !encrypts
         && let Some(status) = smime::key_status(store, from, recipients)
     {
         return status;
@@ -376,8 +385,8 @@ pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyS
             None => status.unknown.push(email.clone()),
         }
     }
-    status.own = sender.is_some_and(|key| key.signs_for(from, now));
-    status.encrypts = sender.is_some_and(|key| key.encrypts_for(from, now));
+    status.own = signs;
+    status.encrypts = encrypts;
     status
 }
 
@@ -394,8 +403,8 @@ fn recipient_key(store: &Store, own: &[PublicKey], email: &str) -> Option<Public
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an
-/// Autocrypt header offering the sender's key when they have a usable one. A sender with an S/MIME
-/// certificate and no usable OpenPGP key protects it with S/MIME.
+/// Autocrypt header offering the sender's key when they have one that can encrypt. A sender
+/// with an S/MIME certificate and no usable OpenPGP key protects it with S/MIME.
 pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<Vec<u8>, String> {
     let protection = match (draft.encrypt, draft.sign) {
         (true, true) => Some(Protection::SignAndEncrypt),
@@ -409,8 +418,10 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
             .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
             .unwrap_or_default(),
     };
-    let sender = own_key(&own, &built.from.email, SystemTime::now());
-    if sender.is_none()
+    let now = SystemTime::now();
+    let offered = own_encryption_key(&own, &built.from.email, now);
+    if offered.is_none()
+        && own_signing_key(&own, &built.from.email, now).is_none()
         && let Some(message) = smime::outgoing(store, built, draft)
     {
         return message;
@@ -429,7 +440,7 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
         }
         None => build_message(built),
     };
-    let Some(key) = sender else {
+    let Some(key) = offered else {
         return Ok(message);
     };
     let header = mail_pgp::autocrypt_header(&built.from.email, key).map_err(|error| error.to_string())?;
@@ -453,7 +464,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     let now = SystemTime::now();
     let mut lines = Vec::new();
     if draft.sign {
-        let key = own_key(&own, &draft.from.email, now).filter(|key| key.signs_for(&draft.from.email, now));
+        let key = own_signing_key(&own, &draft.from.email, now);
         lines.push(("Signed with", fingerprint(key)));
     }
     if draft.encrypt {
@@ -1190,6 +1201,7 @@ mod tests {
             (Ok("No key found for bob@example.org.".to_owned()), Vec::new())
         );
     }
+
     #[test]
     fn a_sender_with_only_expired_and_revoked_keys_is_treated_as_without_one() {
         let (_dir, mut store) = with_unusable_keys();
@@ -1251,6 +1263,39 @@ mod tests {
                 mail_mime::smime_payload(&raw).is_some()
             ),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn autocrypt_offers_the_key_that_encrypts_not_the_one_that_only_signs() {
+        use mail_pgp::testing::{Subkey, TestKey};
+        let (_dir, mut store) = store();
+        let (built, local) = draft(ann(), ann(), true, true);
+        let (_, signed) = draft(ann(), ann(), false, true);
+        let signs = TestKey::new(&["ann@example.org"])
+            .bind(Subkey::Encryption, 1, Some(10))
+            .save(&mut Keys(&mut store));
+        let offered =
+            |raw: &[u8]| mail_pgp::autocrypt_key(raw, "ann@example.org").map(|key| key.fingerprint());
+        let alone = offered(&outgoing(&mut store, &built, &signed).unwrap());
+        let encrypts = TestKey::with_signing_subkey(&["ann@example.org"])
+            .revoke_subkey(Subkey::Signing, 1)
+            .save(&mut Keys(&mut store));
+        let status = key_status(&mut store, "ann@example.org", &[ann()]);
+        let beside = offered(&outgoing(&mut store, &built, &local).unwrap());
+        assert_eq!(
+            (alone, beside, status.own, status.encrypts, status.missing),
+            (None, Some(encrypts.fingerprint()), true, true, Vec::new())
+        );
+        assert_eq!(
+            protection_lines(&store, &local),
+            vec![
+                ("Signed with", signs.fingerprint().0),
+                (
+                    "Encrypted to",
+                    format!("ann@example.org: {}", encrypts.fingerprint().0)
+                ),
+            ]
         );
     }
 }

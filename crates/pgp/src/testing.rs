@@ -99,22 +99,43 @@ impl TestKey {
     /// Signed on day `on`: every user ID, saying the key lasts `days`.
     #[must_use]
     pub fn certify(self, on: u32, days: Option<u32>) -> TestKey {
-        self.certify_with(on, vec![SubpacketData::KeyExpirationTime(lifetime(days))])
+        let flags = SubpacketData::KeyFlags(self.primary_flags());
+        self.certify_with(on, &[SubpacketData::KeyExpirationTime(lifetime(days)), flags])
     }
 
     /// Signed on day `on`: every user ID, by a signature that itself lasts `days`.
     #[must_use]
     pub fn certify_briefly(self, on: u32, days: u32) -> TestKey {
+        let flags = SubpacketData::KeyFlags(self.primary_flags());
         self.certify_with(
             on,
-            vec![SubpacketData::SignatureExpirationTime(lifetime(Some(days)))],
+            &[
+                SubpacketData::SignatureExpirationTime(lifetime(Some(days))),
+                flags,
+            ],
         )
     }
 
-    fn certify_with(mut self, on: u32, mut says: Vec<SubpacketData>) -> TestKey {
-        says.push(SubpacketData::KeyFlags(self.primary_flags()));
+    /// Signed on day `on`: every user ID, without saying what the key is for or how long it lasts.
+    #[must_use]
+    pub fn certify_plainly(self, on: u32) -> TestKey {
+        self.certify_with(on, &[])
+    }
+
+    /// Signed on day `on`: the `index`th user ID alone, saying the key lasts `days`.
+    #[must_use]
+    pub fn certify_user(mut self, index: usize, on: u32, days: Option<u32>) -> TestKey {
+        let says = vec![
+            SubpacketData::KeyExpirationTime(lifetime(days)),
+            SubpacketData::KeyFlags(self.primary_flags()),
+        ];
+        self.sign_user(index, SignatureType::CertPositive, on, says);
+        self
+    }
+
+    fn certify_with(mut self, on: u32, says: &[SubpacketData]) -> TestKey {
         for index in 0..self.0.details.users.len() {
-            self.sign_user(index, SignatureType::CertPositive, on, says.clone());
+            self.sign_user(index, SignatureType::CertPositive, on, says.to_vec());
         }
         self
     }

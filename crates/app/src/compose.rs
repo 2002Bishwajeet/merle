@@ -238,6 +238,15 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Vec<(String, bool)> {
             true,
         ));
     }
+    if draft.sign && !keys.own {
+        notes.push((
+            format!(
+                "No key of yours can sign for {}. Generate or import one in Settings, or turn off Sign.",
+                draft.from.email
+            ),
+            true,
+        ));
+    }
     if draft.encrypt && !draft.bcc.is_empty() {
         notes.push((
             "Bcc recipients can't read encrypted mail. Move them to Cc or turn off Encrypt.".into(),
@@ -402,7 +411,7 @@ impl Focusable for Compose {
 impl Compose {
     /// Opens `draft`. A reply starts in its text with the headers summed up; anything else
     /// starts in To. A draft kept before, or one that starts encrypted, keeps its Encrypt and
-    /// Sign; the keys decide them for a new one.
+    /// Sign; the keys decide them for a new one. Only a new draft drops Sign for want of a key.
     pub fn new(mail: Entity<Mail>, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept = mail
             .read(cx)
@@ -512,6 +521,9 @@ impl Compose {
             _subscriptions: subscriptions,
         };
         compose.check_keys(cx);
+        if !kept && !compose.keys.own {
+            compose.draft.sign = false;
+        }
         if answering {
             compose.body.update(cx, |body, cx| body.focus(window, cx));
         } else {
@@ -577,24 +589,25 @@ impl Compose {
     }
 
     /// Looks up the keys for the draft's addresses and, unless the user chose, encrypts and signs
-    /// it when they allow. Without a key of the sender's it isn't signed, but a draft to be
-    /// encrypted stays so until the user turns Encrypt off, so it never goes out in the clear.
+    /// it when they allow. A draft whose protection was chosen keeps it whatever keys there are,
+    /// until the user turns it off, so it never goes out with less.
     fn check_keys(&mut self, cx: &mut Context<Self>) {
         let draft = self.headers(cx);
-        let recipients = draft.recipients();
-        self.keys = self
-            .mail
-            .update(cx, |mail, _| mail.key_status(&draft.from.email, &recipients));
+        self.look_up_keys(&draft, cx);
         let auto_encrypt = self.mail.read(cx).settings().auto_encrypt;
         if !self.protection_chosen {
             let protect = protected_by_default(&self.keys, &draft, auto_encrypt);
             self.draft.encrypt = protect;
-            self.draft.sign = protect;
-        }
-        if !self.keys.own {
-            self.draft.sign = false;
+            self.draft.sign = protect && self.keys.own;
         }
         self.find_keys(cx);
+    }
+
+    fn look_up_keys(&mut self, draft: &LocalDraft, cx: &mut Context<Self>) {
+        let recipients = draft.recipients();
+        self.keys = self
+            .mail
+            .update(cx, |mail, _| mail.key_status(&draft.from.email, &recipients));
     }
 
     /// Looks up online the keys of the recipients added without one, typed in full rather than
@@ -632,7 +645,7 @@ impl Compose {
     }
 
     fn toggle_sign(&mut self, cx: &mut Context<Self>) {
-        if self.keys.own {
+        if self.keys.own || self.draft.sign {
             self.protection_chosen = true;
             self.draft.sign = !self.draft.sign;
             self.changed(cx);
@@ -779,11 +792,13 @@ impl Compose {
                 return;
             }
         };
+        self.look_up_keys(&draft, cx);
         if let Some((problem, _)) = key_notes(&draft, &self.keys)
             .into_iter()
             .find(|(_, blocks)| *blocks)
         {
             window.push_notification(problem, cx);
+            cx.notify();
             return;
         }
         if let Some(check) = checks.into_iter().find(|check| !confirmed.contains(check)) {
@@ -1113,7 +1128,8 @@ impl Compose {
 
     fn sign_tooltip(&self) -> &'static str {
         match (self.draft.sign, self.keys.own) {
-            (true, _) => "Signed: recipients can tell it's from you",
+            (true, false) => "Can't be signed: generate a key in Settings, or turn off Sign",
+            (true, true) => "Signed: recipients can tell it's from you",
             (false, true) => "Not signed",
             (false, false) => "Not signed: generate a key in Settings to sign",
         }
@@ -1197,7 +1213,7 @@ impl Compose {
             )
             .child(
                 toggle("compose-sign", IconName::ShieldCheck, "Sign", self.draft.sign)
-                    .disabled(!self.keys.own)
+                    .disabled(!self.keys.own && !self.draft.sign)
                     .tooltip_with_action(self.sign_tooltip(), &ToggleSign, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sign(cx))),
             )
@@ -2705,6 +2721,7 @@ mod tests {
             ]
         );
     }
+
     #[test]
     fn a_sender_whose_key_encrypts_but_no_longer_signs_can_still_encrypt() {
         let encrypted = LocalDraft {
@@ -2718,6 +2735,81 @@ mod tests {
         assert_eq!(
             (encrypt_offered(&status), key_note(&encrypted, &status)),
             (true, None)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_kept_draft_to_be_signed_waits_for_a_usable_key_and_then_goes_out_signed(
+        cx: &mut TestAppContext,
+    ) {
+        for encrypt in [false, true] {
+            let (_directory, mail, _account, window, compose) = opened(cx, |mail, account, _| {
+                mail_pgp::testing::TestKey::new(&["ada@example.org"])
+                    .certify(1, Some(10))
+                    .save(&mut crate::openpgp::Keys(mail.store_mut()));
+                let kept = LocalDraft {
+                    encrypt,
+                    sign: true,
+                    ..to_ada(account)
+                };
+                mail.keep_draft(&kept).unwrap();
+                kept
+            })
+            .await;
+            let id = cx.update(|cx| compose.read(cx).draft.id);
+            let send = |cx: &mut TestAppContext| {
+                cx.update_window(window, |_, window, cx| {
+                    compose.update(cx, |compose, cx| compose.send(&[], None, window, cx));
+                })
+                .unwrap();
+                cx.update(|cx| {
+                    let kept = mail.read(cx).store().draft(id).unwrap().unwrap();
+                    (kept.sending, kept.encrypt, kept.sign)
+                })
+            };
+            let blocked = (protection(&compose, cx), send(cx));
+            mail.update(cx, |mail, cx| ada_with_a_key(mail, false, cx));
+            assert_eq!(
+                (blocked, send(cx)),
+                (((encrypt, true), (false, encrypt, true)), (true, encrypt, true))
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn sign_can_be_turned_off_on_a_draft_no_key_can_sign(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = opened(cx, |mail, account, _| {
+            let kept = LocalDraft {
+                sign: true,
+                ..to_ada(account)
+            };
+            mail.keep_draft(&kept).unwrap();
+            kept
+        })
+        .await;
+        let note = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let compose = compose.read(cx);
+                key_note(&compose.draft, &compose.keys)
+            })
+        };
+        let blocked = note(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("compose-sign", cx);
+        })
+        .unwrap();
+        assert_eq!(
+            (blocked, protection(&compose, cx), note(cx)),
+            (
+                Some((
+                    "No key of yours can sign for ada@example.org. Generate or import one in Settings, or turn off Sign."
+                        .into(),
+                    true
+                )),
+                (false, false),
+                None
+            )
         );
     }
 }

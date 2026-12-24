@@ -1904,6 +1904,28 @@ async fn settings_offers_a_new_key_beside_an_expired_one_and_still_exports_that(
 }
 
 #[gpui_kit::test]
+async fn settings_offers_a_new_key_to_an_address_whose_key_cannot_sign(cx: &mut TestAppContext) {
+    use mail_pgp::testing::{Subkey, TestKey};
+    let mut owner = String::new();
+    let Opened { window, .. } = &open_with(cx, |store| {
+        app::demo::seed(store, 0).unwrap();
+        let accounts = store.accounts().unwrap();
+        owner.clone_from(&accounts[0].identities.default_identity().email);
+        TestKey::with_signing_subkey(&[&owner])
+            .bind(Subkey::Signing, 1, Some(10))
+            .save(&mut app::openpgp::Keys(store));
+    })
+    .await;
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Encryption");
+    let generate = ElementId::Name(format!("generate-key-{owner}").into());
+    let offered = cx
+        .update_window(*window, |_, window, _| window.try_find(generate).is_some())
+        .unwrap();
+    assert!(offered);
+}
+
+#[gpui_kit::test]
 async fn settings_removes_your_smime_certificate_only_once_you_confirm(cx: &mut TestAppContext) {
     let ann = mail_smime::testing::Ca::new("Test CA").issue("ann@example.org");
     let fingerprint = ann.certificate().fingerprint();

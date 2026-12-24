@@ -29,7 +29,7 @@ use mail_pgp::{PublicKey, own_encryption_key};
 use crate::assets::{MARK_WAVE_PATH, Print, WORDMARK_PATH};
 use crate::components::{muted_line, step_button, step_heading};
 use crate::mail::{Mail, Status};
-use crate::openpgp::holds_secret_key;
+use crate::openpgp::{holds_secret_key, usable};
 use crate::settings::{fingerprint, segment};
 use crate::setup::{AccountSetup, SetupEvent, SetupStage};
 use crate::theme::{self, StyledText as _, Swatch, TextRole};
@@ -624,15 +624,19 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) {
         match imported {
-            Ok(key) if usable(&key) => self.key_ready(&key, window, cx),
-            Ok(_) => {
+            Ok(key) if usable(&key, PublicKey::encrypts_for) => self.key_ready(&key, window, cx),
+            Ok(key) => {
                 self.seal.import = None;
                 self.pick(SealChoice::Create, cx);
-                self.seal.error = Some(
-                    "That key can't seal new mail: it has expired, was revoked or can't encrypt. Merle \
-                     keeps it to open your old mail. Create a new key, or import another."
-                        .into(),
-                );
+                self.seal.error = Some(if usable(&key, PublicKey::signs_for) {
+                    "That key can sign your mail but can't encrypt, so replies can't come back sealed. Merle \
+                     keeps it. Create a new key, or import another."
+                        .into()
+                } else {
+                    "That key can't be used for new mail: it has expired, was revoked or can't sign or \
+                     encrypt. Merle keeps it to open your old mail. Create a new key, or import another."
+                        .into()
+                });
                 self.seal.choices.focus(window, cx);
             }
             Err(error) => {
@@ -644,12 +648,6 @@ impl Onboarding {
             }
         }
     }
-}
-
-/// Whether mail to one of the addresses of `key` can be encrypted to it now.
-fn usable(key: &PublicKey) -> bool {
-    let now = SystemTime::now();
-    key.emails().iter().any(|email| key.encrypts_for(email, now))
 }
 
 /// `bytes`, a JPEG, decoded as GPUI draws it.
@@ -2100,6 +2098,7 @@ mod tests {
             )
         );
     }
+
     #[gpui_kit::test]
     async fn an_address_with_only_expired_and_revoked_keys_is_offered_a_new_one(cx: &mut TestAppContext) {
         let opened = open(cx, None).await;
@@ -2138,5 +2137,26 @@ mod tests {
                 ([true, false, false], Some("Create my key".to_owned()), index + 1)
             );
         }
+    }
+
+    #[gpui_kit::test]
+    async fn an_imported_key_that_only_signs_is_not_said_to_be_for_old_mail_alone(cx: &mut TestAppContext) {
+        let opened = open(cx, None).await;
+        opened.sign_in(cx);
+        let signs = mail_pgp::testing::TestKey::new(&["ada@example.org"]).bind(
+            mail_pgp::testing::Subkey::Encryption,
+            1,
+            Some(10),
+        );
+        let path = opened._directory.path().join("ada.asc");
+        std::fs::write(&path, signs.to_armored()).unwrap();
+        choose_key_file(&opened, cx, path);
+        opened.click(cx, "seal-go");
+        let said = cx.update(|cx| opened.view.read(cx).seal.error.clone());
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.starts_with("That key can sign your mail but can't encrypt,")),
+            "{said:?}"
+        );
     }
 }

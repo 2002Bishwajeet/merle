@@ -6,7 +6,10 @@ use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{KeyDetails, Password};
 
-use crate::keys::{encryption_subkeys, live_encryption_subkeys, own_key, secret_keys, signing_key};
+use crate::keys::{
+    encryption_subkeys, live_encryption_subkeys, own_encryption_key, own_signing_key, secret_keys,
+    signing_key,
+};
 use crate::{Error, PublicKey, Result, SecretKeyStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,9 +20,9 @@ pub enum Protection {
 }
 
 /// Serialises `draft` as RFC 3156 PGP/MIME. Signing uses the secret key in `store` that
-/// [`own_key`] picks for the sender's address now. Encryption is to the sender and to every To and
-/// Cc recipient, with the key `keys` holds for that recipient's address unless the sender's key is
-/// for it too.
+/// [`own_signing_key`] picks for the sender's address now. Encryption is to the sender's
+/// [`own_encryption_key`] and to every To and Cc recipient, with the key `keys` holds for that
+/// recipient's address unless the sender's is for it too.
 /// Combined signing and encryption signs inside the OpenPGP message (§6.2).
 pub fn protect(
     draft: &Draft,
@@ -30,13 +33,16 @@ pub fn protect(
     let now = SystemTime::now();
     let secrets = secret_keys(store)?;
     let own: Vec<PublicKey> = secrets.iter().map(|key| PublicKey(key.to_public_key())).collect();
-    let no_key = || Error::NoSecretKey(draft.from.email.clone());
-    let sender = own_key(&own, &draft.from.email, now).ok_or_else(no_key)?;
-    let secret = secrets
-        .iter()
-        .find(|key| key.fingerprint() == sender.0.fingerprint())
-        .ok_or_else(no_key)?;
-    let signer = || signing_key(secret, now).ok_or_else(no_key);
+    let from = &draft.from.email;
+    let no_key = || Error::NoSecretKey(from.clone());
+    let signing = own_signing_key(&own, from, now);
+    let signer = || {
+        secrets
+            .iter()
+            .find(|key| signing.is_some_and(|signing| signing.0.fingerprint() == key.fingerprint()))
+            .and_then(|key| signing_key(key, now))
+            .ok_or_else(no_key)
+    };
     let entity = build_body(draft);
     let mut rng = rand::thread_rng();
     if protection == Protection::Sign {
@@ -51,6 +57,8 @@ pub fn protect(
         return Ok(build_signed(draft, &entity, &armored));
     }
 
+    let sender = own_encryption_key(&own, from, now)
+        .ok_or_else(|| signing.map_or_else(no_key, |key| Error::NoEncryptionSubkey(key.fingerprint().0)))?;
     let mut recipients = vec![(&sender.0, live_encryption_subkeys(&sender.0, now))];
     for address in draft.to.iter().chain(&draft.cc) {
         if sender.encrypts_for(&address.email, now) {

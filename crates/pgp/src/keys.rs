@@ -95,21 +95,22 @@ impl PublicKey {
     }
 }
 
-/// The key among the user's `own` that mail from `email` goes out with at `at`: the first that can
-/// both sign and encrypt, or else the first that can sign, or else that can encrypt. Expired and
-/// revoked keys only open and check old mail.
-pub fn own_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
-    let signs = |key: &&PublicKey| key.signs_for(email, at);
-    let encrypts = |key: &&PublicKey| key.encrypts_for(email, at);
-    own.iter()
-        .find(|key| signs(key) && encrypts(key))
-        .or_else(|| own.iter().find(signs))
-        .or_else(|| own.iter().find(encrypts))
+/// The key among the user's `own` that signs mail from `email` at `at`: the first that also
+/// encrypts, or else the first that signs. Expired and revoked keys only open and check old mail.
+pub fn own_signing_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
+    own_key(own, email, at).or_else(|| own.iter().find(|key| key.signs_for(email, at)))
 }
 
-/// [`own_key`], when mail to `email` can be encrypted to it.
+/// The key among the user's `own` that mail to `email` is encrypted to at `at`, and that their own
+/// mail offers for replies: the first that also signs, or else the first that encrypts.
 pub fn own_encryption_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
-    own_key(own, email, at).filter(|key| key.encrypts_for(email, at))
+    own_key(own, email, at).or_else(|| own.iter().find(|key| key.encrypts_for(email, at)))
+}
+
+/// The first of the user's `own` keys that both signs and encrypts for `email` at `at`.
+fn own_key<'k>(own: &'k [PublicKey], email: &str, at: SystemTime) -> Option<&'k PublicKey> {
+    own.iter()
+        .find(|key| key.signs_for(email, at) && key.encrypts_for(email, at))
 }
 
 /// Where secret keys are kept: the encrypted store (ADR-0003). This crate hands secret keys to
@@ -272,12 +273,9 @@ pub(crate) fn signing_key(key: &SignedSecretKey, at: SystemTime) -> Option<&dyn 
 
 /// Whether the primary key is neither expired nor revoked at `at`, and vouches for `email`.
 fn stands_for(primary: &impl KeyDetails, details: &SignedKeyDetails, email: &str, at: SystemTime) -> bool {
-    let lifetime = self_signatures(details, at)
-        .into_iter()
-        .find_map(Signature::key_expiration_time);
     let email = email.to_lowercase();
     details.revocation_signatures.is_empty()
-        && !expired(primary.created_at(), lifetime, at)
+        && !expired(primary.created_at(), primary_lifetime(details, at), at)
         && details.users.iter().any(|user| {
             user.id.as_str().and_then(email_of).as_ref() == Some(&email)
                 && newest(&user.signatures, at)
@@ -285,18 +283,26 @@ fn stands_for(primary: &impl KeyDetails, details: &SignedKeyDetails, email: &str
         })
 }
 
-/// Whether the primary key may sign mail. One whose self-signatures name no uses may.
-fn primary_signs(details: &SignedKeyDetails, at: SystemTime) -> bool {
-    self_signatures(details, at)
-        .into_iter()
-        .map(Signature::key_flags)
-        .find(|flags| *flags != KeyFlags::default())
-        .is_none_or(|flags| flags.sign())
+/// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
+/// else from the user ID certified last among those whose newest signature names a lifetime.
+fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<ExpirationDuration> {
+    let ends = |sig: &&Signature| {
+        sig.key_expiration_time()
+            .is_some_and(|lifetime| lifetime.as_secs().is_some())
+    };
+    let users = details
+        .users
+        .iter()
+        .filter_map(|user| newest(&user.signatures, at));
+    newest(&details.direct_signatures, at)
+        .filter(ends)
+        .or_else(|| newest(users.filter(ends), at))?
+        .key_expiration_time()
 }
 
-/// Where the primary key's lifetime and uses are read, in order, as GnuPG does: its newest direct
-/// key signature, then its newest user ID certification.
-fn self_signatures(details: &SignedKeyDetails, at: SystemTime) -> Vec<&Signature> {
+/// Whether the primary key may sign mail, by its newest direct key signature or else its newest
+/// user ID certification. One whose self-signatures name no uses may.
+fn primary_signs(details: &SignedKeyDetails, at: SystemTime) -> bool {
     let certifications = details
         .users
         .iter()
@@ -305,7 +311,9 @@ fn self_signatures(details: &SignedKeyDetails, at: SystemTime) -> Vec<&Signature
     newest(&details.direct_signatures, at)
         .into_iter()
         .chain(newest(certifications, at))
-        .collect()
+        .map(Signature::key_flags)
+        .find(|flags| *flags != KeyFlags::default())
+        .is_none_or(|flags| flags.sign())
 }
 
 fn subkey_signs(subkey: &impl KeyDetails, signatures: &[Signature], at: SystemTime) -> bool {
