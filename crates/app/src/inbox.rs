@@ -1457,7 +1457,7 @@ impl Inbox {
         closing
     }
 
-    /// The list column's width in pixels as saved, as dragged or saved.
+    /// The list column's width in pixels, as dragged or else as saved.
     pub fn list_width(&self, cx: &App) -> u32 {
         self.dragging_list
             .unwrap_or_else(|| self.mail.read(cx).settings().list_width)

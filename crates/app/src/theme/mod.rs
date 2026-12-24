@@ -736,7 +736,8 @@ impl<E: Styled> StyledText for E {}
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Hsla, Rgba};
+    use gpui_kit::component::{Size, StyleSized as _};
+    use gpui_kit::{AppContext as _, Hsla, Rgba, div};
 
     use super::*;
 
@@ -1268,9 +1269,27 @@ mod tests {
         }
     }
 
+    /// The size Kit's own sizing gives a button's or an input's text at its default and small
+    /// sizes, and a form field's label (`text_sm`), in a window whose rem is `rem_size`.
+    fn kit_text_sizes(rem_size: Pixels) -> Vec<Pixels> {
+        [
+            div().button_text_size(Size::Medium),
+            div().button_text_size(Size::Small),
+            div().input_text_size(Size::Medium),
+            div().input_text_size(Size::Small),
+            div().text_sm(),
+        ]
+        .into_iter()
+        .map(|mut element| {
+            let size = element.style().text.font_size.expect("Kit sets a text size");
+            size.to_pixels(rem_size)
+        })
+        .collect()
+    }
+
     #[test]
     fn kit_control_text_is_14_px_under_the_14_px_base_font() {
-        assert_eq!(pixels(rems(0.875)), 14.);
+        assert_eq!(kit_text_sizes(px(REM_SIZE)), vec![base_font_size(); 5]);
         assert_eq!(base_font_size(), px(14.));
     }
 
@@ -1287,7 +1306,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, _| {
             assert_eq!(window.rem_size(), px(REM_SIZE));
-            assert_eq!(rems(0.875).to_pixels(window.rem_size()), px(14.));
+            assert_eq!(kit_text_sizes(window.rem_size()), vec![px(14.); 5]);
         })
         .unwrap();
     }

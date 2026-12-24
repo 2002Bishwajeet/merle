@@ -3,7 +3,8 @@
 # reply to the newest newsletter, which stays in view above the draft with the headers summed up
 # in one line: the reply written, a file dropped in, closed with the draft kept and reopened with
 # r. Last a new message that mentions an attachment it lacks and has no subject, and the questions
-# asked before sending. Light and dark at each step, at 1280x800.
+# asked before sending. Light and dark at each step, at 1280x800, then a new
+# message at 900x700.
 seed 30
 wait-idle
 appearance light
@@ -65,3 +66,11 @@ wait 500
 key escape
 wait-idle
 screenshot compose-10-kept-light.png
+# A new message at 900x700, where one pane shows at a time.
+resize 900x700
+wait-idle
+key c
+wait-idle
+screenshot compose-11-900x700-light.png
+appearance dark
+screenshot compose-11-900x700-dark.png
